@@ -5797,7 +5797,16 @@ def _top_level_function(src: str, path: str, name: str) -> ast.AST:
     return fn
 
 
-_QUERY_CLAUSE = re.compile(r"\b(?:MATCH|RETURN|UNION|WHERE|OPTIONAL|CALL)\b")
+#: What makes a composed statement's literals CYPHER rather than just a string it
+#: happens to hold: a clause keyword, a relationship arrow, or a type filter. ⛔ THE
+#: CLAUSE ALONE IS NOT ENOUGH (#15187 review, P2): a leg hoisted into a FRAGMENT
+#: constant (`_leg1 = "[r:IMPL|NAND|hasPart|dependsOn]"`) carries no clause, so a
+#: clause-only gate graded it as ordinary text and the widening stayed green here and
+#: in every sibling suite (measured). A literal that names a typed bracket or a
+#: relationship arrow IS query text.
+_QUERY_TEXT = re.compile(
+    r"\b(?:MATCH|MERGE|UNION|RETURN|WHERE|WITH|CREATE|DELETE|SET|OPTIONAL|CALL)\b"
+    r"|<-?\[|-\[|\[[A-Za-z_]\w*\s*:")
 
 
 def _literal_text(value: ast.AST | None) -> list[str]:
@@ -5849,14 +5858,17 @@ def _query_literals(path: str, name: str) -> str:
     as query text (D1's arms need the CLAUSE alone; D4's "only" half additionally needs
     a plausible `[var:PRED|…]` filter to move the union), so that shape must re-derive
     this read. A query hoisted out of the function is not read at all, which reds
-    loudly at `assert candidates` (nothing to read) or `assert queries` (nothing
-    carrying a clause) — both messages say the arm is decoration. A PARTIAL hoist (one
-    leg moved to a module constant) leaves the remaining leg carrying the claim and
-    does not red HERE; that shape is graded by
-    `tests/test_expand_relationships_6976.py`, which pins both legs' clauses. The
-    alternatives (trust a variable name, or grade only the widest string) are the false
-    PASSes measured above; a decoy that carries no clause, and a body-wide token sweep,
-    are still excluded.
+    loudly at `assert candidates` (nothing to read) or at the callers (`assert filters`
+    / the arrow arm) — both messages say the arm is decoration. ⛔ A PARTIAL hoist is
+    NOT covered by a sibling suite, measured: with `_leg1 =
+    "[r:IMPL|NAND|hasPart|dependsOn]"` interpolated into the query, this file passed 105
+    AND `tests/test_expand_relationships_6976.py` passed 19, because
+    `test_hub_matches_raw_cypher` pins the DIRECT-EDGE clause only. A function-local
+    fragment is graded here now (`_QUERY_TEXT` accepts a typed bracket or an arrow); a
+    MODULE-level fragment is still unowned — recorded on #15187 rather than credited to
+    a suite that does not grade it. The alternatives (trust a variable name, or grade
+    only the widest string) are the false PASSes measured above; a decoy that carries
+    none of the three shapes, and a body-wide token sweep, are still excluded.
 
     ⛔ #15187, the reason this derives from the SYMBOL rather than a line range: a
     citation is a claim about a range, and a range drifts. The artifact's
@@ -5897,7 +5909,7 @@ def _query_literals(path: str, name: str) -> str:
     # it carries a Cypher clause; a decoy body string (`_predicate_names = "IMPL NAND
     # hasPart"`) carries none and stays out, so this does not reopen the fallback hole.
     queries = [parts for parts in candidates
-               if _QUERY_CLAUSE.search("\n".join(parts))]
+               if _QUERY_TEXT.search("\n".join(parts))]
     assert queries, (
         f"`def {name}` in {path} composes no string carrying a Cypher clause "
         "(`MATCH`/`RETURN`/`WHERE`/`UNION`/`OPTIONAL`/`CALL`) — the arm has nothing "
