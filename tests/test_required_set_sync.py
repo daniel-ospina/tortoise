@@ -1846,6 +1846,87 @@ def test_an_explicit_null_if_is_gated_off(guard, job):
     assert guard._gated_off_pr_refs(job) is True, job
 
 
+#: #15408's fork guard, as `ci.yml`/`python-ci.yml` spell it on the five required
+#: jobs. Its FIRST arm is `!= 'pull_request'`, which the classifier reads as
+#: push-only; its second is a positive test on THIS repo's PR.
+_FORK_GUARD = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+@pytest.mark.parametrize("cond", [
+    _FORK_GUARD,
+    f"({_FORK_GUARD})",  # the folded `if: >-` form after a YAML parse
+    # the shipped ANDed form, on a diff-gated job
+    f"needs.changes.outputs.python == 'true' && ({_FORK_GUARD})",
+    # ⛔ THE SHAPE THE PAREN UNWRAP EXISTS FOR (#15408 review). `_unwrap_parens`'s own
+    # docstring names `(A) || (B)` as "the same trap from the other side": a blind
+    # `text[1:-1]` turns it into `A) || (B`, the guard still matches, and the predicate
+    # flips from `'or'` (producible — the guard admits every member PR) to push-only, i.e.
+    # a FALSE DEADLOCK, the one direction this classifier must never fail in. Measured:
+    # mutating the unwrap back to the blind form reds these two rows and nothing else, so
+    # without them that half of the fix was unpinned. Both operand orders, because the
+    # mangling only bites the parenthesis at each END.
+    f"(github.event_name == 'push') || ({_FORK_GUARD})",
+    f"({_FORK_GUARD}) || (github.event_name == 'push')",
+])
+def test_the_fork_guard_is_producible_on_a_pr_ref(guard, cond):
+    """#15408's guard reports on the PR head and the queue branch, so it is producible.
+
+    This is the false-RED that cost five deadlock violations on a healthy tree the
+    moment the guard reached the five required jobs: the classifier sees
+    `!= 'pull_request'` and concludes push-only, while the guard's other arm is
+    `head.repo.full_name == github.repository` — true for a member PR head and for
+    `mergify/merge-queue/<sha>` by construction. A false red here blocks queue
+    ENTRY, so it is the direction that must be fixed, not tolerated.
+    """
+    assert guard._gated_off_pr_refs({"if": cond}) is False, cond
+
+
+_GUARD = (
+    "github.event_name != 'pull_request' "
+    "|| github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+@pytest.mark.parametrize("cond", [
+    "github.event_name != 'pull_request'",  # the guard's first arm ALONE
+    "github.event_name == 'push'",
+    "github.event_name != 'pull_request' && github.event_name == 'push'",
+    # ⛔ THE PARENTHESISED AND NESTED SPELLINGS (#15408 review). None of these was pinned:
+    # undoing the position classifier left 448 passed across the three classifier suites
+    # while `push && ((G) || needs.x)` classified PRODUCIBLE — a real deadlock reported as
+    # reachable, the one direction this classifier must never fail in. The `true`
+    # substitution (not a strip) is what makes the nested and duplicated spellings safe, and
+    # these rows are what keeps it: mutating the substitution to `count=1` reds the duplicate
+    # row alone. The paren-unwrap half is pinned from the OTHER side, in
+    # `test_the_fork_guard_is_producible_on_a_pr_ref`, on the `(A) || (B)` shape its own
+    # docstring names — NOT by the first row here, which the substitution rescues.
+    f"(github.event_name == 'push') && ({_GUARD})",
+    f"(github.event_name == 'push' || github.event_name == 'schedule') && ({_GUARD})",
+    # A guard nested in a `||` the caller cannot subtract: the guard only ever ADDS a way to
+    # run, so a push-only predicate wrapped around a disjunct containing it is still push-only.
+    f"github.event_name == 'push' && (({_GUARD}) || needs.x == 'true')",
+    f"github.event_name == 'push' && (needs.x == 'true' || ({_GUARD}))",
+    # Two copies of the guard: the strip must be repeated (substitution now makes it
+    # duplicate-safe), or a second copy survives and the remainder is mis-read.
+    f"({_GUARD}) && ({_GUARD}) && github.event_name == 'push'",
+    # …and the guard's own `${{ }}` spelling, which every workflow may use interchangeably.
+    "github.event_name == 'push' && ${{ " + _GUARD + " }}",
+])
+def test_a_lone_event_negation_stays_gated_off(guard, cond):
+    """Fail-closed control: the exception is the TWO-ARM guard, not the negation.
+
+    `!= 'pull_request'` on its own is exactly as push-only as `== 'push'`, which is
+    what `_gated_off_pr_refs`' docstring says the classifier exists to keep. If the
+    exception were written as a bare substring test on the negation, every
+    push-gated job would become "producible" — a false GREEN in the direction the
+    deadlock check must never fail in.
+    """
+    assert guard._gated_off_pr_refs({"if": cond}) is True, cond
+
+
 def test_an_empty_string_if_is_gated_off_through_yaml(guard, tmp_guard_env):
     """`if: ''` must reach the falsy set through a real YAML parse.
 

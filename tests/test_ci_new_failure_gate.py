@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._fork_guard import without_fork_guard
+
 REPO = Path(__file__).resolve().parent.parent
 GATE = REPO / ".github" / "scripts" / "new-failure-gate.py"
 EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
@@ -1055,8 +1057,8 @@ def test_the_deferrable_arms_are_exactly_the_verdict_jobs_needs():
     # PROPERTY it protected (not skipped on a red run) is real, and #10911 showed the
     # literal is load-bearing for a second reason — see
     # `test_the_required_aggregate_must_not_be_skippable_on_a_cancelled_run`.
-    assert _condition_holds(verdict.get("if"), run_cancelled=False,
-                            legs_failed=True), (
+    assert _condition_holds(without_fork_guard(verdict.get("if")) or None,
+                            run_cancelled=False, legs_failed=True), (
         "the verdict job must RUN on exactly the red runs it exists for, or the "
         "predicate is never asked (default `success()` skips the red ones)")
 
@@ -1205,8 +1207,25 @@ def test_both_jobs_stay_literal_always():
                               .read_text(encoding="utf-8"))
     for slug in ("ci-introduced-failure", "python-ci-gate"):
         cond = workflow["jobs"][slug].get("if")
-        assert cond in ("always()", "${{ always() }}"), (
-            f"{slug} must be `if: always()` (got {cond!r}). Skipping it is not a neutral "
+        # #15408's fork-PR skip is the ONE thing that may be ANDed into `always()`: it is
+        # TRUE on push/schedule/workflow_call and on every MEMBER PR, so it cannot turn this
+        # job into a skip on any run that reaches the queue. Graded by STRIPPING it, so
+        # `always()` and `always() && (guard)` compare equal — and any OTHER conjunct (a path
+        # filter, `!cancelled()`, a needs output) strips to itself and still reds here.
+        #
+        # ⛔ EXCEPT THE AGGREGATE, WHICH IS GRADED BYTE-STRICT (#15408 review). #10911's
+        # whole content is that `python-ci-gate` must be UNCONDITIONALLY non-skippable, and
+        # this pin stopped enforcing that the moment it accepted `always() && (guard)` for
+        # it: measured, setting `python-ci-gate.if` to `always() && (guard)` PASSED here
+        # ("1 passed"), and only `test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix`
+        # caught it. A second pin that can no longer fail for its own subject is the shape
+        # this branch exists to remove, so the strip applies only where the `if:` actually
+        # changed (`ci-introduced-failure`) and the aggregate is compared literally.
+        stripped = cond if slug == "python-ci-gate" else without_fork_guard(cond)
+        suffix = "" if slug == "python-ci-gate" else " (optionally ANDed with #15408's fork guard)"
+        assert stripped in ("always()", "${{ always() }}"), (
+            f"{slug}'s `if:` must be `always()`{suffix} "
+            f"(got {cond!r}, which strips to {stripped!r}). Skipping it is not a neutral "
             "no-op: a skipped required check reports Success to branch protection and is "
             "counted non-red by `admin-merge.sh` NON_RED_CONC, and a skipped verdict REDs "
             "the aggregate via its `-` row. See #10911 for the measured wedge and why "

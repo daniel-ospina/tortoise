@@ -28,7 +28,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.ci_selection import (  # noqa: I001
+#: #15408: the fork-PR skip guard, stripped before a GATING pin reads a job's `if:`. The pins
+#: below grade whether a leg is DIFF-GATED (`slow_run`), unconditional, or free of an event
+#: filter; the guard is orthogonal to all three (it skips FORK PRs only, so a member PR's gate
+#: is untouched), and a pin comparing the raw string would red a correct change.
+from tests._fork_guard import gates_a_mergeable_pr as _gates_a_mergeable_pr  # noqa: I001
+from tests._fork_guard import without_fork_guard as _without_fork_guard
+from tools.ci_selection import (
     SOURCE_PATTERNS, SHARED_MODULES, load_manifest, select, integrity, slow_file_issues,
     unlisted_tests, register_tests, register, classify_test_file,  # noqa: F401
     surface_audit, render_surface_audit, duplicate_entries,
@@ -19161,10 +19167,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # omitting `test-d14-hosted-api` and `test-record-postgres` (#11065 cycle 4).
     # (`test-carve-out` is not in the population at all: its pip step is
     # restore-only by `test_the_carve_out_job_restores_the_pip_cache_without_saving_it`.)
-    test_gate = str(job.get("if") or "").strip()
+    test_gate = _without_fork_guard(job.get("if"))
 
     def _gate_of(job_id: str) -> str:
-        return str((wf["jobs"].get(job_id) or {}).get("if") or "").strip()
+        return _without_fork_guard((wf["jobs"].get(job_id) or {}).get("if"))
 
     # ⛔ EXACT gate strings, never a prefix. `always() && needs.changes.result ==
     # 'success' && needs.changes.outputs.carve_out_run == 'true'` STARTS WITH
@@ -20917,7 +20923,7 @@ def test_diff_gated_jobs_consume_changes_outputs():
     carve-out minus the non-gating lane since #10194)."""
     wf = _load_python_ci()
     # job-level gates
-    assert wf["jobs"]["test-slow"]["if"] == \
+    assert _without_fork_guard(wf["jobs"]["test-slow"]["if"]) == \
         "needs.changes.outputs.slow_run == 'true'", \
         "test-slow must diff-gate on slow_run (#2148)"
     cj_if = wf["jobs"]["test-carve-out"]["if"]
@@ -21755,9 +21761,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         "would skip the check itself")
     assert runs_integrity("manifest-integrity"), \
         "the drift job must actually run the integrity check"
-    assert drift.get("if", "always()") in _always, (
-        "the drift job must be unconditional (push/PR) — an `if:` "
-        "would silently drop drift enforcement on the events it excludes")
+    # ⛔ `gates_a_mergeable_pr`, NOT `_without_fork_guard(...) or "always()"` (#15408
+    # review). The strip maps EVERY falsy `if:` to `""`, so `if: false`, `if: 0`, `if: ''`
+    # and an explicit YAML null all became `"always()"` and satisfied "unconditional" —
+    # a pin whose subject is "the drift job always runs" accepting the one shape that
+    # disables it. `gates_a_mergeable_pr` checks key presence FIRST and only a non-empty
+    # STRING can be a guard, which is the same fix this branch applied to four other pins.
+    assert not _gates_a_mergeable_pr(drift), (
+        "the drift job must be unconditional (push/PR) — an `if:` would silently drop drift "
+        "enforcement on the events it excludes, and `if: false` is the extreme case of that. "
+        "The #15408 fork guard is the ONE admitted predicate: it skips FORK PRs only, so the "
+        "drift job still runs on every event that can reach main")
     assert not drift.get("continue-on-error"), (
         "the drift job must not be continue-on-error: a failed check would "
         "report success and the required aggregate would go green (#2656)")
@@ -21958,7 +21972,8 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                     f"`{leg}`'s row must gate on `{selector}` — the output its "
                     f"own `if:` reads; got {rows[leg]!r}")
 
-        def _render(results: dict, selected: dict, extra=(), src=None) -> str:
+        def _render(results: dict, selected: dict, extra=(), src=None,
+                    fork: bool = False) -> str:
             """Render the aggregate's GitHub expressions into literal values.
 
             `extra` appends result words to the `needs.*.result` join WITHOUT
@@ -21980,6 +21995,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             rendered = re.sub(
                 r"\$\{\{\s*needs\.changes\.outputs\.(\w+)\s*\}\}",
                 lambda m: selected.get(m.group(1), ""), rendered)
+            # #15408: the aggregate reads the EVENT to tell a FORK PR (where every job
+            # is intentionally skipped) from a member PR (where a skipped always-run
+            # leg is a lost shard, #5219). Both sides are rendered, because this
+            # harness refuses an unrendered expression rather than proving nothing.
+            rendered = re.sub(r"\$\{\{\s*github\.event_name\s*\}\}",
+                              lambda m: "pull_request", rendered)
+            rendered = re.sub(r"\$\{\{\s*github\.repository\s*\}\}",
+                              lambda m: "daniel-ospina/tortoise", rendered)
+            rendered = re.sub(
+                r"\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}",
+                lambda m: "outsider/fork" if fork else "daniel-ospina/tortoise", rendered)
             unrendered = re.findall(r"\$\{\{[^}]*\}\}", rendered)
             assert not unrendered, (
                 "this harness must render every GitHub expression the aggregate "
@@ -21987,7 +22013,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             return rendered
 
         def _verdict(results: dict, selected: dict | None = None,
-                     extra=(), src=None) -> tuple[int, str]:
+                     extra=(), src=None, fork: bool = False) -> tuple[int, str]:
             """Render and RUN the aggregate. Returns `(exit code, output)`.
 
             The OUTPUT is half the contract: a red that does not NAME the leg
@@ -22017,7 +22043,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             sel.update(selected or {})
             proc = subprocess.run(
                 ["bash", "-eo", "pipefail", "-c",
-                 _render(results, sel, extra, src)],
+                 _render(results, sel, extra, src, fork)],
                 capture_output=True, text=True)
             return proc.returncode, proc.stdout + proc.stderr
 
@@ -22198,6 +22224,52 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                 "shard and must red the required check")
             assert f"::error::leg '{leg}'" in out and "SKIPPED" in out, (
                 f"a `skipped` {leg} must be named as SKIPPED; got {out!r}")
+        # …but a FORK PR is the ONE shape where all of that is by design: #15408's
+        # guard skips `changes`, every leg `needs:` it, so nothing is scheduled and
+        # the required context must POST a non-red conclusion — a skipped required
+        # check is a green check the rail counts non-red (#10911), i.e. a bypass, and
+        # a red one contradicts the declaration (`ci.yml`: "a fork PR must not show a
+        # red X"). Keyed on FORK-NESS, never on "changes was skipped": the member-PR
+        # lost-shard vector asserted immediately above stays red, which is what proves
+        # this exception cannot be reached from a member PR.
+        fork_skips = {name: "skipped" for name in job_names}
+        rc, out = _verdict(fork_skips, fork=True)
+        assert rc == 0, (
+            "every leg skipping on a FORK PR is the intended #15408 skip, not a lost "
+            f"shard — the required check must not red on it; got {out!r}")
+        assert "::error::" not in out, (
+            f"a fork PR's intended skip must not emit an error annotation; got {out!r}")
+        # …and the exception is NARROW: a fork PR where a leg actually FAILED or was
+        # CANCELLED still reds, so the fork arm cannot launder a real verdict.
+        for red_leg, verdict in (("manifest-integrity", "failure"),
+                                 ("surface-guard", "cancelled")):
+            fork_red = dict(fork_skips)
+            fork_red[red_leg] = verdict
+            rc, out = _verdict(fork_red, fork=True)
+            assert rc == 1, (
+                f"a `{verdict}` leg on a fork PR must still red the aggregate; got {out!r}")
+        # ⛔ AND THE EXCEPTION MUST NOT CERTIFY WHAT NEVER CERTIFIED IT (#15408
+        # review). "The leg failed" and "something adjudicated it" are two facts; a
+        # DEFERRABLE leg is delegated to `ci-introduced-failure`, and on a fork PR that
+        # job's own row is `-` and therefore SKIPPED by the arm above — so a fork PR with
+        # a failed test arm used to reach the verdict and print "certified every failing
+        # id as main's own pre-existing red" over a job that never executed. Unreachable
+        # today only because every deferrable leg carries the guard too; the invariant is
+        # not a property of the legs, so it is pinned here. THIS FILE's case (d) states
+        # the rule: an absent verdict is not a clean one (#9984 constraint 1).
+        assert DECLINABLE, "the aggregate must have deferrable legs to assert on"
+        for leg in DECLINABLE:
+            fork_delegated = dict(fork_skips)
+            fork_delegated[leg] = "failure"
+            rc, out = _verdict(fork_delegated, fork=True)
+            assert rc == 1, (
+                f"`{leg}` failed on a fork PR while {PREDICATE} was SKIPPED — a failed arm "
+                f"with no verdict certifying it must red the required check; got {out!r}")
+            assert f"::error::leg '{leg}'" in out, (
+                f"the unadjudicated failure must be named, not just counted; got {out!r}")
+            assert "certified every failing id" not in out, (
+                "the aggregate must never report a certification that never ran; got "
+                f"{out!r}")
         # A leg the selector DID select reporting `skipped` is a lost shard...
         for leg, selector in DECLINABLE.items():
             lost = dict(green)
@@ -22417,7 +22489,9 @@ def test_required_gate_covers_the_long_legs():
         # per-leg `github.event_name` filter is the exact regression to refuse.
         # And job-level `continue-on-error` is not enough — a silenced STEP
         # inside the job produces the same missing signal.
-        assert "github.event_name" not in str(spec.get("if") or ""), (
+        # (#15408's fork guard is stripped first — it is not a push-only filter: it skips
+        # FORK PRs and runs on every member PR, which is what this arm protects.)
+        assert "github.event_name" not in _without_fork_guard(spec.get("if")), (
             f"{leg} must not carry an event filter (e.g. push-only): a "
             "`skipped` shard is not coverage, and the `--admin` rail's lane "
             "parity (`ADMIN_MERGE_LANE_PARITY=require`) refuses a merge when "

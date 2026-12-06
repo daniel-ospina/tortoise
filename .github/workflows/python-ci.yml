@@ -213,7 +213,7 @@ env:
   # full throughput lever — it cannot move the overall gate wall on its own
   # (see the run step's HONEST LIMIT note).
   PYTEST_XDIST_WORKERS: "4"
-  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt  # #15284: the CI pip prefix resolves FRESH from PyPI (pyproject carries floors), so it floated `fastapi`/`opentelemetry-api` into a pair that reds ~10 legs on every tree; this constrains it to the lock for the packages measured to interact. Workflow scope so no job can forget it, and ONE line sitting in place of the blank line that used to separate `env:` from `jobs:` ON PURPOSE — see the file's header, and do not expand it into a block: any added line renumbers every `python-ci.yml:NNNN` citation in the repo.
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt  # #15284: the CI pip prefix resolves FRESH from PyPI (pyproject carries floors), so it floated `fastapi`/`opentelemetry-api` into a pair that reds ~10 legs on every tree; this constrains it to the lock for the packages measured to interact. Workflow scope so no job can forget it, and ONE line sitting in place of the blank line that used to separate `env:` from `jobs:` ON PURPOSE — see the one-line doctrine at the `_WALL_CLOCK_CITATION_ANCHORS` paragraph, and do not expand it: an added line renumbers every `python-ci.yml:NNNN` citation.
 jobs:
   changes:
     # #1008/#1021: selection job — always runs, always emits the artifact.
@@ -524,21 +524,21 @@ jobs:
             exit 1
           fi
           echo "secrets scan clean"
-
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
   manifest-integrity:
     # #2656: the manifest drift gate, as a PEER of the test matrix instead of a
     # prerequisite of it. It used to be a step inside `changes`, and every other
     # job has `needs: changes` — so a drift made GitHub mark the whole matrix
     # "skipped" (not failed: never run), which is why a one-line bookkeeping
     # miss in one lane could stop another lane's fix from being verified.
-    #
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     # Splitting it out keeps BOTH properties:
     #   * the tests still run, so a red run tells you about the code; and
     #   * a drift still fails loudly and still blocks the merge, because
     #     python-ci-gate (the required aggregate) lists this job in its needs.
     # Cost: one extra job (~20s: checkout + setup-python + pyyaml + the `docker` CLI the new
     # gate step resolves compose with — its absence REFUSES rather than skips), against a suite
-    # that used to be silently withheld. Unconditional on every event (push/PR) — same as before;
+    # that used to be silently withheld. Unconditional on every event (push/PR), except #15408's fork skip above;
     #
     # timeout-minutes: this job now owns a network install (`pip install
     # pyyaml`) AND feeds the REQUIRED aggregate check — without a bound, a
@@ -701,7 +701,7 @@ jobs:
     # teardown exceeded 30m (1223 passed then watchdog kill) — 55m fits
     # under test-slow's 60m outer cap.
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: (needs.changes.outputs.python == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # ── #6897: the fast matrix CAN split across both runner classes ──────────
     # ⛔ OFF BY DEFAULT. The pool is **fallback-only** by recorded decision
     # (`docs/ops/ci-runner-x64.md` -> "Contradiction test",
@@ -2111,7 +2111,7 @@ jobs:
     # each leg's committed list in the manifest/run steps); docs/website/
     # config-only PRs (surfaces == [] -> slow_run == false) skip the whole
     # job — the tier-1 smoke in the `test` job still runs.
-    if: needs.changes.outputs.slow_run == 'true'
+    if: (needs.changes.outputs.slow_run == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # ⛔ VERSION-PINNED HOSTED LABEL, NOT `ubuntu-latest` (measured 2026-10-19).
     #
     # `ubuntu-latest` is NOT "GitHub-hosted" on this repo: `scripts/ci_runner_gate.sh`
@@ -2891,7 +2891,7 @@ jobs:
     # -rs summary: "SKIPPED [N] tests/file.py:line").
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: (needs.changes.outputs.python == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 15
     # #6673: TORTOISE_DB_URI is no longer a job-level literal — the host port is
     # assigned at runtime — so the provision step below exports it
@@ -3145,7 +3145,7 @@ jobs:
   # not the shared registry at runtime. Runs on every PR (cheap: seconds).
   packs-compile:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: (needs.changes.outputs.python == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # #3239 shape: this job is one of `python-ci-gate`'s needs and carried NO
     # outer cap, so GitHub's 360m default applied — a wedged `pip install -e .`
@@ -3191,7 +3191,7 @@ jobs:
   # itself is inert in default CI via -m "not track_b" + its skipifs.
   test-track-b:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: (needs.changes.outputs.python == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # #3239: GitHub's 360m default applied to a job measured at 1.15m max — but
     # it ALSO saves the shared 3.6 GB pip archive in a POST step charged here
@@ -3404,7 +3404,7 @@ jobs:
     # so its shards are their only home on PRs. A per-JOB full run is no longer
     # the contract.)
     needs: changes
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.carve_out_run == 'true'
+    if: (always() && needs.changes.result == 'success' && needs.changes.outputs.carve_out_run == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # W37: the carve-out pool. Until now this was ONE unsharded job and it was
     # the CI critical path — p50 16.9m of a median 18.6m run wall (91%), while
@@ -3946,7 +3946,7 @@ jobs:
     # This job runs the D14 set URI-less on every run (PR + push); measured
     # whole-job p50 4.71m / p95 7.23m / max 8.03m (docs/ops/ci-wall-clock.md).
     needs: changes
-    if: always() && needs.changes.result == 'success'
+    if: (always() && needs.changes.result == 'success') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # #10182: the cap must cover EVERY step this job runs — `actions/cache`
     # saves `~/.cache/pip` as a POST-step on a cache miss, and that save is
@@ -4247,11 +4247,11 @@ jobs:
 
   # The agent-facing surface expansion gate (#3863).
   #
-  # No `if:`, no `paths:` filter, deliberately: this job must run on EVERY pull
-  # request. A filtered gate is how a surface change slips through a docs-only
-  # path, and a skipped job reports Success, so a conditional guard would
-  # satisfy the required check without guarding anything.
+  # No `paths:` filter, deliberately: this job must run on EVERY pull request — a filtered gate
+  # is how a surface change slips through a docs-only path, and a skipped job reports Success.
+  # Its ONLY `if:` is #15408's fork skip below; a member PR never hits it.
   surface-guard:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: ONLY `if:` this job may carry; a member PR never hits it. ONE line — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     runs-on: ubuntu-latest
     # Sibling `manifest-integrity` documents the same decision for the same reason:
     # this job owns a network install AND feeds the REQUIRED aggregate, so without a
@@ -4576,7 +4576,7 @@ jobs:
     # red, ABSENT, and an absent required check cannot block a merge. Observed
     # on #6212, where the run reported `total_count: 0` with "This run likely
     # failed because of a workflow file issue".
-    #
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     # SCOPE LIMIT, stated because it bounds what this leg can claim: the leg
     # reads every workflow file it can LOAD, so it catches a malformed
     # expression in any workflow OTHER than this one. If this file
@@ -4588,8 +4588,8 @@ jobs:
     # revision of this comment claimed that and it was wrong. No new required
     # check is needed: `ci.yml` is triggered on `pull_request`, so it still
     # runs when GitHub refuses this file, and its `docs`, `pricing-artifact`,
-    # `test-isolation` and `license-surface` jobs are always-on (no `if:`/
-    # `needs:`) and ALREADY enforced by `.mergify.yml` `queue_conditions` as
+    # `test-isolation` and `license-surface` jobs are always-on (#15408's fork
+    # guard is their only `if:`) and ALREADY enforced by `.mergify.yml` as
     # `check-success=…`. The same actionlint step placed in any of them would
     # lint this file and red an already-required check with no branch-
     # protection change at all.
@@ -4614,11 +4614,11 @@ jobs:
     #
     # Both extensions are linted: GitHub loads either `.yml` or `.yaml`, so a
     # `*.yml`-only glob would silently skip a `.yaml` workflow.
-    # Ungated on purpose: this leg has no diff selector, so its LEGS row is
-    # `-` and it must therefore always resolve to SUCCESS — the aggregate fails
-    # closed on a `skipped` row whose third field is not `false` (#5219). The
-    # malformed-file class applies to EVERY diff, so gating it on a selector
-    # would leave whole diff classes unguarded.
+    # Ungated on purpose: no diff selector, so its LEGS row is `-` and it must always
+    # resolve to SUCCESS — the aggregate fails closed on a `skipped` row whose third
+    # field is not `false` (#5219); EVERY diff has the malformed-file class, so a
+    # selector here would leave classes unguarded. #15408's fork skip is the one `skipped`
+    # row, correctly: a fork PR's aggregate reports GREEN by design (no pool runner ran it).
     #
     # Bounded like `manifest-integrity`: this job pulls a Docker image to feed
     # the REQUIRED aggregate, so a stalled registry must not hold
@@ -4697,7 +4697,7 @@ jobs:
     # `supabase/` or `tests/` — is a SUBSET of that, and a diff-scoped selector
     # here would be new machinery for a ~2.5m job that already runs in parallel.
     needs: changes
-    if: always() && needs.changes.result == 'success'
+    if: (always() && needs.changes.result == 'success') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # ⛔ A NAMED IMAGE, NOT `ubuntu-latest` — THE JOB'S CLIENT MAJOR IS PART OF
     # ITS ARTIFACT CONTRACT (#12051). `ubuntu-latest` is a MOVING label, and it
     # moved: MEASURED 2026-11-12, job `131022562781` on head `58b5a417ba`,
@@ -5413,9 +5413,9 @@ jobs:
     # cancelled run into a RED required check, which is a worse trade than the wedge.
     # The wedge belongs where the verdict is CONSUMED.
     #
-    # Pinned exactly by tests/test_ci_new_failure_gate.py
-    # ::test_both_jobs_stay_literal_always.
-    if: always()
+    # #15408: ANDed with the fork-PR skip — this job checks the PR head out and runs
+    # `runner-tools.sh` from it, and the guard is true on push/every MEMBER PR.
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # EXACTLY the arms that produce a TEST failure set — the only class #9984 lets the
     # predicate excuse. The gate's own deferrable set is this same list (pinned by
     # tests/test_ci_new_failure_gate.py), so a leg cannot be excused by a verdict that
@@ -5684,7 +5684,7 @@ jobs:
           #      cancelled        -> red, named (a cancelled leg certifies nothing)
           #      empty (#5219)    -> red, named (a missing leg is not a pass)
           #      skipped+selected -> red, named (a lost shard is not a pass)
-          #      skipped+declined -> pass (the selector declined this leg)
+          #      skipped+declined -> pass (the selector declined this leg); likewise EVERY leg on a FORK PR (#15408's guard schedules nothing), keyed on fork-ness and NOT on "changes skipped" — a member PR with a skipped `changes` is still a lost shard (#5219)
           #
           #    WHY `failure` IS THE ONE CLASS THAT IS HANDED ON (#9984). The gate used
           #    to ask "does anything fail anywhere?". Because it is ONE required check
@@ -5740,6 +5740,17 @@ jobs:
                   echo "  $leg: skipped by the selector (not selected for this diff)"
                   continue
                 fi
+                # ⛔ NOT "declined by the selector" (#15408 review). On a fork PR no
+                # selector RAN — `changes` never executed — so the honest cause is the
+                # fork itself, and naming the selector sends the operator to an artefact
+                # that cannot contain the answer (#9240's class, inverted: a green that
+                # misdirects). FORK-NESS is the signal — never `selected`: the six diff-gated
+                # rows carry an EMPTY selector on a fork PR (no `changes` output exists), so
+                # keying on `-` would let them fall through to a lost-shard red.
+                if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+                  echo "  $leg: skipped — FORK PR (#15408: outsider code never runs on the pool; landing requires a member branch)"
+                  continue
+                fi
                 echo "::error::leg '$leg' is SKIPPED although the selector selected it (selected='$selected') — a lost shard is not a pass (#5219); merge blocked"
                 FAILED_LEGS="$FAILED_LEGS$leg "
                 ;;
@@ -5758,10 +5769,24 @@ jobs:
                 # manifest, workflow-lint, or the verdict job itself) can never be
                 # excused as "pre-existing", and the verdict job in particular must not
                 # be deferred — that would make the verdict ask itself.
+                #
+                # ⛔ DELEGATION ALSO REQUIRES THE PREDICATE TO HAVE RUN (#15408 review).
+                # "The leg failed" and "something adjudicated it" are two facts, and the
+                # second one used to be assumed: the fork-PR arm above SKIPS a leg whose
+                # `selected` is `-`, which excludes the verdict job's own row — so on a
+                # fork PR a failed deferrable leg reached here with NO certifier and was
+                # reported as "certified every failing id as main's own pre-existing red"
+                # over a job that never executed. An absent verdict is not a clean one
+                # (`tests/test_ci_selection.py` case (d), #9984 constraint 1).
                 case " $DEFERRABLE_LEGS " in
                   *" $leg "*)
-                    echo "  $leg: reported '$result' (selector: selected='$selected') — delegated to the introduced-failure predicate (#9984)"
-                    RED_LEGS="$RED_LEGS$leg "
+                    if [ "${{ needs.ci-introduced-failure.result }}" = "success" ]; then
+                      echo "  $leg: reported '$result' (selector: selected='$selected') — delegated to the introduced-failure predicate (#9984)"
+                      RED_LEGS="$RED_LEGS$leg "
+                    else
+                      echo "::error::leg '$leg' reported '$result' but ci-introduced-failure is '${{ needs.ci-introduced-failure.result }}' — a failed arm with no verdict certifying it is merge-blocking (#9984); merge blocked"
+                      FAILED_LEGS="$FAILED_LEGS$leg "
+                    fi
                     ;;
                   *)
                     echo "::error::leg '$leg' reported '$result' (selector: selected='$selected') — not a test arm, so it is not delegable; merge blocked"
@@ -5836,5 +5861,10 @@ jobs:
             RED_COUNT=$(printf '%s\n' $RED_LEGS | sort -u | wc -l | tr -d ' ')
             echo "✅ $RED_COUNT leg(s) failed ($RED_LEGS), and $PREDICATE_JOB certified every failing id as main's own pre-existing red — this PR did not introduce it (#9984)"
           else
-            echo "✅ every declared leg ran to success, or was declined by the selector"
+            if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+              # Fork PR: correct outcome, wrong cause unless it is named (#15408 review).
+              echo "✅ FORK PR (#15408): every leg skipped by the fork-guard instead of running, so no pool runner executed this PR's code; landing requires a member to push it."
+            else
+              echo "✅ every declared leg ran to success, or was declined by the selector"
+            fi
           fi
