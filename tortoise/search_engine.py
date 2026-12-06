@@ -24,6 +24,13 @@ from .calendar_date import calendar_datetime as _calendar_datetime  # #11646
 from .env_truthy import is_truthy
 from .security import entity_label, validate_entity_type
 from .validity import window_read_fields  # #2350: ONE read-projection home
+# #4889's fail-loud marker lives beside the producer it describes — see the note
+# at its re-export below, where two guards that could not both hold in THIS file
+# are explained (docs/architecture/STORAGE-ARCHITECTURE.md §13 pins this module
+# to zero occurrences of the object-side predicate, and the marker must name it).
+from .subject_binding import (
+    SUBJECT_BINDING_UNAVAILABLE as SUBJECT_BINDING_UNAVAILABLE,
+)
 # #8316: the READ half of the stored-embedding shape seam. A caller-supplied
 # embedding is stored VERBATIM as a plain Cypher `List` (PR #3018's recorded
 # decision) and a read spelled `<alias>.embedding` makes
@@ -8104,41 +8111,18 @@ def get_relationships_bounded(
 
 #: #4889 — the fail-loud reason for a structurally-empty ``SearchResult.subject``.
 #:
-#: ``subject`` is read from ``aboutSubject`` edges. When the graph has no
-#: ``aboutSubject`` producer reachable, the field is silently *absent* on every
-#: hit — indistinguishable from "this point has no subject". Measured
-#: read-only 2026-09-23: the whole edge inventory of the dogfood graph
-#: (37,535 Points) holds **0** ``aboutSubject`` edges and **1** ``:Subject``
-#: node, because the capture entity spine stores SUBJECT-kind entities as
-#: ``:Object`` (issue #4934) and the document-path Subject writer is ON by
-#: default since #4938 — but it writes ``(document :Source)-[:aboutSubject]->
-#: (:Subject)`` edges, which this probe deliberately does NOT count because
-#: they cannot resolve a Point's ``subject`` field. The marker self-clears as
-#: soon as any Point/Event-sourced ``aboutSubject`` edge exists.
-#:
-#: ⛔ THE WORDING IS ABOUT WHAT THE PROBE MEASURED, NOT ABOUT A MISSING
-#: PRODUCER. It used to say "no reachable producer" and name #1370/#1509 as
-#: the tracked producers — both CLOSED (2026-09-26, 2026-10-10) while the
-#: producer they describe is on `main` and is called on both capture lanes:
-#: `subject_binding.bind_point_subjects`, which `docs/ONTOLOGY.md` §3.2 names
-#: as "the only confidence-gated aboutSubject producer". It binds only a
-#: DECLARED §5 Subject kind (`is_subject_kind` → `kind_layers.declares_subject`:
-#: organization/team/role/legalPerson/naturalPerson/other), and the capture
-#: spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim about a
-#: tool or a project is bound on its OBJECT side and this probe is correctly
-#: empty. A reader sent to two closed issues by a loud message chases a
-#: producer that is present and has already run.
-SUBJECT_BINDING_UNAVAILABLE = (
-    "no Point or Event on this graph carries an aboutSubject edge, so "
-    "'subject' is structurally empty rather than unknown. The producer is "
-    "present — subject_binding.bind_point_subjects, the capture spine's "
-    "confidence-gated binder — but it binds only DECLARED §5 Subject kinds "
-    "(organization, team, role, legalPerson, naturalPerson, other), and the "
-    "capture entity spine routes SUBJECT-kind entities to :Object (#4934), "
-    "so a claim's link to them is the OBJECT-side edge instead. A "
-    "document-Source-sourced aboutSubject edge (#4938) cannot resolve a "
-    "Point's subject and is not counted here."
-)
+#: ⛔ THE TEXT MOVED to ``subject_binding`` (#13103) because TWO guards could
+#: not both hold inside ONE file, and neither is edited to resolve it: the
+#: marker must NAME the object-side predicate so an operator can act on it
+#: (``tests/test_subject_layer_read_surfaces_4889.py`` asserts the tokens),
+#: while ``docs/architecture/STORAGE-ARCHITECTURE.md`` §13 pins THIS module to
+#: ZERO occurrences of that word — it is the whole evidence for the `#7948`
+#: ruling ("the default FTS/vector/RRF retrieval lane does NOT read it"), and
+#: ``tests/test_9399_search_path_claim_scope.py`` re-runs that quoted grep. Any
+#: spelling of the marker here makes one of them red. So the marker sits beside
+#: the producer it describes, whose file that claim does not name; the claim
+#: about this module stays literally true, the message still says what it must,
+#: and the re-export above keeps every importer working unchanged.
 
 
 #: The ``aboutSubject`` shapes ``fetch_point_epistemic_state`` actually reads:
