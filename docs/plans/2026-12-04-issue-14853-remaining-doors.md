@@ -41,16 +41,17 @@ defect behind it (and a test that could not red); the MCP tool's only reachable 
 **fallback** (`mcp_server.py:5075-5076` → `_suggest_entry_points`), which the SDK lane below covers.
 
 ⛔ **Two fixture facts that are load-bearing, and were both corrected in review.**
+
 1. **Edge direction.** `supersede_knowledge` writes `CORRECTS` **successor → predecessor**
-   (`sdk.py:27874-27877`: `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) MERGE (a)-[:CORRECTS]->(b)`),
+   (`sdk.py:27912-27915`: `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) MERGE (a)-[:CORRECTS]->(b)`),
    so the replaced row's carrier arrives as an **incoming** edge. The first probe cut wrote the
    inverse and therefore measured a row with no incoming edge at all.
 2. **Door 2b cannot be recorded through the door.** `supersede_knowledge` marks the replaced row
-   terminal (`sdk.py:27863-27872`: `status='superseded'`, `n.outdated`, `n.validTo`) *before* it
+   terminal (`sdk.py:27901-27911`: `status='superseded'`, `n.outdated`, `n.validTo`) *before* it
    writes the edge, and the fallback arm's retrieval leg excludes terminal rows — so a
    door-recorded pair yields a ONE-row page and a vacuous ordering test. The fallback's reachable
    shape is the **raw/imported** row the suite's own docstring names
-   (`tests/test_14853_search_door.py:30-34`, `sdk.py:50116-50118`): a `CORRECTS` edge with no
+   (`tests/test_14853_search_door.py:30-34`, the carrier read at `sdk.py:45840-45861`): a `CORRECTS` edge with no
    terminal status word. §7.4 therefore writes the edge directly **and says so**; the violation is
    unchanged (replaced @0, successor @1) and the carrier premise is asserted.
 
@@ -86,7 +87,7 @@ holds the invariant, is the control that shows the difference).
    On the **`_suggest_entry_points` lanes only**, the carrier is used **for the ordering only** and is
    removed again before the rows are returned, so that lane's four-key row contract cannot change.
    On `_recall_gaps` the carrier is **kept**: the `query=` arm already serves it today (the
-   `SearchResult` shape, present-only — `search_engine.py:2200-2201`), so gaining it on the `kind=` arm
+   `SearchResult` shape, present-only — `search_engine.py:2201-2202`), so gaining it on the `kind=` arm
    is in-contract and stripping it there would REMOVE a served key from an arm declared unchanged.
 
 ## 3. Complexity + domains
@@ -120,6 +121,18 @@ rule, a **feature**, declared out of scope.
 **Research correction (post-review):** the research comment's object-row sentence ("dies before the
 row is built") is FALSE — the name string does reach the served row; the real mechanism is the
 name-vs-id mismatch above. The out-of-scope decision is unchanged; its reason is corrected here.
+
+**Second research correction (this PR).** Item (c) above is now HISTORY, and its two cites
+pointed at STRANGERS FROM THE START — not "drifted", which would credit them with having been
+right once. At the commit that wrote (c) (`d4cb40a92eb`), `sdk.py:49828-49829` was
+`continue` / `content, pt_kind = pt["content"], pt["kind"]`, and the quoted
+`or pt.get("superseded_by") or None` sat 55 lines away at `49883`; `ranking.py:937-938` was the
+`succ_of` build, while the dict read (`isinstance(succ, dict)`) is at `939-940` there. The real
+locations were `sdk.py:49883` (now `50035-50036`, the served-row carrier read) and
+`ranking.py:939-940` (now `1005`, the dict read). The name→id resolver (c) called "a
+**feature**, declared out of scope" is built — the NAME arm at `ranking.py:1004-1008` — and the
+subject arm that carries a NAME to the served row is `#15217`'s (`sdk.py:49851-49852`). The scope
+call was right for its moment and is superseded by the two merges it named (`#15184`, `#15217`).
 
 ## 6. Wiring
 
@@ -165,8 +178,8 @@ Each step's test fails without its change (PROVE re-measures every row).
 5. **One ordering call for both `_suggest_entry_points` arms**, placed **after** the
    `graph_ranker.rerank` call and before `_ledger_record`; the carrier is then removed from every
    served row with exactly `row.pop("superseded_by", None)` — **never a rebuild from the four key
-   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today (`ranking.py:1537-1538`
-   `copy = dict(r)` + `copy["graph_ranking"]`, pinned by `tests/test_ranking.py:248`). *Test:*
+   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today
+   (`ranking.py:1644-1645`: `copy = dict(r)` then `copy["graph_ranking"]`, pinned by `tests/test_ranking.py:248`). *Test:*
    `test_the_graph_ranker_arm_cannot_undo_the_order` (stub ranker re-leads the replaced row; the
    final page still has the successor first — reds if the call moves above the rerank).
 6. **Contract pins**: `test_the_entry_point_rows_keep_their_exact_key_set` — on the SDK lane and on
@@ -192,12 +205,18 @@ Each step's test fails without its change (PROVE re-measures every row).
    that reds if a page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read
    moves above the pool cut.
 8. **Degradation is not silent** (R4): on the arms that read the carrier, a non-empty page whose map
-   comes back **empty** is the producer's failure answer (`search_engine.py:7956-7959` swallows and
+   comes back **empty** is the producer's failure answer (`search_engine.py:8123-8126` swallows and
    returns a partial/empty map) — the door logs a warning and leaves the order untouched, the
-   `#8487` rule the sibling consumer applies at `sdk.py:49761-49765`. *Test:*
+   `#8487` rule the sibling consumer states at `sdk.py:49959-49972`. *Test:*
    `test_an_unreadable_carrier_map_is_loud_and_changes_nothing` (producer monkeypatched to `{}`: page
    served unchanged **and** the warning fires).
 9. **Prose close-out**: `ranking.py` inventory; `mcp_server.py:5017-5018` order sentence.
+   The `mcp_server.py` sentence landed with the two bare claim doors (`#15159`, merge
+   `594e2056f8b6`). The inventory's
+   SUBJECT bullet — the one that said a Subject has "no carrier to resolve" and cited
+   `sdk.py:49746-49752` (a Point provenance block, not the subject branch) — was falsified
+   as soon as the subject arm was decorated, so it is rewritten in the past tense with the
+   real location (`sdk.py:49827-49853`) in the PR that decorates that arm (`#15217`).
 
 ## 8. Acceptance
 
@@ -206,6 +225,7 @@ Each step's test fails without its change (PROVE re-measures every row).
 **Class:** code
 
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - **R1 — a new read on a hot path, or the same read twice.** → the per-arm count test (§7.7),
   baseline → target: `_recall_gaps(kind=)` 0 → **1**; `_recall_gaps(query=)` 1 → **1**; suggest
   substring arm 0 → **1**; suggest fallback arm 1 → **1**; and **0** on a ONE-row page, where the
@@ -236,6 +256,7 @@ Each step's test fails without its change (PROVE re-measures every row).
   superseded" → `label.get("id") == n`).
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - the `entity_type="object"` name→id resolver (the name carrier is ontology §4.2/§4.3 by design;
   needs a uniqueness rule → a feature, stays on #14853);
 - `explore_connections`' stale seed at `limit=1` (population, not order);
