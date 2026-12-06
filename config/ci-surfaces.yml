@@ -363,8 +363,8 @@ version: 1
 # figure is quoted for the row itself, because `_row_claims` reads the row and not its weight — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
-# landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S: the ONE `core` registration
+# landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ EVERY ROW IN THE DATA REGION BELOW
+# `fast_shards:` OTHER THAN THIS DELTA'S OWN ARRIVED WITH `main`: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
 # BOTH sides, so IT is not the `durations` difference here (this delta's ONE new key is stated
