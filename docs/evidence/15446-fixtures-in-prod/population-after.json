@@ -1,0 +1,35 @@
+{
+ "api": "https://api.premiselabs.co",
+ "measured_at_utc": "2026-12-06T17:19:25.502761+00:00",
+ "prefixes_checked": [
+  "det-",
+  "ctrl-",
+  "test-",
+  "seed-",
+  "e2e-",
+  "fixture-"
+ ],
+ "synthetic_machine_ids": [
+  "ctrl-box",
+  "det-box"
+ ],
+ "record": {
+  "rows_in_window": 50,
+  "fixture_rows_in_window": [],
+  "per_id": [],
+  "fixture_session_ids": [],
+  "present_in_record": 0,
+  "absent_from_record": 0,
+  "fixture_turns": 0,
+  "fixture_extracted_points": 0
+ },
+ "graph": {
+  "read_ok": true,
+  "error": null,
+  "fixture_sources": [],
+  "fixture_source_count": 0,
+  "fixture_points": 0
+ },
+ "in_record_not_in_graph": [],
+ "in_graph_not_in_record": []
+}
