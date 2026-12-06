@@ -2082,20 +2082,27 @@ def stated_opposition(text_a: object, text_b: object, *,
     token is a cue depends on the token after it (:data:`NON_REFUTING_COLLOCATIONS`,
     :data:`CUE_PARTNERS`) and a set cannot see adjacency.
 
-    ``_seq_cache`` is a per-CALL memo of ``text -> token sequence``, and it is
-    private on purpose (``#15452`` review, measured): a caller that asks this about
-    ONE written text and up to 400 stored rows was re-tokenising the written text
-    once per row — 14.6 ms per 400 calls on a 526/368-char pair, against 3.1 ms for
-    the single per-row tokenise such a caller already pays. Pass a dict, own its
+    ``_seq_cache`` is a per-CALL memo of ``text -> (token sequence, cue set)``, and
+    it is private on purpose (``#15452`` review, measured): a caller that asks this
+    about ONE written text and up to 400 stored rows was re-tokenising the written
+    text once per row — measured per write over the 94-row audit population at its
+    own row lengths, 1.26 ms uncached vs 0.51 ms cached. Pass a dict, own its
     lifetime, and it cannot grow across writes. ⛔ It is a cache, never a second
-    decider: the cache key is the exact text.
+    decider: the key is the exact text **as the decision sees it** (``str(text or
+    "")``), so two different non-str inputs can never share an entry.
     """
     def decide(text: object) -> tuple[list[str], frozenset[str]]:
         """``(token sequence, cue set)`` for one statement — cached per call."""
         if _seq_cache is None:
             seq = _content_tokens(text)
             return seq, _refutation_cues_in(seq)
-        key = text if isinstance(text, str) else ""
+        # ⛔ THE KEY MUST BE THE STRING THE DECISION SEES (#15452 review 3, measured):
+        # keying a non-str input on `""` put EVERY non-str text on ONE entry, so the
+        # second call reused the first text's tokens — measured, a two-sided non-str
+        # pair flipped `(True, {'not'})` to `(False, frozenset())` and a single-sided
+        # one flipped the other way. `_content_tokens` stringifies with `str(text or
+        # "")`, so the key does too and the docstring's "exact text" is then true.
+        key = text if isinstance(text, str) else str(text or "")
         cached = _seq_cache.get(key)
         if cached is None:
             seq = _content_tokens(text)

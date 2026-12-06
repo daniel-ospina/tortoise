@@ -60138,12 +60138,13 @@ class TortoiseSDK:
         excluded = {i for i in (exclude_ids or []) if i}
         # ⛔ ONE TOKENISATION PER WRITTEN TEXT, NOT ONE PER ROW (#15452 review).
         # `stated_opposition` tokenises both sides of every pair it is asked about;
-        # inside a ≤400-row loop the SAME written text was re-tokenised 400 times
-        # (measured: 14.6 ms for 400 calls on a 526/368-char pair against 3.1 ms for
-        # the single per-row tokenise this door already pays — i.e. roughly doubling
-        # the cost `_nudge_candidates`' docstring publishes from #13436). The cache
-        # is per call, so it cannot grow across writes.
-        written_seqs: dict[str, list[str]] = {}
+        # inside a ≤400-row loop the SAME written text was re-tokenised once per row.
+        # Measured on the #14924 population at its own row lengths: 1.26 ms per write
+        # uncached vs 0.51 ms cached (2.5x), i.e. the new decision was on course to
+        # cost more than the 12.3-13.3 ms scan `_nudge_candidates`' docstring publishes
+        # from #13436, on a path whose whole contract is a measured cost. The cache is
+        # per call, so it cannot grow across writes.
+        written_seqs: dict[str, tuple[list[str], frozenset[str]]] = {}
         try:
             rows = self._get_proj().g.query(
                 "MATCH (n:Point) WHERE NOT n.id IN $ex "
