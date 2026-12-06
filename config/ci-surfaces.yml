@@ -356,9 +356,12 @@ version: 1
 # both true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier
 # base this resolution was taken against, whose data region below `fast_shards:` is NOT the one
 # carried here (that is `f999d92e721a`'s — `main`'s, the tip this branch merged, two folds on from
-# the `eee7e9b530518` this clause was first cut against: between that reading and this one `#15330`
-# (`bd08ba21199e5`) retired `tests/test_docs_citation_refs.py` and its `durations` row, and `#15355`
-# pruned ELEVEN document-shape pins) — the forward difference is SEVEN members on this tree
+# the `eee7e9b530518` this clause was first cut against: `#15330` (`bd08ba21199e5`) had ALREADY
+# retired `tests/test_docs_citation_refs.py` and its `durations` row BEFORE that base — the file is
+# absent from `eee7e9b530518`'s region and from this head's, and only `189d8831`, which PREDATES that
+# retirement, still carries it — and between that
+# reading and this one `#15355` pruned ELEVEN
+# document-shape pins) — the forward difference is SEVEN members on this tree
 # (`test_15147_participation_predicate.py`, `test_15251_security_baseline.py`,
 # `test_15316_migration_targets_declared.py`, `test_audit_doc_pins.py`, `test_http_fixture_seam.py`,
 # `test_install_cpu_torch_constraint_15284.py`, `test_pip_constraints_gate.py`) and the backward
