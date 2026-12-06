@@ -321,26 +321,26 @@ map had to go) — measured at this head as `tortoise/live.py:1506` and `:1516`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4710`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4949`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38791` and `_file_human_approval`'s `:38833`, one line each in a file this population already
+`tortoise/sdk.py:38797` and `_file_human_approval`'s `:38839`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4602` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4841` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4710` (both moved `+1` at `#15311`'s landing,
+`:Document` retirement prose is at `:4949` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
 `#15348` (`9b4e18787d153`, +12/−4); re-derived BY CONTENT at each move rather than by
-adding a constant); `sdk.py:38291` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38322`
+adding a constant); `sdk.py:38297` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38328`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38791` in `record_decision` (opening `:38771`;
-`:38790` is the `:Source` line immediately above it) and `:38833` in `_file_human_approval`
-(opening `:38811`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+`:Document` docstring lines are `:38797` in `record_decision` (opening `:38777`;
+`:38796` is the `:Source` line immediately above it) and `:38839` in `_file_human_approval`
+(opening `:38817`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
 insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` through `#15144` — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
-`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31708` here — `main`'s `:31597` plus a further `+111` at `#15245`, on top of `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31714` here — `main`'s `:31597` plus a further `+111` at `#15245`, on top of `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36369` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:36375` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.

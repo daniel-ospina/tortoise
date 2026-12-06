@@ -356,9 +356,11 @@ the environment supplies: a harness config can be committed to a repository, so
 letting it choose the host for a stored credential would be an exfiltration path.
 
 **What this does NOT do (residual — recorded on #10605, tracked OPEN on #10885).** The
-onboarding generator (`tortoise/__main__.py::_harness_mcp_config`) and this repo's committed
-`.mcp.json` still emit the `Authorization: Bearer ${TORTOISE_API_KEY}` capture for
-the **hosted** shape. That is deliberate and product-facing, not an oversight:
+onboarding generator (`tortoise/__main__.py::_harness_mcp_config`) still emits the
+`Authorization: Bearer ${TORTOISE_API_KEY}` capture for the **hosted** shape. (This repo's
+committed `.mcp.json` no longer does: since #14607 it is the credential-free bridge, pinned by
+`tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson`.) The generator's capture is
+deliberate and product-facing, not an oversight:
 the hosted recipe must work for a user who has installed *nothing* locally, and
 the bridge needs a Python package present. Switching those recipes — and the
 fleet's own harness configs, which agent-infra owns — is the follow-up that

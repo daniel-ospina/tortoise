@@ -6864,6 +6864,208 @@ def test_mcp_capture_renders_a_typed_detail_as_its_message(tmp_path, monkeypatch
         f"got {stored!r}")
 
 
+def test_mcp_capture_429_publishes_the_class_and_the_wait(tmp_path, monkeypatch):
+    """#11231: a typed 429 must let an MCP agent branch AND wait — not just read prose.
+
+    REST publishes `detail.code` / `detail.retry_after` (and `Retry-After`) so a
+    client branches on the class and waits the advertised delay. The MCP twin kept
+    only the sentence, so the same refusal told a REST caller what to do and left an
+    agent with "retry shortly" and no number — a third part it could not act on
+    (#10183). A 429 carries no `Retry-After` HEADER on this surface at all, so the
+    delay is unrecoverable unless the envelope publishes it.
+
+    The class travels as `error_code`, NOT `code`: `code` is the numeric JSON-RPC
+    vocabulary (`ERR_QUOTA = -32006`), and the door's class is a string — one field
+    cannot hold both without one meaning changing (#12992's review, kept here). The
+    assertion on `code` is what reds if someone "tidies" the string into it.
+    """
+    from tortoise.mcp_server import tortoise_session_capture
+
+    typed = {
+        "code": "ingest_rate_limited",
+        "message": (
+            "Too much data is being written by this team right now — retry shortly. "
+            "Need a higher limit? email support@premiselabs.co"),
+        "scope": "org",
+        "resource": "capture_ingest_bytes",
+        "used": 4096,
+        "limit": 4096,
+        "unit": "bytes/60s",
+        "retry_after": 30,
+    }
+
+    def _refuse(*_a, **_k):
+        raise _ha.HTTPException(status_code=429, detail=typed)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse)
+        result = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-typed")
+
+    assert result.get("status") == 429, result
+    assert result.get("error") == typed["message"], (
+        "`error` must stay the sentence the refusal was worded as: "
+        f"{result.get('error')!r}")
+    assert result.get("error_code") == "ingest_rate_limited", (
+        "an agent cannot branch on the refusal class without it: "
+        f"{dict(result)!r}")
+    assert result.get("retry_after") == 30, (
+        "the wait is the one fact a 429 exists to convey, and this surface carries "
+        f"no `Retry-After` header: {dict(result)!r}")
+    assert result.get("scope") == "org" and result.get("used") == 4096, (
+        f"the typed facts were dropped: {dict(result)!r}")
+    assert result.get("code") is None, (
+        "`code` is the numeric JSON-RPC vocabulary — a string class put there "
+        f"changes one of the two meanings: {dict(result)!r}")
+
+    # ⛔ THE CLASS HAS TWO HOUSE SPELLINGS, AND EITHER ONE MUST SURVIVE (review P2).
+    # `hosted_api` publishes its string class as `error_code` at the control-plane
+    # 503s — including `_capture_control_plane_unavailable`, which is wired onto THIS
+    # capture path. Promoting only `detail["code"]` dropped the class from that one,
+    # so the surface whose purpose is branchability could not be branched on.
+    def _refuse_control_plane(*_a, **_k):
+        raise _ha.HTTPException(
+            status_code=503,
+            detail={"error_code": "control_plane_unavailable",
+                    "message": "Sign-in is temporarily unavailable"})
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_control_plane)
+        control_plane = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-ec")
+
+    assert control_plane.get("error_code") == "control_plane_unavailable", (
+        "a refusal that spells its class `error_code` lost it on the way to the "
+        f"agent: {dict(control_plane)!r}")
+
+    # ⛔ AND A FIELD OUTSIDE THE HAND-PICKED SET SURVIVES (review P2). The first cut
+    # promoted a 7-key allowlist, which silently dropped the capture points 402's
+    # `estimate` — the ONE number that refusal exists to convey ("240 in use + 15
+    # estimated exceeds 250") — from an envelope whose purpose is REST parity.
+    points = {"code": "quota_exceeded", "message": "points limit reached",
+              "resource": "points", "used": 240, "limit": 250, "estimate": 15}
+
+    def _refuse_points(*_a, **_k):
+        raise _ha.HTTPException(status_code=402, detail=points)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_points)
+        quota = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-pts")
+
+    assert quota.get("estimate") == 15, (
+        "a typed field the allowlist did not name was dropped — REST would show "
+        f"it: {dict(quota)!r}")
+    assert quota.get("code") == -32006, (
+        f"the 402 still carries the numeric quota code: {dict(quota)!r}")
+
+
+def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
+        tmp_path, monkeypatch):
+    """#11231: a detail is a PAYLOAD when it has no sentence — render JSON, never `repr`.
+
+    Every refusal shape at this head happens to carry a `message`, which is why
+    `detail.get("message") or detail` looked sufficient — and it was not: the
+    `or detail` branch stringifies a dict to a Python repr (`'` quoting that no
+    agent's parser reads). Measured through the capture tool before this fix:
+    `{'code': 'ingest_rate_limited', 'scope': 'org', 'retry_after': 42}`.
+
+    The same `str(detail)` stood at `tortoise_graph_set_recording`, which published
+    a repr UNCONDITIONALLY for any dict detail — asserted here, because one renderer
+    is only one contract if every surface uses it.
+    """
+    import json
+
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_id, _current_scopes
+    from tortoise.mcp_server import tortoise_session_capture
+
+    unworded = {"code": "ingest_rate_limited", "scope": "org", "retry_after": 42}
+
+    def _refuse(*_a, **_k):
+        raise _ha.HTTPException(status_code=429, detail=unworded)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse)
+        captured = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-repr")
+
+    assert json.loads(captured["error"]) == unworded, (
+        "a structured detail reached the agent unparseable — a Python repr, not "
+        f"JSON: {captured['error']!r}")
+
+    # A LIST is the same defect and not a hypothetical one: it is exactly FastAPI's
+    # `detail` for a 422 validation error, and the old `str(detail)` repr'd it.
+    listed = [{"loc": ["body", "harness"], "msg": "field required"}]
+
+    def _refuse_list(*_a, **_k):
+        raise _ha.HTTPException(status_code=422, detail=listed)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_list)
+        listed_result = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-list")
+
+    assert json.loads(listed_result["error"]) == listed, (
+        "a sequence detail reached the agent as a repr instead of JSON: "
+        f"{listed_result['error']!r}")
+
+    # A MAPPING that is not a `dict` is the shape that survived the first fix by being
+    # re-encoded as its own repr INSIDE a JSON string (`"{'code': 'x'}"`), because
+    # `json.dumps` serialises `dict`, not `Mapping` (review P2).
+    import types
+
+    proxied = types.MappingProxyType({"code": "graph_scope_denied"})
+
+    def _refuse_mapping(*_a, **_k):
+        raise _ha.HTTPException(status_code=403, detail=proxied)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_mapping)
+        mapped = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-map")
+
+    assert json.loads(mapped["error"]) == dict(proxied), (
+        "a non-dict mapping was re-encoded as its own repr inside JSON: "
+        f"{mapped['error']!r}")
+
+    # ⛔ AND A NON-JSON VALUE MUST NOT TURN A REFUSAL INTO A CRASH (review P2). Both
+    # halves of one envelope are rendered by the same normaliser: `bytes` decodes and a
+    # `set` becomes a list, so `json.loads` succeeds and the MCP seam's own
+    # serialisation cannot raise on a refusal.
+    exotic = {"code": "weird", "blob": b"\xff\xfe", "tags": {"a", "b"}}
+
+    def _refuse_exotic(*_a, **_k):
+        raise _ha.HTTPException(status_code=500, detail=exotic)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_exotic)
+        weird = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-exotic")
+
+    parsed = json.loads(weird["error"])
+    assert set(parsed) == {"code", "blob", "tags"}, (
+        f"a non-JSON detail lost a key instead of being rendered: {weird['error']!r}")
+    assert parsed["blob"] == "\ufffd\ufffd" and sorted(parsed["tags"]) == ["a", "b"], (
+        f"a non-JSON value was not normalised: {weird['error']!r}")
+
+    tok_org = _current_org_id.set("team-11231-repr")
+    tok_scope = _current_scopes.set(["team:manage"])
+    try:
+        monkeypatch.setattr(
+            _ha, "_apply_graph_recording_override",
+            lambda *_a, **_k: (_ for _ in ()).throw(
+                _ha.HTTPException(status_code=403, detail=unworded)))
+        recording = mcp_server.tortoise_graph_set_recording(True)
+    finally:
+        _current_org_id.reset(tok_org)
+        _current_scopes.reset(tok_scope)
+
+    assert json.loads(recording["error"]) == unworded, (
+        "`tortoise_graph_set_recording` published a repr for a dict detail: "
+        f"{recording['error']!r}")
+
+
 def test_the_in_flight_409_is_NOT_written_to_the_org_last_error_on_the_mcp_surface(
         tmp_path, monkeypatch):
     """#14700: the MCP twin of #3129's carve-out SKIPS the write for the in-flight 409.
