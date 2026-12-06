@@ -5443,9 +5443,15 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # scan above to inspect — measured: `MATCH (n)-[r:IMPL|NAND|hasPart]-(op)` →
     # `MATCH (n)--(op:Point)` was GREEN here (it reds 14 tests in
     # `test_expand_relationships_6976.py`, so the behaviour is covered there; the arm's
-    # own claim, “no traversed relationship is untyped”, was not). Typed relationships
-    # are `-[r:…]-` / `-[r:…]->` / `<-[r:…]-`, none of which contain a bare `--`.
-    bracketless = re.findall(r"(?:<-)?--(?:->)?", compact)
+    # own claim, "no traversed relationship is untyped", was not).
+    #
+    # ⛔ AND IT IS ANCHORED BETWEEN NODE PARENS, NOT MATCHED ANYWHERE (#15187 review,
+    # P2). A bare `--` scan over query text has no notion of string LITERALS, so the
+    # first `'a--b'` in a value red the arm on a claim that had not changed (measured);
+    # `-->` also mis-reported as `--`, because `--` consumed both dashes. A relationship
+    # is what sits BETWEEN two node parentheses — typed legs are `-[r:…]-` /
+    # `-[r:…]->` / `<-[r:…]-` and so cannot contain a bare `--` between parens.
+    bracketless = re.findall(r"\)\s*(?:<--|-->|--)\s*\(", compact)
     assert not bracketless, (
         f"`get_relationships` traverses {bracketless} — a relationship with no bracket "
         f"carries no TYPE, so the read covers every predicate: {code[:160]!r}")
