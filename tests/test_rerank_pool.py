@@ -2731,20 +2731,6 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # the gate were armed). The only sub-pool read this file issues is the
         # width-1 WARM-UP, whose result is discarded.
         "tools/miss_rate_m5.py": frozenset({"query"}),
-        # ⛔ A REPRODUCTION of a RECORDED measurement, and the recorded figures are the
-        # reason it keeps the rerank: `#14691`'s noise probe (`remeasure-0187bd5791`)
-        # re-runs one ingest receipt's "did the prior arrive?" question at the widths
-        # 3 / 10 / 40 / 120 — every one of them BELOW the fused pool, which is exactly
-        # where a permutation is NOT set-preserving, so the page this probe reads IS the
-        # gate's subject rather than an incidental side effect. Its published
-        # `window_recall` was taken with the rerank running (the gate disables it, the
-        # default keeps it), so opting out here would re-measure a reader the recorded
-        # run never used and silently restate old numbers against a different query.
-        # The mirror is the SDK door the capture path calls, with the two lever flags
-        # the capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`) —
-        # the same ground `tools/miss_rate_m5.py` and `tools/read_wave_latency.py` hold.
-        "docs/evidence/14691-noise-validation/remeasure-0187bd5791/probe_claim_priors.py":
-            frozenset({"main"}),
         # ⛔ A MIRROR of the SHIPPED DOOR, not a diagnostic with its own read: this
         # harness exists to time the real product read (``/v1/search`` and the MCP
         # ``tortoise_search``, i.e. ``TortoiseSDK._tortoise_fts_query``) and to prove
