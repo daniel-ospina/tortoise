@@ -340,10 +340,12 @@ is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 (opening `:38700`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
 insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 40 higher in this tree —
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
-`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here, the `+40`
-being this diff's own inserts at `:14259` and `:29580`) and ABOVE all seven `sdk.py` addresses in this
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here against
+`:31422` at `8b19a3887b` — the `+175` is the intervening landings', NOT this diff's: this diff's own
+`sdk.py` change is `1 1`, one hunk at `:15691`, so it inserts nothing at `:14259`/`:29580`) and ABOVE
+all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36127` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:36258` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.

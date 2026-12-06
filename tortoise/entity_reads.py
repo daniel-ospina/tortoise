@@ -262,7 +262,7 @@ def list_layer(
     #     (`entity_identity.py`'s `g.query`) — so listing only its callee would
     #     read as one locus where there are three;
     #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44315`, the
-    #     `proj.g.query` inside its per-label loop) — behind EVERY `/belief` that
+    #     `proj.g.query` at `:44511`, inside its per-label loop) — behind EVERY `/belief` that
     #     has a belief to report, through `sdk.check_confidence` →
     #     `_get_confidence` → `_ensure_calibrated` (that gate is on by default:
     #     `_ep_require_calibration_default()` is `True`).
