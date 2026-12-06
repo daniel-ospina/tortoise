@@ -13775,14 +13775,14 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
 
 
 #: `**filters` keys that are the caller's NOT-SET spelling when FALSY — state
-#: BEHAVIOUR switches, not property constraints. ⛔ The distinction is the key, not
+#: BEHAVIOUR switches, not property constraints. ⛔ `include_retracted` is NOT here:
+#: it is a DECLARED parameter, so it binds to the signature and can never arrive as
+#: a `**filters` key; the named-argument guard owns it. ⛔ The distinction is the key, not
 #: the value: `ended_scope=False` says "the default read", while `isClosed=False` is
 #: a real constraint on a property NAMED `isClosed` (served by `full_text` as
 #: ``n.isClosed = false``). Treating every falsy value as "not set" would re-admit
 #: those as silent drops — the #15429 wrong-FULL class, one boolean over.
-_NOT_SET_WHEN_FALSY_FILTERS = frozenset({
-    "ended_scope", "include_terminal", "include_retracted",
-})
+_NOT_SET_WHEN_FALSY_FILTERS = frozenset({"ended_scope", "include_terminal"})
 
 
 #: The Point properties that ARE a stored vector, or that exist only as
@@ -13804,7 +13804,8 @@ _NOT_SET_WHEN_FALSY_FILTERS = frozenset({
 #: The last FIVE are the JOURNAL-ONLY family, and `projection/entities.py` declares
 #: every one of them "never a node property" (the #5004 identity stamps
 #: `embedding_model`/`embedding_revision`/`embedding_text_hash`, then
-#: `embedding_preserved` and `embedding_width` in their own clauses) — so
+#: `embedding_preserved` in its own clause, and `embedding_width` described as
+#: deliberately own-clause-free) — so
 #: ``properties(n)`` cannot currently yield them, and the entries are DEFENSIVE
 #: rather than observed. They stay because one unused deny-list entry costs a
 #: membership test while a missing one puts a vector on the wire, and those two
@@ -31697,10 +31698,20 @@ class TortoiseSDK:
         # `search_knowledge(mode="hybrid", query="q", ended_scope=False)`, which the
         # pre-#15429 tree served.
         unapplied_filters: list[str] = []
-        if "filters" not in applied:
+        # `filters={}` carries no constraint and asks nothing: served, like every
+        # other not-set spelling (a call that raises for passing an empty dict is
+        # the false block this guard exists to avoid, one shape over). An EMPTY
+        # mapping under the pseudo-key `filters` is the same "asks nothing" — a
+        # NON-empty one is refused, because `filters=` is not a property name: it
+        # would become `n.filters = $filters` and match nothing (an authoritative
+        # empty page, #6146), which is why the remedy names the property's own
+        # keyword instead.
+        if filters and "filters" not in applied:
             unapplied_filters = sorted(
                 key for key, value in filters.items()
-                if value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
+                if (value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
+                and not (key == "filters" and isinstance(value, dict)
+                         and not value))
             if unapplied_filters:
                 dropped.append("filters")
         if dropped:
@@ -31710,8 +31721,10 @@ class TortoiseSDK:
                 f"it (#12500/#12372/#12455/#15429). The mode that applies each: text "
                 f"(`text=`/`query=`) and the ranking/filter knobs (`min_confidence=`/`order_by=`/"
                 f"`threshold=`/`relationship_filter=`/`traversal_path=`/`entity_type=`) -> "
-                f"`mode='hybrid'`; a property filter (`filters=`/`status=`/…) -> "
-                f"`mode='full_text'`; `agent=`/`topics=`/`after=`/`before=` -> "
+                f"`mode='hybrid'`; a property filter -> `mode='full_text'`, passed as the "
+                f"property's own keyword (`status=\"live\"`) and NOT as `filters=` "
+                f"(that spelling is a property NAMED `filters`, and it matches nothing); "
+                f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
                 f"`tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
                 f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."

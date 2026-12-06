@@ -47,7 +47,9 @@ only safe if it costs no precision:
   `which archived report has the Q3 numbers`. Routing a modifier is how the
   round-2/4/5 hijacks came back; the caller's way to the population is the
   unqualified form — ⛔ NOT ``ended_scope=True``, which no public door forwards
-  (`search_knowledge` REFUSES a bound filter it cannot apply since #15429);
+  (`search_knowledge` refuses a bound filter it cannot apply on `hybrid`, and on
+  `full_text` reinterprets it as a property filter that matches nothing, so it
+  answers ZERO ROWS);
 * **a constraint is still not dropped in silence** — `what has ended in Q3`,
   `what was retired this quarter` and `list what we retired last quarter` keep
   the relevance read, because `in Q3` / `this quarter` are narrowings the

@@ -360,9 +360,12 @@ def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
     sdk._query_points_by_tag = lambda *a, **kw: []  # type: ignore[method-assign]
     monkeypatch.setattr("tortoise.sdk._ledger_record", lambda *a, **kw: None)
 
-    # The not-set spellings the STATE-BEHAVIOUR switches use: served.
+    # The not-set spellings the STATE-BEHAVIOUR switches use: served. An EMPTY
+    # `filters=` mapping is "asks nothing" too — and a NON-empty one is refused,
+    # because `filters=` becomes a property NAMED `filters` and matches nothing.
     for mode, extra in (("hybrid", {"ended_scope": False}),
-                        ("sessions", {"ended_scope": False})):
+                        ("sessions", {"ended_scope": False}),
+                        ("hybrid", {"filters": {}})):
         kwargs = {"mode": mode, "query": "q", **extra}
         sdk.search_knowledge(**kwargs)
 
@@ -370,7 +373,8 @@ def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
     for mode, extra in (("hybrid", {"isClosed": False}),
                         ("tag", {"isClosed": False}),
                         ("tag", {"status": ""}),
-                        ("sessions", {"outdated": False})):
+                        ("sessions", {"outdated": False}),
+                        ("hybrid", {"filters": {"status": "live"}})):
         kwargs = {"mode": mode, "query": "q", "tag": "t", **extra}
         with pytest.raises(ValueError) as exc:
             sdk.search_knowledge(**kwargs)
