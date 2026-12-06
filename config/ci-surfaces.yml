@@ -240,7 +240,7 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. A bin DOES move at this delta: this delta's one added member (and the one
 # `durations` key that comes with it) re-packs the pool from the
-# `8/4` `origin/main` carries (`794.4 / 794.5`) to `10/2 at 795.2 / 795.1` here (attributed above by
+# `10/2 at 795.2 / 795.1` `origin/main` carries to `6/6 at 795.4 / 795.3` here (attributed above by
 # deleting its three lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
@@ -370,8 +370,8 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `ten at 795.2 / two at 795.1` here against `origin/main`'s `eight at 794.4 /
-# four at 794.5` — each measured with the verb rather than one of them restated from the other — and the
+# they read `six at 795.4 / six at 795.3` here against `origin/main`'s `ten at 795.2 /
+# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
