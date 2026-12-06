@@ -2866,6 +2866,26 @@ def _project_layer(project_dir: Path, rel: str, *,
     return None
 
 
+def _sibling_credential_names(unset: set[str]) -> list[str]:
+    """Accepted credential names that ARE set while a different one is unset.
+
+    The #5200 shape, answered mechanically: an entry interpolates `${VAR_A}`,
+    `VAR_A` is blank, and `VAR_B` — a name the client also accepts — holds a
+    value. Names only; a value is never read into the message (this module never
+    prints, hashes or length-leaks one).
+
+    Restricted to `CREDENTIAL_ENV_NAMES`: an ordinary unset variable (a working
+    directory, a model name) must not be told a credential is "present", which
+    is the false-cause class this file's `env-unset` guard already had to be
+    narrowed for twice.
+    """
+    wanted = {n for n in unset if n in CREDENTIAL_ENV_NAMES}
+    if not wanted:
+        return []
+    return [n for n in CREDENTIAL_ENV_NAMES
+            if n not in wanted and (os.environ.get(n) or "").strip()]
+
+
 def credentials_present(project_dir: Path | None = None) -> list[str]:
     """Which credential sources resolve to a NON-BLANK value (names only).
 
@@ -3622,12 +3642,29 @@ def _classify(harness: str, *, project_dir: Path | None = None
                        "(empty), which a server can only answer `-32001 invalid "
                        "or missing Bearer token` — the message names the "
                        "credential's VALUE while the fault is the CAPTURE")
+        # ⛔ #5200's THIRD PART: the credential IS present, under the OTHER
+        # accepted name. Without this sentence the verdict says "the environment
+        # does not set $TORTOISE_API_KEY" to an operator who has just exported a
+        # valid `tt_` key as `TORTOISE_MCP_API_KEY` — true, and useless: it reads
+        # as "no key here" when the key is one line away, and that misdirection
+        # is exactly why #5200 sat open while every reader was told the server
+        # had rejected their credential. The client (`mcp_client._ENV_KEY_NAMES`)
+        # accepts both names in precedence order, so the fix is nameable.
+        alias = _sibling_credential_names(set(unset))
+        if alias:
+            named = ", ".join(f"${n}" for n in alias)
+            detail += (f"; the credential IS set as {named} — the SAME key under "
+                       f"the other name the client accepts (#5200) — so the "
+                       f"entry's own {names} reference is the only thing missing")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
-            fix=("replace the entry with the credential-free bridge — no "
-                 "`${VAR}` in the config at all: "
-                 f"`tortoise onboard --harness {harness}`"),
+            fix=(
+                (f"name the credential the entry reads, from the one that exists: "
+                 f"`export {unset[0]}=\"${{{alias[0]}}}\"` — or " if alias else "")
+                + "replace the entry with the credential-free bridge — no "
+                  "`${VAR}` in the config at all: "
+                  f"`tortoise onboard --harness {harness}`"),
             transport=transport, configs_read=read)
 
     if transport == "stdio":
