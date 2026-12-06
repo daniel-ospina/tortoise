@@ -3006,13 +3006,14 @@ def _disclose_server_code(result: Any) -> Any:
 
     ``stamp()`` is the SAME measurement and the SAME dict, republished at most
     once per ``code_freshness.STAMP_TTL_S`` (1 s), so the stamp a caller reads is
-    at most one second old and the sweep runs once a second instead of once a
-    call. That lag is invisible for what is being reported — a module file
-    changes when a human or git touches the tree, not between adjacent tool
-    calls — while a per-call sweep is a tax on the whole surface. ``check()``
-    itself stays EXACT, which is what the pull doors (``tortoise_health``,
-    ``serve_health``) and the freshness tests use: the cadence is the hot path's,
-    not the measurement's.
+    at most one second old (the cache is keyed on when the measurement STARTED,
+    not when it finished — see ``code_freshness.stamp``) and the sweep runs once
+    a second instead of once a call. That lag is invisible for what is being
+    reported — a module file changes when a human or git touches the tree, not
+    between adjacent tool calls — while a per-call sweep is a tax on the whole
+    surface. ``check()`` itself stays EXACT, which is what the pull doors
+    (``tortoise_health``, ``serve_health``) and the freshness tests use: the
+    cadence is the hot path's, not the measurement's.
 
     ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
     payload through pydantic, which is both a cost and a hazard (review finding,

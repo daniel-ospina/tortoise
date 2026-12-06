@@ -74,7 +74,11 @@ same sweep would be a per-call tax on the whole surface — measured at ~0.55 ms
 80 tracked modules, against fast-path budgets of 0.5 ms (the telemetry wrapper)
 and 1.5 ms (the wait-bound seam). So a hot path calls :func:`stamp`, which reuses
 a report for :data:`STAMP_TTL_S`; the published value is then at most one second
-old, and the sweep runs at most once a second instead of once a call.
+old, and — for a single caller — the sweep runs at most once a second instead
+of once a call. Concurrent callers may each run their own sweep (there is no
+single-flight); stated rather than hidden, because today's only caller is the
+tool-dispatch path on one event loop, and a second lock to serialise a 0.5 ms
+sweep would be machinery bought for a caller that does not exist.
 
 Scope, stated so it is not assumed: the HOSTED app builds its own ``/health``
 dict (``hosted_api``) and does not route through ``monitoring.metrics()``, so that
@@ -496,11 +500,19 @@ def stamp(*, fresh: bool = False) -> dict:
     Same dict shape as :func:`check` — one stamp, one vocabulary — but at most
     one measurement per ``STAMP_TTL_S``. The trade this accepts, stated rather
     than left implicit: within the TTL a hot path may report the state as it was
-    up to one second ago. That is invisible for the property being reported (a
-    module file changes on disk when a human or git touches the tree, not
+    up to ``STAMP_TTL_S`` ago. That is invisible for the property being reported
+    (a module file changes on disk when a human or git touches the tree, not
     between two adjacent tool calls) and it is what keeps the sweep off the
     per-call path (see ``STAMP_TTL_S`` for the two budgets that made this
     necessary).
+
+    ⛔ THE CACHE IS TIMESTAMPED WHEN THE MEASUREMENT STARTS, not when it
+    finishes, so that bound is TTL and NOT ``TTL + one sweep``. Stamping the
+    completion time would let a reader just inside the TTL receive content that
+    was already ``TTL + duration(check())`` old, which is a wider promise than
+    the docstring makes. It also keeps a late-finishing slow sweep harmless: it
+    publishes an OLDER start time, so the next reader sees an expired window and
+    re-measures instead of serving that report for another TTL.
 
     ``fresh=True`` measures now and refreshes the cache — for a caller that must
     not serve a reused verdict, and for tests that need the cadence itself to be
@@ -508,6 +520,12 @@ def stamp(*, fresh: bool = False) -> dict:
 
     The FIRST call after boot/import pays the measurement; every call inside the
     next ``STAMP_TTL_S`` is a copy of a dict.
+
+    NOT single-flight: two threads that both see an expired cache both measure,
+    and the later writer wins. Bounded by one sweep each, and no caller today is
+    threaded (the MCP seam is one event loop, and ``check`` contains no
+    ``await``) — so this is a stated residual rather than a lock held across a
+    filesystem sweep.
     """
     global _stamp
     if not fresh:
@@ -516,9 +534,10 @@ def stamp(*, fresh: bool = False) -> dict:
             cached = _stamp
         if cached is not None and now - cached[0] < STAMP_TTL_S:
             return _copy_report(cached[1])
+    started = time.monotonic()
     report = check()
     with _lock:
-        _stamp = (time.monotonic(), report)
+        _stamp = (started, report)
     return _copy_report(report)
 
 
@@ -573,7 +592,8 @@ def staleness_hint(exc: BaseException) -> str | None:
 
 
 def _reset_for_tests() -> None:
-    """Forget the baseline and the warned set (tests only — never a serving path)."""
+    """Forget the baseline, the disk-digest cache, the warned set and the
+    published stamp (tests only — never a serving path)."""
     global _baseline_at, _stamp
     with _lock:
         _baseline.clear()

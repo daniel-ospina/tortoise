@@ -235,8 +235,16 @@ def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
 
     Inside the TTL one report is handed to many replies, so a caller that
     appended to ``changed`` (or a transport assembling ``_meta`` in place) would
-    poison every later reply in the window — including the drift rows. Each call
-    therefore gets its own copy, and ``fresh=True`` still re-measures on demand.
+    poison every later reply in the window — including the drift rows.
+
+    ⛔ THE MUTATION HAPPENS ON THE **REUSE** BRANCH, not on ``fresh=True``'s
+    return value. ``fresh=True`` has no production caller; the reuse branch is
+    ~all of the traffic, and a copy that survived only on the fresh arm would
+    leave the hazard this docstring names completely uncovered by the version of
+    this test that mutated the fresh object (found in review, reproduced: with
+    the cache hit returning ``cached[1]`` directly and the fresh arm still
+    copying, the earlier test stayed GREEN while the second caller read a
+    corrupted report).
     """
     module, path = _probe_module(tmp_path)
     monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -245,14 +253,16 @@ def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
     assert code_freshness.stamp()["stale"] is False  # baseline, clean
     _rewrite(path)
 
-    stale = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
-    assert stale["stale"] is True
-    assert len(stale["changed"]) == 1
+    measured = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
+    assert measured["stale"] is True
+    assert len(measured["changed"]) == 1
 
-    stale["changed"].clear()  # a caller is free to mutate ITS copy
-    stale["stale"] = False
+    hot = code_freshness.stamp()  # THE REUSE BRANCH — the overwhelmingly common path
+    assert hot["stale"] is True
+    hot["changed"].clear()  # a caller is free to mutate ITS copy
+    hot["stale"] = False
 
-    again = code_freshness.stamp()  # reused report, same TTL window
+    again = code_freshness.stamp()  # a second reply, same TTL window
     assert again["stale"] is True, "the cached report was mutated by a caller"
     assert len(again["changed"]) == 1
 
