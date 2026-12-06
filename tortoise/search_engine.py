@@ -133,6 +133,17 @@ def _status_vocab_for(label: str) -> tuple[frozenset, bool]:
         return TERMINAL_EXCLUDED_STATUSES, True
     if label == "Subject":
         return SUBJECT_TERMINAL_STATUSES, False
+    # #15147: an ``:Event`` carries the same four-word lifecycle as every other
+    # knowledge kind (the reversal of #13100), so its read set is the OBJECT
+    # family's — the two endings plus the legacy spellings a stored row may still
+    # hold, with NO ``outdated`` flag conjunct (no Event writer sets the flag).
+    # Named explicitly rather than inherited from the fallback below: an arm that
+    # is only right by accident is the #1423 defect, and this file's own docstring
+    # says a family added without its own arm is filtered with the WRONG
+    # vocabulary. The value is shared with the Object arm because the vocabulary
+    # IS the same four words (#11824 S0) — not because one family borrows another.
+    if label == "Event":
+        return OBJECT_TERMINAL_STATUSES, False
     # #3301: the OBJECT family's canonical set, imported at MODULE level —
     # commit_ops imports only ``.live`` and never ``search_engine``, so this
     # edge is acyclic (a module-level import, not a defensive lazy one).
@@ -146,7 +157,14 @@ def _status_vocab_for(label: str) -> tuple[frozenset, bool]:
 #: exactly how `:Subject` stayed unfiltered while `_status_vocab_for` already
 #: answered correctly for it. A family added to `_status_vocab_for` must be
 #: added HERE too, or its terminal nodes stay search-visible.
-_STATUS_FILTERED_LABELS: tuple[str, ...] = ("Point", "Object", "Subject")
+#:
+#: #15147 adds ``Event``. That is SAFE and is the intended model, not a hard
+#: filter: ``excluded_statuses == ()`` / ``include_terminal=True`` is the caller's
+#: "ended records IN" option and every leg honours it by emitting NO clause, so an
+#: ended decision is hidden from search only when the caller asked for current
+#: records — while the BY-NAME read returns it unconditionally. Hiding is a call
+#: option, never a field on the record (lifecycle model §2, decision note §8.8).
+_STATUS_FILTERED_LABELS: tuple[str, ...] = ("Point", "Object", "Subject", "Event")
 
 
 # ── Circuit breaker (#249) ──────────────────────────────────────────────────

@@ -254,7 +254,16 @@ class TestTheDecideWriterUsesTheMenu:
             "criteria": {},
             "findings": {},
             "edges": [],
-            "decision": {"outcome": "opt:p"},
+            # ⛔ THE LIFECYCLE WORD AND ITS DATE ARE DECLARED, and this line is the SEAM with
+            # #15179, not a weakening of this test: the write door on `main` (#15147 S3, landed
+            # after this PR's first cut) refuses an `:Event` whose state has no row — `outcome`
+            # without `endedAt` claims a conclusion with no date, and `outcome` without `status`
+            # claims one with no word — so a decision spec that declares only `outcome` is refused
+            # BEFORE the menu is ever wired. The menu assertion below is untouched: this test
+            # grades the PREDICATE and its role derivation, and the door's five-row rule is S3's
+            # to grade (it has its own suite: `tests/test_15147_event_lifecycle.py`).
+            "decision": {"outcome": "opt:p", "status": "live",
+                         "endedAt": "2026-12-04T00:00:00Z"},
         }, context_free=True)
 
         menu = _edge_pairs(client)

@@ -396,10 +396,12 @@ def test_isolated_non_point_still_returns_empty(sdk):
 def test_related_status_survives_the_widening(sdk):
     """#689/#898: the expand payload is not blind to a peer's terminal state.
 
-    The value is the PEER LAYER's own lifecycle status. ``:Point``,
-    ``:Object`` and ``:Subject`` all carry ``status``; ``:Event`` carries
-    ``eventStatus`` instead and therefore reports ``""`` — pinned here so the
-    field's meaning is explicit rather than silently layer-dependent.
+    The value is the PEER LAYER's own lifecycle status. ALL FOUR epistemic
+    labels carry ``status`` since #15147 (the owner's 2026-12-03 reversal put
+    ``:Event`` into ``live.STATUS_CARRYING_EPISTEMIC_LABELS``, so a deliberation's
+    states read through one id); ``eventStatus`` is the separate ingest marker and
+    never renders here. Pinned per label so the field's meaning is explicit rather
+    than silently layer-dependent.
 
     An ABSENT ``status`` on the three status-carrying labels reports ``live``
     (``live.status_as_reported``) — which since #9974 R1 is the shape a
@@ -439,11 +441,11 @@ def test_related_status_survives_the_widening(sdk):
         f"the leg must exercise the ABSENT case: {_stored!r}")
     assert statuses[obj_peer] == "live"
     assert statuses[subj_peer] == "live"
-    # :Event has no `status` (its lifecycle is `eventStatus`): "" is the honest
-    # answer, and it is now reached by looking rather than by never asking. This
-    # is the carve-out that keeps `""` meaning "no status family", so it is NOT
-    # the absent-status-to-`live` default the two peers above use.
-    assert statuses[event_peer] == ""
+    # #15147 reversed this leg's old answer (`""`): an `:Event` is a
+    # status-carrying layer now, so an absent status reads `live` here exactly as
+    # it does on the two peers above — pinned so the reversal is visible at the
+    # surface a reader actually consumes.
+    assert statuses[event_peer] == "live"
 
 
 # ── The shape of the emitted Cypher (the #6976 barrier class) ───────────

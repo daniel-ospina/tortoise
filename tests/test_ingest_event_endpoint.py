@@ -708,18 +708,19 @@ def test_direct_route_object_status_values_are_refused_in_phase_1_like_the_write
     *"a status must be a plain string, and dict is not one"*, so Phase 1 refusing
     it is WRITER AGREEMENT rather than over-rejection.
 
-    ⛔ The `:Event` half is a REFUSAL now too (#13100), which is why the merge
+    ⛔ The `:Event` half refuses an ILLEGAL declaration, which is why the merge
     resolution of this file is a COMPOSITE and neither side's whole body
-    survives: `:Event` carries no lifecycle at all, so
-    `live.refuse_event_lifecycle_state` refuses ANY `status` declaration —
-    whatever its value or type — and Phase 1 must mirror that or the bundle is
-    called clean and then half-commits (the #2422/#7925 class). The old
-    "accepted, value DROPPED" Event direction this test pinned is therefore
-    false of the merged code. The arm is therefore not "reject every non-`str`"
-    — it is "an `:Event` carries no lifecycle, whatever the value or its type";
-    the documented clear route stays `status: None`, and the accepted direction
-    that survives is an Event that declares NO `status` at all — pinned by the
-    positive control below.
+    survives: `live.refuse_event_lifecycle_state` runs the DECISION STATE TABLE
+    (#13100 refused every word; #15147's owner reversal replaced that with the
+    table), so a non-persistable value — a dict, a non-word — is refused while a
+    LEGAL word is accepted. A dict is on the refused side, which is why this
+    arm's assertion survives the flip; its REASON did not, and a reason the next
+    lane reuses is how a guard gets reverted. Phase 1 must mirror the refusal or
+    the bundle is called clean and then half-commits (the #2422/#7925 class).
+    The arm is therefore not "reject every non-`str`" either — it is "a value the
+    Event lifecycle does not name"; the documented clear route stays
+    `status: None`, and the accepted direction that survives is an Event that
+    declares NO `status` at all — pinned by the positive control below.
     """
     # The WRITER's answer for the same value — the authority Phase 1 mirrors.
     with pytest.raises(ValueError, match="must be a plain string"):
@@ -729,9 +730,9 @@ def test_direct_route_object_status_values_are_refused_in_phase_1_like_the_write
         "entities": [{"ref": "o1", "type": "object", "name": "Alpha",
                       "status": {"a": 1}},
                      {"ref": "o2", "type": "object", "name": "Beta"},
-                     # The `:Event` half of the contrast — since #13100 an Event
-                     # has no lifecycle at ALL, so ANY declaration is refused,
-                     # a non-persistable one included.
+                     # The `:Event` half of the contrast — an Event's `status`
+                     # IS the decision lifecycle word (#15147), so a value it does
+                     # not name is refused; `{}` is not a word.
                      {"ref": "e1", "type": "event", "name": "Happened",
                       "eventKind": "sessionCaptured", "status": {"a": 1}}],
         "connections": [{"from": "o1", "to": "o2", "operator": "IMPL"}],
@@ -787,17 +788,18 @@ def test_direct_route_object_status_values_are_refused_in_phase_1_like_the_write
 
     # …and the arm is NOT "refuse every entity that declares a status". The
     # status-less `:Event` half is already pinned in this file, in the Event-only
-    # sibling `test_direct_route_live_event_status_is_refused`; what nothing pinned
+    # sibling `test_direct_route_lifecycle_word_is_accepted_and_a_non_word_is_refused`;
+    # what nothing pinned
     # is this COMBINATION end-to-end — the documented clear route (a status-less
     # `:Event`) beside a VALID lifecycle word on an `:Object` in ONE bundle is
     # ACCEPTED and BOTH nodes land. An over-rejecting Phase 1 reds this without
     # touching either refusal arm above.
     # ⚠️ Scope, so this arm cannot be read wider than it is: the contrast is
-    # VALUE-scoped for the `:Object` arm only. The `:Event` refusal is a **KEY**
-    # refusal — `tortoise/live.py::refuse_event_lifecycle_state` says so outright
-    # ("any non-`None` status is refused, whatever its type") — so a VALID word on
-    # an `:Event` is still refused; that is pinned by
-    # `test_direct_route_live_event_status_is_refused`, not by this arm.
+    # VALUE-scoped on BOTH arms. `tortoise/live.py::refuse_event_lifecycle_state`
+    # runs the decision state table since #15147, so it refuses a value the
+    # lifecycle does not name (and a non-string) while a VALID word passes — the
+    # accepted direction is pinned by
+    # `test_direct_route_lifecycle_word_is_accepted_and_a_non_word_is_refused`.
     ok = {"entities": [
         {"ref": "o", "type": "object", "name": "Solo", "status": "live"},
         {"ref": "e1", "type": "event", "name": "OnlyEvent",
@@ -877,15 +879,20 @@ def test_direct_route_event_outdated_flag_rejected_phase1(sdk, spelling):
     assert _count(sdk, "MATCH (n:Event {name:'Launch'}) RETURN count(n)") == 0
 
 
-def test_direct_route_live_event_status_is_refused(sdk):
-    """#13100 reopens #7925's non-terminal allowance on an `:Event`.
+def test_direct_route_lifecycle_word_is_accepted_and_a_non_word_is_refused(sdk):
+    """⛔ FLIPPED BY #15147: an `:Event` now carries the four lifecycle words.
 
-    #7925 pinned that a bundle-local Event declaring `status: 'live'` was
-    accepted (only terminal words rejected). The approved model has no Event
-    lifecycle at all — a thing that has not happened yet is a PLAN — so the
-    declaration is refused at Phase 1, and nothing commits.
+    This test was ``test_direct_route_live_event_status_is_refused`` and pinned
+    #13100's Phase-1 refusal of `status: 'live'` on a bundle-local Event (the
+    approved model then had no Event lifecycle at all — a thing that had not
+    happened yet was a PLAN). The owner reversed that on 2026-12-03 (#15147,
+    whose comment carries the ``OVERRIDES`` line naming #13100 and
+    ``ONTOLOGY.md`` §4.5), so Phase 1 must now let the word through and keep
+    refusing what is NOT a word — which is the half with a failure mode: a
+    bundle the write door refuses must never commit a Point first
+    (#7925/#2422).
     """
-    bundle = {
+    accepted = {
         "entities": [
             {"ref": "evt", "type": "event", "name": "Launch",
              "eventKind": "sessionCaptured", "status": "live"},
@@ -893,8 +900,19 @@ def test_direct_route_live_event_status_is_refused(sdk):
         ],
         "connections": [{"from": "evt", "to": "o", "operator": "IMPL"}],
     }
-    violations = sdk._validate_bundle(bundle)
-    assert violations, "a non-terminal Event status passed Phase 1"
+    assert sdk._validate_bundle(accepted) == [], (
+        "a lifecycle word on a bundle Event was refused at Phase 1")
+
+    refused = {
+        "entities": [
+            {"ref": "evt", "type": "event", "name": "Launch",
+             "eventKind": "sessionCaptured", "status": "scheduled"},
+            {"ref": "o", "type": "object", "name": "Delta"},
+        ],
+        "connections": [{"from": "evt", "to": "o", "operator": "IMPL"}],
+    }
+    violations = sdk._validate_bundle(refused)
+    assert violations, "a non-word Event status passed Phase 1"
     assert any("for an :Event" in v["message"] for v in violations)
     # ZERO mutation — the point of a Phase-1 refusal.
     assert _count(sdk, "MATCH (n:Event {name:'Launch'}) RETURN count(n)") == 0

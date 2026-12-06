@@ -17265,8 +17265,8 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
                 "neutral Beta(1,1) EP would coalesce to is NOT returned here, "
                 "because it is a fallback rather than a measurement."),
             "entityLabel": label,
-            # `:Event` has no lifecycle and is never an EP participant; saying
-            # which labels CAN carry a belief keeps the answer diagnosable.
+            # `:Event` is never an EP participant (its lifecycle is not a
+            # belief); saying which labels CAN carry one keeps this diagnosable.
             "beliefCarriedBy": ["Point", "Subject", "Object"],
         }),
         "lastBeliefWrite": (
@@ -56687,7 +56687,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 218 tracked files (500 distinct
+# ABSOLUTE line number from 220 tracked files (507 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

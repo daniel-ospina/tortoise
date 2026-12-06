@@ -1509,10 +1509,12 @@ _FOLDED_STATUS = "\x00folded"
 #: `search_engine._status_vocab_for`, the ONE family→vocabulary dispatcher, at
 #: call time; this map only says WHERE the status lives on each label and whether
 #: the legacy `outdated` conjunct applies — facts about the SCHEMA, which the
-#: record owns. `source`/`event` are absent because they carry no status on the
-#: dense leg today: `search_engine._STATUS_FILTERED_LABELS` is
-#: ``("Point", "Object", "Subject")``, and `Source`/`Event` are not in it — so
-#: adding them here would filter rows the graph leg still returns.
+#: record owns. `source` is absent because it carries no status on the dense leg
+#: today. `event` answers :data:`_FOLDED_STATUS` (added with `Event` to
+#: `search_engine._STATUS_FILTERED_LABELS` in #15147): the record's `event` table
+#: has no `status` COLUMN — the word rides the `props` jsonb, which `node_from_row`
+#: seeds into `node.props` — so there is nothing to put in a SQL predicate and the
+#: cage is applied from the folded row view, exactly as `object`/`subject` do.
 #:
 #: ⛔ `object`/`subject` ANSWER :data:`_FOLDED_STATUS`, WHICH IS NOT A COLUMN, and
 #: the distinction is the whole of `#13422`. Their status is a projection-owned
@@ -1552,6 +1554,7 @@ _STATUS_COLUMN: dict[str, tuple[str, bool]] = {
     "operator": ("status", True),
     "object": (_FOLDED_STATUS, False),
     "subject": (_FOLDED_STATUS, False),
+    "event": (_FOLDED_STATUS, False),
 }
 
 
