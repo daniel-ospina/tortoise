@@ -37,8 +37,9 @@ describe a different population. Both legs below ran on a namespace of their own
 fix. ⛔ Cite the sha, never `HEAD~N` — the offset moves with every commit added
 here, and after merge `HEAD~1` on `main` is an unrelated commit. `8af6e1845c` is
 not THIS branch's fork point: this branch sits on `origin/main` and carries the
-review commits, so `git merge-base HEAD origin/main` is later — the sha is named
-because it is the last convenient pre-fix tree, not because it is an ancestor):
+review commits, so `git merge-base HEAD origin/main` is later. The sha is named
+because it is the last convenient pre-fix tree on `main`'s history — it IS an
+ancestor of this head, which is why the `git worktree add` recipe below works):
 
 ```text
 namespace=before-…  rows_scanned=4
