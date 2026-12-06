@@ -31,6 +31,7 @@ DE2E suite legs owned by this slice:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -6287,3 +6288,100 @@ class TestThe12120HostedAboutObjectAnchor:
         assert after and after[0][0] == 0, (
             "the exact-only arm wrote a NEW edge onto a carrier of a RETIRED "
             f"entity where the folded arm refuses: {after}")
+
+
+@pytest.fixture
+def journaled_commit_lane(tmp_path, monkeypatch):
+    """A commit lane whose SDK journal is WIRED (#15457).
+
+    The shared ``patched_tortoise_sdk`` fixture deliberately DROPS
+    ``event_log_path`` ("no event files in temp DBs"), so no test that uses
+    ``client`` can observe a journal at all. This fixture keeps the REAL
+    constructor and the real ``_make_sdk`` journal wiring, and isolates the run
+    with its own org graph so the ambient lane DB (docker or embedded) is safe
+    to share.
+    """
+    import uuid as _uuid
+
+    events = tmp_path / "events"
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(events))
+    org = f"test-15457-{_uuid.uuid4().hex[:10]}"
+    app.dependency_overrides[get_current_org] = lambda: dict(
+        TEST_TEAM, org_id=org, key_id=f"test-key-{_uuid.uuid4().hex[:8]}")
+    try:
+        with verdict_client(app) as tc:
+            yield tc, org
+    finally:
+        app.dependency_overrides.clear()
+        # No graph teardown: the org carries the `test-` prefix, which is what the
+        # conftest hygiene sweep reaps (#4240's belt). A raw `g.query(...) DELETE`
+        # here would be an untyped public-word receiver, and
+        # `tools/sdk_privatise.py --check` is a RATCHET — a lint of the diff, not
+        # of the graph, so the cleanup buys nothing worth that red.
+
+
+class Test15457TheCommitAnchorsClaimEdgeIsJournaled:
+    """#15457 — the commit receiver's claim→Object edge must survive a rebuild.
+
+    `_execute_commit_writes`' §6b about-anchor attached every id-carrying target
+    with ONE raw `MERGE` that emits no `EntityLinked`. The Point replayed
+    (`PointAdded`) and the Object replayed (`ObjectRegistered`), but the edge had
+    no record naming it, so `rebuild_all` dropped it — on THIS lane for EVERY
+    payload point, whether or not the payload registered the entity. That is the
+    §2296 live-only-edge class, in its broader form, on the one lane that does
+    not go through `session_link.link_entity`.
+
+    The fix routes the STRING-id targets through that same shared journaled
+    writer (the capture seam's call), and leaves the two shapes it cannot carry
+    on the raw MERGE: an id-less row (no id to address, and the fold may not
+    mint — §4.3's residual non-durable class) and a non-string id (the fold's
+    `_writable_id` refuses it as malformed).
+
+    MUTATION: restore the single raw `MERGE`
+    (`proj.g.query("MATCH (p:Point {id:$pid}), (o:Object) WHERE o.id IN $ids
+    MERGE (p)-[:aboutObject]->(o)", params={…, "ids": _targets})`) → no
+    `EntityLinked` is journaled, the edge set is non-empty live and EMPTY after
+    the rebuild, and this REDs.
+    """
+
+    def test_a_commits_claim_edge_reaches_the_journal_and_survives_rebuild(
+            self, journaled_commit_lane):
+        import json
+        from pathlib import Path
+
+        from tortoise import hosted_api as ha
+
+        client, org = journaled_commit_lane
+        raw = _raw_payload(1, session_id="s15457-commit",
+                           points=[_point(0, about_entities=["Alpha"])])
+        resp = _commit(client, raw)
+        assert resp.status_code == 200, resp.text[:800]
+
+        proj = ha._make_sdk(namespace=org)._get_proj()
+        live = {r[0] for r in proj.g.ro_query(
+            "MATCH (p:Point)-[:aboutObject]->(o:Object {name:'Alpha'}) "
+            "RETURN o.id").result_set}
+        assert live, "fixture drift: the commit wrote no claim→Object edge"
+
+        log_path = Path(ha._resolve_event_log_path(
+            namespace=org, graph_name=None))
+        types = []
+        if log_path.exists():
+            for line in log_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    with contextlib.suppress(ValueError):
+                        types.append(json.loads(line).get("type"))
+        assert "EntityLinked" in types, (
+            "the commit's claim attachment was not journaled — a rebuild will "
+            f"drop it (journal types: {sorted(set(types))})")
+        assert "PointAdded" in types and "ObjectRegistered" in types, (
+            f"the commit's nodes were not journaled: {sorted(set(types))}")
+
+        proj.rebuild_all(str(log_path.parent), confirm_destructive=True)
+
+        post = {r[0] for r in proj.g.ro_query(
+            "MATCH (p:Point)-[:aboutObject]->(o:Object {name:'Alpha'}) "
+            "RETURN o.id").result_set}
+        assert post == live, (
+            "the commit's claim→Object edge did not survive the rebuild\n"
+            f" live={sorted(live)}\n post={sorted(post)}")
