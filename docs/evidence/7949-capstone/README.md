@@ -255,8 +255,8 @@ Two of them are still re-checked, because a surviving pin derives them from the 
 reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
 README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
 table-scoped one: the same two spans also print elsewhere in this document, so a step-table
-row alone dropping or misprinting them would NOT red it. The rest — the eight bare `:NNNN`
-step cites in this table — are re-checked by nothing: the symbol each row names is the claim, and the
+row alone dropping or misprinting them would NOT red it. Every other number this table prints —
+the bare `:NNNN` call-site cites and the `sdk.py` fold cite alike — is re-checked by nothing: the symbol each row names is the claim, and the
 number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
@@ -1206,12 +1206,13 @@ without drift it is symbol-only on purpose. (`tests/test_7949_capstone_measure.p
 each cause string and the composition line carry, so one cannot be dropped silently; the
 number's resolution is checked against the tree when it is re-derived.)
 
-⚠️ **What that sweep can and cannot read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
-they_do` resolves a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
+⚠️ **What the sweep could and could not read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
+they_do` resolved a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
 prefixed cite
 says which tree to look in. A bare `` `:NNNN` `` / `` `:NNNN-NNNN` `` continuation — the shape the
 step table and the S2.2/S2.3 paragraphs use for the second and later cites into a file they have
-already named — names no file, so that sweep does not match it and CANNOT resolve it. The per-
+already named — names no file, so that sweep did not match it and could not resolve it. That leg
+is deleted now, with the rest of the line-number pins (2026-12-06). The per-
 surface numbers are still checked, from the other side: `_EXTRACTOR_SITES` derives each of them
 from the tree and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers` requires
 this document and the `docs/00_index.md` row to print exactly those numbers. Every OTHER bare

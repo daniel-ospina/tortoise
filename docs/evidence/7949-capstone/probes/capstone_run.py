@@ -40,8 +40,8 @@ the corrected reading:
    while the README's one-symbol row was right. The
    SYMBOL is authoritative and the line is a convenience — the two
    FILE-NAMED cites above were resolved against the tree by the bundle's sweep
-   (``_bundle_sweep``, also deleted 2026-12-06), the bare ``:20151`` by the pin
-   the next paragraph names, and each of the nine bare step
+   (``_bundle_sweep``, also deleted 2026-12-06), the bare ``:20151`` by a
+   probe-cite pin that is deleted too, and each of the nine bare step
    cites USED to be resolved by a pin
    (``tests/test_7949_capstone_verdict_check.py::
    test_the_probes_line_citations_resolve_too``, which required the cited line

@@ -5251,7 +5251,8 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 # ONE document is row-scoped: `docs/00_index.md` routes ~140 table rows, so another
 # epic's `sdk.py` cite there is not about these numbers. The extractor's
 # architecture doc was row-scoped too until 2026-12-06, when its filter was
-# deleted with the sweep; it is unscoped now, and nothing reads it.
+# deleted with the sweep. It is unscoped now, and it is read as TEXT by the E2
+# content check — never for its cites.
 
 _BUNDLE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),
