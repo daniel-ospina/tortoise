@@ -23,8 +23,10 @@ import ast
 import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import re
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -5335,24 +5337,32 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert tokens == {"IMPL", "NAND", "hasPart"}, claimed.group(1)
     known = set(_score()["directions"]) | {"IMPL", "NAND"}
     assert tokens <= known, (tokens - known)
-    # ⛔ AND THE LINE RANGE IS THE CITATION'S CONTENT (#14691 review, round 9).
-    # The filename and the predicate set were pinned, the range was not:
-    # `entity_reads.py:551-559` → `:533-541` (same length) left 86 passed and moved
-    # the citation onto `entity_relations`' def line — the read that returns NO
-    # direction, i.e. exactly the contrast this field exists to draw. The cited
-    # lines are read out of the file, so a moved range cannot stay green.
-    span = re.search(r"(tortoise/[\w/]+\.py):(\d+)-(\d+)",
-                     d4["evidence"]["code_path"])
-    assert span, d4["evidence"]["code_path"]
-    path, start, end = span.group(1), int(span.group(2)), int(span.group(3))
-    cited = (REPO / path).read_text().splitlines()[start - 1:end]
-    text = "\n".join(cited)
+    # ⛔ AND THE PREDICATE LIST IS READ OUT OF THE CODE, NOT OUT OF A CITATION
+    # (#14691 review, round 9, then #15187). Round 9 read the artifact's cited
+    # LINE RANGE, because `entity_reads.py:551-559` → `:533-541` (same length) left
+    # 86 passed and moved the citation onto `entity_relations`' def line. But that
+    # range is a DOCSTRING: the arm was satisfied by PROSE, so a range sliding onto
+    # comments stayed green while the code it named could have lost a predicate.
+    # The read is `search_engine.get_relationships` (`_expand_relationships`' leg,
+    # named by `entity_reads` itself), so its CODE is what must carry the tokens.
+    code = _cypher_code(
+        _function_code("tortoise/search_engine.py", "get_relationships"))
     for token in tokens:
-        assert token in text, (
-            f"D4 cites {path}:{start}-{end} as the read that covers {token}, and "
-            f"those lines do not mention it: {text[:120]!r}")
-    assert "EPISTEMIC" in text.upper(), (
-        f"D4's cited range no longer states the read is epistemic-only: {text[:120]!r}")
+        assert token in code, (
+            f"D4 says the read covers {token}; `search_engine.get_relationships`'s "
+            f"CODE does not mention it: {code[:160]!r}")
+    # ⛔ AND THE "ONLY" HALF IS THE LITERAL, NOT A WORD (#15187 review, P3):
+    # `"EPISTEMIC" in code.upper()` graded the WORD, which three places in that body
+    # satisfy (`epistemic_disjunction`, `epistemic_label_queries`, and the
+    # `one epistemic label — ` warning) — so WIDENING the read to
+    # `IMPL|NAND|hasPart|dependsOn` stayed green, i.e. the half of the sentence that
+    # says "only" was graded not at all. The type filters are the literal, and they
+    # are what is read now.
+    typed = {p for types in re.findall(r"\[[a-z]\d?:([A-Za-z|]+)\]", code)
+             for p in types.split("|")}
+    assert typed == tokens, (
+        f"D4 says the read is typed to {sorted(tokens)}; `get_relationships`'s code "
+        f"types it to {sorted(typed)}")
     assert "tortoise/entity_reads.py" in d4["evidence"]["code_path"]
     assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
         "D4's code_path names a file this tree does not have")
@@ -5659,32 +5669,132 @@ def _producer_answered(reply, call=None):
                                   else {"ok": True, "reply": reply})
 
 
-def _cited_range(text: str):
-    """`(path, start, end, lines)` for the first `file.py:start-end` in `text`."""
-    span = re.search(r"((?:tortoise/)?[\w/]+\.py):(\d+)-(\d+)", text or "")
-    assert span, f"no citation to check: {text!r}"
-    path, start, end = span.group(1), int(span.group(2)), int(span.group(3))
-    target = REPO / path if (REPO / path).is_file() else REPO / "tortoise" / path
-    assert target.is_file(), f"cited file does not exist: {path}"
-    lines = target.read_text().splitlines()[start - 1:end]
-    assert lines, f"{path}:{start}-{end} is empty"
-    return path, start, end, "\n".join(lines)
+def _comment_columns(src: str) -> dict[int, int]:
+    """`{line: column}` for every Python COMMENT token in `src`.
+
+    ⛔ A LINE-PREFIX TEST IS NOT A COMMENT TEST (#15187 review, P3-1): the first cut
+    dropped only lines whose first non-space character was `#`, so a TRAILING comment
+    survived into the graded text — replay: delete `_hop_query`'s reverse UNION branch
+    and put `# reverse leg was <-[r]-` at the end of the root branch, and the D1 arrow
+    arm stayed GREEN with the reverse branch GONE. Read the tokens instead; a `#`
+    inside a string literal is not a comment and must not be cut.
+    """
+    columns: dict[int, int] = {}
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type == tokenize.COMMENT:
+            columns[tok.start[0]] = tok.start[1]
+    return columns
+
+
+def _code_lines(path: str, start: int, end: int) -> list[str]:
+    """Absolute lines `start..end` of `path`, comment tokens cut, blank lines dropped."""
+    src = (REPO / path).read_text()
+    lines, cuts = src.splitlines(), _comment_columns(src)
+    out = []
+    for lineno in range(start, end + 1):
+        line = lines[lineno - 1]
+        if lineno in cuts:
+            line = line[:cuts[lineno]]
+        if line.strip():
+            out.append(line)
+    return out
+
+
+_CYPHER_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def _cypher_code(text: str) -> str:
+    """`text` with the QUERY's own comments cut as well as Python's.
+
+    ⛔ A PYTHON-COMMENT CUT IS NOT A QUERY-PROSE CUT (#15187 review, P3-1/P3-2). The
+    Cypher lives inside f-string literals, where `//` and `/* */` are LIVE comments that
+    `tokenize` cannot see — and this repo writes both (`tortoise/analyze.py` carries `//`
+    notes inside its queries, `tortoise/cypher_guard.py` masks `/* */` as prose). Replays:
+    delete `get_relationships`' type filter and leave `// was [r:IMPL|NAND|hasPart]`, or
+    delete `_hop_query`'s reverse branch and leave `/* reverse leg was <-[r]- */`, and the
+    arm stayed GREEN with the code GONE — the same false PASS, one syntax deeper. Neither
+    form occurs in the two ranges today, so this cuts nothing but a note.
+    """
+    return _CYPHER_COMMENT.sub("", text)
+
+
+def _function_code(path: str, name: str) -> str:
+    """The CODE lines of `def <name>` in `path`: docstring and comments removed.
+
+    ⛔ #15187: a citation is a claim about a LINE RANGE, and a range drifts. The D1
+    and D4 ranges are therefore DERIVED from the symbol (the shape `_hop_query_range`
+    already uses for D1's live literal) instead of trusted from the committed
+    artifact, and the docstring is dropped. Both halves are measured, not stylistic:
+
+      * the artifact's `explore_connections` cite read `navigation.py:272-297` while
+        the derivation yielded **271-296** — a frozen artifact's ordinal, one line
+        stale, and the arm stayed GREEN on it: its fixed window ended 11 lines past
+        the reverse-arrow line (`<-[r]-` at 286, window end 297), so up to 11 inserted
+        lines kept both arrows inside the slice (measured: GREEN at +1/+5/+10/+11
+        inserted above `_hop_query`, RED at +12). Nothing checked that the window was
+        the RIGHT one — and that same range's comments restate both arrow forms,
+        which is separately why a code mutant stayed green in it;
+      * D4's cited `entity_reads.py:551-559` is a **DOCSTRING**. A token arm that
+        read those lines was satisfied by PROSE, i.e. it reported green about a
+        range that contains no code at all.
+
+    A prose edit can no longer stand in for a code fact: mutating the docstring
+    leaves this green, mutating the predicate list turns it red.
+
+    ⛔ THE SPAN COMES FROM THE AST, NOT FROM A `def ` PREFIX SCAN (#15187 review,
+    P3-2). A prefix scan finds the wrong end as soon as a body holds a column-0 line
+    inside a multi-line string, and "the first body line that starts with `\"\"\"`"
+    is not "the first STATEMENT": on a docstring-less target whose first statement is
+    `q = (<a triple-quoted literal>)` it deleted that CODE line and returned an
+    unclosed paren with
+    no assert firing. `ast` gives the exact function span and the docstring node, so
+    the guarantees below are the ones checked: no docstring -> assert, no such
+    top-level function -> assert.
+    """
+    src = (REPO / path).read_text()
+    fn = next((node for node in ast.parse(src).body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and node.name == name), None)
+    assert fn is not None, (
+        f"{path} has no top-level `def {name}` — the derivation behind this arm has "
+        "stopped working, so the arm is decoration")
+    first = fn.body[0] if fn.body else None
+    assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+        and isinstance(first.value.value, str), (
+        f"{name} in {path} does not open with a docstring, so this arm's prose/code "
+        "split is built on an assumption that no longer holds — re-derive it")
+    doc = range(first.lineno, (first.end_lineno or first.lineno) + 1)
+    lines, cuts = src.splitlines(), _comment_columns(src)
+    out = []
+    for lineno in range(fn.lineno, (fn.end_lineno or fn.lineno) + 1):
+        if lineno in doc:
+            continue
+        line = lines[lineno - 1]
+        if lineno in cuts:
+            line = line[:cuts[lineno]]
+        if line.strip():
+            out.append(line)
+    return "\n".join(out)
 
 
 def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     r"""Reds if a door finding's `code_path`/citation, or its counted population, lies.
 
-    This function carries D1's two cited ranges, D3's counted populations and
-    D6's owner population; the "all six" it used to claim was never true (D2/D4/D5
-    have no arm here), and D6's citation arm is now deleted outright (#15411) —
-    see the note below.
+    This function carries D1's two CODE claims (the union really merges both
+    directions, and the read really covers its three predicates — the "ONLY" half
+    is graded in the D4 arm), D3's counted populations and D6's owner population;
+    the "all six" it used to claim was never true (D2/D4/D5 have no arm here), and
+    D6's citation arm is now deleted outright (#15411) — see the note below.
 
     ⛔ #14691 review, round 10. The round-9 arm pinned D4's range; the reviewer then
     measured the SAME defect on the other three findings — every one of these is
     byte-neutral, keeps the artifact's size and re-derives cleanly:
-      D1: `hasPart` → `ownedBy` in `structural_edges_seen`; `551-559` → `533-541`;
-          `navigation.py:172-179` → `:166-173`
+      D1: `hasPart` → `ownedBy` in `structural_edges_seen`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
+    Citation ORDINALS are deliberately no longer graded (#15187): both D1 ranges are
+    derived from the symbol, so re-pointing the artifact's `551-559` → `533-541`
+    (which this file DID catch before) is invisible here BY DESIGN — the frozen
+    bundle's ordinals are not claims this file polices any more.
 
     D6's citation arm (which aimed at the mutant `sdk.py:62739-62758` →
     `:61000-61019`, unrelated code) is DELETED (#15411): it was a line-range pin
@@ -5693,8 +5803,12 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     inside the range. The arm that actually reddened `main` is its sibling's
     quoted-`MATCH` check, deleted in
     `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
-    A citation is a claim about a LINE RANGE, so each remaining range is read out
-    of the file and asked whether it is about the thing it is cited for.
+    A citation is a claim about a LINE RANGE, so each remaining range is asked
+    whether it is about the thing it is cited for. Its range is DERIVED from the
+    symbol (`_hop_query_range`, `_function_code`), never taken from the committed
+    artifact's ordinal and never read off a docstring (#15187) — the artifact is a
+    FROZEN bundle from a measured head, and pinning a live test to its line numbers
+    is the drift class behind #15187, #15411 and #15412.
     """
     score = _score()
     readback = _readback()
@@ -5714,19 +5828,34 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert seen == {"dependsOn", "hasPart", "managedBy", "ownedBy"}, sorted(seen)
     assert seen <= structural, sorted(seen - structural)
     assert seen.isdisjoint(epistemic)
-    _, _, _, union_lines = _cited_range(d1["explore_connections"])
+    # ⛔ THE RANGE IS DERIVED, NOT READ OUT OF THE ARTIFACT (#15187). `_hop_query_range`
+    # is the derivation the free-figure guard already trusts; slicing the artifact's
+    # cite instead made the arm police a frozen ordinal.
+    hop_start, hop_end = _hop_query_range()
+    union_lines = _cypher_code(
+        "\n".join(_code_lines("tortoise/navigation.py", hop_start, hop_end)))
     # ⛔ BOTH ARM DIRECTIONS, not the word UNION (#14691 review, round 13, P3-3): a
     # range holding the ROOT-branch union join passed, because it also says UNION.
     # The claim is that the read merges the two directions, so both arrow forms must
-    # be in the cited lines.
+    # be in the derived lines.
+    # ⛔ AND A QUERY'S OWN COMMENT IS PROSE TOO (#15187 review, P3-1/P3-3): the reverse
+    # leg lives INSIDE an f-string, where Cypher's `//` and `/* */` comments are live
+    # text tokenize cannot see — this repo writes such notes in f-string queries
+    # (`tortoise/analyze.py` does). Replay: delete the reverse branch and leave either
+    # note behind -> the arm stayed GREEN with the branch GONE. `_cypher_code` cuts them
+    # first; the literal carries neither form in a value today.
     compact = re.sub(r"\s+", "", union_lines)
     assert "-[r]->" in compact and "<-[r]-" in compact, (
-        f"D1 cites {d1['explore_connections']!r} for the undirected read; those "
-        f"lines do not merge both directions: {union_lines[:160]!r}")
-    _, _, _, expand_lines = _cited_range(d1["expand_relationships"])
+        f"D1 says {d1['explore_connections']!r}; `_hop_query`'s literal does not "
+        f"merge both directions: {union_lines[:160]!r}")
+    # D1's expand claim is about `search_engine.get_relationships` — the leg
+    # `entity_reads`' own docstring names — so the predicates are looked for in THAT
+    # function's code, not in a range the artifact happens to carry.
+    expand_lines = _cypher_code(
+        _function_code("tortoise/search_engine.py", "get_relationships"))
     for predicate in ("IMPL", "NAND", "hasPart"):
         assert predicate in expand_lines, (
-            f"D1's expand citation no longer covers {predicate}: "
+            f"D1's expand claim no longer covers {predicate}: "
             f"{expand_lines[:120]!r}")
 
     # ── D3: the counts must be the probes they name
