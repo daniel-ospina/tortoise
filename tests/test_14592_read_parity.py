@@ -840,8 +840,18 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     `_layer_payload` and `entity_reads`, and it survives only on unmerged
     #14621 refs (the `wip/cy-14593` branch, "not for merge", and its snapshot/
     backup refs) — the reconciled squash that landed
-    (`bbef0b8840d7`) carries none of it, and `git log -S"_kind_prop" origin/main
-    -- tortoise/hosted_api.py tortoise/entity_reads.py` is EMPTY. So this arm
+    (`bbef0b8840d7`) carries none of it. ⛔ The `-S` check is stated PER FILE,
+    because the two halves of that commit use DIFFERENT spellings and one
+    command cannot see both: `hosted_api` re-attached via `_kind_prop`
+    (`git log -S"_kind_prop" origin/main -- tortoise/hosted_api.py` is EMPTY),
+    while `entity_reads` re-attached via `kind_name` — so
+    `-S"_kind_prop"` over that file is VACUOUS, and `-S"kind_name"` is not a
+    substitute either (it hits an unrelated `kind_namespace_is_approved`
+    comment, `e952a6c6a6fe6`). The half that spelling defeats is proven
+    POSITIVELY instead: `origin/main`'s `list_layer` returns
+    `publishable_payload(dict(r[0]), …)` (`entity_reads.py:330`) and
+    `hosted_api._layer_payload` returns `publishable_payload(...)` — no
+    re-attach arm exists in either. So this arm
     pins the state of MAIN, and a resurrected `wip/cy-14593` SHOULD red it: that
     branch reintroduces the very divergence #14659 reports. What it removes is
     the possibility of a SILENT one, which is the only shape this defect class
@@ -886,17 +896,21 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
                 params={"i": hybrid_id, "u": "https://example.test/parity-14659",
                         "t": secret}, read_only=False)
             monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda *a, **k: sdk)
-            # ⛔ `sdk._get_entity`, NOT `sdk.get_entity`. `tortoise_get_entity(id)`
-            # dispatches to the PUBLIC `get_entity` (``mcp_server``), which in the
-            # DEFAULT record-disarmed deployment delegates straight to this
-            # accessor — listing both would count one path twice and assert
-            # nothing extra. The armed `prefer`/`record` arm is a DECLARED residual
-            # (`get_entity`'s own docstring, and `_layer_payload`'s: the served row
-            # carries no label set to grade and adds `servedFrom`/
-            # `fallbackReason`), so pinning it here would red on a deployment mode
-            # the code declares out of scope.
+            # ⛔ BOTH `sdk.get_entity` AND `sdk._get_entity`. The public `get_entity`
+            # is the method `tortoise_get_entity` actually calls
+            # (`mcp_server` -> `_get_org_sdk().get_entity`), and it routes through
+            # `_get_entity_served`, a DIFFERENT function whose DEFAULT record-disarmed
+            # arm is the one that reaches `_get_entity`. Pinning only the accessor
+            # left the door #14659 NAMES ungraded: a key added in `_get_entity_served`'s
+            # off arm would have left this parity pin green. The armed
+            # `prefer`/`record` arm stays a DECLARED residual (`get_entity`'s own
+            # docstring, and `_layer_payload`'s: the served row carries no label set to
+            # grade and adds `servedFrom`/`fallbackReason`), so it is not pinned here —
+            # it would red on a deployment mode the code declares out of scope.
             doors = {
-                "sdk._get_entity (behind tortoise_get_entity, record disarmed)":
+                "sdk.get_entity (the method behind tortoise_get_entity, record disarmed)":
+                    sdk.get_entity(hybrid_id),
+                "sdk._get_entity (its cache accessor)":
                     sdk._get_entity(hybrid_id),
                 "mcp_server._get_auto_detect (the tortoise_get(id) arm)":
                     mcp_server._get_auto_detect(hybrid_id),
