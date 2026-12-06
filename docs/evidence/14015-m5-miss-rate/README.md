@@ -524,7 +524,7 @@ smaller tenant outright):
 **The relationship, in one sentence each — and they point in opposite directions, which is the finding.**
 
 1. **MB per dollar is flat, by design: the price is linear in the window.** USD per MB is 0.2468 /
-   0.2451 / 0.2423 across the three tiers — a spread of **1.9 %** — because every window is the same
+   0.2451 / 0.2423 across the three tiers — a spread of **1.8 %** — because every window is the same
    30 %-of-price rule against the same vendor rate (§8). So **no tier is a cheaper way to buy a
    megabyte.**
 2. **The miss rate is concave in MB, so pp per dollar FALLS as the tier grows** — 0.77 → 0.63 → 0.10
