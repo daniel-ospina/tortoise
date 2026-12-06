@@ -139,10 +139,13 @@ Three mechanisms, each measured in this run:
    full scan does not enumerate Events, `unresolved.event` 25 of 25) means no match can be checked through the
    doors either. The doubling is the witness; the per-Point claim is not.
 
-⛔ **D8 still stands, unreconciled:** the receipt's `stats.points` sums to **65** (pass 1) and **58** (pass 2),
-the receipt's `points[]` rows number **63** (pass 2), and the graph's taxonomy delta is **137** with
-`pointkinds` `statement +75 / event +40`. Four quantities, one window. The restatement share is computed over
-the population `RULE_T1` names (the receipt's rows) and is stated with its denominator for that reason.
+⛔ **D8 still stands, unreconciled:** for **pass 2** — one window — there are **three** totals, which is how
+`t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile.why` and both earlier bundle reports state it:
+the receipt's `stats.points` sums to **58**, the receipt's `points[]` rows number **63**, and the graph's
+taxonomy delta is **137** with `pointkinds` `statement +75 / event +40` (= **115**). The fourth figure, the
+receipt's `stats.points` for **pass 1**, is **65** — a different window, and it is listed here only because
+D8's arithmetic is usually read across both passes. The restatement share is computed over the population
+`RULE_T1` names (the receipt's rows) and is stated with its denominator for that reason.
 
 ## 4. T2 — the goal resolves to nothing, and the entity leg is clean
 
@@ -179,8 +182,10 @@ either pass's `relation_write`.
 
 ⛔ **Read this as a NAME finding, not as invention.** At T5's 0.6 naming band both rows clear it (0.75 and
 0.667); at T1's 0.80 restatement band — the band `RULE_T3` borrows — they do not. ⚠️ **A recurrence, and the
-three runs do not share one shape:** `chilled-goods operation` (**0.667**, doc-02) is below the 0.8 band in
-**all three** runs — the one row they share. The rows joining it in the earlier runs score lower still:
+three runs do not share one shape** — those three being the two earlier **clean** runs §8's table names
+(`31a320e392`, `c70009dbbb`) and this one, which is the population the counts below are over:
+`chilled-goods operation` (**0.667**, doc-02) is below the 0.8 band in **all three** of them — the one row they
+share. The rows joining it in the earlier runs score lower still:
 `the ownership map` (**0.500**, doc-04) in both, and `the cold-chain rules as operational preferences`
 (**0.600**, doc-02) in the root run. This run's second row, `cold-chain below 4 degrees rule` (**0.75**), is
 the closest of the seven to clearing the band, and it misses on the `rule` suffix alone.
@@ -293,7 +298,8 @@ effect on the five tests.
   their predicate's wording in a co-stated document.
 - **D7 — "one thing, two sources" cannot be asked.** The `sources` door answers per-Source point counts, not
   point→Source links. T2's second target is therefore ungraded, not passed.
-- **D8 — four Point totals for one window** (§3). Unreconciled. It is also why no section claims a **per-Point**
+- **D8 — three Point totals for one pass-2 window** (§3): `stats.points` 58, `points[]` rows 63, taxonomy delta
+  137 (`pointkinds` 115). Unreconciled. It is also why no section claims a **per-Point**
   event re-mint: the graph's `pointkinds` count is visible, the event-kind Points themselves are not (§3.3).
 - **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** 299 Points end up in a graph whose
   typed full scan resolves **24** entities, and T3's population is the 24 (`t1-t5-score.json →
