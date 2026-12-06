@@ -95,11 +95,11 @@ uv run python tools/audit_doc_pins.py --json        # machine-readable
 uv run python tools/audit_doc_pins.py tests/foo.py  # one file
 ```
 
-**Measured population at `ad4cedfb74`:** `723` rows across `179` files; of those, **`333` rows across
-`74` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `390`
+**Measured population at `ad4cedfb74`:** `609` rows across `173` files; of those, **`256` rows across
+`71` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `353`
 assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`). Both counts are the
 tool's own `--by-file` footer rather than a hand tally, so they are reproducible at this head:
-`--by-file` prints `723 rows across 179 files`.
+`--by-file` prints `609 rows across 173 files`.
 
 Three precision passes shrank the population, and all three are part of the method rather than a
 correction to it:
@@ -142,23 +142,23 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 ## Classification
 
-**`333` doc rows classified** (one row per hit, each with a `why`):
+**`256` doc rows classified** (one row per hit, each with a `why`):
 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
-| **PIN** | **268** | delete — no owner permission is required to change this artifact |
+| **PIN** | **200** | delete — no owner permission is required to change this artifact |
 | **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
-| **UNCERTAIN** | **11** | do not touch — the specific question that would settle each row is named |
-| **BEHAVIOUR** | **11** | scanner false positive — grades the product (a selector's answer), not a doc |
+| **UNCERTAIN** | **8** | do not touch — the specific question that would settle each row is named |
+| **BEHAVIOUR** | **5** | scanner false positive — grades the product (a selector's answer), not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
 
 - `ROWS.md` — every row: `file:line · asserts · artifact · verdict · why`.
 - `BY-FILE.md` — the same split per test file, for batching deletions.
 
-The deletion work batches well: **`tests/test_paired_expansion_ab_2518.py` alone carries 63 PIN rows**
-(pinning the prose of one research brief — 63 rows in this document tier, and 67 rows the tool reports
-for the file in total, the other 4 being source-text rows over `tortoise/sdk.py`), and
-`test_s3_prior_ablation.py` 29 (`README.md` + an architecture doc). Ten files carry 188 of the 268 pins.
+The deletion work batches well: **`tests/test_s3_prior_ablation.py` carries 29 PIN rows**, then
+`test_curation_11469.py` 18 and `test_s4_reeemit_tax.py` / `test_ax_write_eval.py` 16 each. The ten
+files carrying the most PIN rows carry 128 of the 200 pins (counted from the `PIN` column, not from
+the largest row counts — `test_bridge_table.py` has many rows and none of them is a pin).
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
 
@@ -176,7 +176,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 |---|---|---|---|
 | `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 4 rows** (`test_2350_validity_precision.py` ×3 + the owner-gate sentence in `test_doc_affiliation_frontmatter.py`) | **NO** |
 | `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold | **NO** |
-| MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus 5 source-text rows over `config/surface-manifest.yml` | **NO** (the manifest is a *drift* control) |
+| MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
 | shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 2 rows** (`test_mcp_bridge.py`) | **NO** |
@@ -198,7 +198,7 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 
 ## Not classified — `unverified`
 
-- **`390` source-text rows** (`.py`/`.sh`/`.yml`): docstring, comment and source-spelling pins. Real
+- **`353` source-text rows** (`.py`/`.sh`/`.yml`): docstring, comment and source-spelling pins. Real
   pins exist there (e.g. `assert "offline" in cli_src.lower()`), but the tier mixes them with genuine
   behaviour assertions over parsed configs and would need per-row inspection that this lane's budget
   did not cover. `uv run python tools/audit_doc_pins.py --json` enumerates them; they are **not**
@@ -215,21 +215,33 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
   that would add rows needing their own verdicts, so it is out of scope here and tracked on
   #15400; until it lands the list must not be read as exhaustive.
-- **The `artifact` column is a resolved path, and it degrades to a leaf when the path is held in a
-  variable.** `(BUNDLE / "README.md").read_text()` resolves to the root `README.md`, so **42 rows name
-  a document they may not read** (they are evidence-bundle and tool READMEs, and they are classified
-  PIN on the same reasoning, so no verdict depends on the label — but the label is a fallback, not a
-  measurement). Two rows that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to
-  `client/README.md` / `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL**
-  rather than PIN. `_is_text_read()` now resolves the path expression instead of the whole call (the
-  encoding kwarg was being treated as a path literal) and the literal JOIN is tried before any single
-  literal — which is what corrected 11 rows off the root `README.md`. The name-held residual is #15400.
+- **A row whose document cannot be resolved is WITHDRAWN, not guessed.** The leaf tie-break used to
+  pick the SHORTEST tracked path sharing a basename. Measured on the previous head, that fired on
+  **77 doc rows**, and it made `docs/epics/2026-08-24-test-db-migration/research-brief.md` read as the
+  most-pinned document in the repo (66 rows) when **no test reads it at all**, while the four
+  `docs/research/*/research-brief.md` files that really are pinned read as unpinned. The `artifact`
+  cell is the only evidence a verdict rests on, so an unresolvable document is now **no row at all**:
+  those 77 are withdrawn (PIN 68, BEHAVIOUR 6, UNCERTAIN 3) and are **not authorisations**. What that
+  closed is the tie-break; it does not make the column a measurement, see the caveat below.
+- **The `artifact` column is a resolved path, and one residual class still degrades to a leaf.**
+  `(BUNDLE / "README.md").read_text()` — where the directory is held in a NAME, not a literal —
+  resolves to the root `README.md` (it is a tracked path, so the join step finds it). **47 rows still
+  name a bare basename**, and for most of them that is not the document read (evidence-bundle and tool
+  READMEs, a shipped dashboard `SKILL.md`). They are classified on the same reasoning as their true
+  document — all prose, no canonical-set member — so no verdict flips *today*, but that is a property
+  of this population, not of the instrument. **The deletion lane must therefore re-derive `artifact`
+  from the source for any row it acts on**, and treat a bare-basename cell as unverified. Two rows
+  that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md` /
+  `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL** rather than PIN.
+  `_is_text_read()` now resolves the path expression instead of the whole call (the encoding kwarg was
+  treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
+  off the root `README.md`. The name-held residual is #15400.
 - **The scanned population is the test tree minus five directories.** `repo_files()` globs
   `tests/test_*.py` / `tests/*_test.py`, and git's wildmatch does not cross `/` before the prefix, so
   `tests/e2e/`, `tests/bench/`, `tests/eval/`, `tests/longmem_eval/` and `tests/integration/` are never
-  opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
-  doc-tier** (measured by running the scanner over the widened globs at this head: 723 → 734 rows).
-  The `723 / 333` figures above are therefore the population this tool scans, not the whole test tree,
+  opened — **99 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
+  doc-tier** (measured by running the scanner over the widened globs at this head: 609 → 620 rows).
+  The `609 / 256` figures above are therefore the population this tool scans, not the whole test tree,
   and the candidate primitive printed above counts more files than it opens. Tracked on #15400, which
   also records why the wider glob is not shipped alone: those 5 rows would all be mis-credited to the
   root `README.md` until the constant folding lands.

@@ -106,8 +106,16 @@ def resolve_document(node: ast.AST, tracked: list[str], tracked_set: set[str]) -
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
-        # Ambiguous leaf (two tracked files share a name) — prefer the shortest path.
-        return min(matches, key=len)
+        # FAIL CLOSED. Several tracked files share this basename and nothing in the
+        # expression says which one, so a shortest-path tie-break is a coin flip
+        # unrelated to what the test read — measured on the previous head, it fired
+        # on 77 doc rows and made `docs/epics/2026-08-24-test-db-migration/research-brief.md`
+        # read as the most-pinned document in the repo (66 rows) when no test reads
+        # it at all, while the four `docs/research/*/research-brief.md` files that ARE
+        # pinned read as unpinned. The `artifact` cell is the only evidence a verdict
+        # rests on, so a row whose document cannot be resolved is not an
+        # authorisation: emit NO row rather than a plausible one.
+        return None
     return None
 
 
