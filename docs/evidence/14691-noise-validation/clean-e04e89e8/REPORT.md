@@ -47,8 +47,9 @@ fix) and the tenant consolidation.
 ## 1. The answer in one sentence
 
 **No — a second reading of the same six documents still builds a second model of their claims: the entity
-layer holds (Subject +0, Object +1, no duplicate names) and the relation layer does not grow at all
-(15 → 10 edges), but the Point layer grows 162 → 299 (+137, +85%), **22 of the 54** newly minted pass-2 Points
+layer holds (Subject +0, Object +1, no duplicate names) and the relation leg writes fewer rows on
+re-ingestion (15 → 10) while still minting 4 edges pass 1 never wrote — 18 distinct edges across the two
+passes against pass 1's 14 — but the Point layer grows 162 → 299 (+137, +85%), **22 of the 54** newly minted pass-2 Points
 re-state a pass-1 Point at the 0.8 band (40.7 % — and the other **9** of the 63 rows are not new at all: they
 resolved to the existing pass-1 node and minted nothing), every event-kind Point is minted twice (40 → 80), no
 decision is minted as a decision-kind entity, and two of the six orphans and the single unsupported relation
@@ -58,11 +59,11 @@ are names the extractor coined rather than words the business used.**
 
 | # | test | target (from the issue) | measured | verdict |
 |---|---|---|---|---|
-| **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relations 15 → 10 (−5)**. pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `rephrase_linked` **0**, `merges` **0** — **22 of the 54 `new` rows restate a pass-1 Point** (40.7 %), and the **9** `content_hash_hit` rows resolved to the existing pass-1 node and minted nothing (the score artifact's `restated_points_pass_2` reports **31 of 63** over the whole receipt-row population, which counts those 9 pre-existing nodes; see §3 mechanism 1). Event-kind Points **40 → 80** — exactly double. | **FAIL** |
+| **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relation rows written 15 → 10 (−5)**, though **4** of pass 2's **9** distinct edges are new — **18** distinct across both passes vs pass 1's **14** (§3). pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `rephrase_linked` **0**, `merges` **0** — **22 of the 54 `new` rows restate a pass-1 Point** (40.7 %), and the **9** `content_hash_hit` rows resolved to the existing pass-1 node and minted nothing (the score artifact's `restated_points_pass_2` reports **31 of 63** over the whole receipt-row population, which counts those 9 pre-existing nodes; see §3 mechanism 1). Event-kind Points **40 → 80** — exactly double. | **FAIL** |
 | **T2** | same fact, two wordings | **+0 entities, +1 source link** | entity delta across the doc-06 ingest = `Object 0 + Subject 0` = **0** ✅ · source rows `5 → 6` = **+1** (⛔ the point→Source *link* itself is ungraded — D7) · **goal resolution: `shared` ids = `[]`** — doc-03 emits **1** goal point, doc-06 emits **4** candidates, none reuses a doc-03 id ❌. doc-06's own ingest added `Point +26`, `Event +2`. | **FAIL** |
 | **T3** | orphan share | low, **every orphan explainable** as standalone | orphan share **6 of 24 = 25 %** — the *majority* conjunct **passes** (75 % carry a written entity→entity edge) · traceability conjunct **fails on 2 of 6**: `cold-chain below 4 degrees rule` (best **0.75**, doc-02) and `chilled-goods operation` (**0.667**, doc-02). The other four clear the 0.8 band exactly or near-exactly (`temperature log`, `cold chain`, `food safety auditor`, `the ColdPath cold-chain audit`). | **FAIL** |
 | **T4** | type collapse | decisions as the decision/event type, roles as Subjects, documents as Sources | flat distribution **non-degenerate** (`Point 299 · Event 25 · Subject 10 · Object 15 · Source 12`) ✅ · documents leg **6/6** ingested documents carry a Source, `sources_with_points` 12 ✅ · roles leg **4** Subject-layer role entities (`Sales Lead`, `Finance Director`, `Operations Lead`, `food safety auditor`) ✅ · **decision leg: `decision_entities: []`** — the artifact's `decisions_stated: 3` counts decision-worded Points (all from doc-05; the corpus has exactly **two** literal `Decision:` sentences, doc-01 and doc-05, and doc-01's landed as *"ColdPath Logistics is our chosen delivery partner"*, which the scorer's matcher does not catch), and every one lands as a `statement` Point; **no `core:decision` entity is minted**. **8** distinct kinds used. | **FAIL** |
-| **T5** | invented connections | every sampled relation stated or directly implied | **25 relations sampled** (all 15 pass-1 + all 10 pass-2), **24 supported** — **14 verbatim, 10 paraphrase**, **1 `none`**: `renegotiation with NordicFreight --ownedBy--> Marta Reyes` (source name best overlap **0.50**). ⛔ **The edge itself is stated verbatim in doc-05**: *"Marta Reyes owns renegotiating with NordicFreight."* — see §7. Predicate histogram `ownedBy` 13 · `related` 7 · `dependsOn` 3 · `managedBy` 1 · `IMPL` 1. | **FAIL** |
+| **T5** | invented connections | every sampled relation stated or directly implied | **25 relation rows sampled** (all 15 pass-1 + all 10 pass-2 — **18 distinct edges**, a row written in both passes being sampled once per pass), **24 supported** — **14 verbatim, 10 paraphrase**, **1 `none`**: `renegotiation with NordicFreight --ownedBy--> Marta Reyes` (source name best overlap **0.50**). ⛔ **The edge itself is stated verbatim in doc-05**: *"Marta Reyes owns renegotiating with NordicFreight."* — see §7. Predicate histogram `ownedBy` 13 · `related` 7 · `dependsOn` 3 · `managedBy` 1 · `IMPL` 1. | **FAIL** |
 
 **Five FAIL. The capstone's closing condition is not met.** Two of the five (T3, T5) fail on the measurement's
 own band while the relation/referent **is** in the text — §5 and §7 say exactly which, and neither is
@@ -84,7 +85,20 @@ What grew, and what did not:
 | `Source` | 6 | 12 | +6 (one per re-uploaded document — expected) |
 | `structure.total` | 132 | 247 | +115 |
 | `operators` | 30 | 52 | +22 |
-| relations written | 15 | 10 | **−5** |
+| relation rows written | 15 | 10 | **−5** |
+| distinct relation edges, cumulative | 14 | 18 | **+4** |
+
+⛔ **`relation rows written` is a per-pass write-receipt row count, not the graph's edge population** — the
+artifacts are `t1-t5-score.json → tests.T1.relations.{written_pass_1,written_pass_2}` (15 / 10), and the graph
+holds **152** edges at the end (`ingest-receipt.json → graph_overview_after.audit.edge_count`), most of them
+Source/Point plumbing. The honest reading of the relation leg is the row below it, derived from the write
+receipts themselves: **14 distinct `(predicate, src_id, dst_id)` triples in pass 1, 9 in pass 2, 18 in the
+union — so 4 of pass 2's 9 edges are new**, and 9 of pass 1's 14 were not re-written. Two of the four are
+unambiguously new edges rather than re-statements: the `ownedBy` out of `1a24d0a50f2-33daa4861929`
+(`renegotiation with NordicFreight`, `createdAt 2026-12-06T20:27:31` — pass 2, so the node did not exist when
+pass 1 wrote) and the `IMPL` into `restaurant account definition`, which no pass-1 relation row names. So the
+relation leg is **not clean on re-ingestion** either; ⛔ `RULE_T1` does not grade relations at all, so this
+figure is reported beside the verdict and changes none of it.
 
 The two layers behave differently, and the difference is the finding: **entity identity holds; the claim layer
 does not.** The `+1` Object is **one genuinely new entity**, `renegotiation with NordicFreight`
@@ -186,7 +200,8 @@ appears or does not.
 
 ## 7. T5 — 24 supported, 1 flagged, and that one is stated in the text
 
-Sampling rule: every relation either pass's write receipt says it wrote — 15 + 10. Tiers: **14 verbatim**
+Sampling rule: every relation either pass's write receipt says it wrote — 15 + 10 rows, **18 distinct edges**
+(the last three lines of §3's table derive the same population). Tiers: **14 verbatim**
 (both endpoint names in one document), **10 paraphrase** (an endpoint is the extractor's own re-wording at
 ≥ 0.6), **1 `none`**.
 
