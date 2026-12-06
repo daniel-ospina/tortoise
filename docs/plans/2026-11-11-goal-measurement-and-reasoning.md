@@ -38,10 +38,12 @@ issues (#11825, #11826, #11824) at the same number.
 >
 > ⚠️ **Both criteria are now MET — by the vocabulary promotion, not by this doc.** `indicator` is a core
 > Object kind (`docs/ONTOLOGY.md` §5/§6) and `CANONICAL_OBJECT_KINDS` carries it, so the grep datum now
-> reads **non-zero** and reachability holds for a product-strategy goal too. The datum sentence is kept
-> verbatim because `tests/test_11923_goal_measurement_doc_consistency.py` reads it: the tripwire was
-> **retargeted, not deleted** — it now asserts the grep is non-zero, so a future edit that drops the kind
-> from the ontology reds here instead of silently restoring the exact defect this doc was written about.
+> reads **non-zero** and reachability holds for a product-strategy goal too. ⛔ The datum sentence is
+> NO LONGER read by anything: the pin that graded it
+> (`tests/test_11923_goal_measurement_doc_consistency.py`) was a document-shape test deleted by
+> `#14924`, so the tripwire is gone with it — a future edit that drops the kind from the ontology
+> will **not** red here. Re-verify by hand (the grep above reads non-zero at this head), and if the
+> class is worth a machine check, it belongs on the ontology's own contract, not on this doc's prose.
 
 ---
 
