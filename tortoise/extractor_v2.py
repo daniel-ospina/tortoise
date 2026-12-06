@@ -3165,9 +3165,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                            session_id: str | None = None) -> dict:
     """#15456: live claims ATTACHED to the entities this capture resolved.
 
-    One query per attachment label present on the seeds (so one, in the shipped
-    shape — the entity legs derive ``object`` queries only) and capped rows per
-    entity, mirroring the existing legs' bounds. The liveness rule is
+    One query per attachment label that HAS SEEDS — one in a capture that
+    resolved objects only, two once a retrieved point carries an
+    ``aboutSubject`` edge of its own — and capped rows per entity, mirroring the
+    existing legs' bounds. ⚠️ **Not "always one":** the entity legs derive
+    ``object`` queries only, but the point-side seed source (a candidate point's
+    own attachment) puts the Subject bucket in play, which is the half
+    ``_STRUCTURAL_REL_BY_LABEL`` exists to keep. The liveness rule is
     ``live._terminal_excluded`` — the ONE terminal predicate, never a hand-rolled
     status set (#2901: a hand-written subset is how ``outdated`` was omitted from
     three readers) — so a superseded/retracted claim cannot enter the prior set
@@ -3201,6 +3205,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         return {"rows": [], "report": report}
     get_proj = getattr(sdk, "_get_proj", None)
     if not callable(get_proj):
+        # ⛔ NOT `error: None`. The documented contract reads `rows: 0` + `error:
+        # None` as *"the leg ran and found nothing"*, so returning that shape from
+        # a client that holds no graph reports a measured absence where there was
+        # no measurement — the exact inversion §4.4 I1 is about, and the reverse
+        # of this leg's own reason for existing. `error` is the "did NOT run"
+        # signal here, which is what the Returns block says it is.
+        report["error"] = "no projection (sdk._get_proj) — traversal did not run"
         return {"rows": [], "report": report}
     try:
         graph = getattr(get_proj(), "g", None)
@@ -3208,6 +3219,8 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         report["error"] = f"{type(e).__name__}: {e}"
         return {"rows": [], "report": report}
     if graph is None:
+        # Same rule as the no-projection arm above: nothing was traversed.
+        report["error"] = "the projection holds no graph — traversal did not run"
         return {"rows": [], "report": report}
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
@@ -4120,6 +4133,27 @@ def _render_search_results(search: dict) -> str:
         return (f"{empty_note}\n\n(no graph search results)"
                 if empty_note else "(no graph search results)")
     note = _failure_policy.lookup_note(search)
+    # #15456 / #5095 I1: the attachment traversal's failure has to reach the PASS
+    # THAT DECIDES, not only the run's report. `lookup_state` grades the query
+    # legs (object/event/point), and the traversal is deliberately not one of
+    # them (a fourth key would grade a lookup PARTIAL while `_short_legs` — which
+    # iterates `LEGS` — named no short leg). Without this clause the prompt is
+    # byte-identical between "the traversal ran and found nothing attached" and
+    # "the traversal did not run", which is a measured absence the reviewer is
+    # invited to conclude from. The asymmetry is stated, not hidden: the traversal
+    # can only WIDEN the candidate set, so its failure never forbids the work —
+    # it forbids the identity claim that rests on it.
+    _structural = search.get("structural_prior") or {}
+    if _structural.get("error"):
+        _sp_note = (
+            "(the ATTACHMENT TRAVERSAL did not run — "
+            f"{_structural['error']}; claims attached to the entities this "
+            "capture resolved were not in the prior set, so whether a candidate "
+            "already exists ON AN ATTACHMENT EDGE is UNRESOLVED — not absent. "
+            "Emit EVERY candidate you would have emitted anyway and complete the "
+            "list as usual; do NOT record a link_before_create entry for a "
+            "candidate resting on an attachment you could not check.)")
+        note = f"{note}\n\n{_sp_note}" if note else _sp_note
     if search.get("degraded"):
         # A degraded lookup has no priors to render (the handler is reachable
         # only from the FIRST query, so zero rows were collected) — the note is

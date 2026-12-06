@@ -287,9 +287,59 @@ def test_a_client_without_a_projection_is_inert(monkeypatch, live_backend):
 
     assert search["degraded"] is False
     assert "p-text" in _point_ids(search)
-    assert search["structural_prior"] == {"entities": 1, "rows": 0, "error": None}, (
-        "a lightweight client holds no graph to traverse — the leg is inert, not "
-        "broken, and says so by contributing no rows and no error")
+    # ⛔ The inert client must NOT report `error: None`: the documented contract
+    # reads `rows: 0` + `error: None` as "the leg ran and found nothing", and this
+    # client holds no graph, so nothing was measured. The shape that says "did not
+    # run" is `error` set — the same signal the fail-open arm relies on.
+    assert search["structural_prior"]["rows"] == 0
+    assert search["structural_prior"]["error"], (
+        "a client with no graph did not traverse anything, so the report must say "
+        "so — `rows: 0` with no error is the 'ran and found nothing' shape")
+    assert "no projection" in search["structural_prior"]["error"]
+
+
+# ── 5b. and the failure reaches the prompt the gap reviewer reads ──────────
+
+
+def test_a_failed_traversal_is_stated_in_the_s4_prompt(monkeypatch, live_backend, graph):
+    """#15456 / #5095 I1 — a failure nobody reads is a swallowed failure.
+
+    `structural_prior["error"]` is the leg's report, but the S4 gap reviewer never
+    sees the dict: it sees `_render_search_results`. `failure_policy.lookup_state`
+    grades the object/event/point legs and the traversal is deliberately not one
+    of them, so without a clause here the prompt is byte-identical between "the
+    traversal ran and nothing is attached" and "the traversal did not run" — the
+    reviewer is then invited to conclude an absence from a check that never
+    happened, which is the I1 shape this whole PR is about.
+
+    FALSIFIER — value: whether the rendered text names the traversal's failure.
+    Delete the `_sp_note` block and the prompt says nothing about it, while
+    `error` stays set on the report — so every other arm stays green.
+    """
+    _install_fts(monkeypatch,
+                 entities=[{"id": "e1", "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(
+        _SDK(_BrokenProjection()), {"entities": [{"name": "Acme"}]}, "")
+
+    assert search["structural_prior"]["error"], "the report carries the failure"
+    rendered = v2._render_search_results(search)
+    assert "ATTACHMENT TRAVERSAL did not run" in rendered, (
+        "the S4 prompt must say the traversal did not run, or it reads as a "
+        "measured absence.\n" + rendered)
+    assert "UNRESOLVED" in rendered, "and it must name what may not be inferred"
+    # A CLEAN run must stay clean: no note about a traversal that did run.
+    healthy_entity = graph.entity("Object", "Healthy Acme", "company")
+    _install_fts(monkeypatch,
+                 entities=[{"id": healthy_entity, "name": "Healthy Acme",
+                            "kind": "company"}],
+                 points=[])
+    healthy = v2.search_graph(
+        _SDK(graph.proj), {"entities": [{"name": "Healthy Acme"}]}, "")
+    assert healthy["structural_prior"]["error"] is None, healthy["structural_prior"]
+    assert "ATTACHMENT TRAVERSAL did not run" not in v2._render_search_results(healthy), (
+        "the clause must not appear when the traversal succeeded")
 
 
 # ── 5. the documented shape is indexable on EVERY return path ──────────────
