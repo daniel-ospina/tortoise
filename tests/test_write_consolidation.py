@@ -361,10 +361,29 @@ class TestNudges:
         assert n["suggested_relation"] == "IMPL"
         assert "candidate" in n and "reason" in n
 
-    def test_nudges_suggest_nand_on_contradiction(self, sdk):
-        _make_point(sdk, content="widgets contradict the rollout plan")
-        r = sdk.create_entity("object", "widget rollout", objectKind="plan")
-        assert any(n["suggested_relation"] == "NAND" for n in r["nudges"])
+    def test_nudges_suggest_nand_only_for_a_STATED_opposition(self, sdk):
+        """`#15452` — a shared word nudged a NAND; a stated opposition still must.
+
+        `"widgets contradict the rollout plan"` used to be nudged `NAND` against a
+        stored `widget rollout` because the sentence CONTAINED the word
+        "contradict" and shared one token — it asserts nothing about the candidate.
+        Both halves are here because a fix that drops the first and the second has
+        disabled the feature rather than corrected it.
+        """
+        _make_point(sdk, content="the draft was written to the staging ledger")
+        probe = sdk.create_entity(
+            "point",
+            "Record durability probe: this exact claim must appear in the record",
+            pointKind="statement")
+        assert not any(n["suggested_relation"] == "NAND" for n in probe["nudges"]), (
+            f"a shared word is not a contradiction: {probe['nudges']}")
+
+        _make_point(sdk, content="the retention policy is reversible by the admin")
+        opposed = sdk.create_entity(
+            "point", "the retention policy is not reversible by the admin",
+            pointKind="statement")
+        assert any(n["suggested_relation"] == "NAND" for n in opposed["nudges"]), (
+            f"a stated opposition must still be a NAND nudge: {opposed['nudges']}")
 
     def test_nudges_suggest_mitigate_for_operator(self, sdk):
         a = _make_point(sdk, content="widgets are reliable")

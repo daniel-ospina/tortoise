@@ -208,6 +208,12 @@ from .retrieval_metering import metered_query as _metered_query
 # #2351 (epic #2349 E-derived): the asserted-vs-derived claim class — the ONE
 # home for the vocabulary, the override guard and the read contract.
 from . import claim_class as _claim_class
+# #15452: the ONE contradiction decider, shared with the dispatch arm. The write
+# door used to carry its own second rule (a `_NEGATION_MARKERS` substring XOR),
+# and that second copy is what kept minting NAND suggestions after `#14924`'s
+# constraint work landed in `connection_dispatch` — one seam, one decider
+# (`#14910` integrate-not-append).
+from .connection_dispatch import stated_opposition
 from . import file_indexer  # noqa: F401 — binds the classifier/identity module (§4.4); sourceKind registration is registry-owned (source_credibility.SOURCE_KIND_DEFAULTS)
 from .projection import FalkorProjection
 # #7951 §17.1: the single-writer scope the live doors open around their fold.
@@ -60183,9 +60189,6 @@ class TortoiseSDK:
 
     # ── Write nudges (epic #888 W2 — nudge, don't enforce) ───────────
 
-    _NUDGE_NAND_MARKERS = ("contradict", "disagree", "oppos", "invalid",
-                           "incorrect", "false claim")
-
     def _nudge_candidates(self, text: str, *, exclude_ids: list[str] | None = None,
                           limit: int = 3) -> list[dict]:
         """Lightweight candidate finder for write nudges (epic #888 W2).
@@ -60195,7 +60198,10 @@ class TortoiseSDK:
         label. Bounded scan (400 rows), top-``limit`` candidates by shared-token
         count. Suggested relation:
           - IMPL     — statement Point candidate (default support link)
-          - NAND     — either side carries contradiction markers
+          - NAND     — the two statements ASSERT incompatibility
+                       (:func:`~tortoise.connection_dispatch.stated_opposition`:
+                       one statement with a refutation on exactly one side). A
+                       shared word is never enough — that was `#15452`.
           - mitigate — candidate is an operator Point (mitigation anchor)
         Nudges are advisory only — surfaced in the write response, never
         enforced (the agent acts via create_operator + mitigate_operator, or
@@ -60236,14 +60242,16 @@ class TortoiseSDK:
             for row in scored["stored"][key]
         ][:limit]
 
-    #: Words that MARK a claim as the negative half of a pair. A contradiction
-    #: needs the mark on ONE side only — a marker on both sides is agreement
-    #: ("X is unsafe" vs "Y is unsafe" is not a conflict), and the pre-#15144
-    #: heuristic fired on either side, which is why its NAND suggestions were
-    #: noise on any claim containing "not".
-    _NEGATION_MARKERS = ("not ", "n't", "never", "no longer", "cannot",
-                         "contradict", "disagree", "opposite", "invalid",
-                         "incorrect", "false claim", "fails to", "refut")
+    #: ⛔ The marker list that USED to decide contradiction here is gone (`#15452`).
+    #: It was a substring test over `_NEGATION_MARKERS` with an XOR across the pair,
+    #: so a stored row and a new claim that merely shared one token were announced as
+    #: a `NAND` whenever one side happened to contain "not". The decision now comes
+    #: from the one shipped decider —
+    #: :func:`~tortoise.connection_dispatch.stated_opposition` — because a NAND may be
+    #: announced only when the TEXT (or a constraint set) asserts incompatibility, and
+    #: exclusivity is an inference under constraints, never a lexical difference
+    #: (`#14924`'s owner ruling). ⛔ Do not reintroduce a cue list here: this door had
+    #: a second copy of the contradiction rule and that copy is what survived the fix.
 
     def _connection_report(self, texts: dict, *, exclude_ids=None,
                            limit: int = 3, batch: dict | None = None) -> dict:
@@ -60360,9 +60368,7 @@ class TortoiseSDK:
                     best_key, best_overlap = key, overlap
             if not best_key:
                 continue
-            row_neg = any(m in blob.lower() for m in self._NEGATION_MARKERS)
-            call_neg = any(m in written[best_key].lower()
-                           for m in self._NEGATION_MARKERS)
+            row_claim = str(content or pname or plabel or "")
             row = {
                 "candidate": nid,
                 "score": best_overlap,
@@ -60377,15 +60383,29 @@ class TortoiseSDK:
                 row["relation"] = "mitigate"
                 row["reason"] += "; this Point is an operator (a mitigation anchor)"
                 supports.append(row)
-            elif row_neg != call_neg:
-                # Exactly ONE side is marked — the shape of a real tension.
-                # A mark on both sides is agreement, not a contradiction.
+            elif stated_opposition(written[best_key], row_claim)[0]:
+                # ⛔ A shared term is the CANDIDATE filter; the DECISION is whether
+                # the two statements assert incompatibility, and it is taken by the
+                # one shipped decider (`stated_opposition` — `#14924`'s localised
+                # refutation), never by a marker word (`#15452`). The substring XOR
+                # this replaces fired on any claim holding "not"/"no longer"/etc.
+                # against any stored row sharing one 4+ character token, so the word
+                # "written" was enough to announce a NAND. Measured on the `#14924`
+                # audit population: 52 of 94 counted operators labelled NAND, 49 of
+                # them spurious.
                 row["relation"] = "NAND"
                 row["reason"] += (
-                    "; one side is marked negative and the other is not")
+                    "; one side refutes the other with the SAME remaining claim")
                 contradicts.append(row)
             else:
+                # ⛔ NOT a contradiction, and not silence either: overlap alone says
+                # these two are CANDIDATES about the same words, so they surface as a
+                # candidate link whose relation is unasserted. `False` from
+                # `stated_opposition` is "the rule cannot decide", never "they agree".
                 row["relation"] = "IMPL"
+                row["reason"] += (
+                    "; a shared-term candidate only — no relation is asserted by "
+                    "either side")
                 supports.append(row)
         for bucket in (supports, contradicts):
             bucket.sort(key=lambda r: (-r["score"], r["candidate"]))
