@@ -1717,7 +1717,7 @@ _NON_FIGURE_TABLES = {
 def test_every_readme_table_is_registered_in_the_cell_pins():
     """The cell-recompute census is a CENSUS, not a list that only sees itself.
 
-    `_TABLES` names ten tables and every one is recomputed cell by cell — but a table ADDED to
+    `_TABLES` names fifteen tables and every one is recomputed cell by cell — but a table ADDED to
     the record and not registered here was invisible to every pin (measured on `d5bc1df8`:
     a new table carrying two real-but-transposed artifact values left 71/71 green, because the
     `%`/`pp` membership pins accept any figure the artifact holds SOMEWHERE). So the number of

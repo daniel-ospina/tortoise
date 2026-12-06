@@ -319,8 +319,9 @@ exponential-race reference to 4 dp. This is the without-replacement design, not 
 slip.)
 
 So an arm's `fault_in_rate` runs about **twice** the curve's at the same coverage (19.6 % arm vs
-10.2 % curve at `:Object`, `F = 0.5`; **1.22–2.15× across the published grid points**, and highest at
-`F = 0.75` — 1.95× `:Object` / 2.15× `:Point`), and **an arm-derived pp must not be
+10.2 % curve at `:Object`, `F = 0.5`; **1.22–2.15× across the published grid points**, peaking at
+`F = 0.25` for `:Object` — 1.98× — and at `F = 0.75` for `:Point` — 2.15×, where the curve value is
+interpolated between the 0.7 and 0.8 grid points rather than published), and **an arm-derived pp must not be
 compared with a curve-derived one**. §3's doubling gain is curve-derived; this section's Δ is
 arm-derived. Each is correct in its own terms and §7's conclusion survives the correction — with
 replacement the `:Object` delta is ~39 pp, i.e. larger — but the *ratio* between them is an artefact
@@ -340,8 +341,9 @@ of the sampler and is not quoted. The fix is a sampler change plus a re-cut of t
 
 ⚠️ **This floor MOVED with the corpus, and the movement is worth reading rather than smoothing.** The
 first cut of this record measured the same cell on a smaller harvest; on this corpus the `:Point` floor
-is 34.0 % under mass reads and 24.8 % under uniform. Both readings sit above M2's 28.7 %, i.e. the same
-order — a useful cross-check between two instruments on two corpora — and the spread is the depth-50
+is 34.0 % under mass reads and 24.8 % under uniform. 34.0 % sits above M2's 28.7 % and 24.8 % below it,
+so the two readings bracket it in the same order — a useful cross-check between two instruments on two
+corpora — and the spread is the depth-50
 reachability of a population whose size and composition both changed.
 
 ⛔ **But the floor is NOT a production number, and this is the one figure in the bundle that must not
@@ -492,7 +494,7 @@ through `W = F × S`):
    the MB at which a *fixed* pp/MB threshold is crossed grows with `S` — while the corresponding
    COVERAGE (`w_mb / S`) falls. The scale-free statement stays §3's: no label reaches the 2 pp-per-
    doubling bar at all, so no knee exists in the shape.
-   ⛔ **Team's 615 MB is above every one of these rows except at the largest tenants** — which is the
+   ⛔ **Team's 615 MB is above every cell of this table, at every tenant size** — which is the
    measured form of "*we're not nudging them to pay more*": a tenant big enough for team's window to
    bind is already past the point where more MB helps.
 
@@ -560,7 +562,7 @@ A silently partial curve is worse than a declared one. Every gap this cut knows 
 | **`S`, the tenant's graph size in MB** | No tenant census exists. §8's ~150 MB is a sampling **estimate** with omissions that bias it low. | Every §4/§5 row is published over a RANGE of `S` precisely because this one number is unknown. |
 | **The fused (dense) read** | `retrieval.mode = keyword_only` — this box has **no embedder** (`has_embedder = false`), and the canonical dev env (`uv sync --extra embeddings`) would need `#14196`'s `mode` fix before a re-cut there could even produce a shippable artifact. | The figure would cover the fused read. It does not, and no sentence here claims it does — the lexical leg is the leg a graph window bounds (§6.2). |
 | **The production-scale floor** | `found@deep` is a rate at a fixed depth 50, so it depends on how many documents compete for those ranks. Measured on 816 `:Point` nodes, not tens of thousands. | The :Point floor would RISE, not fall (§8). Direction is safe; the decimal is not. |
-| **The product's own observed fault-in** | **PR `#15448` (§13103's fault-in window) is OPEN at this head, not merged** — `mergeStateStatus: BLOCKED`, with `ai-review-gate` failing. So nothing in the shipped product evicts yet, and this curve is a projection of the SHIPPED WINDOW sizes onto measured usage concentration, not an observation of a running eviction path. | Once that lands, the same instrument re-run gives the same curve *and* the arms become a live-path check rather than a modelled one. |
+| **The product's own observed fault-in** | **PR `#15448` (#13103's fault-in window) is OPEN at this head, not merged** — `mergeStateStatus: DIRTY` (conflicting), with `ai-review-gate` failing. So nothing in the shipped product evicts yet, and this curve is a projection of the SHIPPED WINDOW sizes onto measured usage concentration, not an observation of a running eviction path. | Once that lands, the same instrument re-run gives the same curve *and* the arms become a live-path check rather than a modelled one. |
 | **`:Subject` / `:Source` / `:Event`** | `:Subject` shares `:Object`'s harvest class and leg and is not separately populated; `:Source`/`:Event` are anchored/key reads a window does not move the same way. | A per-label curve for each. No aggregate is published to paper over it (`#13989`). |
 
 **Reproducibility, measured — not asserted.** Two full runs at this head with the same corpus, params
