@@ -1,8 +1,11 @@
 """The MCP surface eval — one line per live tool, asserting the ANSWER, not a status.
 
-The product surface is settled at 27 tools — 26 at the owner's 2026-09-18 ruling
-(`pr=4120`), 27 since the 2026-10-17 `#3540` amendment
-(`docs/product/canonical-mcp-tools.md:22` states both numbers and owns the change).
+The product surface is settled at 27 tools — 23 proposed at the owner's 2026-09-18
+approval (`pr=4120`), a target of 26 at the 2026-09-22 amendment, and 27 since the
+2026-10-17 `#3540` amendment (`docs/product/canonical-mcp-tools.md:22` states the
+27/26 pair and owns the change; its `:32` records that "the **23** is this list's own
+proposal count; the **MCP target was 26 at that ruling**", i.e. at the 09-22 amendment,
+not at the 09-18 approval).
 `tests/test_mcp_surface_eval.py` drives every line here over the authenticated
 transport against the existing seeded fixture and asserts the `expect` fields;
 a tool with no line fails that suite, so a 28th tool cannot arrive unmeasured.
