@@ -11471,6 +11471,23 @@ surfaces:
   # production adapter's attribute contract — no DB, no graph, no docker, no network, no
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
+  # #15456: S3's STRUCTURAL prior leg — `search_graph` traverses from the entities
+  # the capture resolved (and from the entities a candidate point is attached to)
+  # via `aboutObject`/`aboutSubject`, instead of asking only whether the new
+  # sentence's wording ranks a prior inside the 40-row full-text window. Its
+  # subject is `tortoise/extractor_v2.py`, which NO `SOURCE_PATTERNS` entry names
+  # and which therefore resolves to `core` ALONE — measured with the shipped
+  # selector at this head: `--changed-files tortoise/extractor_v2.py` ->
+  # `surfaces: ["core"]`. So `core` is the only row that runs these pins on the
+  # one diff class that can break them; registering it anywhere else would leave
+  # `--integrity` green (`tools/ci_selection.py` MANIFEST DRIFT red is what an
+  # unlisted file produces) while every `extractor_v2.py` diff ran nothing.
+  # Hermetic on both lanes: the graph is the session's `shared_proj` (the
+  # sanctioned URI-aware construction — embedded by default, the lane's server
+  # when `TORTOISE_DB_URI` is set, so no `RAW_EMBEDDED_ALLOWLIST` /
+  # `TEST_NO_REDIRECT_STEMS` entry is owed), the FTS legs are stubbed, and there
+  # is no model call and no provider key.
+  - test_15456_structural_prior_leg.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
