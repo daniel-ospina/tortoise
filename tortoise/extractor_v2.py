@@ -3858,6 +3858,17 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     if _structural_ids:
         point_groups.append(_structural_ids)
     if degraded is not None:
+        # ⛔ The THIRD "did not run" path, and it was the one still reporting the
+        # clean shape. `degraded` is reachable only from the FIRST query, so no
+        # entity/point row survived, so the seed set is necessarily empty and
+        # `_structural_prior_rows` returns through its zero-seed arm with
+        # `error: None`. A reader would then infer "traversed, nothing attached"
+        # from a run whose graph was unreachable — the measured-absence inversion
+        # this whole key exists to prevent, on the most common production failure.
+        # The outer `degraded`/`reason` pair already says the search did not run;
+        # the leg's own report has to say the same thing about the leg.
+        if not structural["report"].get("error"):
+            structural["report"]["error"] = degraded
         return {
             "mode": mode, "degraded": True, "reason": degraded,
             "entities": entities,
@@ -3872,8 +3883,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             "query_coverage": coverage,
             "query_results": {"ran": [], "failed": []},
             # #15456: reported on BOTH exits so a reader never has to infer
-            # whether the traversal leg ran. On this path its seed set is empty
-            # (no entity/point row survived), so it reports `entities: 0`.
+            # whether the traversal leg ran — which is why `error` is set above
+            # rather than left `None` on this exit.
             "structural_prior": structural["report"],
         }
     out = {
