@@ -138,6 +138,12 @@ def guard_is_a_conjunct(predicate: object) -> bool:
     be a top-level `&&`, and the operand it is ANDed to must not itself be a bare disjunction.
     """
     text = normalise(predicate)
+    # ⛔ A `${{ … }}` WRAPPER IS SPELLING, NOT STRUCTURE (#15408 review). Unwrapped here
+    # because the wrapper's trailing `}}` otherwise reads as "something follows the guard",
+    # so `${{ always() && (G) }}` — the same predicate as `always() && (G)` — was refused as
+    # unguarded and red the scan, telling the author to add a guard they already had. That is
+    # the exact false red `normalise`'s double-quote rule exists to prevent, one spelling over.
+    text = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", text).strip()
     if _NEGATED_GUARD.search(text):
         return False
     if not all(arm in text for arm in GUARD_ARMS):

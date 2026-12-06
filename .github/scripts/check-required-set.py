@@ -505,7 +505,6 @@ def _guard_position(condition: str) -> tuple[str, str]:
         match = re.search(joined, text)
         if match and _depth_at(text, operator_at(match)) == 0:
             return "or", ""
-    # `&&`: strip the guard AND the conjunction it was ANDed with, then hand the rest back.
     # Any other position: substitute a NEUTRAL operand for EVERY occurrence of the guard and let
     # the ordinary classifiers grade what is left. `true` is the honest substitution — the guard
     # only subtracts fork PRs, so the remainder is the gate a MEMBER PR still has to meet. The

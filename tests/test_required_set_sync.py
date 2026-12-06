@@ -1874,10 +1874,35 @@ def test_the_fork_guard_is_producible_on_a_pr_ref(guard, cond):
     assert guard._gated_off_pr_refs({"if": cond}) is False, cond
 
 
+_GUARD = (
+    "github.event_name != 'pull_request' "
+    "|| github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
 @pytest.mark.parametrize("cond", [
     "github.event_name != 'pull_request'",  # the guard's first arm ALONE
     "github.event_name == 'push'",
     "github.event_name != 'pull_request' && github.event_name == 'push'",
+    # ⛔ THE PARENTHESISED AND NESTED SPELLINGS (#15408 review). These four were the whole
+    # reason `_guard_position`'s paren unwrap had to become DEPTH-CHECKED, and none of them
+    # was pinned: undoing that fix left 448 passed across the three classifier suites while
+    # `push && ((G) || needs.x)` classified PRODUCIBLE — a real deadlock reported as reachable,
+    # the one direction this classifier must never fail in. The MANDATED spelling
+    # `(existing) && (G)` is the first row, because a blind `text[1:-1]` mangles exactly it
+    # into `existing) && (G`, which still carries the guard, so the remainder went
+    # unclassified and the predicate fell through as producible.
+    f"(github.event_name == 'push') && ({_GUARD})",
+    f"(github.event_name == 'push' || github.event_name == 'schedule') && ({_GUARD})",
+    # A guard nested in a `||` the caller cannot subtract: the guard only ever ADDS a way to
+    # run, so a push-only predicate wrapped around a disjunct containing it is still push-only.
+    f"github.event_name == 'push' && (({_GUARD}) || needs.x == 'true')",
+    f"github.event_name == 'push' && (needs.x == 'true' || ({_GUARD}))",
+    # Two copies of the guard: the strip must be repeated (substitution now makes it
+    # duplicate-safe), or a second copy survives and the remainder is mis-read.
+    f"({_GUARD}) && ({_GUARD}) && github.event_name == 'push'",
+    # …and the guard's own `${{ }}` spelling, which every workflow may use interchangeably.
+    "github.event_name == 'push' && ${{ " + _GUARD + " }}",
 ])
 def test_a_lone_event_negation_stays_gated_off(guard, cond):
     """Fail-closed control: the exception is the TWO-ARM guard, not the negation.
