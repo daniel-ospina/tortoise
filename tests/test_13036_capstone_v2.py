@@ -892,9 +892,12 @@ _DRIVEN_BY_TEST = (
     # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
     # neither live nor in `RETIRED_DRIVEN` — driving it here reddened the accounting
     # gate below on a name that has no door to drive. It is NOT an `UNDRIVEN` entry
-    # either: `RETIRED_DRIVEN` is only for names the #3883 shim still ANSWERS, and this
-    # door answers a plain-text refusal, so listing it there would assert a shim reply
-    # that does not exist.
+    # either: `UNDRIVEN` is for a tool the registry STILL DECLARES and tenant HTTP
+    # still EXCLUDES — the gate asserts `set(UNDRIVEN) <= declared_excluded` and then
+    # PROBES each entry for the tenant door's refusal — so an archived name would fail
+    # both (no registry row to exclude, no door to refuse). (`RETIRED_DRIVEN` is the
+    # third list, for names the #3883 shim still ANSWERS; this door answers a plain-text
+    # refusal, so it is in neither.)
     #
     # The replacement is measured in TWO places, because the deleted case asserted two
     # different things: `tests/test_11609_door_retirement.py`
@@ -1340,17 +1343,26 @@ class TestWritesAreReadableBack:
         second identical call is `created is True` while the edge count stays
         one). So a NO-OP passes here — this arm does not catch it, and a
         docstring saying it did was measured false in #15367's review cycle 3.
-        ⚠️ Do NOT widen that to the whole tool. Three destinations, selected by the
-        TARGET SHAPE and the relation, never by `created`:
+        ⚠️ Do NOT widen that to the whole tool. For a `produces`-SHAPED call there are
+        three destinations, and only the first two hand back a `created` key:
         (1) a scalar `to_id` + `produces` → `create_edge`, above; (2) a scalar
         `IMPL`/`NAND` → `_create_direct_edge`, where `created = (pre[0][0] == 0)` IS a
         genuine creation flag and a re-link answers `created=False`, `deduped=True`;
         (3) a LIST target (`target_ids=`, or a list `to_id`) → the operator arm at any
-        count — the shape is the discriminant — where the relation is mapped through
+        count, where the relation is mapped through
         `pack_registry.SEMANTICS_MECHANISMS` (`produces` → `IMPL`) into
-        `sdk._create_operator`, whose reply carries `node` and NO `created` key at
-        all. So `produces` alone does not name a writer: the scalar form is the one
-        this arm drives.
+        `sdk._create_operator`, whose reply carries NO `created` key — and no `node`
+        envelope either (`id`, `is_operator`, `op_type`, `direction`,
+        `direction_basis`, `status`; the operator arm above reads
+        `out.get("node") or out` for exactly that reason).
+        ⛔ The LIST shape is not the only route to that arm: a scalar EPISTEMIC MEANING
+        (`supports`, `refutes`, …) mints a carrying operator too
+        (`sdk.link_entities`'s `_EPISTEMIC_RELATION_MEANINGS`), as does an explicit
+        `operator=true`. And this arm never reaches the SDK's other writers
+        (`wasDerivedFrom` → the derivation writer, `references` + `entity_label` → the
+        provenance writer), none of which hand back `created` either. So `produces`
+        alone does not name a writer, and `created` is meaningful on the structural
+        two only — which is the whole reason this docstring warns instead of asserting.
 
         ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is a
         function of the tokens THIS CALL passed — the ids as given, and the door's
