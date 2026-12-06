@@ -356,6 +356,49 @@ def test_capture_session_shape(sdk):
     assert isinstance(res["warnings"], list)
 
 
+def test_capture_receipt_carries_filing_quality(sdk):
+    """#15138: the capture path RECORDS what it filed, on the day it files it.
+
+    The block is additive and always present, and it is measured from the graph
+    over the ids this capture minted — so the number describes what landed. The
+    verdict for the offline mock's own extraction is asserted by CLASS, not by a
+    hard-coded string: a mock that stops wiring operators must flip the verdict
+    to a flagged one, which is exactly the regression this signal exists to
+    surface (and the reason this test asserts membership in the flagged set
+    only when the counts say no structure exists).
+    """
+    from tortoise import filing_quality as fq
+
+    res = sdk._capture_session(CONV)
+    block = res["filing"]
+    for key in ("verdict", "points", "operators", "objects", "subjects",
+                "sources", "edges", "reason"):
+        assert key in block, block
+    assert block["verdict"] in fq.VERDICTS
+    # ⛔ `measured` is ALWAYS present (#15138 review P2-5). It used to be
+    # omitted on success, which made a monitor that branches on it KeyError
+    # precisely on the good path.
+    assert block["measured"] is True
+    assert block["points"] >= 1
+    # The verdict must AGREE with the counts it reports — the block cannot say
+    # "structured" over a zero-operator, zero-entity shape.
+    shape = fq.FilingShape(points=block["points"],
+                           operators=block["operators"],
+                           objects=block["objects"],
+                           subjects=block["subjects"])
+    assert block["verdict"] == fq.classify(shape)[0]
+
+
+def test_replay_capture_reports_filing_as_not_measured(sdk):
+    """A replay runs no extraction — it must not report a clean zero (#15138)."""
+    res = sdk._capture_session(CONV)
+    sid = res["session_id"]
+    replay = sdk._capture_session(CONV, session_id=sid)
+    assert replay["extraction_mode"] == "replayed"
+    assert replay["filing"]["measured"] is False
+    assert "no extraction ran" in replay["filing"]["reason"]
+
+
 def test_capture_v2_persists_passthrough_props_on_node(sdk, monkeypatch):
     """#2813: the four E3 fields the v2 extractor emits (quote / when /
     search_keys / source_turn_id) must land as NODE properties — not merely
@@ -8315,3 +8358,79 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
     message = str(excinfo.value)
     assert "INCONCLUSIVE [#5049]" in message
     assert "POST /v1/sessions answered" in message
+
+
+def test_empty_capture_receipt_carries_the_filing_block(sdk):
+    """#15138 review P2-1: the block is documented ALWAYS present, and the two
+    early returns (blank session id, empty transcript) used to omit it — which
+    also made the `empty` verdict unreachable from the per-ingest path."""
+    from tortoise.sdk import _FILING_BLOCK_KEYS
+
+    for conv in ([{"role": "user", "content": "   "}],):
+        res = sdk._capture_session(conv)
+        assert res["ok"] is False
+        assert "filing" in res, res.keys()
+        assert res["filing"]["verdict"] == "empty"
+        assert set(_FILING_BLOCK_KEYS) <= set(res["filing"])
+
+
+def test_the_dedup_arm_is_not_a_coverage_gap__and_a_missing_id_is(sdk):
+    """#15138 review P2-3/P2-4: "minted nothing" has two causes.
+
+    The earlier version of this test re-captured the same conversation, which
+    takes the **replay** arm (`extracted == []`), so it never reached the dedup
+    arm at all — its assertion named "folded onto existing nodes" while the
+    code it passed through said "no extraction ran". Both arms are exercised
+    here, directly.
+    """
+    from tortoise.sdk import _capture_filing_block
+    from tortoise.write_verb import DEDUP_CONTENT_HASH_HIT
+
+    folded = _capture_filing_block(
+        object(), "s1",
+        [{"claim": "a", "dedup": DEDUP_CONTENT_HASH_HIT},
+         {"claim": "b", "dedup": DEDUP_CONTENT_HASH_HIT}], {})
+    assert folded["verdict"] == "not_applicable", folded
+    assert "folded onto existing nodes" in folded["reason"]
+
+    # A claim the extractor calls NEW but which came back WITHOUT an id is a
+    # broken provenance stamp — the regression this block exists to surface.
+    # It must NOT be filed under the same `not_applicable` as ordinary folding.
+    unstamped = _capture_filing_block(
+        object(), "s1", [{"claim": "a", "dedup": "new", "id": None}], {})
+    assert unstamped["verdict"] == "unmeasurable", unstamped
+    assert "no id" in unstamped["reason"]
+
+
+def test_a_replay_is_not_applicable_never_unmeasurable(sdk):
+    res = sdk._capture_session(CONV)
+    again = sdk._capture_session(CONV, session_id=res["session_id"])
+    assert again["filing"]["verdict"] == "not_applicable"
+    assert "no extraction ran" in again["filing"]["reason"]
+
+
+def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(sdk):
+    """#15138 review P2-2: a monitor reading `receipt["filing"]["points"]` — or
+    branching on `filing["measured"]` — must not KeyError on either arm.
+
+    ⛔ Both blocks are built by the REAL paths. An earlier version passed
+    `object()` as the projection for the "success" sample, so `measure()`
+    swallowed an AttributeError and the success arm was itself a FAILURE block;
+    the assertion then held even with `measured` reverted to failure-only, so it
+    could not fail for the regression it is named after (mutation-verified).
+    """
+    captured_block = sdk._capture_session(CONV)
+    captured = captured_block["filing"]                 # measured for real
+    assert captured["measured"] is True
+    assert captured["verdict"] in ("structured", "sparse", "thin",
+                                   "points_only", "no_operator_layer")
+
+    replay = sdk._capture_session(                      # the not-measured arm
+        CONV, session_id=captured_block["session_id"])["filing"]
+    assert replay["measured"] is False
+
+    # The key sets are identical, in BOTH directions.
+    assert set(captured) == set(replay), set(captured) ^ set(replay)
+    for key in ("verdict", "points", "operators", "objects", "subjects",
+                "sources", "edges", "reason", "measured"):
+        assert key in captured and key in replay
