@@ -87,11 +87,12 @@ from typing import Any
 #: undeclared on the way out (its WARNING tells the reader to ``rebuild_all``).
 #: Re-attaching it would resurrect a retired field on a hybrid at every door at
 #: once. #14659 was filed as an MCP-vs-REST divergence on this field and measured
-#: as NO divergence on main (the echo it cites survives only on unmerged #14621
-#: refs — the review branch ``refs/wip-review/cy-14593``, with snapshot refs
-#: ``refs/heads/cy-14593`` and ``refs/heads/backup-23578``; the names are the ones
-#: ``git for-each-ref --contains 9c42c8ded470`` prints, so a lane chasing this can
-#: check it) — and never landed); the parity pin lives in
+#: as NO divergence on main: the echo it cites survives only on unmerged #14621
+#: review refs and never landed. ⚠️ WHICH refs those are CHURNS as lanes are reaped
+#: and worktrees are pruned, so it is a COMMAND's answer and never this sentence's
+#: — run ``git for-each-ref --contains 9c42c8ded470`` and read what it prints. A
+#: ref name typed here rots into an unfalsifiable claim, and a lane that cannot
+#: resolve it reads a live risk as retired. The parity pin lives in
 #: ``tests/test_14592_read_parity.py``.
 LAYER_KIND_PROP: dict[str, str] = {
     "Object": "objectKind",

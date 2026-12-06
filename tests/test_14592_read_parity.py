@@ -855,7 +855,7 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     `publishable_payload(dict(r[0]), …)` (`entity_reads.list_layer`) and
     `hosted_api._layer_payload` returns `publishable_payload(...)` — no
     re-attach arm exists in either. So this arm
-    pins the state of MAIN, and a resurrected `refs/wip-review/cy-14593` SHOULD red it: that
+    pins the state of MAIN, and a resurrected #14621 review branch SHOULD red it: that
     branch reintroduces the very divergence #14659 reports. What it removes is
     the possibility of a SILENT one, which is the only shape this defect class
     closes in (a divergence stays invisible until someone diffs two payloads by
