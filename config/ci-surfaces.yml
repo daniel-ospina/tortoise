@@ -358,20 +358,22 @@ version: 1
 # carried here (that is `f999d92e721a`'s — `main`'s, the tip this branch merged, two folds on from
 # the `eee7e9b530518` this clause was first cut against: between that reading and this one `#15330`
 # (`bd08ba21199e5`) retired `tests/test_docs_citation_refs.py` and its `durations` row, and `#15355`
-# pruned ELEVEN document-shape pins) — the forward difference is FIVE members on this tree
-# (`test_15147_participation_predicate.py`, `test_15316_migration_targets_declared.py`,
-# `test_http_fixture_seam.py`, `test_install_cpu_torch_constraint_15284.py`,
-# `test_pip_constraints_gate.py`) and the backward
-# direction is FOURTEEN (those eleven document-shape pins plus `test_8920_harness_pointer.py`,
-# `test_13634_9063_pointer_resolves.py` and
-# `test_docs_citation_refs.py`). ⛔ AN EARLIER CUT READ `[]` IN BOTH DIRECTIONS AT THAT BASE; that
+# pruned ELEVEN document-shape pins) — the forward difference is SEVEN members on this tree
+# (`test_15147_participation_predicate.py`, `test_15251_security_baseline.py`,
+# `test_15316_migration_targets_declared.py`, `test_audit_doc_pins.py`, `test_http_fixture_seam.py`,
+# `test_install_cpu_torch_constraint_15284.py`, `test_pip_constraints_gate.py`) and the backward
+# direction is FOURTEEN — those eleven document-shape pins, which that base's region still carries,
+# plus `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
+# `test_docs_citation_refs.py`. ⛔ AN EARLIER CUT READ `[]` IN BOTH DIRECTIONS AT THAT BASE; that
 # was the reading of the tree the resolution was taken on, and it is not this head's.
 # Against `adab217981017`, the `origin/main` tip this lane started from, the same measurement is
-# NINE forward — those five plus the four `189d8831`'s region already carried
-# (`test_10893_last_used_not_in_the_path.py`, `test_14919_rest_ingest.py` (`#15164`),
-# `test_15144_filing_discipline.py` (`#15144`) and `test_15170_record_tenant_count.py`, all `main`'s
-# landings while this PR sat) — and the same FOURTEEN backward, which is why the older base names
-# five and not nine. The base alone does not identify a reading;
+# NINE forward — those seven plus `test_14919_rest_ingest.py` (`#15164`) and
+# `test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR sat —
+# and the same FOURTEEN backward, which is why the older base names seven and not nine. ⛔ THE TWO
+# COUNTS ARE NOT INTERCHANGEABLE: on `durations` keys alone the same two bases read FIVE and NINE,
+# because `test_15251_security_baseline.py` and `test_audit_doc_pins.py` are pool MEMBERS carrying
+# no `durations` row on either side — so the figures above are the pool sets, which is the sense
+# "member" has everywhere else in this block. The base alone does not identify a reading;
 # the head does, so a base-bound sentence that does not name its head is a fact about the past
 # stated as one about now. Neither reading is carried: each names its base, and neither is a
 # blanket word about a ref that advances under it.
@@ -786,9 +788,10 @@ version: 1
 # row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. THIS delta's own move is
 # stated above (the ONE row it adds re-packs the bins). ⛔ THIS HEAD AND
-# `origin/main` do NOT emit the same partition: measured with the verb on ITS OWN tree, `origin/main`
-# `eee7e9b530518` packs its twelve bins into two bands 0.1 s apart — EIGHT shards on the 795.1 s band
-# and FOUR on the 795.2 s band — while this head's split is the one the graded clause above states,
+# `origin/main` do NOT emit the same partition: measured with the verb on ITS OWN tree, `main`'s
+# PRE-FOLD tip `eee7e9b530518` packs its twelve bins into two bands 0.1 s apart — EIGHT shards on the
+# 795.1 s band and FOUR on the 795.2 s band — while the fold tip `f999d92e72` reads `eight at 793.9 /
+# four at 794.0` and this head's split is the one the graded clause above states,
 # and each figure here is measured on its own tree rather than carried between them.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
