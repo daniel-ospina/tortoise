@@ -177,12 +177,15 @@ PINNED_PROTOCOL_SHA256 = "118b75cfaf8dd72598a29fc0e797980818136a476afcfb8b4c7e6a
 # FIRST-RUN-PENDING (``metrics: {}`` / ``judge_pin: null``) — so there is no
 # comparability to preserve and nothing for ``--bless-protocol`` to re-bless.
 #
-# §15422 RE-PIN — SAME name, explicitly recorded, never a silent re-pin: the
+# #15422 RE-PIN — SAME name, explicitly recorded, never a silent re-pin: the
 # graded corpus moved when #12901's SDK final retirement (``127294ccad``)
 # privatised two SDK methods, and ``adversarial.py`` is part of the hashed
 # protocol surface, so the digest moved while this constant stayed at v4's
-# value and the pin was broken — unnoticed — until a CI shard ran it.  The
-# change is FOUR lines, all identifier-only: ``sdk.create_operator`` →
+# value and the pin was broken.  That went unnoticed by CI BY CONSTRUCTION —
+# ``tests/eval/**`` is not in the merge-gating set (owner decision A, #10194)
+# and ``eval-suite-manual.yml`` has no ``push``/``pull_request``/``schedule``
+# trigger, so nothing here can red a PR — it surfaced only on a direct run.
+# The change is FOUR lines, all identifier-only: ``sdk.create_operator`` →
 # ``sdk._create_operator`` and ``sdk.mitigate_operator`` →
 # ``sdk._mitigate_operator`` (twice each, at the two corpus arms).  The
 # four why-questions, every family, every rubric, ``schema.tripped_bars`` and
