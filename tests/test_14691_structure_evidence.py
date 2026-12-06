@@ -6135,9 +6135,10 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: character before it (`-` included, which a citation uses as a range or a flag tail),
 #: and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
-#: a `//`-led URL and an absolute path are not repo paths either, and a `..` SEGMENT is
-#: refused by `_first_py_path`'s post-check rather than by a lookahead here.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./-])(?!//)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
+#: a `//`-led URL, an absolute path and a `..` SEGMENT are not repo paths either; the
+#: first two are refused by the lookbehind (`/` cannot precede the match) and the third by
+#: `_first_py_path`'s post-check, not by a lookahead here.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./-])((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6157,8 +6158,9 @@ def _first_py_path(citation: str) -> str | None:
     normalises to `tortoise/x.py` instead of being refused for its spelling.
 
     ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): a `//`-led URL,
-    an absolute path and a `..`-led one are refused here, so the message that says the
-    citation "names no repo-relative `.py` path" is TRUE of what this returns. A `//`-hosted
+    an absolute path and a path carrying a `..` SEGMENT are refused here, so the message
+    that says the citation "names no repo-relative `.py` path" is TRUE of what this
+    returns. A `//`-hosted
     URL is therefore refused rather than truncated at its HOST — deliberate: these arms
     grade a cite a reader can follow in the tree. ⛔ A scheme WITHOUT slashes is a
     DIFFERENT shape and is not defended here: `file:a.py` returns `a.py` and
@@ -6211,17 +6213,22 @@ def _first_py_path(citation: str) -> str | None:
 
 
 # ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
-# (#15187 review, P3): reverting `[\w.]` to `[\w]`, or dropping the `..`-segment test,
-# the absolute refusal or the `./` loop, were ALL silent over the whole file — the
-# over-block that made the arms' message false, and the traversal the contract refuses,
-# could each return without a red. One line per measured SPELLING, and each names the arm
-# that refuses it: a pin two arms can satisfy stays green with either one gone, which is
+# (#15187 review, P3): reverting `[\w.]` to `[\w]`, or dropping the `-` from the
+# lookbehind, the `..`-segment test, the absolute refusal or the `./` loop, were ALL silent
+# over the whole file — the over-block that made the arms' message false, and the
+# traversal the contract refuses, could each return without a red. One line per measured
+# SPELLING, and each names the arm that refuses it: a pin two arms can satisfy stays green
+# with either one gone, which is
 # how this block started out. The two SUFFIX guards are pinned at the end, because they
 # carry the `.pyc` / `.py.orig` boundary the docstring above records as measured GREEN,
 # and dropping either was silent over the whole file.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
+assert _first_py_path("-tortoise/a.py") is None, (
+    "a `-` before the path is a range or a flag tail, not a path character — without it "
+    "in the lookbehind the leading `-` is dropped and the TRUNCATED `tortoise/a.py` is "
+    "graded as repo-relative (measured: reds under that mutant and under no other)")
 assert _first_py_path("tortoise/../a.py") is None, (
     r"an INNER `..` segment is not repo-relative — and it starts with neither `..` nor "
     r"`/`, so ONLY the segment test refuses it")
