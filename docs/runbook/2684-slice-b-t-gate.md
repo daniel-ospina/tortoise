@@ -56,7 +56,7 @@ explicitly or the numbers below are simply not re-read.
 | **Paid calls** | **0**. No reader, no judge, no graph, no network |
 | **Reader** | **none** — and none may be substituted: wave §3 freezes GPT-4o + the official judge for every product measurement |
 | **Answer accuracy** | **NOT measured.** No accuracy number exists here and none may be inferred from it. The census counts whether a value is *addressable*, not whether a reader then *sums* it |
-| **Derivation, not observation** | the receipts carry **no** span keys, so the census answers *"what does the shipped mechanism stamp on these committed points?"*. The reason is **structural, not chronological**: the measuring harness persists `ev2.run_s2(...)` — the S2 *model* output — and the span is stamped later, when `pt_entry` is built (its `turn_idx`/`span` fields, the latter stamped by `_value_verbatim_span`), so no re-ingest through that harness can put a span key in a receipt. (The receipts are **not** pre-#8659: they were committed `ecc7bc8ca8` on 2026-10-19, #8659 landed `2312845b6` on 2026-10-14.) Pinned by `test_the_census_is_a_rederivation_not_an_observation` so it is never published as an observed extraction rate |
+| **Derivation, not observation** | the receipts carry **no** span keys, so the census answers *"what does the shipped mechanism stamp on these committed points?"*. The reason is **structural, not chronological**: the measuring harness persists `ev2.run_s2(...)` — the S2 *model* output — and the span is stamped later, when `pt_entry` is built (its `source_turn_id` field, and the `span_start`/`span_end` pair stamped by `_value_verbatim_span`), so no re-ingest through that harness can put a span key in a receipt. (The receipts are **not** pre-#8659: they were committed `ecc7bc8ca8` on 2026-10-19, #8659 landed `2312845b6` on 2026-10-14.) Pinned by `test_the_census_is_a_rederivation_not_an_observation` so it is never published as an observed extraction rate |
 
 ---
 
@@ -221,7 +221,7 @@ restated as "this corpus has no near-duplicates".
 
 ⛔ **That zero is about ONE route — and the population it is measured over is the
 other half of the same trap.** `_same_fact` has a second, content-overlap-
-INDEPENDENT route (`_same_fact`): same `source_turn_id` **and** quote
+INDEPENDENT route — the same-turn route: same `source_turn_id` **and** quote
 overlap ≥ 0.75, with `_pkg_differ_value_critical(qa, qb)` consulted on the
 **quotes** first. Over the population dedupe actually sees — **every** extracted
 point of a session-arm, not the value-bearing narrowing this census otherwise
@@ -247,7 +247,7 @@ counts themselves, not merely on the divergence.
 
 ⛔ **And both quotes are the COMMITTED ones, not the receipt's raw strings** —
 §2.1's rule one field over. The write path rewrites a point's `quote` to the
-`_MAX_QUOTE` span at that point's own commit (`_write_span`'s cut, carried into `pt_entry`) and `_same_fact` compares the committed hit (`_same_fact`'s quote comparison), so the census reads its quotes through
+`_MAX_QUOTE` span at that point's own commit (`_write_span`'s cut, carried into `pt_entry`) and `_same_fact` compares the committed hit through `_pkg_differ_value_critical` and `_pkg_overlap`, so the census reads its quotes through
 `_stamp_inputs` — the same clamp the span half applies. The population differs on
 **3 of the 217 points** (exactly the three carrying a >200-char quote) and
 **every published count is clamp-invariant on it**: the table above
@@ -370,12 +370,11 @@ operators/NANDs, so it measures a raw-content baseline, not Tortoise.
 ## 5. Reproduce
 
 ```bash
-# the census, its invariants, and the four cite/mechanism tripwires (hermetic;
-# needs the carve-out because the suite's session gate requires a DB URI by
-# default):
+# the census and its invariants (hermetic; needs the carve-out because the
+# suite's session gate requires a DB URI by default):
 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
     tests/eval/write_path/test_value_span_census_2684.py -q -p no:cacheprovider
-# 15 passed
+# 11 passed
 
 # the mechanism's own unit pins:
 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_extractor_v2.py \
