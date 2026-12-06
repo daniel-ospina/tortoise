@@ -16791,18 +16791,20 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
     partition on a number nobody sampled.
 
-    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): FIVE arms red —
+    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): SIX arms red —
     this one plus `test_the_fast_shards_header_block_states_the_measured_emission`,
     `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
-    `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`
-    and `test_no_durations_row_claims_the_flat_default_at_a_measured_value` — while
-    `ci_selection.py --integrity` stays GREEN (`5 failed, 16 passed`, and the whole
-    file `6 failed, 505 passed`). ⛔ THE EARLIER CUT OF THIS PARAGRAPH SAID "every
-    other arm stays GREEN … no other arm reads a value", and that was true only on
-    the PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic
-    value arm could not see it. The membership entry this same PR adds is what brings
-    it into that population, so the two fixes together make the claim false — the
-    class of carried claim this repo spends its commits correcting.
+    `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
+    `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
+    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — while
+    `ci_selection.py --integrity` stays GREEN (`6 failed, 505 passed, 1 skipped` on the
+    whole file; a narrower `-k` selection shows five, which is where an earlier cut of
+    this paragraph got its `FIVE` — it undercounted, and the enumeration and the
+    `6 failed` disagreed in one sentence). ⛔ THE EARLIER CUT ALSO SAID "every other
+    arm stays GREEN … no other arm reads a value", and that was true only on the
+    PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
+    arm could not see it. The membership entry this same PR adds is what brings it into
+    that population.
 
     ⛔ WHAT THAT MEANS FOR THE VALUE ARM: once the MEMBERSHIP half is in,
     `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading` already

@@ -1,6 +1,8 @@
 # `mcp-surface/` — does every tool answer what its contract states?
 
-The surface is settled at 27 tools (owner ruling 2026-09-18, `pr=4120`). `cases.py`
+The surface is settled at 27 tools — 26 at the owner's 2026-09-18 ruling (`pr=4120`),
+27 since the 2026-10-17 `#3540` amendment (`docs/product/canonical-mcp-tools.md:22`
+states both numbers and owns the change). `cases.py`
 is **one line per tool**: a valid request, and the answer field(s) that prove it
 worked. `tests/test_mcp_surface_eval.py` drives every line over the authenticated
 transport against the existing seeded fixture (`test_13036_capstone_v2.py` — reused,

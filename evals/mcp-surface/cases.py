@@ -1,6 +1,8 @@
 """The MCP surface eval — one line per live tool, asserting the ANSWER, not a status.
 
-The product surface is settled at 27 tools (owner ruling 2026-09-18, `pr=4120`).
+The product surface is settled at 27 tools — 26 at the owner's 2026-09-18 ruling
+(`pr=4120`), 27 since the 2026-10-17 `#3540` amendment
+(`docs/product/canonical-mcp-tools.md:22` states both numbers and owns the change).
 `tests/test_mcp_surface_eval.py` drives every line here over the authenticated
 transport against the existing seeded fixture and asserts the `expect` fields;
 a tool with no line fails that suite, so a 28th tool cannot arrive unmeasured.
@@ -118,7 +120,7 @@ CASES = [
         "tool": "tortoise_supersede_knowledge",
         "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
         "expect": {"invalidated": True, "corrected_by": "@review_pair.0@", "edges_transferred": 1},
-        "why": "the reply names the successor it corrected to, with the old node's edge count carried across. LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
+        "why": "the reply names the successor it corrected to, with ONE of the old node's edges carried across — this seeded node carries TWO (`delete_knowledge`'s preview on the same id reports `edges_removed: 2`), and `edges_transferred: 1` is the `IMPL` edge, so the figure is not the node's edge count and the earlier cut's `why` said it was. LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
     },
     {
         "tool": "tortoise_adjust_relationship",
@@ -136,7 +138,7 @@ CASES = [
         "tool": "tortoise_write_question",
         "args": {"options": ["JSON", "YAML"], "evidence": ["JSON is already parsed here"], "choice": 0},
         "expect": {"option_ids.#": 2, "evidence_ids.#": 1},
-        "why": "one option Point per option and one per evidence statement — the counts are the contract.",
+        "why": "one option Point per option and one per evidence statement. ⛔ LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries MINTED ids (`decision_id`, `option_ids.0`) that a stub cannot produce, but a minted id is not a value this table can state ahead of the call, and one line cannot chain a read-back — so the persistence of the question is V2's arm, not this one.",
     },
     {
         "tool": "tortoise_record_decision",
@@ -146,8 +148,8 @@ CASES = [
             "point_ids": ["@claim@", "@claim2@"],
             "decision_content": "The surface eval approved this.",
         },
-        "expect": {"confidence_delta.#": 2},
-        "why": "every covered claim is keyed in the answer — asserted at N=2 as a COUNT, so neither a one-element constant nor a pinned value can pass. The fan-out is read here, not from `impl_operator_ids`, which carries ONE id even for two claims (measured on this head).",
+        "expect": {"confidence_delta.@claim@": None, "confidence_delta.@claim2@": None},
+        "why": "every covered claim is keyed in the answer BY ITS OWN ID — the two keys are the ids the request named, so a reply that keyed by position, by count, or by one shared key reds here. (The values are `None` because neither seeded point is calibrated, which is why the KEYS are what this line asserts, not the values.) ⛔ LIMIT — a stub that answers `{id: None}` for each requested id also passes, so the fan-out is graded but the WRITE is not; V2's family arm is where the decision is read back.",
     },
     {
         "tool": "tortoise_manage_sources",
@@ -158,8 +160,8 @@ CASES = [
     {
         "tool": "tortoise_register_source",
         "args": {"url": "https://surface-eval.test/a", "sourceKind": "web"},
-        "expect": {"id": "https://surface-eval.test/a", "url": "https://surface-eval.test/a", "sourceKind": "web"},
-        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint.",
+        "expect": {"id": "https://surface-eval.test/a", "version": 1, "urlAliases.#": 1},
+        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint — AND the answer is a SERVER-SHAPED source record, not the request restated: `version` is minted by the write (an echo has no such field) and `urlAliases` is a list the tool builds around the seeded url. ⛔ the earlier cut asserted `id`/`url`/`sourceKind` only, which are the REQUEST's own three values, so a handler that wrote nothing and echoed passed it (MEASURED by a request-shaped stub); the two fields above are what make the line discriminate.",
     },
     {
         "tool": "tortoise_manage_source_trust",
@@ -177,7 +179,7 @@ CASES = [
         "tool": "tortoise_mine_knowledge_from_session",
         "args": {"items": [{"wing": "surface", "room": "eval", "content": "A mined surface-eval fact."}]},
         "expect": {"filed": 1, "duplicates": 0},
-        "why": "the item is filed ONCE — a re-send reporting a duplicate is the only other correct answer.",
+        "why": "the item is filed ONCE — a re-send reporting a duplicate is the only other correct answer. ⛔ LIMIT — `filed` is the request's own item count and `duplicates: 0` is the constant an echo answers, so this line proves the door dispatched and nothing about the write (MEASURED with a request-shaped stub). The discriminating arm is the SECOND call to the same item (`filed: 0, duplicates: 1`), which a one-line-per-tool table cannot chain; V2 owns the write.",
     },
     {
         "tool": "tortoise_mine_knowledge_from_directory",
