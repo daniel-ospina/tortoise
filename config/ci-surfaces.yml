@@ -244,11 +244,6 @@ version: 1
 # delta; THIS delta's own re-pack is stated ONCE, in the head-delta clause above — so the +0.2 s
 # figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
-# delta; `#15284`'s landing is what re-packed all twelve bins onto `eight at 795.0 /
-# four at 794.9` (+0.4 s), and THIS delta's own `2.0` s moves them to `eight at 795.1 /
-# four at 795.2` (+0.2 s at the slowest bin) — so the +0.2 s figure in the sentence above is
-# `#15198`'s and is stated there, and the `#15316`-era one is `main`'s record further down.
-# NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
@@ -367,21 +362,15 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
-# tree with the verb rather than carried, which is why
-# they read `eight at 795.1 / four at 795.2` here against `origin/main`'s `eight at 795.0 /
-# four at 794.9` — each measured with the verb rather than one of them restated from the other, and
-# the +0.2 s of flat-default pool weight between them is this delta's ONE addition — and the
 # tree with the verb rather than carried — so the figures are the ones the head-delta clause above
 # states, measured here rather than restated from the other tree — and the +2.0 s of flat-default
-# pool weight between this head and `origin/main` is this delta's ONE addition — and the
+# pool weight between the two pools is this delta's ONE addition — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, so IT is not the `durations` difference here (this delta adds NO `durations` key at
-# all, which is stated above); nothing is
 # BOTH sides, so IT is not the `durations` difference here (this delta adds no `durations` key —
 # the head-delta clause above states the empty difference in both directions); nothing is
 # retired, no existing weight is re-cut and no `main`
