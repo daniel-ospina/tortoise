@@ -524,14 +524,14 @@ jobs:
             exit 1
           fi
           echo "secrets scan clean"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
   manifest-integrity:
     # #2656: the manifest drift gate, as a PEER of the test matrix instead of a
     # prerequisite of it. It used to be a step inside `changes`, and every other
     # job has `needs: changes` — so a drift made GitHub mark the whole matrix
     # "skipped" (not failed: never run), which is why a one-line bookkeeping
     # miss in one lane could stop another lane's fix from being verified.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     # Splitting it out keeps BOTH properties:
     #   * the tests still run, so a red run tells you about the code; and
     #   * a drift still fails loudly and still blocks the merge, because
@@ -4251,7 +4251,7 @@ jobs:
   # is how a surface change slips through a docs-only path, and a skipped job reports Success.
   # Its ONLY `if:` is #15408's fork skip below; a member PR never hits it.
   surface-guard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: ONLY `if:` this job may carry; a member PR never hits it. ONE line — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: ONLY `if:` this job may carry; a member PR never hits it. ONE line — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     runs-on: ubuntu-latest
     # Sibling `manifest-integrity` documents the same decision for the same reason:
     # this job owns a network install AND feeds the REQUIRED aggregate, so without a
@@ -4576,7 +4576,7 @@ jobs:
     # red, ABSENT, and an absent required check cannot block a merge. Observed
     # on #6212, where the run reported `total_count: 0` with "This run likely
     # failed because of a workflow file issue".
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
     # SCOPE LIMIT, stated because it bounds what this leg can claim: the leg
     # reads every workflow file it can LOAD, so it catches a malformed
     # expression in any workflow OTHER than this one. If this file
