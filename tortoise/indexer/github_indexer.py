@@ -364,8 +364,8 @@ def _row_is_frozen(status, outdated) -> bool:
     # ⚠️ A non-string `status` is a LEGACY shape, not a current one: the lifecycle doors
     # refuse it at intake (`lifecycle_vocabulary.py`'s `read_caller_status`, reached from S0's
     # `_read_caller_status` on both the update and create paths). It is kept readable
-    # because rows persist — the module docstring's "A NON-STRING IS REFUSED" section in
-    # `lifecycle_vocabulary.py` records the history
+    # because rows persist — the ``A NON-STRING IS REFUSED`` section of
+    # `lifecycle_vocabulary.py`'s ``read_caller_status`` docstring records the history
     # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py`'s
     # ``_update_entity`` non-scalar refusal (*"A row that ALREADY holds a non-scalar"*)
     # enumerates the routes from the other side (a pre-fix SDK, a raw Cypher producer, a
@@ -1648,7 +1648,7 @@ class GitHubIndexer:
         # ⛔ SO IT WITHHOLDS THE `"open"` ANSWER ONLY, never a `"closed"` one. A
         # position-less LEGACY row whose `status` word says `closed`
         # (`status='completed'`, `_STATUS_TO_STATE` — a pre-S0 write: today's doors
-        # refuse the word, `lifecycle_vocabulary.py:313`) keeps that answer, and must:
+        # refuse the word, `lifecycle_vocabulary.py`'s `read_caller_status`) keeps that answer, and must:
         # it is not an assertion this arm may improve on but the reading the REOPEN
         # fold reaches and REPAIRS — `_reopen_targets_closed` is True for an
         # Integer-`0` row exactly as for a truthy one, and with no `cur_id`

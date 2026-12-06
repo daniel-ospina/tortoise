@@ -848,7 +848,8 @@ def test_a_FALSY_isClosed_on_a_LEGACY_status_row_still_records_its_reopen(sdk):
     proj = sdk._get_proj()
     # The MARKER through the PUBLIC DOOR (the verbatim integer this PR is about);
     # the legacy `status` word by a RAW write, because today's door REFUSES it —
-    # "a position word written as a status" (`lifecycle_vocabulary.py:313`) — so
+    # "a position word written as a status" (`lifecycle_vocabulary.py`'s
+    # `read_caller_status`) — so
     # this shape exists only on a row a pre-S0 binary wrote. Raw graph writes are
     # the legitimate simulation of legacy data (`live.py:100-108`, #2901). No
     # pipeline props: that is what makes the row position-less.
