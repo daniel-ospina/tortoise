@@ -209,15 +209,19 @@ The one that passes pre-change is `test_a_stale_refusal_keeps_its_message_and_it
 — a SCOPE pin (it must keep passing), not a red proof. Said plainly so it is not
 mistaken for coverage of the fix.
 
-**Added by #15478** — the stamp's cadence and its caller isolation. Each one is RED
-on the head that preceded its fix, by mutation rather than by reading (the mutants
-are listed in that PR; the message each test fails with is quoted below):
+**Added by #15478** — the stamp's cadence and its caller isolation. Each is red
+under the mutant named in its row, which restores the pre-fix behaviour — mutation,
+not reading (the mutants live in that PR). Where a row quotes a failure message, it
+is verbatim. Two of the three encode a behaviour that shipped and was then corrected
+(`12032c91d0` keyed the cache on completion; `9af0649ad3` started copying on the
+reuse branch), so for those the red is against real prior code; the cadence test's
+red exists only as a mutant, because it arrived with the cache it guards.
 
 | test | what it reds on |
 |---|---|
 | `test_the_hot_path_stamp_buys_one_measurement_per_ttl` | `stamp()` measuring per call again — fails with "51 stamps bought 51 measurements", i.e. a file-stat sweep back on the per-call path (and it keeps `check()` exact) |
 | `test_the_stamp_ages_from_the_measurement_start_not_its_finish` | keying the cache on when the sweep FINISHED, which serves content up to `TTL + one sweep` old against a promise of `TTL` (driven by a fake clock, so it cannot flake) |
-| `test_a_published_stamp_is_not_shared_with_the_next_caller` | handing the cached report itself to a caller, on EITHER arm — a mutation on the reuse branch (the ~all-traffic path) or on the `fresh=True` arm each reds it |
+| `test_a_published_stamp_is_not_shared_with_the_next_caller` | handing the cached report itself to a caller, on EITHER arm — the reuse branch (the ~all-traffic path) reds it with "the cached report was mutated by a caller", the `fresh=True` arm with "the `fresh=True` caller was handed the report the cache now holds" |
 
 ## Residuals, stated rather than absorbed
 
