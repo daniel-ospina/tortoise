@@ -52,8 +52,12 @@ Two conventions are not optional:
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
-`claim-relations/` is the narrow one this issue is about, and it is the only one
-whose runner exercises the **shipped** legs rather than a prototype.
+`claim-relations/` is the narrow one this issue is about. It is no longer the only
+one whose runner exercises the **shipped** legs rather than a prototype —
+`mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
+tenant transport, over the same seed the capstone suite uses — while
+`business-mapping/` remains the prototype one (`evals/business-mapping/run_constraints.py`
+imports nothing from `tortoise/`).
 
 ## Running
 
@@ -75,3 +79,8 @@ is the mode that must not regress.
    matching; several measure the mechanism.
 4. Add the failure-count split to the runner, not just accuracy.
 5. Register it in the table above.
+
+⛔ Steps 2–4 are the LABELLED-eval rules and do not apply to `mcp-surface/`
+(see the exception above): a contract table has one wording per tool, no failure
+types to split, and no `source_of_truth` beyond the shipped answer it asserts.
+Steps 1 and 5 do apply to it.

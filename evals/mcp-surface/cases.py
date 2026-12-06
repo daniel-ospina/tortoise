@@ -32,7 +32,7 @@ CASES = [
         "tool": "tortoise_graph_set_recording",
         "args": {"recording": True},
         "expect": {"recording": True},
-        "why": "the override is accepted AND reflected back — a handler that swallowed the argument would answer the old value.",
+        "why": "the override is accepted and ROUND-TRIPPED through the graph handler: a real `graph_id` is resolved before the write (an unknown one 404s), and the value answered is the one sent. ⛔ LIMIT: the answer RESTATES the request (`hosted_api._apply_graph_recording_override` returns `{graph_id, recording: body.recording}`), so it does not prove the override was PERSISTED — re-reading it is a second call this one-line table does not chain, and the persisted value is not read back here.",
     },
     {
         "tool": "tortoise_get_entity",
@@ -153,7 +153,7 @@ CASES = [
         "tool": "tortoise_manage_sources",
         "args": {"action": "list"},
         "expect": {"sources.github_issues.enabled": True, "sources.agent_sessions.scope": "source"},
-        "why": "the configured source set is returned with its enablement, not an empty envelope.",
+        "why": "the configured source set comes back as a non-empty three-row envelope, not an empty one. ⛔ LIMIT — stated because this is the one line in the table whose assertions are both weak: `scope` is a literal the handler emits unconditionally (`mcp_server.py:9853/9860/9865`) and `enabled` falls back to `default=True` when the projection carries no intent flag (`_flag_on`), so neither can distinguish \"read on\" from \"defaulted\". What this line proves is that `_sources_view` ran and the projection was not `_UNAVAILABLE`; the enable/disable WRITE and its read-back are V2's arm (`test_manage_sources_disable_arm_lands_and_is_read_back`).",
     },
     {
         "tool": "tortoise_register_source",
@@ -164,8 +164,8 @@ CASES = [
     {
         "tool": "tortoise_manage_source_trust",
         "args": {"url": "@source@", "tier": "T1"},
-        "expect": {"url": "@source@", "credibilityTier": "T1"},
-        "why": "the tier is set on the source named by url and read back in the answer.",
+        "expect": {"url": "@source@", "credibilityTier": "T1", "sourceKind": "web"},
+        "why": "the tier is set on the source named by url AND the answer carries the node's OWN `sourceKind`, read from the graph (`sdk._set_source_tier` queries `MATCH (s:Source {url}) RETURN s.sourceKind` before writing), so `web` is a value the REQUEST cannot supply — an echo of the argument would have to omit it. LIMIT: the stored tier is not re-read by a second call here; V2 drives the round trip where it exists.",
     },
     {
         "tool": "tortoise_index_sources_from_directory",
