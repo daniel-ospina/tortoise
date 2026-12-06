@@ -287,6 +287,15 @@ version: 1
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs eight shards at 794.3 s (a, b, c, e, f, g, j, k) and four at 794.2 s (d, h, i, l), so
 # `ceil(794.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# pin; it holds NO `durations` entry, so it takes the header default) and, this delta's own,
+# `tests/test_14342_capture_intake_door.py` (dual `api`+`core`, ONE pool member) beside
+# `tests/test_capture_intake.py` (`core`, ONE pool member, and `main`'s
+# `tests/test_15147_participation_predicate.py` — dual `core`+`sdk`, ONE pool member, carrying its
+# own `durations` row at 9.0 s — arrived with `main`'s `#15173` landing (`e5b1fda84dfed`; `#15179`
+# registered only the decision-state-table pair), so it sits in BOTH pools and
+# is NOT this delta's) — the verb
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.3 = 2.0395) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
@@ -365,6 +374,21 @@ version: 1
 # emits a different split now than the one the fold cut against) — each is bound to the revision it
 # was read at, and the CURRENT reading of either tree is the verb's.
 # `six at 793.7 / six at 793.8` is the
+# `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
+# on `durations` this delta adds TWO keys of its own while no existing key changes value (measured:
+# the keys-only-head set is `['test_14342_capture_intake_door.py', 'test_capture_intake.py']`, while the
+# keys-only-main and VALUE-diff sets are both `[]`).
+# ⛔ THE SET DIFFERENCE AT THIS DELTA IS TWO ADDED pool members and TWO added `durations` keys (the
+# reverse is empty), so this
+# tree's emission is re-derived from ITS OWN pool rather than carried: those two members and their
+# weights are packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints ten
+# shards at 795.5 s and two at 795.6 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's five lines from this manifest (its three
+# registration entries — the door's on `api` and `core`, the queue's on `core` — and its two
+# `durations` rows) and re-packing reproduces exactly the split the tree this fold merged emits
+# (`origin/main` `1d3d4413eed59`: `ten at 795.2 / two at 795.1` — the same ten names and the same
+# two, re-measured on that tree), so the move to
+# ten-at-795.5 / two-at-795.6 IS this delta's. `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
 # `794.8 / 794.7` is `#15164`'s, where `#15144` left it is stated above, and `main`'s `#15355`
@@ -429,6 +453,10 @@ version: 1
 # `test_15708_entity_aliases.py` (and retires nothing), which re-packs it from
 # `origin/main`'s own split at THIS head to the split above — re-measured on this tree rather than carried: no `795.x` figure is claimed here,
 # because both parents' figures were read on heads whose weights the 2026-12-07 sweep has since re-cut,
+# includes" either. A bin DOES move at this delta: its two added members (and the two
+# `durations` keys that come with them) re-pack the pool from the
+# `10/2` `origin/main` carries (`795.2 / 795.1`) to ten-at-795.5 / two-at-795.6 here (attributed above by
+# deleting its five lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the emission clause states here. ⛔ THIS
@@ -591,6 +619,15 @@ version: 1
 # row and NOT this delta's; the backward side is the eleven document-shape pins `#14924` deletes,
 # plus `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
 # `test_docs_citation_refs.py`. The base
+# and is not presented as one: measured on this tree against the same base, the forward difference
+# is FOURTEEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows
+# (`#15179`), `main`'s `test_15147_participation_predicate.py` and the fold's
+# `test_15138_graph_topology.py`, and this delta's own TWO rows —
+# and the backward direction is FOURTEEN (the eleven document-shape pins `#14924` deletes, plus
+# `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
+# `test_docs_citation_refs.py`). Against the older base `189d8831` those read TWELVE forward and
+# FOURTEEN back on this tree, not the empty pair an earlier cut of this paragraph claimed. The base
 # alone does not identify a reading; the head does, so a base-bound sentence that does not name its
 # head is a fact about the past stated as one about now.
 # true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier base this
@@ -634,6 +671,9 @@ version: 1
 # worst shard moves +0.3 s between them, and that move is this delta's two flat-default rows
 # (+4.0 s, re-packed over twelve bins), not `main`'s retirements — those sit on BOTH trees, and
 # the clause above states them — and the
+# tree with the verb rather than carried, which is why
+# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `ten at 795.2 /
+# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -654,6 +694,8 @@ version: 1
 # -> 52) was repaired on `main` by the landings named below before this head was cut, which is why
 # nothing here needs to touch it.
 # `fast_shards:` IS `main`'S: the ONE `core` registration
+# `fast_shards:` IS `main`'S PLUS THIS DELTA'S FIVE LINES (its THREE registration entries and its
+# two `durations` rows). `main`'s OWN `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
 # BOTH sides, so IT is not the `durations` difference here (NO `durations` key is removed by
