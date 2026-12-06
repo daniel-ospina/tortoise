@@ -6159,23 +6159,37 @@ def _first_py_path(citation: str) -> str | None:
     arms grade a cite a reader can follow in the tree. ⛔ AND A HIDDEN DIRECTORY IS STILL
     REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
     refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
-    false for them — so a leading `.` is allowed and only a leading `..` is not.
+    false for them — so a leading `.` is allowed. A `..` SEGMENT is refused wherever it
+    sits, which is the half the regex alone cannot carry (below).
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
     # to a path no membership test contains (measured: `'tortoise/navigation'`).
-    return match.group(0).removeprefix("./") if match else None
+    if not match:
+        return None
+    # ⛔ A `..` SEGMENT IS REFUSED WHEREVER IT SITS (#15187 review, P3): the regex's
+    # `(?!\.\.)` only guards where the MATCH STARTS, so a `./` in front of a traversal
+    # hid it from that guard — `./../tortoise/a.py` matched and normalised to
+    # `../tortoise/a.py`, and `.//../a.py` to `/../a.py` (both measured), returned by a
+    # function whose contract says a `..`-led path is refused. A citation a reader can
+    # follow in the tree has no `..` segment at all, so this is a post-check and not a
+    # third lookahead.
+    path = match.group(0).removeprefix("./")
+    return None if ".." in path.split("/") else path
 
 
-# ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises either half
-# (#15187 review, P3): reverting `[\w.]` to `[\w]` and dropping `(?!\.\.)` were BOTH
-# silent over the whole file — the over-block that made the arms' message false can
-# return without a red. Two lines, one behaviour each.
+# ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
+# (#15187 review, P3): reverting `[\w.]` to `[\w]`, dropping `(?!\.\.)`, and dropping
+# the `..`-segment post-check were ALL silent over the whole file — the over-block that
+# made the arms' message false can return without a red. Three lines, one behaviour each.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
 assert _first_py_path("../x.py") is None, (
     r"a `..`-led path is not repo-relative — this is the half `(?!\.\.)` carries")
+assert _first_py_path("./../x.py") is None, (
+    r"a `..` SEGMENT is not repo-relative once `./` hides it from `(?!\.\.)` — this is "
+    r"the half the post-check carries (measured `.//../x.py` too)")
 
 
 def _cypher_values(text: str) -> str:
