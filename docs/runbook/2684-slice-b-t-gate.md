@@ -247,7 +247,8 @@ counts themselves, not merely on the divergence.
 
 ⛔ **And both quotes are the COMMITTED ones, not the receipt's raw strings** —
 §2.1's rule one field over. The write path rewrites a point's `quote` to the
-`_MAX_QUOTE` span at that point's own commit (`_write_span`'s cut, carried into `pt_entry`) and `_same_fact` compares the committed hit (`_same_fact`'s quote comparison), so the census reads its quotes through
+`_MAX_QUOTE` span at that point's own commit (`_write_span`'s cut, carried into `pt_entry`) and
+`_same_fact` compares the committed hit, so the census reads its quotes through
 `_stamp_inputs` — the same clamp the span half applies. The population differs on
 **3 of the 217 points** (exactly the three carrying a >200-char quote) and
 **every published count is clamp-invariant on it**: the table above
