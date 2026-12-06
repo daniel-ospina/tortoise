@@ -481,8 +481,8 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     # ── no previous job's checkout survives a (re)start (tortoise#15267 B3) ────────────────────
     # ExecStartPre runs as the unit's `User=`, before ExecStart, on EVERY start — so a service
     # restart after a cancelled or killed job cannot resume on top of the previous job's files.
-    # ⛔ `_work` ONLY. `_actions` / `_tool` are caches the runner re-uses across jobs; wiping them
-    # makes every start pay a full re-download, which is a capacity cost with no isolation gain.
+    # ⛔ `_work` ONLY — the `! -name _actions ! -name _tool` pairs in the command are the mechanism:
+    # a BARE clear wiped both caches at EVERY service start (every `Restart=on-failure` included), so the next job re-downloaded every action and toolchain, on a pool chosen for its wall clock.
     # The path is the INSTANCE's real dir, never a guess: `runner_dir` is the single derivation.
     # ⛔ AND `HOME` MUST BE REDIRECTED, because `ProtectHome=yes` below makes /home empty and
     # inaccessible INSIDE the unit — including the home `useradd --create-home` minted for the
@@ -506,7 +506,7 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     printf 'ExecStartPre=/bin/mkdir -p %s/home\n' "$rdir"
     printf 'ExecStartPre=/bin/mkdir -p -m 700 %s/_work\n' "$rdir"
     printf 'Environment=HOME=%s/home\n' "$rdir"
-    printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +\n' "$rdir"
+    printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 ! -name _actions ! -name _tool -exec /bin/rm -rf {} +\n' "$rdir"
     # ── the sandbox (tortoise#15267 B2) ─────────────────────────────────────────────────────────
     # `svc.sh install` gives the unit a `User=` and nothing else, so a job could write anywhere
     # that user can and read its home — which used to be the LOGIN user's, fleet checkouts and
@@ -1827,14 +1827,14 @@ ensure_service_user() {
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
     say "service user '$SERVICE_USER' already exists — reusing it (the account is not modified)"
   else
-    # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing
-    # can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
+    # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
     # runner does NOT use it — the unit sets `ProtectHome=yes`, which makes /home empty and
     # inaccessible inside the unit, so its own `Environment=HOME=` redirects HOME to a dir under
     # the runner's `$rdir` (see `write_unit_dropin`). An earlier cut of this change claimed
     # `ProtectHome=yes` "keeps every job inside" the created home; it does the opposite, and a
     # reviewer measured it. The home here is for the ACCOUNT, not for the job.
-    sudo useradd --system --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
+    # ⛔ `-U`: without it the account's GROUP comes from USERGROUPS_ENAB, so on a host that sets `no` the later `chown svc:svc` fails AFTER config.sh registered the runner — a registered runner with no unit, reported as exit 3.
+    sudo useradd --system -U --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
       || die "could not create the service user '$SERVICE_USER' (useradd failed) — nothing was registered" 3
     say "created service user '$SERVICE_USER' (system account, shell /usr/sbin/nologin)"
   fi
@@ -1864,14 +1864,14 @@ done
 # unit path answers everything EXCEPT that. It also states what it will not do.
 if [ "$DRY" = 1 ]; then
   say "service user: $SERVICE_USER (login user: $LOGIN_USER)$( [ "$SERVICE_USER" = "$LOGIN_USER" ] && printf ' — SAME ACCOUNT (--allow-login-user): isolation is PARTIAL' )$(
-    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
+    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system -U --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
   if [ "$ALLOW_DOCKER" = 1 ]; then say "docker group: would add $SERVICE_USER to 'docker' — ROOT-EQUIVALENT, isolation PARTIAL"; fi
 fi
 
 for i in $(seq 1 "$COUNT"); do
   d="$(runner_dir "$i")"; name="$NAME_PREFIX-$i"
   say "── runner $i: name=$name dir=$d labels=$LABELS user=$SERVICE_USER"
-  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256 (nothing is downloaded in a dry run), run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then chown -R $SERVICE_USER:$SERVICE_USER $d and make its _work dir 0700, then svc.sh install $SERVICE_USER, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" ), ExecStartPre clears $d/_work, sandbox: NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes ReadWritePaths=$d /tmp Environment=HOME=$d/home (ExecStartPre mkdir -p $d/home) PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes RestrictRealtime=yes RemoveIPC=yes LockPersonality=yes), then svc.sh start"; continue; fi
+  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256 (nothing is downloaded in a dry run), run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then chown -R $SERVICE_USER:$SERVICE_USER $d and make its _work dir 0700, then svc.sh install $SERVICE_USER, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" ), ExecStartPre clears $d/_work/* except the _actions/_tool caches, sandbox: NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes ReadWritePaths=$d /tmp Environment=HOME=$d/home (ExecStartPre mkdir -p $d/home) PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes RestrictRealtime=yes RemoveIPC=yes LockPersonality=yes), then svc.sh start"; continue; fi
   need gh; need curl; need tar; need sha256sum
 
   if [ ! -f "$d/.runner" ]; then

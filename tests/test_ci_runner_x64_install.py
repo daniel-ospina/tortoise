@@ -7669,8 +7669,21 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     assert f"chown -R ci-runner:ci-runner {env['CI_RUNNER_BASE']}" in log, (
         f"the runner dir must be handed to the service user (chown -R):\n{log}"
     )
-    assert "useradd --system --create-home --shell /usr/sbin/nologin ci-runner" in log, (
-        f"the account must be created as a system account with no login shell:\n{log}"
+    # ⛔ `-U` IS PART OF THE ARGV, NOT DECORATION: without it the account's GROUP comes from
+    # `USERGROUPS_ENAB`, and on a host that sets `no` the later `chown -R svc:svc` fails AFTER
+    # `config.sh` registered the runner — a registered runner with no unit, reported as exit 3.
+    useradd_flags = "useradd --system -U --create-home --shell /usr/sbin/nologin"
+    assert f"{useradd_flags} ci-runner" in log, (
+        f"the account must be created as a system account with no login shell AND its own group (-U):\n{log}"
+    )
+    # …and the `--dry-run` narration must name the SAME command, or an operator planning a staged
+    # rollout is told about an argv the install does not run (the account name is separately printed
+    # on the same line, so the comparison is the flags).
+    planned = _run("--count", "1", "--dry-run", "--fallback", "off", env=env)
+    assert planned.returncode == 0, planned.stderr
+    assert useradd_flags in planned.stderr, (
+        f"the dry-run narration must name the command the install actually runs ({useradd_flags}):\n"
+        f"{planned.stderr}"
     )
 
 
@@ -7799,7 +7812,9 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
     """`ExecStartPre` clears `_work` — and ONLY `_work`: `_actions`/`_tool` are caches (#15267 B3).
 
     A wipe of the caches would make every start pay a re-download, so the "clears `_work`" half and
-    the "leaves the caches" half are the same assertion, checked against the REAL instance dir.
+    the "leaves the caches" half are the same assertion, checked against the REAL instance dir —
+    and the cache half is BEHAVIOURAL: the command the drop-in carries is RUN over the layout a
+    runner actually has on disk.
     """
     env = _dropin_env(tmp_path, unit_present=False)
     unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
@@ -7825,12 +7840,40 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
     assert f"{env['CI_RUNNER_BASE']}/_work" in joined, (
         f"ExecStartPre must clear THIS instance's `_work` dir:\n{joined}"
     )
-    # ⛔ THE CACHE HALF IS ASSERTED OVER **EVERY** `ExecStartPre=` LINE, not just the clear. Scoping
-    # both halves to `clear` narrowed this to ONE line, so a second `ExecStartPre` that wiped
-    # `_actions`/`_tool` — the natural way to implement "also clean the caches" — passed green.
-    every = " ".join(clears)
-    assert "_actions" not in every and "_tool" not in every, (
-        f"ExecStartPre must not wipe the runner caches (every start would re-download):\n{every}"
+    # ⛔ THE CACHE HALF IS RUN, NOT GREPPED FOR. It used to assert the literal strings `_actions`
+    # and `_tool` were ABSENT from the ExecStartPre text — which a command that DELETES them
+    # satisfies, and did: both were wiped at every service start (every `Restart=on-failure`
+    # included), so the next job re-downloaded every action and toolchain. The exclusions now sit
+    # in the command as `! -name`, so the only honest question is what the command DOES.
+    work = Path(env["CI_RUNNER_BASE"]) / "_work"
+    checkout = work / "tortoise" / "tortoise"
+    action_cache = work / "_actions" / "checkout"
+    tool_cache = work / "_tool" / "node"
+    for d in (checkout, action_cache, tool_cache):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # EVERY `ExecStartPre=` RUNS, IN ORDER — exactly what systemd does at a start. Running only the
+    # `find` would leave the "a SECOND ExecStartPre wipes the caches" mutant green, which is the
+    # natural way someone implements "also clean the caches".
+    for line in clears:
+        cmd = line.split("=", 1)[1]
+        ran = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True)
+        assert ran.returncode == 0, (
+            f"a non-zero ExecStartPre means the unit NEVER STARTS — got {ran.returncode} from `{cmd}`: "
+            f"{ran.stderr}"
+        )
+    assert not (work / "tortoise").exists(), (
+        f"a restart must not inherit the previous job's checkout — the ExecStartPre set left it in "
+        f"place:\n{' '.join(clears)}"
+    )
+    assert action_cache.is_dir(), (
+        "the ACTION cache (`_work/_actions`) must SURVIVE the clear — it is gone, so every service "
+        "start (every `Restart=on-failure` restart) makes the next job re-download every action:"
+        f"\n{' '.join(clears)}"
+    )
+    assert tool_cache.is_dir(), (
+        "the toolcache (`_work/_tool`) must SURVIVE the clear — it is gone, so every service start "
+        f"makes the next job re-download every toolchain:\n{' '.join(clears)}"
     )
 
 
