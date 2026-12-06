@@ -5476,9 +5476,17 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # is ACCEPTED: a guard that refuses a MORE accurate citation is the re-pin
     # treadmill (AGENTS.md, "the code IS the design"). What it still refuses is an
     # unrelated module, an emptied citation, or a file this tree does not have.
+    #
+    # ⛔ AND IT IS THE FIRST PATH THAT IS GRADED, not any mention (#15187 review, P3):
+    # a substring test over the WHOLE citation let
+    # `tortoise/sdk.py:551-559 — the read covers IMPL|NAND|hasPart only (see
+    # tortoise/entity_reads.py)` pass, i.e. an unrelated module first and a truthful
+    # one in passing — the citation you read first is the one that points. The path is
+    # parsed once and graded BOTH ways below.
     cited_modules = {"tortoise/entity_reads.py", "tortoise/search_engine.py"}
     cited = d4["evidence"]["code_path"]
-    assert any(module in cited for module in cited_modules), (
+    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    assert cited_file and cited_file.group(0) in cited_modules, (
         "D4's code_path names neither the module that NAMES the expand leg "
         f"(`entity_reads.py`) nor the one that composes the query it grades "
         f"(`search_engine.py`): {cited!r}")
@@ -5488,7 +5496,6 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # ungraded (measured: moving `tortoise/entity_reads.py` away left both arms
     # GREEN). Parsed FROM the citation, so it moves with it, and it is not dead
     # weight: deleting the named file reds it.
-    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
     assert (REPO / cited_file.group(0)).is_file(), (
         f"D4's code_path names {cited_file.group(0)}, which this tree does not have")
 
@@ -5921,6 +5928,17 @@ def _literal_text(value: ast.AST | None) -> list[str]:
     # over literal elements. A CALL to anything else is still NOT unwrapped — its
     # arguments are a helper's, not the query's, which is the leak this gate exists to
     # stop (`epistemic_disjunction('other')`, `_is_claim.format(a='other')`).
+    # ⛔ SO A LEG BUILT WITH `.format()` OR `%` CONTRIBUTES NOTHING — a STATED residual,
+    # not a silent one (#15187 review, P2). Both forms return `[]` here, and `assert
+    # queries` fires only when NO candidate carries a clause, so a partial drop or a
+    # widening built that way is invisible (measured: replacing a leg with
+    # `"MATCH (n)-[d:{}]-(other) ".format("IMPL|NAND|dependsOn")` left the suite GREEN
+    # with `dependsOn` added to the read). Deliberately not closed: unwrapping a `Call`
+    # re-opens the helper-argument hole this gate exists to stop, and unwrapping it ONLY
+    # for a literal receiver with all-literal arguments is the dataflow question the
+    # owner's ruling on test grain puts out of scope. This same function composes a
+    # fragment with `_is_claim.format(a='other')`, so a leg written that way must
+    # re-derive this read rather than inherit the arm's protection.
     if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
         return _literal_text(value.left) + _literal_text(value.right)
     if isinstance(value, ast.IfExp):
@@ -5965,7 +5983,9 @@ def _query_literals(path: str, name: str) -> str:
     is also why an f-string docstring cannot sneak in. Margins, measured: the widest
     candidate in `get_relationships` is `template` at 868 chars against a nearest rival
     of 88 (10x), while the named fallbacks carry no Cypher clause at all; `_hop_query`
-    has exactly one candidate. Grading EVERY clause-carrying candidate is what makes a
+    has exactly one QUERY-CARRYING candidate (two by node count: `structural_only`'s
+    `""` is a candidate whose literal is empty, which the `parts` guard below drops).
+    Grading EVERY clause-carrying candidate is what makes a
     split (`_leg1`/`_leg2`, `template += …`) visible instead of leaving half ungraded.
 
     ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P2/P3). The
@@ -6023,7 +6043,10 @@ def _query_literals(path: str, name: str) -> str:
         # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
         # the query. Read only the literal chunks the expression itself contributes.
         parts = _literal_text(getattr(node, "value", None))
-        if parts:
+        # ⛔ AN EMPTY LITERAL IS NOT A CANDIDATE (#15187 review, P3): `""` satisfied
+        # `assert candidates` while grading nothing, so a function composing NO query
+        # could pass on the strength of a conditional that resolved to nothing.
+        if parts and "".join(parts):
             candidates.append(parts)
     assert candidates, (
         f"`def {name}` in {path} composes no string-valued assignment or return — "
@@ -6176,8 +6199,13 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # text tokenize cannot see — this repo writes such notes in f-string queries
     # (`tortoise/analyze.py` does). Replay: delete the reverse branch and leave either
     # note behind -> the arm stayed GREEN with the branch GONE. `_cypher_code` cuts them
-    # first; the literal carries neither form in a value today.
-    compact = re.sub(r"\s+", "", union_lines)
+    # first.
+    # ⛔ AND A VALUE IS NOT A TRAVERSAL, HERE TOO (#15187 review, P2): the arrow scan read
+    # INSIDE string values, so deleting the reverse branch and planting the arrow in a
+    # value (`WHERE n.note <> '<-[r]-'`) left this arm GREEN with the branch GONE — the
+    # same false PASS `_cypher_values` already closes for the bracket scans. The scan
+    # runs on the value-blanked text now, so the direction must be in the QUERY.
+    compact = re.sub(r"\s+", "", _cypher_values(union_lines))
     # ⛔ THE CLAIM IS THE DIRECTION, NOT THE VARIABLE'S SPELLING (#15187 review, P3).
     # `"-[r]->" in compact and "<-[r]-" in compact` pinned the name `r`: renaming the
     # reverse leg's variable (`<-[rel]-(m)`, `type(rel)`) is behaviour-identical and
@@ -6195,7 +6223,12 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # claimed citations are asked about the thing they name. The file is the part of
     # the claim that does not rot, so it is asserted, exactly as D4's `code_path`
     # file is.
-    assert "tortoise/navigation.py" in d1["explore_connections"], (
+    # ⛔ GRADED ON THE FIRST PATH, not on any mention (#15187 review, P3): `in` over the
+    # whole citation accepted `tortoise/search_engine.py:272-297 … (see
+    # tortoise/navigation.py)`, where the path a reader follows is the wrong module.
+    d1_cited_file = re.search(r"tortoise/[\w/]+\.py", d1["explore_connections"])
+    assert (d1_cited_file is not None
+            and d1_cited_file.group(0) == "tortoise/navigation.py"), (
         f"D1 cites {d1['explore_connections']!r} for the undirected read, but the "
         "citation no longer names `tortoise/navigation.py` — the module that holds "
         "`_hop_query`, the statement this arm derives the claim from")
@@ -6222,16 +6255,21 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # own Cypher (direction + `type(r)`, no `get_relationships` call). `entity_reads`
     # NAMES the expand leg — `search_engine.get_relationships` — in that read's
     # docstring, and `sdk._expand_relationships` calls it as its epistemic leg.
+    #
+    # ⛔ AND ON ITS FIRST PATH (#15187 review, P3), for the reason D4's arm states: a
+    # substring test over the whole citation let an unrelated module lead while a
+    # truthful one trailed, and the leading path is the one a reader follows.
     cited = d1["expand_relationships"]
-    assert any(module in cited
-               for module in ("tortoise/entity_reads.py", "tortoise/search_engine.py")), (
+    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    assert (cited_file is not None
+            and cited_file.group(0) in ("tortoise/entity_reads.py",
+                                        "tortoise/search_engine.py")), (
         f"D1 cites {cited!r} for the expand read, but the citation names neither the "
         "module that NAMES that leg (`entity_reads.py`) nor the one that composes it "
         "(`search_engine.py`)")
     # …and the cited FILE must exist, parsed from the citation so it moves with it
     # (#15187 review, P3): dropping the hard-coded `is_file()` left a citation naming
     # a deleted module GREEN (measured: `mv tortoise/entity_reads.py` away).
-    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
     assert (REPO / cited_file.group(0)).is_file(), (
         f"D1's expand citation names {cited_file.group(0)}, which this tree does not have")
 
