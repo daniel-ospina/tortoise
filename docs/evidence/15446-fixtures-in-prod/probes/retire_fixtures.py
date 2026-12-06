@@ -247,6 +247,17 @@ def main() -> int:
                 report["sessions"].append({"id": s["id"], "record_absent": True,
                                            "would_delete_points": s["points"]})
                 continue
+            if not s["points"]:
+                # ⛔ A 404 row has NO enumerable Points: the census only fills `points`
+                # from a 200 payload, so this branch has nothing to retire and the
+                # container is never attempted. Exiting 0 over it was a false clean —
+                # the exact shape README §4 records (#15446 review, round 7 P1). It is
+                # reported UNVERIFIED, so the run exits 1.
+                report["sessions"].append({"id": s["id"], "record_absent": True,
+                                           "unverified": True,
+                                           "reason": "record row absent and the census names no "
+                                                     "Point ids — container NOT attempted"})
+                continue
             for pid in s["points"]:
                 try:
                     out = _mcp_delete(pid, key)
