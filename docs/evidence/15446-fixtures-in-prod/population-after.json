@@ -1,6 +1,6 @@
 {
  "api": "https://api.premiselabs.co",
- "measured_at_utc": "2026-12-06T20:45:23.318631+00:00",
+ "measured_at_utc": "2026-12-06T20:54:00.058525+00:00",
  "prefixes_checked": [
   "det-",
   "ctrl-",
@@ -209,7 +209,7 @@
  "retirement_verification": {
   "source": "docs/evidence/15446-fixtures-in-prod/retirement.json",
   "control": {
-   "id": "ctrl-Kubernetes-a-1796573569",
+   "id": "bf7ba774-9867-43b2-890b-23c306e0ed16",
    "resolved": true
   },
   "operators": [
@@ -321,5 +321,155 @@
   "stubs_kept_named": 2,
   "stubs_kept_resolving": 0,
   "verifiable": true
+ },
+ "points_recheck": {
+  "source": "docs/evidence/15446-fixtures-in-prod/population-before.json",
+  "named": 34,
+  "resolving": 0,
+  "unreadable": 0,
+  "control": {
+   "id": "pt_35db3004eb5eb0c685ef87f26f9c666e36d7a569605121011b8738c1deab34",
+   "resolved": true,
+   "reason": null
+  },
+  "verifiable": true,
+  "rows": [
+   {
+    "id": "pt_0044877c65847d05f40dbe8482de73708be4f5b9e7420c741042370a6f34db",
+    "resolves": false
+   },
+   {
+    "id": "pt_004b021178cd1dce43892d95dbdebfe730f707aca68176d4313170ead9c0d2",
+    "resolves": false
+   },
+   {
+    "id": "pt_0a64b2c78c23310975ec8a650394629405a7150c40f3ace39eb2ab50d8c1dc",
+    "resolves": false
+   },
+   {
+    "id": "pt_0baa3c2fce87b89329d19770302603210c6922092cc827d0c1835f3b13a65e",
+    "resolves": false
+   },
+   {
+    "id": "pt_11df3f9d79109e0cb3dbd6404edddff80515341fc9dfff3f15d2cdc655e195",
+    "resolves": false
+   },
+   {
+    "id": "pt_17b09ec2b99aebe3c1119e90761ed0376d7febd572dbbc775eac322f5ea261",
+    "resolves": false
+   },
+   {
+    "id": "pt_19cbd34f3310578261f966229754f7142559170a5c67b32abaa9050cf237e9",
+    "resolves": false
+   },
+   {
+    "id": "pt_280e350bbddd6d6ad40413a4f661c1e401f00147cc19217de72149825519ba",
+    "resolves": false
+   },
+   {
+    "id": "pt_2a1c18d13202d91aa7a4b8d3b3751844cb2bc81030e482c2712d0b06c095c2",
+    "resolves": false
+   },
+   {
+    "id": "pt_3249e57b7b86deebf7f8c3acfe55c6ae6e0305f15b16ec0f04dcf179663b04",
+    "resolves": false
+   },
+   {
+    "id": "pt_409342e0931d43bdeb0b76fb276d236b4fee9f10470eb67d13eb0af357606e",
+    "resolves": false
+   },
+   {
+    "id": "pt_44e63cbdaf60741ae16694bb59344234936bde5540e343d6cbaececaa47237",
+    "resolves": false
+   },
+   {
+    "id": "pt_532c212d8f287b5edef0cd8bddb2130bde84f03a45a9c716802a056dde4518",
+    "resolves": false
+   },
+   {
+    "id": "pt_53c75b7bf488e49ca2e4eaa7717da111a4ed67936d5eb109bb8450af2dcbc2",
+    "resolves": false
+   },
+   {
+    "id": "pt_5a1eb1d7b3fe6c6113bfa682888d5872d34c013a71d40400c388c0e298cf7c",
+    "resolves": false
+   },
+   {
+    "id": "pt_60a0d47dd860e5f5821e74f499c6092afd6a8ed7945328e10e7d94419a2bed",
+    "resolves": false
+   },
+   {
+    "id": "pt_65583e4d544c209f31becdd478b1de3048c9a392ea6108b88b72459d30f92c",
+    "resolves": false
+   },
+   {
+    "id": "pt_6819c354dd49631d46fce606b4aff4af8589ec81a73ecdd8f69e82502037cc",
+    "resolves": false
+   },
+   {
+    "id": "pt_6f1e113c26f2748a153fbac91041c5abb452a2ea8e35f9db7e19880a5fc528",
+    "resolves": false
+   },
+   {
+    "id": "pt_7607d2f069b85def9f37823a958c75495d8f6703f1860933f92901e8b4ac84",
+    "resolves": false
+   },
+   {
+    "id": "pt_91d11eb2930ae1d2caad2f983a777bdf5efcd5c90eae27e25ef4302dd1069b",
+    "resolves": false
+   },
+   {
+    "id": "pt_a16ca54454ef5ea390f1b6c7adc13ef38ce60709e8f4085fae2da58624dfa1",
+    "resolves": false
+   },
+   {
+    "id": "pt_ab54f40978274103ea3f4c64d1bdcb21cd0a06fadd24b8ad75c73265c906ec",
+    "resolves": false
+   },
+   {
+    "id": "pt_b40873f8342425c9dd89df7070c9860e3b2ce616e3c2b63585b275477ac189",
+    "resolves": false
+   },
+   {
+    "id": "pt_b4bd93fb4c78d90167bd1d4a1e9e7c192535d1f3cfb59f4c36d174aa8b6ea7",
+    "resolves": false
+   },
+   {
+    "id": "pt_b5aaaa8aac1e08fc7efbe194bd62e853ec0340d31c24281cba4878dab4b6c6",
+    "resolves": false
+   },
+   {
+    "id": "pt_bc69037d10a738ab1799badad3bb10b761f5e9179f1971075092afea006957",
+    "resolves": false
+   },
+   {
+    "id": "pt_c07cb12d31e5197b99285cec9d8fd0d53e751ff65119af329e83799dceccc8",
+    "resolves": false
+   },
+   {
+    "id": "pt_c5f46bf2059e95fbeffd2e6f5d88633924f2596ecb7484144d747473a31e9a",
+    "resolves": false
+   },
+   {
+    "id": "pt_c86e96b9bad95adedea481b9e00e3fb4a4468e29f0a8c5aeb0ce22979c4a23",
+    "resolves": false
+   },
+   {
+    "id": "pt_d7b7ad25ea499f00dd1bb25b256179b8dd17301131f572142b7a4d726bb651",
+    "resolves": false
+   },
+   {
+    "id": "pt_e245c46031b5b184c5994dadc68cd087ff24267f292c21e67d74694e91b7f3",
+    "resolves": false
+   },
+   {
+    "id": "pt_fc433496068031cf7c612e3dce63da9c907c10e98d50b7fedd05d5e992b637",
+    "resolves": false
+   },
+   {
+    "id": "pt_fe2c1784a9046bdbb7fc3414d3ed2067f7a91cb5ee924403b831f725dfeb6b",
+    "resolves": false
+   }
+  ]
  }
 }

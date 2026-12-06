@@ -16,9 +16,9 @@ written by an **ad-hoc capture probe run outside pytest**, from this box, with t
 production team credential — the `det-*`/`ctrl-*` corpus is the A/B from `#15428` ("invented
 subjects" vs "real subjects"), posted 33 minutes and 25 minutes after that issue's measurements.
 The pytest path was already isolated; the *probe* path was not. 20 sessions, 35 Points, 8
-operators, 8 synthetic entity stubs (6 in the first pass, the last 2 once their final edge went)
-were retired; one session row could not be retired through either door and is reported below
-rather than forced.
+operators and 8 synthetic entity stubs (6 confirmed deleted; the last 2 were KEPT at retirement
+time — see §4 for what the artifact does and does not support) were retired; one session row was
+left unretired, and §4 records why that was a bad census datum rather than an impossible row.
 
 ## 1. The writer, with its call chain
 
@@ -57,6 +57,13 @@ synthetic set: a false claim about a real product reads as knowledge.
 `ctrl-`, `test-`, `seed-`, `e2e-`, `fixture-` for the id leg and `det-box`/`ctrl-box` for the
 `machine_id` leg. Only `det-` and `ctrl-` matched; `test-`/`seed-`/`e2e-`/`fixture-` returned
 **zero** rows.
+
+⛔ **Where each leg is applied, exactly.** The **record** leg applies both legs per row. The
+**graph** leg enumerates `session:<id>` Sources and can only apply the **id prefix** — a `:Source`
+row carries no `machine_id` — so a fixture session whose id carried no fixture prefix would be
+counted by the record leg and **not** by the graph census. Both fixture runs used `det-`/`ctrl-`
+ids, so the two populations agreed here; the asymmetry is named rather than left for a reader to
+assume the graph count is leg-complete.
 
 ## 2. Why the suite was not the writer (so nobody "fixes" conftest)
 
@@ -132,12 +139,12 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | | before | after |
 |---|---|---|
 | fixture sessions in the graph (`session:<id>` Sources) | **20** | **0** |
-| fixture Points attached to those Sources | **35** | **0** |
-| fixture session rows in the record | **19 present / 1 absent** | **1 present / 19 absent (404)** |
+| fixture Points attached to those Sources | **35** | **0** (graph cell — see the Points row below) |
+| fixture session rows in the record | **20** (see below) | **1 present / 19 absent (404)** |
 | turns | 38 | **2** |
-| extracted points (record detail) | 37 | **0** |
+| extracted points (record detail) | 37 | **34 ids re-read: 0 resolve** |
 | operators minted between fixture Points | **8** | **8 named; re-read: 0 resolve** |
-| synthetic / fixture-invented entity stubs | **8** | **6 pass 1 + 2 pass 2; re-read: 0 resolve** |
+| synthetic / fixture-invented entity stubs | **8** | **6 deleted + 2 named; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
 
 ⛔ **Every `after` cell above is a READING, and the first version of this table was not.** The
@@ -145,14 +152,26 @@ before-population is enumerated from the graph, and retirement is what empties t
 after-census that derives its ids from the graph again probes **zero** ids and reports `0` by
 arithmetic. That is what the first commit did (`record 0/0`, `turns 0`), and it contradicted the
 finding recorded further down this section, which reports the surviving row and its two turns. The
-after-census now takes
-its population from `--ids-from population-before.json`, so it asks the record about all 20 ids
-whether or not their Sources still exist; `--verify-retirement retirement.json` re-reads every
-operator and stub the retirement report names. Both legs carry a positive control (an id this run
-answered `present`), and a control that does not resolve makes the run exit 2 as **unverifiable**
-rather than printing a clean zero.
+after-census now takes its population from `--ids-from population-before.json`, so it asks the
+record about all 20 ids whether or not their Sources still exist. Two more columns had the same
+defect and are named here rather than quietly fixed:
 
-Re-measured **2026-12-06T20:41:51Z** with (read-only, no `--apply`):
+* **Points.** `graph.fixture_points` still sums over the structure retirement empties, so its `0`
+  is arithmetic. The **34 Point ids** the before-census committed are re-read one by one
+  (`points_recheck` in `population-after.json`): **0 resolve**. (The server's own `extracted`
+  counter said 37; the id lists only ever carried 34, and this file reports the ids it can name.)
+* **Operators and stubs.** `--verify-retirement retirement.json` re-reads every id the report
+  names: **8 operators, 6 deleted stubs and 2 kept stubs named — 0 of 16 resolve.**
+
+**Both controls are drawn from OUTSIDE the fixture population** — a `session:` Source the census did
+not classify as a fixture, and a Point attached to it — so a fully-retired population does not
+starve them. (An earlier version took the control from a surviving fixture row, which made a
+*clean* result report `verifiable: false` and exit 2 while an incomplete one passed.) A control that
+is available and does not resolve makes the run exit 2 as **unverifiable**; `verifiable: false`
+because no control could be drawn is reported as such and is not a failure.
+
+Re-measured read-only (no `--apply`); the timestamp and every count are in
+`population-after.json:measured_at_utc`:
 
 ```bash
 uv run python docs/evidence/15446-fixtures-in-prod/probes/fixture_population.py \
@@ -174,38 +193,58 @@ statuses that mean "the server did not finish deciding" (`0`/`502`/`503`/`504`) 
 one lacks.
 
 The 8 operators were **not** CONTAINS'd by any Session, so they were gathered *before* the delete
-(while the edges still existed) and removed through `tortoise_delete_knowledge`; all 8 report
-`deleted: true` and none of the 8 ids resolves on a re-read. One further mitigation
-(`1a24bfb78dc-…`, "[MITIGATION] … Zenworth production deployment") was removed through the same
-door **after** the points were gone, and is therefore **not in `retirement.json`'s operator list** —
-this file records it as a removal that happened outside the committed report, not as one the report
-supports. Entity stubs were deleted only when nothing remained attached: 6 went in the first pass,
-the two `Stripe*` stubs were KEPT with `attached: 1` in `retirement.json`, and both are absent on
-the re-read (`attached: 0`) — the second pass the earlier text asserted, now with an artifact.
+(while the edges still existed) and removed through `tortoise_delete_knowledge`; all 8 were
+recorded `deleted: true` at delete time and none of the 8 ids resolves on a re-read. One further
+mitigation (`1a24bfb78dc-…`, "[MITIGATION] … Zenworth production deployment") was removed through
+the same door **after** the points were gone, and is therefore **not in `retirement.json`'s operator
+list** — this file records it as a removal that happened outside the committed report, not as one
+the report supports. Entity stubs were deleted only when nothing remained attached: **6 were
+deleted in the first pass and the two `Stripe*` stubs were KEPT with `attached: 1`** — that is the
+committed report's own verdict, and **no committed artifact records their later removal.** They do
+not resolve on the re-read, but per the caveat below that is not evidence of absence, so the table
+says `2 named` and not `2 deleted`. (An earlier version of this paragraph asserted a second pass;
+the artifact does not support it, and the mitigation above is treated as unrecorded for exactly
+the same reason.)
 
-⛔ **The scope of that re-read, exactly.** Its control is a live `:Session` (`ctrl-Kubernetes-a-…`,
-which resolved), so it proves the read door answers for a Session. It has **no live `:Object`
-control**, so "does not resolve" for the 8 stubs is consistent with removal and is the reading
-the door gives, but it is not proof that the same door would resolve an Object that still exists.
-The stub row above says `re-read: 0 resolve`, not `0 exist`, for that reason.
+⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
+(both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
+control**, so "does not resolve" for the 8 stubs is consistent with removal and is the reading the
+door gives, but it is not proof that the same door would resolve an Object that still exists. The
+stub row above says `re-read: 0 resolve`, not `0 exist`, for that reason.
 
-### ⛔ The one row that could not be retired — `ctrl-Kubernetes-a-1796573569`
+### ⛔ The one row that was never retired — `ctrl-Kubernetes-a-1796573569`
 
-Measured, three ways, and left as a finding rather than forced:
+**The cause is a bad census datum, not an unretirable row.** The first version of this section
+reported that `DELETE` answered 404, that the MCP delete door could not resolve the node, and that
+the caches did not hold it. None of those is reproducible from the committed artifacts, and the
+last one is contradicted by this file's own control.
 
-* `DELETE /v1/sessions/ctrl-Kubernetes-a-…` → **404 Session not found** (the delete door resolves
-  the `:Session` node in the cache);
-* `tortoise_delete_knowledge` on the Session id and on its two turn Points → **`found: false`,
-  `label: null`** (the MCP delete door cannot resolve them either);
-* `tortoise_get_entity(session)` → **served the row** with 2 turns, `servedFrom: "record"`, and the
-  turn Point read answers `servedFrom: "record"` too.
+What the artifacts show:
 
-So that session's row and its two turn Points exist **in the record** while the cache does not
-hold them — the divergence `#15428` is about, reproduced on a delete. Its **extracted Point**
-(`pt_e8ecc85a…`) and its **Source stub** were retired successfully; the row and the two turn
-Points could not be, by either door. Nothing was forced: the record is the source of truth and no
-route exposes a record-row delete. Recorded here so the next lane inherits the state instead of a
-false "clean".
+* `retirement.json:record_absent` lists this id. That list is written by the driver's
+  `record != present` branch — the branch that retires **Points by id** and never issues the
+  session `DELETE`. So the container was **never attempted** for this row.
+* The census datum that put it there was `{"record": "absent"}` with **no `http_status`** — the
+  pre-fix `_get` collapsed every non-404 error into `absent`. A collapse is not a 404, so
+  "the row is gone" was never a reading.
+* A fresh read disagrees with it: the same id answers **`200`, 2 turns** (`population-after.json`).
+* `explore_connections` — a graph-only walk (`sdk.explore_connections` → `navigation.entityProfile`)
+  — **resolves this id** (it is this run's control), so a `:Session` node with this id is in the
+  graph as well. "The cache does not hold them" does not hold; the §4 table's graph cell counts
+  `session:<id>` **Sources**, which is why the surviving node is invisible to it.
+
+So the state is: its **extracted Point** and its **Source stub** were retired by the
+Points-by-id branch, and the **row and its two turn Points remain** — in the record *and* in the
+cache. Nothing was forced in this lane either: retiring it means a destructive `DELETE` against the
+production tenant, and this evidence lane does not perform production writes to a row whose
+classification it cannot re-derive independently. The cause is recorded here so the next lane can
+retire it deliberately instead of concluding it is impossible: the driver now (a) records
+`unreadable` separately from `absent`, and (b) fails closed, so a row can no longer be skipped
+because its census read failed.
+
+⛔ **The census `before` cell for this row is therefore an artifact of the defect this PR fixes.**
+The pre-delete population was 20 rows in the record, not 19; the `1 absent` in the table above is
+the collapsed error, and a re-read today returns the row.
 
 ## 5. Metering — yes, it billed
 

@@ -115,13 +115,47 @@ def _retire_session(sid: str, key: str) -> dict:
     row = {"id": sid, "attempts": attempts, "status": attempts[-1]["status"]}
     if 200 <= row["status"] < 300:
         row["outcome"] = "deleted"
-    elif row["status"] == 404 and len(attempts) > 1:
-        row["outcome"] = "applied_gone"  # the retry found it already gone
+    elif row["status"] == 404:
+        # A 404 means the row is already gone — the verb is idempotent by id, and
+        # this driver only calls it for a row the census just read as `present`.
+        # Requiring a retry made an idempotent re-run report a FALSE failure
+        # (#15446 review, P2).
+        row["outcome"] = "applied_gone"
     else:
         row["outcome"] = "unconfirmed"
         row["error"] = (f"DELETE {sid} -> HTTP {row['status']} unconfirmed after "
                         f"{len(attempts)} attempt(s)")
     return row
+
+
+#: Every bucket `explore_connections` reports. Reading only some of them makes "nothing is
+#: attached" a claim about the buckets we happened to look at (#15446 review, P0).
+WALK_BUCKETS = ("points", "operators", "documents", "events",
+                "subjects", "objects", "sessions", "other")
+
+
+def _mcp_delete(nid: str, key: str) -> dict:
+    """Delete through the two-call MCP confirm, and READ what the server said.
+
+    ⛔ The report used to journal a literal `deleted: True` once the calls returned
+    (#15446 review, P1). The server answers `{"deleted": bool(result), "id": ...}`
+    (`mcp_server.py`), and it issues the confirmation token **unconditionally** —
+    `found: false` included — so a token is not evidence that anything was found or
+    removed. Both `found` and `deleted` are read, and only `deleted is True` counts
+    as a deletion; everything else is a failure the caller must report.
+    """
+    pre = _rpc("tortoise_delete_knowledge", {"id": nid}, key)
+    found = pre.get("found")
+    tok = pre.get("confirmation") or pre.get("confirmation_token")
+    if found is False:
+        return {"deleted": False, "found": False,
+                "detail": "target not found — nothing was deleted"}
+    if not tok:
+        return {"deleted": False, "found": found,
+                "detail": "no confirmation token issued — nothing was deleted"}
+    res = _rpc("tortoise_delete_knowledge", {"id": nid, "confirmation": tok}, key)
+    return {"deleted": res.get("deleted") is True, "found": found,
+            "response": str(res)[:200]}
 
 
 def _explore(pid: str, key: str) -> dict:
@@ -147,11 +181,16 @@ def main() -> int:
     # ── gather operators + entity stubs BEFORE anything is detached ───────
     operators: dict[str, list[str]] = {}
     entity_stubs: dict[str, str] = {}
+    gather_failures: list[dict] = []
     for s in sessions:
         for pid in s["points"]:
             try:
                 conn = _explore(pid, key).get("connected") or {}
             except Exception as e:
+                # ⛔ Not just a log line: an unread Point is an operator we cannot
+                # ENUMERATE, so it would be silently left behind and the run would
+                # still exit 0 (#15446 review, P2). It is counted as a failure.
+                gather_failures.append({"point": pid, "error": f"{type(e).__name__}: {e}"})
                 print(f"retire_fixtures: explore {pid} failed: {e}", file=sys.stderr)
                 continue
             for op in conn.get("operators") or []:
@@ -166,10 +205,20 @@ def main() -> int:
 
     report = {"api": API, "applied": bool(args.apply),
               "sessions": [], "operators": [], "entity_stubs_removed": [],
-              "entity_stubs_kept": [], "record_absent": []}
+              "entity_stubs_kept": [], "record_absent": [],
+              "gather_failures": gather_failures}
 
     # ── 1) sessions: the product's own retirement verb ────────────────────
     for s in sessions:
+        if s["record"] == "unreadable":
+            # ⛔ "we could not ask" is not "gone" (#7952): the census records it
+            # with its HTTP status, and retiring a row we could not read would be
+            # acting on a datum we do not have (#15446 review, P2).
+            report["sessions"].append({"id": s["id"], "unreadable": True,
+                                       "error": "census could not read the record row "
+                                                "— NOT retired"})
+            report.setdefault("record_unreadable", []).append(s["id"])
+            continue
         if s["record"] != "present":
             # In the graph, not in the record window (or genuinely 404). Its
             # Points are retired by id in step 1b and the row is REPORTED.
@@ -180,12 +229,13 @@ def main() -> int:
                 continue
             for pid in s["points"]:
                 try:
-                    pre = _rpc("tortoise_delete_knowledge", {"id": pid}, key)
-                    tok = pre.get("confirmation") or pre.get("confirmation_token")
-                    if tok:
-                        _rpc("tortoise_delete_knowledge", {"id": pid, "confirmation": tok}, key)
-                    report["sessions"].append({"id": s["id"], "record_absent": True,
-                                               "deleted_point": pid})
+                    out = _mcp_delete(pid, key)
+                    row = {"id": s["id"], "record_absent": True,
+                           "deleted_point": pid, "deleted": out["deleted"],
+                           "found": out.get("found")}
+                    if not out["deleted"]:
+                        row["error"] = out.get("detail") or "point not deleted"
+                    report["sessions"].append(row)
                 except Exception as e:
                     report["sessions"].append({"id": s["id"], "record_absent": True,
                                                "error": f"{type(e).__name__}: {e}"})
@@ -201,22 +251,35 @@ def main() -> int:
             report["operators"].append({"id": oid, "touched": sorted(set(touched))})
             continue
         try:
-            pre = _rpc("tortoise_delete_knowledge", {"id": oid}, key)
-            tok = pre.get("confirmation") or pre.get("confirmation_token")
-            res = _rpc("tortoise_delete_knowledge", {"id": oid, "confirmation": tok}, key) if tok else pre
-            report["operators"].append({"id": oid, "deleted": True,
-                                        "result": str(res)[:200]})
+            out = _mcp_delete(oid, key)
+            row = {"id": oid, "deleted": out["deleted"], "found": out.get("found"),
+                   "response": out.get("response")}
+            if not out["deleted"]:
+                row["error"] = out.get("detail") or "operator not deleted"
+            report["operators"].append(row)
         except Exception as e:
             report["operators"].append({"id": oid, "error": f"{type(e).__name__}: {e}"})
 
     # ── 3) entity stubs: only the ones nothing is attached to any more ────
     for nid, label in sorted(entity_stubs.items()):
+        attachments_verified = True
         try:
             conn = _explore(nid, key).get("connected") or {}
-        except Exception:
+        except Exception as e:
+            # ⛔ FAIL CLOSED (#15446 review, P0). An unreadable attachment is NOT
+            # "nothing attached": this candidate set contains REAL-product stubs
+            # (`objects:Stripe`, Kubernetes, Postgres, Datadog, Sentry), so reading
+            # a timeout as `still = 0` deletes knowledge instead of fixtures.
+            attachments_verified = False
+            unreadable_reason = f"{type(e).__name__}: {e}"
             conn = {}
-        still = sum(len(conn.get(b) or []) for b in
-                    ("points", "operators", "documents", "objects", "subjects"))
+        if not attachments_verified:
+            report["entity_stubs_kept"].append({"id": nid, "label": label,
+                                                "unverified": True,
+                                                "reason": "attachment read failed — NOT deleted",
+                                                "error": unreadable_reason})
+            continue
+        still = sum(len(conn.get(b) or []) for b in WALK_BUCKETS)
         if still:
             report["entity_stubs_kept"].append({"id": nid, "label": label,
                                                "attached": still})
@@ -226,12 +289,12 @@ def main() -> int:
                                                   "would_delete": True})
             continue
         try:
-            pre = _rpc("tortoise_delete_knowledge", {"id": nid}, key)
-            tok = pre.get("confirmation") or pre.get("confirmation_token")
-            if tok:
-                _rpc("tortoise_delete_knowledge", {"id": nid, "confirmation": tok}, key)
-            report["entity_stubs_removed"].append({"id": nid, "label": label,
-                                                  "deleted": True})
+            out = _mcp_delete(nid, key)
+            row = {"id": nid, "label": label, "deleted": out["deleted"],
+                   "found": out.get("found")}
+            if not out["deleted"]:
+                row["error"] = out.get("detail") or "stub not deleted"
+            report["entity_stubs_removed"].append(row)
         except Exception as e:
             report["entity_stubs_removed"].append({"id": nid, "label": label,
                                                   "error": f"{type(e).__name__}: {e}"})
@@ -248,9 +311,15 @@ def main() -> int:
           f"stubs_removed={len(report['entity_stubs_removed'])} "
           f"stubs_kept={len(report['entity_stubs_kept'])} "
           f"(apply={args.apply})", file=sys.stderr)
-    failed = [r for group in ("sessions", "operators", "entity_stubs_removed")
+    # `entity_stubs_kept` is scanned too: a stub kept because something is attached
+    # carries no `error` (a correct outcome), while one kept because its attachment
+    # read FAILED does — retirement is then incomplete, not clean.
+    failed = [r for group in ("sessions", "operators", "entity_stubs_removed", "entity_stubs_kept")
               for r in report[group]
               if r.get("error") or r.get("outcome") == "unconfirmed"]
+    if gather_failures:
+        failed.append({"error": f"{len(gather_failures)} Point(s) could not be read, so "
+                                f"their operators could not be enumerated"})
     return 0 if (not args.apply or not failed) else 1
 
 

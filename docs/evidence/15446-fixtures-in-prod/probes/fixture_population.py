@@ -248,21 +248,87 @@ def main() -> int:
         graph_error = f"{type(e).__name__}: {e}"
 
     graph_rows = []
+    all_source_ids = []
     for row in sources or []:
         url = row.get("url") or ""
         if not url.startswith("session:"):
             continue
         sid = url.split(":", 1)[1]
+        all_source_ids.append(sid)
         if any(sid.startswith(p) for p in PREFIXES):
             graph_rows.append({"session_id": sid, "source": url, "points": row.get("points")})
+
+    graph_ids = {r["session_id"] for r in graph_rows}
+    probed_ids = sorted(graph_ids | set(ids_from))
+
+    # ── INDEPENDENT CONTROLS ──────────────────────────────────────────────
+    # ⛔ A control drawn from the population under test makes a CLEAN result
+    # unreachable: if retirement worked there is no surviving fixture row to use,
+    # so `verifiable` would be false and a perfect run would exit 2 — while an
+    # INCOMPLETE run would report verifiable (#15446 review, P2). Both controls
+    # therefore come from OUTSIDE the fixture population: any `session:` Source
+    # the census did not classify as a fixture, and a Point attached to it.
+    def _control_ids() -> tuple[str | None, str | None, str | None]:
+        for sid in all_source_ids:
+            if sid in set(probed_ids):
+                continue
+            try:
+                conn = _rpc("tortoise_explore_connections", {"node_id": sid, "hops": 1}, key)
+            except SystemExit:
+                continue
+            if not (conn or {}).get("entity"):
+                continue
+            for p in ((conn or {}).get("connected") or {}).get("points") or []:
+                if p.get("id"):
+                    return sid, p["id"], None
+            return sid, None, None
+        return None, None, "no non-fixture Source resolved, so no control could be drawn"
+
+    control_session, control_point, control_error = _control_ids()
+    control_session_resolved = bool(control_session)
+    control_point_resolved = False
+    if control_point:
+        try:
+            ent = _rpc("tortoise_get_point", {"id": control_point}, key) or {}
+            control_point_resolved = bool(ent.get("id"))
+        except SystemExit:
+            control_point_resolved = False
+
+    # ── the fixture POINTS, re-read (the graph cell cannot measure them) ───
+    # ⛔ `graph.fixture_points` sums over the very structure retirement empties, so
+    # after retirement it is `0` by arithmetic — the same defect the record columns
+    # had, relocated to the Points column (#15446 review, P1). The 37 ids ARE
+    # committed in the before-census; they are asked about directly here.
+    points_recheck = None
+    if ids_from:
+        with open(args.ids_from) as f:
+            prior = json.load(f)
+        pids = sorted({p for row in (prior.get("record") or {}).get("per_id") or []
+                       for p in (row.get("points") or [])})
+        rows = []
+        for pid in pids:
+            try:
+                ent = _rpc("tortoise_get_point", {"id": pid}, key) or {}
+                rows.append({"id": pid, "resolves": bool(ent.get("id"))})
+            except SystemExit as e:
+                rows.append({"id": pid, "resolves": None, "error": str(e)})
+        unreadable = sum(1 for r in rows if r.get("resolves") is None)
+        points_recheck = {
+            "source": args.ids_from,
+            "named": len(rows),
+            "resolving": sum(1 for r in rows if r.get("resolves") is True),
+            "unreadable": unreadable,
+            "control": {"id": control_point, "resolved": control_point_resolved,
+                        "reason": control_error},
+            "verifiable": control_point_resolved,
+            "rows": rows,
+        }
 
     # ── the RECORD, per id the graph named ────────────────────────────────
     # The graph is the uncapped enumeration; the record is asked one id at a
     # time. A 404 here means the row is genuinely GONE from the record (the
     # retirement path already ran, or a partial delete), which is exactly the
     # reading a re-run must be able to tell apart from "not in the window".
-    graph_ids = {r["session_id"] for r in graph_rows}
-    probed_ids = sorted(graph_ids | set(ids_from))
     record_rows = []
     for sid in probed_ids:
         status, d, err = _try_get(f"/v1/sessions/{sid}", key)
@@ -332,12 +398,11 @@ def main() -> int:
     # and "stubs 8 -> 0" had no after-census behind them, and the JSON itself
     # said 6 removed / 2 KEPT. Re-read every id the report names, with a control.
     verification = None
-    verify_failed = False
     if args.verify_retirement:
         with open(args.verify_retirement) as f:
             rep = json.load(f)
-        control_id = next((r["id"] for r in record_rows if r.get("record") == "present"), None)
-        control_resolved = False
+        control_id = control_session
+        control_resolved = control_session_resolved
         if control_id:
             ctrl = _rpc("tortoise_explore_connections",
                         {"node_id": control_id, "hops": 1}, key)
@@ -375,9 +440,17 @@ def main() -> int:
         }
         # A control that does not resolve means the door cannot answer, so every
         # "does not resolve" below is UNVERIFIABLE rather than evidence of removal.
-        verify_failed = not control_resolved
+        # (The control is drawn from OUTSIDE the fixture population, so a clean
+        # retirement does not starve it — see _control_ids.)
 
     census["retirement_verification"] = verification
+    census["points_recheck"] = points_recheck
+    # The door is UNPROVEN only when a control was available and failed to resolve;
+    # "no control could be drawn" is reported as unverified, not as a failure, so a
+    # clean retirement cannot be blocked by the absence of a surviving row.
+    control_broken = (control_session and not control_session_resolved) or \
+                     (control_point is not None and not control_point_resolved)
+    points_unreadable = bool(points_recheck and points_recheck["unreadable"])
 
     text = json.dumps(census, indent=1, sort_keys=False)
     if args.out:
@@ -395,7 +468,8 @@ def main() -> int:
           file=sys.stderr)
     # An `unreadable` id is a door that did not answer, never a zero: it must not
     # be able to exit 0 and read as a clean census (#7952).
-    return 0 if (g_["read_ok"] and not r_["unreadable_in_record"] and not verify_failed) else 2
+    return 0 if (g_["read_ok"] and not r_["unreadable_in_record"] and not control_broken
+                 and not points_unreadable) else 2
 
 
 if __name__ == "__main__":
