@@ -246,8 +246,12 @@ re-derived by this bundle to `774`/`782`), `edges.py:2168-2192` (`link_source_to
 it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 cause string cites
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
-positions are the ones the step tables below print, and every one of those is re-derived and
-checked against the tree by the cite sweep.
+positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
+checked against the tree by the bundle's cite sweep UNTIL 2026-12-06, when the sweep was
+deleted with the rest of the `file.py:line` pins (AGENTS.md: a pin on an absolute line
+number measures the artifact ABOUT the product, and its only repair is a re-typed number).
+Nothing re-checks them now: the symbol each row names is the claim, and the number beside it
+is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
 the `result["classify_later"]` block at `:16171-16177` here, not in the log. The `8288-8292` cite is
@@ -255,8 +259,9 @@ the `result["vet"]` block, and it is corrected to `:16181-16185` here — **not*
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes
-this line checkable: a bare number in this paragraph is read by no pin — the paragraph is
-`_BUNDLE_HISTORICAL`, deliberately — so a reader re-deriving it must land on the block the sentence
+this line checkable: a bare number in this paragraph is read by no pin — it sat in the sweep's
+historical-exclusion list (`_BUNDLE_HISTORICAL`, itself deleted 2026-12-06) — so a reader
+re-deriving it must land on the block the sentence
 names, not on the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
 that a row moves only by RE-RUNNING the probe and removing the file it replaces, never by editing a
 number in place. Read this README (and the probes it pins) for CURRENT cites; read the log for the

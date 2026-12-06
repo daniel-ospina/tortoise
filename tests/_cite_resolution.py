@@ -56,9 +56,11 @@ from __future__ import annotations
 #:   exact  — the line, stripped, IS the anchor (a one-line block terminator)
 ANCHOR_KINDS = ("line", "def", "exact")
 
-#: How many non-nearest candidates `locate_hint` enumerates. A count is always stated;
-#: only the list is bounded, so a generic structural anchor (`exact '}'` matches 102
-#: lines of `sdk.py`, `exact ')'` 465) cannot turn the actionable message into a wall.
+#: How many non-nearest candidates `locate_hint` enumerates. The count is always stated;
+#: only the LIST is bounded, so a generic structural anchor (an `exact` `)` or `}` closes
+#: hundreds of lines of `sdk.py`) cannot turn the actionable message into a wall. ⛔ No
+#: tree count is quoted here on purpose: a number typed into prose is unpinnable and
+#: goes stale on the next insertion, which is the defect this module exists to name.
 _MAX_OTHER_CANDIDATES = 8
 
 
@@ -84,10 +86,11 @@ def locate_hint(source_lines, anchor: str, kind: str = "line",
     cited number is the one the passage means, and it is named first. The other
     candidates are printed too — an anchor that matches two lines is a weak anchor
     and the reader has to see that, not have it averaged away — but the list is CAPPED
-    (#13033 review P3): `rows` uses `("exact", ")")` as an end spec and a bare `)` matches
-    465 lines in `sdk.py`, so an uncapped list produced a 1 KB "nearest of 465 candidates"
-    wall on exactly the structural closers where the advice is vacuous. The count is
-    always stated; only the enumeration is bounded, and the truncation says so.
+    (#13033 review P3): a coarse anchor (an `exact` `)` or `}` end spec) matches hundreds
+    of lines of `sdk.py`, so an uncapped list produced a 1 KB "nearest of hundreds of
+    candidates" wall on exactly the structural closers where the advice is vacuous. The
+    count is always stated; only the enumeration is bounded, and the truncation says so.
+    ⛔ No tree count is quoted: a number in prose is unpinnable (it went stale here twice).
     """
     found = anchor_lines(source_lines, anchor, kind)
     if not found:
