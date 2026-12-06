@@ -9972,7 +9972,14 @@ class TestProvisioningService:
         try:
             contacted: list[str] = []
 
-            def _cloud_refusal(graph_id, org_id):
+            def _cloud_refusal(graph_id, org_id, **kw):
+                # `**kw` because #15138 added the DECLARED `namespace=` the hook now passes:
+                # the ACL must govern the graph the WRITER opens (`graphs.namespace`),
+                # not a re-derivation from the ids. Without it this fake raised
+                # `TypeError`, the hook's fail-soft `except Exception` swallowed it, and
+                # the seam never ran — the very "wrong reason" the assertion below
+                # names. `test_dr_endpoints.py`'s sibling fake was updated and this one
+                # was missed.
                 contacted.append(graph_id)
                 raise AclLayerError(
                     "ACL SETUSER refused for graph org_x (user=tenant_x): "

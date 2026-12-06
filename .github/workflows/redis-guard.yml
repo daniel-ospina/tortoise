@@ -75,7 +75,7 @@ jobs:
     # change the interpreter.
     #
     # Outsider code never touches the self-hosted pool (#15267 A). SKIPPED, not
-    # rejected: a fork PR must not show a red X, and the landing rail treats
+    # rejected: a fork PR's jobs must report non-red, and the landing rail treats
     # skipped/neutral as non-red — so this cannot block a contribution from being
     # adopted, it only means it is not auto-checked until a member pushes it.
     # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it, the

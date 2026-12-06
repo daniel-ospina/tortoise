@@ -167,7 +167,7 @@ def _strip_noise(statement: str) -> str:
 #: text (#14183 review round 11, verified): that scan's text occurs FOUR times in
 #: `hosted_backup.py` — the two restore decisions censused here (`:1382` pre-check,
 #: `:1583` node-count verification), the live read inside
-#: `_restore_into_temp_verify_swap` (`:3652`) and a docstring mention — and those
+#: `_restore_into_temp_verify_swap` (`:3683`) and a docstring mention — and those
 #: two rows pin the EXACT count in `occurrences`, so the third CODE occurrence is
 #: covered by that pin rather than by a row of its own.
 #:
@@ -375,13 +375,13 @@ READERS: tuple[dict[str, Any], ...] = (
                "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api.py:38445` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:38475` and the append `:38483` — a "
+               "`hosted_api.py:38604` (`_export_graph_snapshot`; the `"
+               "\"GraphEvent\" in labels` branch is `:38634` and the append `:38642` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
                "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "
-               "live read at `:3652` (`_restore_into_temp_verify_swap`) and a docstring "
-               "mention at `:3491` — and the exact count is pinned, so deleting any of "
+               "live read at `:3683` (`_restore_into_temp_verify_swap`) and a docstring "
+               "mention at `:3522` — and the exact count is pinned, so deleting any of "
                "them reds. What the pin cannot do is say WHICH occurrence a row addresses: "
                "the `line` is that address and nothing grades it.",
     },

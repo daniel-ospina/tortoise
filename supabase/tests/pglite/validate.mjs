@@ -2478,6 +2478,52 @@ try {
       + 'Object row it resolves to');
   }
 
+  // (1b) #15116 — THE POSITION AXIS, executed rather than grepped. The `moved`
+  //      gate reads TWO axes, and this is the only journal shape where the
+  //      position one decides: a `superseded_by` link carried WITHOUT the
+  //      `PointSuperseded` patch, so the anchor's `status` is still `live`.
+  //      Every PRODUCER journal patches `status='superseded'` + `outdated=true`
+  //      before its descriptors (`record_projection.py` `PointSuperseded`), so
+  //      there the lifecycle arm already answers and these arms cannot change a
+  //      verdict — this case is what keeps them from rotting into decoration,
+  //      and what would red if the arms were removed.
+  const closedRecords = (closedFlag) => [
+    { ...acme, ts: '2026-10-25T00:03:00Z', id: 'obj-9972-closed' },
+    { type: 'PointAdded', ts: '2026-10-25T00:03:01Z', id: 'p1',
+      point: { id: 'p1', content: 'the claim', status: 'live',
+               superseded_by: 'p2', isClosed: closedFlag } },
+    { type: 'PointAdded', ts: '2026-10-25T00:03:02Z', id: 'p2',
+      point: { id: 'p2', content: 'the restatement', status: 'live' } },
+    { type: 'EntityLinked', ts: '2026-10-25T00:03:03Z', id: 'p1',
+      source_label: 'Point', source_id: 'p1', target_label: 'Object',
+      target_id: 'obj-9972-closed', edge_type: 'aboutObject' },
+    { type: 'DirectEdgeRepoint', ts: '2026-10-25T00:03:04Z',
+      id: 'p1->p2:aboutObject:Acme Corp', src: 'p1', tgt: 'Acme Corp',
+      target_label: 'Object', edge_type: 'aboutObject' },
+  ];
+  const closedMoved = await run('9972-closed', closedRecords(true));
+  if (closedMoved.length !== 1 || closedMoved[0].src_key !== 'p2') {
+    throw new Error('#15116: a src closed on the POSITION axis (`isClosed: true`, '
+      + 'status still live) must move its edge to the successor — the graph\'s '
+      + 'gate ends it, so the record must too. rows = '
+      + JSON.stringify(closedMoved)
+      + ' (0 rows moved = the arm is inert; 1 row at p1 = the record kept what '
+      + 'the graph deleted)');
+  }
+  // …and the twin: `isClosed: false` is a LIVE point, so nothing moves. This is
+  // the row-loss direction the JSONB comparison protects — a truthiness or
+  // presence test reads `false` as ENDED and re-parents the row.
+  const openStayed = await run('9972-closed-false', closedRecords(false));
+  if (openStayed.length !== 1 || openStayed[0].src_key !== 'p1') {
+    throw new Error('#15116: `isClosed: false` is a LIVE point — the edge must '
+      + 'STAY at the superseded-but-open point, never move to the successor. '
+      + `rows = ${JSON.stringify(openStayed)}`);
+  }
+  console.log('✓ #15116: a point closed on the POSITION axis (`isClosed: true`, '
+    + 'status still live) MOVES its edge to the successor, and `isClosed: false` '
+    + 'is a LIVE point whose edge STAYS — the two directions the JSONB arm and its '
+    + '`false` default exist for, executed against a real database');
+
   // (2) A 3-LINK chain: A -> B -> C with a descriptor per hop resolves to the
   //     FINAL successor and to no intermediate point (the record's `_final`).
   const chainRecords = [

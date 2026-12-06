@@ -1273,8 +1273,72 @@ def org_graph_name(source, org_id: str) -> str:
             raise RuntimeError(
                 f"team {org_id} has no graph_name in the control plane"
             )
-        return str(graph_name)
-    return f"org_{org_id}"
+        # #15138: the sweep dumps and meters THIS name, so it must be a name the
+        # write path could open — otherwise the backup archives a graph nobody
+        # reads (or, worse, is refused for a graph the fleet does read). Fail
+        # closed: a control-plane value that is a graph ID is a row defect for a
+        # human, never a dump target.
+        # ⛔ The EMBEDDED-foreign-id refusal is deliberately NOT applied here, and
+        # an earlier cut of this comment claimed it was "refused by the same call",
+        # which is false: `graph_id=None` makes `assert_tenant_locator` return
+        # before its embedded check. It cannot be applied HONESTLY at this seam,
+        # because this pointer claims no graph id — it is synthesized for orgs that
+        # have no `kind='default'` row at all (pre-`#2083`), while for a post-#3543
+        # tenant the legitimate default IS `org_{org}_{gid}` (see
+        # `supabase_control.moved_default_namespace`). Without a claimed id the
+        # guard cannot tell this tenant's own embedding from a foreign one, so
+        # refusing "any embedded id" here would refuse live tenants to close a
+        # defect that is repaired in the row. That residual is stated in
+        # `graph_identity.assert_tenant_locator`'s own docstring ("a foreign
+        # locator with an ABSENT or MATCHING id, and a foreign bare default, are
+        # not refused here") and pinned by
+        # `tests/test_15138_graph_topology.py::test_the_sweep_default_pointer_states_the_embedded_id_residual`.
+        # The CUSTOM arm below DOES refuse it, because there the row claims a gid.
+        return _assert_dumpable_namespace(str(graph_name), org_id=org_id,
+                                          graph_id=None)
+    return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id, graph_id=None)
+
+
+class GraphLocatorRefused(RuntimeError):
+    """The control plane named a graph this tenant cannot open (#15138).
+
+    A SUBCLASS of ``RuntimeError`` on purpose: every existing handler of the
+    sweep's locator failures catches ``RuntimeError`` (the guard's contract is
+    fail-closed, never a guess), so raising this changes nothing for them — while
+    a REQUEST door can now tell this class apart from ``org_graph_name``'s other
+    ``RuntimeError``s (a failed lookup, a vanished row) and answer 409 for the row
+    defect instead of an unclassified 500. Measured reason it exists: the
+    guard's refusal at `hosted_api.import_org`'s call site escaped the handler's
+    ``try`` (whose only arm there is a ``finally``) as a plain 500 on a live import
+    endpoint — fail-closed in DIRECTION, unclassified in SHAPE.
+    """
+
+
+def _assert_dumpable_namespace(name: str, *, org_id: str,
+                              graph_id: str | None = None) -> str:
+    """Refuse to dump/meter a graph name that is not this tenant's locator (#15138).
+
+    The sweep, the storage meter and the ACL must all name the SAME graph for a
+    tenant (`graph_identity`). A control-plane value shaped like a graph id is a
+    row defect, and dumping it would publish an archive of a graph the product
+    never opens as if it were the tenant's data — the "backup of nothing"
+    direction that is worse than no backup, because it looks like one.
+
+    ⛔ The id shape was not the only way to name the WRONG graph: a namespace that
+    EMBEDS another graph's id (`org_{other}_{other_gid}`) is not id-shaped, so the
+    id guard alone archived and METERED that graph under this org's key while the
+    ACL fell back to this tenant's derived pattern. `assert_tenant_locator`
+    applies both refusals; a name claiming no tenant at all (`tortoise`, a human
+    name) is still left alone.
+    """
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+    try:
+        return assert_tenant_locator(
+            name, org_id=org_id, graph_id=graph_id,
+            where=f"backup_sweep({org_id})")
+    except GraphIdentityError as exc:
+        raise GraphLocatorRefused(str(exc)) from exc
 
 
 def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
@@ -1682,6 +1746,41 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
                 "graph_id": gid or f"custom_{len(graphs)}",
                 "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "custom Graph row missing id/namespace — cannot dump"),
+            })
+            continue
+        # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
+        # namespace is a row defect (an id stored where a locator belongs) and is
+        # the phantom third scheme this issue measured — fail THIS graph closed so
+        # the sweep never publishes an archive of a graph the writer cannot open,
+        # and never starts metering a name nothing else resolves.
+        # ⛔ A namespace that EMBEDS a DIFFERENT graph's id is not id-shaped, so the
+        # id guard alone accepted it and the sweep archived and METERED that graph
+        # under this org's key while the ACL fell back to this tenant's derived
+        # pattern (#15138 review). `assert_tenant_locator` applies both refusals.
+        from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+        try:
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
+        except GraphIdentityError as exc:
+            logger.warning(
+                "sweep: graph %s/%s declares a namespace %r that is not a "
+                "storage name for this tenant (%s) — refused (per-graph error, "
+                "never a guessed name)",
+                org_id, gid, ns, exc)
+            graphs.append({
+                "graph_id": gid, "kind": r.get("kind", "custom"),
+                "namespace": "", "graph_name": "", "_invalid": True,
+                # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
+                # fires on a namespace that is PRESENT and wrong (an id, or a name
+                # embedding another graph's id). Reporting it as "missing" sends
+                # the operator to re-provision a row that exists (#15138 review).
+                "_invalid_reason": (
+                    "custom Graph row has a namespace that is not a storage "
+                    "name (a graph ID, or a name embedding a different graph's "
+                    "ID) — repair the row, do not re-provision it"),
             })
             continue
         graphs.append({
@@ -1872,7 +1971,8 @@ def _backup_graph(
     graph_name = graph.get("graph_name") or ""
     if graph.get("_invalid"):
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
-                "error": "custom Graph row missing id/namespace — cannot dump"}
+                "error": graph.get("_invalid_reason")
+                or "custom Graph row missing id/namespace — cannot dump"}
     if not graph_name:
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
                 "error": "no graph name resolved for graph"}
@@ -2805,11 +2905,24 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     for deleted/unknown graphs (never RuntimeError — a MISSING graph is a
     client error, not a control-plane failure).
     """
+    invalid_seen = False
     for row in _sweep_graph_list(source, org_id):
         if row.get("_invalid"):
+            # #15138: an `_invalid` row is a ROW DEFECT (an id-shaped namespace),
+            # not a deleted graph. Skipping it silently made this raise
+            # "deleted or unknown" for a graph that is active and exists, and
+            # sent the operator looking for a tombstone instead of the column.
+            if row.get("graph_id") == graph_id:
+                invalid_seen = True
             continue
         if row["graph_id"] == graph_id:
             return row
+    if invalid_seen:
+        raise ValueError(
+            f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
+            f"not a storage name for THIS graph -- the row is id-shaped, it embeds "
+            f"ANOTHER graph's id, or it carries no usable namespace at all -- so "
+            f"the sweep cannot dump or measure it; repair that row first (#15138)")
     raise ValueError(
         f"graph {graph_id!r} is not an active graph of team {org_id} "
         "-- restore/re-baseline refused (deleted or unknown)"

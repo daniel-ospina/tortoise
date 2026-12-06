@@ -246,7 +246,7 @@ def list_layer(
     #     `/belief`'s own resolution;
     #   * `navigation._resolve_root` (`navigation.py:111`) — behind
     #     `entity_relations`;
-    #   * `TortoiseSDK._list_sources` (`sdk.py:32262`) — behind `/v1/sources`,
+    #   * `TortoiseSDK._list_sources` (`sdk.py:32248`) — behind `/v1/sources`,
     #     which reaches it through `list_knowledge(kind='source')`;
     #   * `ep.TortoiseEP._read_node` (`ep.py:825`, the `self.g.query` at `:839`)
     #     — behind `/belief`, through `sdk.check_confidence(claim_id=…)` →
@@ -261,8 +261,8 @@ def list_layer(
     #     `resolve_entity_id_same_entity(proj.g, …)` at `:39011`
     #     (`entity_identity.py`'s `g.query`) — so listing only its callee would
     #     read as one locus where there are three;
-    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44511`, the
-    #     `proj.g.query` inside its per-label loop) — behind EVERY `/belief` that
+    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44315`, the
+    #     `proj.g.query` at `:44511`, inside its per-label loop) — behind EVERY `/belief` that
     #     has a belief to report, through `sdk.check_confidence` →
     #     `_get_confidence` → `_ensure_calibrated` (that gate is on by default:
     #     `_ep_require_calibration_default()` is `True`).

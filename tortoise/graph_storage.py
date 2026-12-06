@@ -3,8 +3,12 @@
 WHY THIS EXISTS. The owner ruling (2026-09-26) is that storage is counted in
 **MB/GB, not nodes** — for our cost input and eventually for customer-facing
 billing. Postgres MB is scoped elsewhere; the graph MB unit was the gap:
-``GRAPH.MEMORY USAGE`` is called by **zero** code (``git grep`` → empty).
-This module closes that gap with a meter.
+``GRAPH.MEMORY USAGE`` had **no caller** when this module was written
+(``git grep`` → empty); it closes that gap with a meter, and its callers are
+``backup_sweep._record_org_storage`` (per graph, the metering path) and
+``cache_eviction``. ⛔ The sentence used to read "is called by **zero** code" in the
+PRESENT tense, and a later lane cited it as evidence that the command does not
+exist — so it is stated as history now.
 
 WHAT IT MEASURES. ``GRAPH.MEMORY USAGE <graph> SAMPLES <n>`` on a FalkorDB
 graph handle. It returns **MB directly** and is **already per-graph**, so
