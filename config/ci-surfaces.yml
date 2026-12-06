@@ -466,9 +466,8 @@ version: 1
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (set out above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, so they contribute NOTHING to this delta — the delta is not empty in either
-# direction (its two keys are the head-delta's), it simply is not theirs. The
-# `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
+# `main`'s rows as well, so they contribute NOTHING to this delta. It is named once, in the
+# head-delta paragraph above, and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -632,10 +631,9 @@ version: 1
 # `durations` rewrite on either side moves no member of the pool. ⛔ THE IDENTICAL-TO-`main` CLAIM
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
-# where a lane that registered a row carried it. On THIS head the per-key reading is the EQUAL
-# one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`), so the pool
-# difference IS empty; it is set out, in the head-delta paragraph above, and is
-# deliberately not restated here — which is precisely why the word is the defect, since the same
+# where a lane that registered a row carried it. ⛔ ON THIS HEAD THAT READING IS THE HEAD-DELTA
+# PARAGRAPH'S, and it is deliberately not restated here — which is precisely why the word is the
+# defect, since the same
 # sentence is true on one head and false on the next, and this head is the TRUE one for a third,
 # independent reason (a landing took the row). It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
@@ -661,7 +659,7 @@ version: 1
 # on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
 # while the one added row
 # is in both — either way no set difference at this delta is theirs.
-# `durations` on this tree is `main`'s, MEASURED and set out in the head-delta paragraph above;
+# `durations` on this tree is set out in the head-delta paragraph above;
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
 # reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
@@ -765,8 +763,8 @@ version: 1
 # passage was measured at (every per-surface set identical in both directions, and no shared
 # `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
 # tree's delta is the TWO added `core` rows its own head-delta
-# clause names above and NO `durations` key, so `surfaces` is NOT equal to `main`'s here while
-# `durations` IS (measured: equal key for key and value for value at this head);
+# clause names above, and that clause is the ONE place the `durations` delta is stated, so `surfaces`
+# is NOT equal to `main`'s here and the `durations` delta beside it is that clause's;
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ `tier1` IS EQUAL HERE (99 on both sides) — the paragraph that stood in this
