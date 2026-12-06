@@ -104,8 +104,9 @@ _LIVE = "tortoise/live.py"
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
 _EV = "tortoise/entity_verdict.py"
 _HB = "tortoise/hosted_backup.py"
-#: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2732` for
-#: `_index_has_is_operator()`.
+#: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2763` for
+#: `_index_has_is_operator()` (re-derived by content at `tortoise#15383`, which added +31 lines
+#: above that function; this comment is PRESENT tense, so it moves with the row).
 _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: `#11609` lane P12's retention record for the ONE door the batch left live (`tortoise_ingest`).
 #: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
