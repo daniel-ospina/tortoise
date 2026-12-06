@@ -1332,17 +1332,25 @@ class TestWritesAreReadableBack:
     def test_create_edge_writes_a_typed_relation(self, seeded):
         """Asserts the edge the tool's REPLY carries, plus the `created` flag.
 
-        ⛔ `created` is NOT a creation flag for the writer THIS ARM HITS: `produces`
-        routes to the structural plain-edge writer `create_edge`, whose `created`
-        comes from `MERGE … RETURN count(*) > 0` and is TRUE on an idempotent
-        re-MERGE of an already-linked pair (`projection/edges.py`; pinned by
+        ⛔ `created` is NOT a creation flag for the writer THIS ARM HITS: on a SCALAR
+        `to_id`, `produces` routes to the structural plain-edge writer `create_edge`,
+        whose `created` comes from `MERGE … RETURN count(*) > 0` and is TRUE on an
+        idempotent re-MERGE of an already-linked pair (`projection/edges.py`; pinned by
         `tests/test_9553_class4_structural_edge_carrier.py`, which asserts the
         second identical call is `created is True` while the edge count stays
         one). So a NO-OP passes here — this arm does not catch it, and a
         docstring saying it did was measured false in #15367's review cycle 3.
-        ⚠️ Do NOT widen that to the whole tool: the IMPL/NAND arm dispatches to
-        `_create_direct_edge`, where `created = (pre[0][0] == 0)` IS a genuine
-        creation flag and a re-link answers `created=False`, `deduped=True`.
+        ⚠️ Do NOT widen that to the whole tool. Three destinations, selected by the
+        TARGET SHAPE and the relation, never by `created`:
+        (1) a scalar `to_id` + `produces` → `create_edge`, above; (2) a scalar
+        `IMPL`/`NAND` → `_create_direct_edge`, where `created = (pre[0][0] == 0)` IS a
+        genuine creation flag and a re-link answers `created=False`, `deduped=True`;
+        (3) a LIST target (`target_ids=`, or a list `to_id`) → the operator arm at any
+        count — the shape is the discriminant — where the relation is mapped through
+        `pack_registry.SEMANTICS_MECHANISMS` (`produces` → `IMPL`) into
+        `sdk._create_operator`, whose reply carries `node` and NO `created` key at
+        all. So `produces` alone does not name a writer: the scalar form is the one
+        this arm drives.
 
         ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is a
         function of the tokens THIS CALL passed — the ids as given, and the door's
@@ -1394,7 +1402,8 @@ class TestWritesAreReadableBack:
         assert out.get("corrected_by") == new_id, out
 
     def test_supersede_object_arm_reports_the_family_supersede(self, seeded):
-        """`old_id` dispatches on the OLD node's label (`mcp_server.py:6111`):
+        """`old_id` dispatches on the OLD node's label (the `transfer_edges` contract
+        on `tortoise_supersede_knowledge` states it; the SDK performs it):
         a Point gets the CORRECTS arm, an Object/Subject gets the FAMILY arm,
         whose payload is a different one
         (``{superseded, id, label, superseded_by, superseded_at}``). The Point
