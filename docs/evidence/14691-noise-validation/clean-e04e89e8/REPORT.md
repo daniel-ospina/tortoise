@@ -139,13 +139,16 @@ Three mechanisms, each measured in this run:
    full scan does not enumerate Events, `unresolved.event` 25 of 25) means no match can be checked through the
    doors either. The doubling is the witness; the per-Point claim is not.
 
-⛔ **D8 still stands, unreconciled:** for **pass 2** — one window — there are **three** totals, which is how
-`t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile.why` and both earlier bundle reports state it:
-the receipt's `stats.points` sums to **58**, the receipt's `points[]` rows number **63**, and the graph's
-taxonomy delta is **137** with `pointkinds` `statement +75 / event +40` (= **115**). The fourth figure, the
-receipt's `stats.points` for **pass 1**, is **65** — a different window, and it is listed here only because
-D8's arithmetic is usually read across both passes. The restatement share is computed over the population
-`RULE_T1` names (the receipt's rows) and is stated with its denominator for that reason.
+⛔ **D8 still stands, unreconciled:** for **pass 2** — one window — there are **three** totals, named exactly as
+`tests.T1.point_totals_do_not_reconcile` names them (and as both earlier bundle reports name them —
+`clean-c70009db/REPORT.md` §5, and the root bundle's report in its door-findings list): `taxonomy_point_delta` **137**, `pointkinds_delta` **115**
+(`statement +75 / event +40`), `receipt_reported_points` **58**. ⛔ They are **three separate totals, not a
+total and its breakdown**: `pointkinds` sums to **247** — which is `structure.total`, not `taxonomy.Point`
+**299** — so the 137-vs-115 gap is a second unreconciled quantity of its own. A **fourth**, receipt-internal
+figure is **63**, the `points[]` row count — **not one of the three**, and carried here only because it is the
+denominator of the 31/63 ratio; **65** is pass 1's `stats.points`, a different window, shown only because D8's
+arithmetic is usually read across both passes. The restatement share is computed over the population `RULE_T1`
+names (the receipt's rows) and is stated with its denominator for that reason.
 
 ## 4. T2 — the goal resolves to nothing, and the entity leg is clean
 
@@ -298,8 +301,11 @@ effect on the five tests.
   their predicate's wording in a co-stated document.
 - **D7 — "one thing, two sources" cannot be asked.** The `sources` door answers per-Source point counts, not
   point→Source links. T2's second target is therefore ungraded, not passed.
-- **D8 — three Point totals for one pass-2 window** (§3): `stats.points` 58, `points[]` rows 63, taxonomy delta
-  137 (`pointkinds` 115). Unreconciled. It is also why no section claims a **per-Point**
+- **D8 — three Point totals for one pass-2 window** (§3), as `tests.T1.point_totals_do_not_reconcile` names
+  them: `taxonomy_point_delta` **137**, `pointkinds_delta` **115**, `receipt_reported_points` **58** — three
+  separate totals, the first two of which disagree with each other (`pointkinds` sums to `structure.total`, not
+  to `taxonomy.Point`). The `points[]` row count **63** is a fourth, receipt-internal figure and not one of the
+  three. Unreconciled. It is also why no section claims a **per-Point**
   event re-mint: the graph's `pointkinds` count is visible, the event-kind Points themselves are not (§3.3).
 - **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** 299 Points end up in a graph whose
   typed full scan resolves **24** entities, and T3's population is the 24 (`t1-t5-score.json →
