@@ -45,8 +45,8 @@ Contract invariants (plan §3.1.1/§3.1.3/§3.1.4/§6.1 + #2101):
   and, today, without any signal saying so); and ⛔ ``''`` = **this layer exposes
   no ``status`` family at all** — the value ``live.status_as_reported`` renders for
   a NAMED non-status-carrying layer, emitted as ``supersession.line`` /
-  ``supersession.status`` on an ``:Event`` (it has no lifecycle at all, #13100) or
-  a ``:Source``. It is NOT a missing value and NOT the same as ``live``: the layers
+  ``supersession.status`` on a ``:Source`` (``:Event`` joined the status-carrying
+  layers at #15147). It is NOT a missing value and NOT the same as ``live``: the layers
   that carry a ``status`` read ``live`` when it is absent. Clean empty is NEVER a
   degradation — this module raises nothing into the recall turn.
 - **Bounded reads (S8):** the assembly issues a number of batch Cypher
@@ -1632,8 +1632,8 @@ def item_to_why_entry(item: dict) -> dict | None:
     # Canonical supersession from the item's flat canonical keys + view.
     # ⛔ #11928 review round 6: the `status` follows the ONE rendering rule
     # (`live.status_as_reported`) with the item's own label, exactly as
-    # `project_item` does — an absent status reads `live` on a status-carrying
-    # layer and `''` on `:Event` (which has no lifecycle, #13100).
+    # `project_item` does — an absent status reads `live` on every status-carrying
+    # layer, `:Event` INCLUDED since #15147; `''` means "no status family at all".
     superseded_by = item.get("superseded_by")
     entry["supersession"] = {
         "status": item.get("status") or status_as_reported(

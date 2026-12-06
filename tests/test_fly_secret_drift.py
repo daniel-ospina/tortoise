@@ -5390,8 +5390,10 @@ def test_the_route_b_landing_precondition_lives_where_the_operator_reads_it():
     ⛔ The requirement is NOT "do not land this before the unset", which is what this
     docstring and the sentence it pinned said until review round 3 — that reading is
     inverted. `main`'s duplicate pair is exit **2**, which NO bypass reaches
-    (`deploy-hosted.yml:743` gates RC=1 only), so the transition's own step 2 (a
-    release carrying `[env]`) cannot run until the duplicate is gone (#13923:
+    (`deploy-hosted.yml` gates RC=1 only — no ordinal is cited, because a line
+    number here drifts on any insertion above it, #15411), so the transition's
+    own step 2 (a release carrying `[env]`) cannot run until the duplicate is
+    gone (#13923:
     *"Steps 2-4 are blocked until the duplicate is removed"*). The landing is the
     precondition OF the transition; what must not be read as done is the exit-1
     state it lands in.
@@ -6501,8 +6503,9 @@ class TestTheMitigationLedger:
         The ledger is matched as `" $NAME "` — leading AND trailing space — inside a
         space-delimited accumulator. Drop either delimiter and `FOO_BAR` also matches
         `FOO`, so a ledger entry for `TORTOISE_BACKUP_KEY_PREVIOUS` would suppress
-        `TORTOISE_BACKUP_KEY` as well — a REAL pair in this payload
-        (`deploy-hosted.yml:1275` / `:1280`, pinned by
+        `TORTOISE_BACKUP_KEY` as well — a REAL pair in this payload (the two
+        `ARGS+=(TORTOISE_BACKUP_KEY…` assignment lines in `deploy-hosted.yml`, pinned
+        by
         `tests/test_deploy_workflow.py::test_every_citation_of_the_backup_key_pair_resolves`),
         where the previous backup key is the
         entry an operator is most likely to write after a rotation. The consequence

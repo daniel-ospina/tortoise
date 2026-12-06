@@ -39,7 +39,12 @@ Input format (JSON):
   "findings": {"finding:1": "Finding 1 desc", "finding:2": "Finding 2 desc"},
   "decision": {"startedAt": "2026-12-01T09:00:00Z",
                "endedAt": "2026-12-03T17:00:00Z",
-               "outcome": "opt:a"},                   # or "none"; omit = open
+               "outcome": "opt:a",
+               "status": "live"},                     # REQUIRED once endedAt/outcome is
+                                                      # set (S3 door): concluded = "live",
+                                                      # called off = "deprecated",
+                                                      # replaced = "superseded"; omit the
+                                                      # pair to leave it open
   "edges": [
     ["crit:1", "IMPL", "opt:a"],
     ["crit:1", "NAND", "opt:b"],
@@ -347,11 +352,15 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # entities this decision weighed) and the OUTCOME when the caller supplies
     # one. Two deliberate omissions, both stated rather than silent:
     #
-    #   ⛔ NO `status` on the event. Since #13100 / S7 every door that imports
-    #      `_EVENT_LIFECYCLE_STATE_REFUSAL` (`live.py:847`) refuses a `status`
-    #      on an `:Event`; the refusal lifts with S2. Writing nothing is the
-    #      honest shape until then — the word is the model's once the door
-    #      admits it, not something a script should fake by omission either.
+    #   ✅ `status` IS written when the caller declares one, and never invented.
+    #      #13100 / S7 used to refuse a `status` on an `:Event` (that is why an
+    #      earlier cut of this bullet said "writing nothing is the honest
+    #      shape"); #15147 S3 replaced that refusal with a five-row state model
+    #      (`live.py`'s `_EVENT_LIFECYCLE_STATE_REFUSAL`) that instead REFUSES
+    #      an `endedAt`/`outcome` pair with no word. So the omission this bullet
+    #      once prescribed is now the one shape the door rejects, and a caller
+    #      that declares no word is told so loudly rather than losing its record
+    #      (see the guard below).
     #   ⛔ NO participation ROLE (considered / selected / rejected). The role is
     #      an attribute on the participation edge and the structural-edge lane
     #      has no attribute carrier at this head (#15147 S4): `create_edge`
@@ -370,6 +379,29 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             extra["startedAt"] = started
         if "endedAt" in decision_spec:
             extra["endedAt"] = decision_spec["endedAt"]
+        # ⛔ THE LIFECYCLE WORD IS FORWARDED, never invented (#15147 S3's write door):
+        # a decision declaring `endedAt`/`outcome` is REFUSED unless the caller also
+        # names its row ('live' concluded, 'deprecated' called off, 'superseded'
+        # replaced). This writer used to drop the field, so a concluded decision could
+        # not be filed AT ALL — the door refused every one — while the caller's JSON
+        # said `status`. Measured on main's `test_decide.py` re-run arm: 0 records
+        # minted where 1 was expected. No default is derived here: the door owns the
+        # five rows, and guessing a word would report a state the caller did not state.
+        if "status" in decision_spec:
+            extra["status"] = decision_spec["status"]
+        elif "endedAt" in decision_spec or "outcome" in decision_spec:
+            # ⛔ A REFUSED DECISION MUST NOT BE A SILENT NO-OP (measured, #15147 cycle-5
+            # review). The write door refuses this shape, and the `except` below used
+            # to swallow the refusal: the run printed a ⚠, exited 0, and the caller's
+            # "what did we decide" answer was EMPTY — a false PASS on the one record
+            # this script exists to file. Fail loudly, before the write, naming the
+            # five rows the door documents.
+            raise ValueError(
+                f"decision {ctx!r} declares `endedAt`/`outcome` but no `status`: the "
+                "write door refuses that shape (#15147 S3). Declare the word — "
+                "concluded = 'live', called off = 'deprecated', replaced = "
+                "'superseded' — or omit the endedAt/outcome pair to leave the "
+                "decision open.")
         if "outcome" in decision_spec:
             raw_outcome = decision_spec["outcome"]
             # The outcome slot holds an option id or the literal `none` — an
