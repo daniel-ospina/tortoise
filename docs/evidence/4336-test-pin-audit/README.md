@@ -232,25 +232,32 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 - **A pin the scanner cannot see**: a test that reads a document through a helper defined in another
   module, or through a shell function that `cat`s a tracked file. The STORAGE case below is the
   confirmed instance, so this caveat is not hypothetical.
-- **A pin the scanner cannot follow past a derived name.** Two shapes, both real, and only the first
-  is what #15400's constant folding addresses:
-  - a **module-level constant** — `_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`. The
-    measured instance was `tests/test_10191_record_move_doc_pin.py` (38 assert statements over
-    `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`, `docs/INGEST_CONTRACT.md` and two
-    epic docs, `0 rows`), which PR #15355 deleted on 2026-12-06 — so the shape is cited historically;
-  - a **derived name** — the shape that survives on `main` today, and the folding does **not** fix it.
-    `tests/test_references_boundary_5213.py:236` reads
-    `(_ROOT / "docs/architecture/STORAGE-ARCHITECTURE.md").read_text(…)`, which `resolve_document`
-    resolves correctly; the asserts then grade `section = doc[start:end]`, a slice-derived name
-    nothing binds, so that file yields 2 rows, both over `graph-scripts/backfill_references.py` and
-    none over the document it reads. `tests/test_9397_about_edge_properties.py:1869` is a second
-    instance (`section = _flat(_section(…))`).
+- **A pin the scanner cannot follow past a derived name.** Three shapes, each measured, and none of
+  them is closed by a change this bundle names:
+  - a **module-level constant** — `_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`.
+    `_literals()` walks only `ast.Constant`, so the read resolves to nothing; that class is what
+    #15400 tracks. The measured instance, `tests/test_10191_record_move_doc_pin.py` (38 assert
+    statements over `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`,
+    `docs/INGEST_CONTRACT.md` and two epic docs, `0 rows`), was deleted by PR #15355 on 2026-12-06.
+    ⛔ And folding the constant is **necessary but not sufficient**: its asserts grade
+    `at = text.find(…)` and `headings = list(re.finditer(…))` (`:120-127`), derived names `bind()`
+    never records — so the fold alone adds no row for this document.
+  - a **derived name** — the shape live on `main` today. `tests/test_references_boundary_5213.py:236`
+    reads `(_ROOT / "docs/architecture/STORAGE-ARCHITECTURE.md").read_text(…)`, and
+    `resolve_document` resolves that path correctly; the asserts then grade
+    `section = doc[start:end]`, a slice-derived name nothing binds, so that file yields 2 rows, both
+    over `graph-scripts/backfill_references.py` and none over the document it reads.
+    `tests/test_9397_about_edge_properties.py:1869` is a second instance (the section is derived at
+    `:1873`).
+  - a **read path passed in as a parameter or loop variable** (`_doc(path)`,
+    `(ROOT / path).read_text()`) — no literal and no bound name, so likewise no row; the `_doc(path)`
+    reads in `tests/test_9397_about_edge_properties.py` are of this shape.
 
   So `STORAGE-ARCHITECTURE.md` has **0 rows** in the census while live pins on it exist, and this
-  document's claim of fragmentary content-pin coverage
-  is a *floor*, not an inventory. The fix is a scanner change that would add rows needing their own
-  verdicts, so it is out of scope here and tracked on
-  #15400; until it lands the list must not be read as exhaustive. ⛔ And that file is **not** covered
+  document's claim of fragmentary content-pin coverage is a *floor*, not an inventory. The scanner
+  fix would add rows needing their own verdicts, so it is out of scope here — #15400 covers the first
+  shape alone, and the other two have no tracked change; until they do, the list must not be read as
+  exhaustive. ⛔ And that file is **not** covered
   by this list in either direction, and **nothing authorises deleting it**: #15351 names it under its
   own "Not touched", and #15355 — the PR that superseded it, **merged 2026-12-06** — deletes test
   modules, never that document (its body and its review comments name it nowhere, and the file is
