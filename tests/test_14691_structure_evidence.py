@@ -5862,11 +5862,12 @@ def _query_literals(path: str, name: str) -> str:
     / the arrow arm) — both messages say the arm is decoration. ⛔ A PARTIAL hoist is
     NOT covered by a sibling suite, measured: with `_leg1 =
     "[r:IMPL|NAND|hasPart|dependsOn]"` interpolated into the query, this file passed 105
-    AND `tests/test_expand_relationships_6976.py` passed 19, because
-    `test_hub_matches_raw_cypher` pins the DIRECT-EDGE clause only. A function-local
-    fragment is graded here now (`_QUERY_TEXT` accepts a typed bracket or an arrow); a
-    MODULE-level fragment is still unowned — recorded on #15187 rather than credited to
-    a suite that does not grade it. The alternatives (trust a variable name, or grade
+    AND `tests/test_expand_relationships_6976.py` passed 19 — that file's ONLY literal
+    clause pin is leg 2's (`"(n)-[d:IMPL|NAND]-(other)"`), and its hub comparison
+    re-spells both legs itself, so a leg-1 widening it never wires cannot be seen. A
+    function-local fragment is graded here now (`_QUERY_TEXT` accepts a typed bracket or
+    an arrow); a MODULE-level fragment is still unowned — recorded on #15187 rather than
+    credited to a suite that does not grade it. The alternatives (trust a variable name, or grade
     only the widest string) are the false PASSes measured above; a decoy that carries
     none of the three shapes, and a body-wide token sweep, are still excluded.
 
