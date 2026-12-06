@@ -148,6 +148,37 @@ ENV TORTOISE_EMBED_GATE=1
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# ── #15262 item 8: the image still runs as uid 0, DELIBERATELY — the naive
+# `useradd` + `USER 10001` was implemented and then held back, because the
+# measured state of the production volume makes it a first-deploy crash loop.
+#
+# MEASURED 2026-12-04 on the live app (`fly ssh console -a tortoise-y4mjjq -u
+# root`, read-only `ls -ldn`), the machine being served by this image:
+#
+#   drwxr-xr-x 38 0 0  /data/events      drwxr-xr-x  3 0 0  /data/ingest
+#   -rw-r--r--  1 0 0  /data/tortoise.db  drwxr-xr-x  6 0 0  /data
+#
+# Every path is root:root, because every image so far ran as root — and a
+# volume mount HIDES this image's `/data`, so the build-time `chown -R /app
+# /data` never reaches the runtime path. Fly chowns the volume's MOUNT
+# DESTINATION to the image's user; it does not reach inside. So as uid 10001:
+# `mkdir -p /data/ingest` succeeds on the existing root-owned dir, then
+# `entrypoint.sh`'s journal write-probe fails `: > /data/events/.write-probe`
+# with EACCES, prints `FATAL — TORTOISE_EVENT_LOG_BASE_DIR is not writable` and
+# exits 1 — and deploy-hosted.yml deploys on push to main, so the deploy after
+# this one would crash-loop with no operator in the loop.
+#
+# ⛔ DO NOT just add `USER` below and hope: a volume holding live journal data
+# needs a one-time ownership migration FIRST, which is the owner's call (it
+# changes ownership of production data):
+#   fly ssh console -a tortoise-y4mjjq -u root -C \
+#     'chown -R 10001:10001 /data'
+# then land `useradd --uid 10001 --create-home --shell /usr/sbin/nologin app`
+# + `chown -R 10001:10001 /app` + `ENV HOME=/home/app` + `USER 10001` here (and
+# in Dockerfile.selfhost, whose pre-existing `tortoise-data` volumes have the
+# same shape; Docker copies image ownership only into an EMPTY volume). The
+# entrypoint's write-probe is what will report the migration if it is missed.
+
 EXPOSE 8000
 
 ENTRYPOINT ["/entrypoint.sh"]

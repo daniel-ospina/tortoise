@@ -1735,10 +1735,18 @@ _MINT_MODULES: tuple[str, ...] = (
     # site in any scanned module. That is the pin working: a mint that leaves
     # the scanned set is a blind spot, so the module follows the mint.
     "tortoise/ids.py",         # session_
+    # #15262: the WEBHOOK signing secret. It was outside every scanned module
+    # while its family (`whsec_`) already had a rule — so a change to its body
+    # alphabet could (and, in this issue's first cut, did) walk out from under
+    # the redactor with no test able to see it: a `token_urlsafe` body carries
+    # `-`/`_`, which the rule's `[A-Za-z0-9]` class stops at, leaving the tail
+    # in cleartext. Registered here so the mint site is graded like the others.
+    "tortoise/webhook_delivery.py",  # whsec_
 )
 
 #: The prefixes the product mints as CREDENTIALS — each must have a rule.
-_CREDENTIAL_PREFIXES = ("tt_", "tk_", "oat_", "ort_", "ct_", "cs_", "st_")
+_CREDENTIAL_PREFIXES = ("tt_", "tk_", "oat_", "ort_", "ct_", "cs_", "st_",
+                        "whsec_")
 
 #: The full CHARACTER CLASS each family's body is drawn from — EVERY member, not
 #: a representative sample. The probe below is built from this, so a class that
@@ -1754,6 +1762,11 @@ _BODY_ALPHABETS = {
     "tt_": "0123456789abcdef",
     "tk_": "0123456789abcdef",
     "st_": "0123456789abcdef",
+    # #15262: `whsec_` is minted as `secrets.token_hex(32)` — 64 lowercase hex
+    # chars, the same 256 bits Stripe's 32 random bytes are. Declared here so a
+    # later mint that widens the alphabet (e.g. `token_urlsafe`) reds against the
+    # `[A-Za-z0-9]` class of its rule instead of silently truncating redaction.
+    "whsec_": "0123456789abcdef",
     # `-_` FIRST, not last: the probe takes the FIRST `width` characters of the
     # repeated alphabet, and `width` is 43 — so with the specials appended they
     # fell outside the window and the alnum narrowing still slipped through. The
@@ -2209,7 +2222,12 @@ def test_every_minted_body_width_is_pinned_from_the_mint_sites():
     # The Edge provisioner mints the SAME tt_ family with a DIFFERENT width.
     widths.setdefault("tt_", set()).add(_edge_tt_body_width())
     assert widths == {"tt_": {32, 64}, "tk_": {32}, "oat_": {43}, "ort_": {43},
-                      "ct_": {43}, "cs_": {43}, "st_": {64}}, widths
+                      "ct_": {43}, "cs_": {43}, "st_": {64},
+                      # #15262: the webhook signing secret, `secrets.token_hex(32)`
+                      # — 64 hex chars = 256 bits. It is in this table because the
+                      # mint is now scanned; a width change here has to be a
+                      # deliberate edit that re-reads the rule's `{16,}` floor.
+                      "whsec_": {64}}, widths
 
 
 def _has_a_rule(prefix: str, bodies: tuple[str, ...]) -> bool:
