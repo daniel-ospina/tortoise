@@ -13790,13 +13790,18 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
 #: `embedding_text_hash`) — meaningless without the array and no answer to any
 #: question the read is asked.
 #:
-#: ⚠️ The last four are a SUPERSET, not a claim about the storage shape: they are
-#: the journal's SERVER-MANAGED embedding metadata (`api.py`'s marker set), and
-#: `projection/entities.py` states they must NEVER become node properties — so
+#: ⚠️ The last FIVE are a SUPERSET, not a claim about the storage shape: they are
+#: the journal's server-managed embedding markers that `projection/entities.py`
+#: (§ the "never a node property" list) says must NOT become node properties — so
 #: ``properties(n)`` cannot currently yield them. They stay listed anyway: one
 #: unused deny-list entry costs a membership test, while a missing one puts a
-#: vector on the wire, and those two mistakes are not symmetric. Named so a
-#: reader does not conclude the graph carries them.
+#: vector on the wire, and those two mistakes are not symmetric. ⛔ Counted, not
+#: assumed: `api.py`'s ``_SERVER_MANAGED_EMBEDDING_KEYS`` has SIX members and
+#: ``embedding_verbatim`` is one of them, but it IS a real node property, so it is
+#: listed above the marker block rather than described as journal-only. The
+#: never-a-node-property list in `projection/entities.py` is exactly three
+#: (``embedding_model``, ``embedding_revision``, ``embedding_text_hash``); listing
+#: the other two is deliberate over-inclusion.
 #:
 #: ⛔ The ledger is NOT disturbed by where this is applied: `_ledger_record` keys
 #: on the row's IDENTITY field (`read_ledger.row_key("Point")` is ``id``), which
@@ -31674,8 +31679,13 @@ class TortoiseSDK:
         dropped += [k for k in ("text", "page") if k in filters]
         # `**filters` is a property filter only where the arm forwards it; on any
         # other arm it is REFUSED here, like every other argument this arm cannot
-        # apply.
-        if filters and "filters" not in applied:
+        # apply. ⛔ Only when it CARRIES a value: `ended_scope=False` (or any other
+        # falsy filter) is the caller's not-set spelling and stays served, the same
+        # rule as the named arguments above. Testing the DICT's emptiness instead
+        # refused a call that asks nothing — measured by review on
+        # `search_knowledge(mode="hybrid", query="q", ended_scope=False)`, which the
+        # pre-#15429 tree served.
+        if "filters" not in applied and any(filters.values()):
             dropped.append("filters")
         if dropped:
             raise ValueError(

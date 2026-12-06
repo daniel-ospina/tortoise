@@ -1769,8 +1769,8 @@ rows:
   job: 'Find things by text — ONE search door (#4282 row 3). mode selects which question: hybrid (default) = meaning-ranked
     RRF fusion of full-text + vector + structural, EP-annotated (omit query and set kind to enumerate a kind); full_text
     = exact pointKind/property matching with NO ranking, paged over a total order and returning {results,total,hasMore}
-    (`query` is REFUSED here, #15429); tag = the Points reachable through one Tag (page sliced from a full scan
-    — approximate when walked); sessions = indexed agent sessions (agent/topics/after/before); entry_points = natural-language
+    (`query` refused here); tag = the Points reachable through one Tag (page sliced from a full scan — approximate
+    when walked); sessions = indexed agent sessions (agent/topics/after/before); entry_points = natural-language
     query → matching entities; issue_insight = ''there is more in the graph'' for a would-be issue (title/body/repo),
     call BEFORE filing. For a single known id use tortoise_get_entity. ⛔ WHICH STATE QUESTIONS ROUTE, so you can
     predict it (#14033). An ENDING question is answered from the ended records only when the ending word IS the

@@ -210,11 +210,7 @@ def test_every_table_entry_is_TRULY_applied_by_its_arm(monkeypatch):
                 continue
             value = PROBE_VALUES[arg]
             landed: list = []
-
-            def _recorder(*a, **kw):
-                landed.extend(a)
-                landed.extend(kw.values())
-                return []
+            _recorder = _recorder_for(landed)
 
             sdk = object.__new__(TortoiseSDK)
             for arm in ("_tortoise_fts_query", "_search_sessions",
@@ -329,6 +325,74 @@ def test_no_declared_argument_is_silently_dropped_on_any_arm(monkeypatch):
                     f"mode={mode!r} ACCEPTS {arg}= and its table says it does not "
                     "apply it (the #15429 drop)")
     assert not silently_dropped, "\n".join(silently_dropped)
+
+
+def _recorder_for(sink: list):
+    """A call recorder writing into `sink` — a FACTORY, so no closure over a loop
+    variable is created (ruff B023, which is in the CI select set)."""
+
+    def _record(*a, **kw):
+        sink.extend(a)
+        sink.extend(kw.values())
+        return []
+
+    return _record
+
+
+#: Where each arm's arguments actually LAND, and under what name. An INDEPENDENT
+#: oracle for the table: the target function's own signature, not the table itself.
+ARM_TARGETS = {
+    "hybrid": ("_tortoise_fts_query", {
+        "query": "query", "kind": "kind", "entity_type": "entity_type",
+        "min_confidence": "min_confidence", "order_by": "order_by",
+        "threshold": "threshold", "relationship_filter": "relationship_filter",
+        "traversal_path": "traversal_path",
+        "include_retracted": "include_terminal"}),
+    "full_text": ("list_knowledge", {
+        "kind": "point_kind", "offset": "offset",
+        "include_retracted": "include_retracted"}),
+    "sessions": ("_search_sessions", {
+        "query": "query", "agent": "agent", "topics": "topics",
+        "after": "after", "before": "before", "offset": "offset"}),
+    "entry_points": ("_suggest_entry_points", {
+        "query": "query", "kind": "kind_filter"}),
+}
+
+
+def test_no_table_entry_can_be_REMOVED_without_a_false_block():
+    """The COMPLEMENT direction, which the table cannot judge about itself.
+
+    `test_every_table_entry_is_TRULY_applied_by_its_arm` proves a listed entry is
+    consumed; it says nothing about an entry someone DELETES. Removing one turns a
+    read that works into a refusal — the false block — and a fresh-context review
+    measured exactly that: dropping `traversal_path` from `hybrid`, `offset` from
+    `full_text`, or `include_retracted` from `sessions` left the whole suite green.
+
+    The oracle here is the FORWARDED FUNCTION's signature, which is independent of
+    the table: an entry must name something the arm's target really takes, and an
+    argument the target really takes must be IN the table. `tag` and
+    `issue_insight` are absent on purpose — the first applies its three arguments
+    in-method, the second is positionally constructed — so they are graded by
+    `test_every_table_entry_is_TRULY_applied_by_its_arm` alone.
+    """
+    import inspect
+
+    from tortoise.sdk import TortoiseSDK
+
+    for mode, (target_name, mapping) in ARM_TARGETS.items():
+        params = set(inspect.signature(getattr(TortoiseSDK, target_name)).parameters)
+        applied = TortoiseSDK.SEARCH_ARM_ARGUMENTS[mode]
+        for declared, forwarded_as in mapping.items():
+            assert declared in applied, (
+                f"`{target_name}` takes `{forwarded_as}`, so the `{mode}` arm forwards "
+                f"`{declared}=` — but SEARCH_ARM_ARGUMENTS[{mode!r}] does not list it, "
+                "so the guard would REFUSE a read that works (a false block). "
+                "Add it back.")
+            assert forwarded_as in params, (
+                f"SEARCH_ARM_ARGUMENTS[{mode!r}] claims `{declared}=`, but "
+                f"`{target_name}` has no `{forwarded_as}` parameter — either the table "
+                "entry is stale or the arm stopped forwarding it, which re-opens the "
+                "#15429 silent drop.")
 
 
 def test_hybrid_really_has_no_offset_to_offer():

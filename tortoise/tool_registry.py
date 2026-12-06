@@ -1619,7 +1619,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "full-text + vector + structural, EP-annotated (omit query and set "
                     "kind to enumerate a kind); full_text = exact pointKind/property "
                     "matching with NO ranking, paged over a total order and returning "
-                    "{results,total,hasMore} (`query` is REFUSED here, #15429); tag = "
+                    "{results,total,hasMore} (`query` refused here); tag = "
                     "the Points reachable through one "
                     "Tag (page sliced from a full scan — approximate when walked); "
                     "sessions = indexed agent sessions (agent/topics/after/before); "

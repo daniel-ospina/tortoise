@@ -226,9 +226,9 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     so the "silently drops it, serves the default population" claim was never
     reproducible here. Measured on this tree instead (the `fastmcp` version
     `uv.lock` pins): the tool schema carries `additionalProperties: False` and the
-    call raises — so the three paths over the two doors fail DIFFERENTLY, two
-    silently (`search_knowledge`'s `hybrid` arm serving the default population, its
-    `full_text` arm serving zero rows) and this one loudly.
+    call raises — so the three paths over the two doors fail DIFFERENTLY, ONE
+    silently (`search_knowledge`'s `full_text` arm serving zero rows; its `hybrid`
+    arm REFUSES the bound filter since #15429) and this one loudly.
 
     ⛔ AND THE DOOR IS THE LIVE ONE (PR #14780 review, finding 6). The row used to
     build the tool from `tortoise_search` — the RETIRED shim — while this same file
