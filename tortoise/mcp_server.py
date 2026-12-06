@@ -13,6 +13,7 @@ import sys
 import threading
 import time as _time
 from contextvars import ContextVar
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -2060,7 +2061,8 @@ async def _check_mcp_op_budget(name: str, org_id: str) -> None:
         if exc.status_code != 429:
             raise
         raise ToolError(
-            f"{exc.detail} (Retry-After: {exc.headers.get('Retry-After', '3600')}s)",
+            f"{_render_detail(exc.detail)} "
+            f"(Retry-After: {exc.headers.get('Retry-After', '3600')}s)",
         ) from None
 
 
@@ -2625,6 +2627,17 @@ def _take_graph_argument(name: str,
 # channel — the `result` VALUE's type — not about extra keys.)
 _GRAPH_DISCLOSURE_KEY = "graph_resolution"
 
+#: The #9494 staleness stamp on a tool reply's ``_meta``. The value is
+#: ``code_freshness.check()`` — the SAME shape ``tortoise_health`` serves under
+#: ``server_code``, deliberately: one stamp, two doors, so a reader never has to
+#: learn a second vocabulary to ask "is this process serving the repo?".
+#:
+#: ⛔ AN ABSENT KEY IS NOT "FRESH" — it means the process predates this
+#: measurement (or could not make one). Serving ``{stale: false}`` on a clean
+#: process is what makes that distinction readable; the fleet's rule is that an
+#: absence is not a verdict.
+_SERVER_CODE_META_KEY = "server_code"
+
 
 #: The own-graph selector names, for the seams that must not disclose over a
 #: write that names its own target (`#9340`). Used by
@@ -2948,6 +2961,71 @@ def _manage_sources_call_indexes_into_the_default_graph(
     source = str(args.get("source") or "").strip().lower()
     spec = _SOURCE_ROSTER.get(source)
     return bool(spec) and spec.get("connection") == "github"
+
+
+def _disclose_server_code(result: Any) -> Any:
+    """Attach the #9494 staleness stamp to a successful reply's ``_meta``.
+
+    WHY THIS ARM EXISTS AT ALL. `tortoise_health` has carried `server_code` since
+    #9538, and `_safe` answers a symbol-shaped failure on a measured-stale process
+    with the drift + the restart. Both are pull/symptom paths: an agent that never
+    calls health and never hits the `ImportError` learns nothing, so a read-path
+    fix stays invisible for the whole life of its session (#8483) — and the
+    failure it will eventually meet reads as a code defect (#8719). This is the
+    third and only push path: every answer the server gives states what code it
+    gave it from.
+
+    ``_meta`` and NOT a content block. #10084 appends a text block because its
+    disclosure changes what the caller should BELIEVE about their data; this one
+    is a property of the transport process, and appending prose to every answer
+    would (a) change every payload's ``content[0]`` contract that the CLI, the
+    HTTP helpers and the CRM bridge parse, and (b) spend the caller's context on a
+    fact that is almost always ``stale: false``. A client that cares branches on
+    ``meta.tortoise.server_code``; a client that does not sees no change.
+
+    Error results are left UNTOUCHED, and that is not a gap: a refusal is not
+    being served stale DATA, and `_safe`'s stale branch already puts the drift and
+    the restart in the message the caller reads. It also keeps the wait-bound
+    refusal's ``meta`` contract exact (``{tortoise_wait_bound: True}``), which
+    four suites assert as an equality.
+
+    ``check()`` is measured on EVERY successful dispatch (~0.55 ms for 80 tracked
+    modules, measured on this tree). That cost is paid to stat files, not to read
+    them: digests are computed only for a mismatched stat.
+
+    ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
+    payload through pydantic, which is both a cost and a hazard (review finding,
+    both reproduced before fixing):
+
+    * cost — on a 270 KB ``structured_content`` the rebuild measured **2.0 ms** per
+      dispatch, on the event loop, versus **0.007 ms** for ``model_copy``. #10084
+      gets away with the rebuild because it stamps WRITES only; this one rides
+      EVERY successful call, so the difference is a per-call tax on the whole
+      surface rather than on one tool class.
+    * hazard — rebuilding as the base class drops a subclass:
+      ``InputRequiredToolResult`` (SEP-2322 ``input_required``) would silently become
+      a plain ``ToolResult``. ``model_copy`` preserves the class and the
+      ``structured_content`` object identity.
+    """
+    if not isinstance(result, ToolResult) or getattr(result, "is_error", False):
+        return result
+    try:
+        stamp = _code_freshness.check()
+    except Exception:  # never turn a measurement bug into a failed tool call
+        _log.debug("code_freshness.check failed at the MCP seam", exc_info=True)
+        return result
+    meta = dict(getattr(result, "meta", None) or {})
+    tortoise_meta = meta.get("tortoise")
+    meta["tortoise"] = {
+        **(tortoise_meta if isinstance(tortoise_meta, dict) else {}),
+        _SERVER_CODE_META_KEY: stamp,
+    }
+    try:
+        return result.model_copy(update={"meta": meta})
+    except Exception:  # a result shape we cannot copy: omit the stamp, never fail
+        _log.debug("could not stamp server_code onto %r", type(result).__name__,
+                   exc_info=True)
+        return result
 
 
 def _disclose_graph_resolution(result: Any, name: str,
@@ -3431,6 +3509,10 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         if status == "ok":
             result = _disclose_graph_resolution(
                 result, name, graph_ref, arguments)
+        # #9494: ...and the SERVER'S OWN freshness rides every successful reply.
+        # Applied LAST so it can neither mask nor be masked by any classification
+        # above, and only on a non-error result (see `_disclose_server_code`).
+        result = _disclose_server_code(result)
         return result
     except asyncio.CancelledError:
         # A cancelled dispatch is neither an "ok" nor an exec error — classifying
@@ -4036,6 +4118,163 @@ def _scrub_error(msg: str) -> str:
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
     # `host=…` (any token) and a bare host after `at `/`to ` — the rule, its
     return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
+
+
+#: Envelope keys that are OURS, so the door's typed block cannot overwrite them.
+#:
+#: Why the typed block exists at all (#11231). A door refuses with a TYPED `detail` so a
+#: client can branch on the class and read the wait instead of prose-matching the
+#: sentence (REST publishes exactly that: `detail.code`, `detail.retry_after`). The MCP
+#: twin used to keep only the sentence, so the same refusal told a REST caller what to
+#: do and left an MCP agent unable to act: `retry shortly` with no number, and no field
+#: naming the class. A refusal whose third part ("what to do") is unusable on the
+#: surface it is printed on is the AX failure class #10183 names.
+#:
+#: ⛔ EVERY REMAINING KEY IS PROMOTED, not a hand-picked allowlist (review P2). A
+#: whitelist (`scope`, `resource`, `used`, `limit`, `unit`, `retry_after`, `in_flight`)
+#: silently dropped `estimate`/`estimated` from the capture points 402 — the very
+#: REST/MCP asymmetry this exists to remove — and would drop the next field a door
+#: adds. The detail is already the client-facing REST body, so carrying it whole is
+#: parity, not exposure.
+#:
+#: `code` is reserved, deliberately. It already carries the NUMERIC JSON-RPC vocabulary
+#: on this envelope (`ERR_QUOTA = -32006`), and the door's class is a STRING
+#: (`ingest_rate_limited`) — one field cannot hold both without one meaning silently
+#: changing (recorded at `tortoise_session_capture` and `docs/infra-runbook.md`
+#: §4.1.1b). The string class travels as `error_code` instead, which is the house's
+#: existing field for exactly this (the 503 `{error_code, message}` shape,
+#: `selfhost_api`), so neither vocabulary moves.
+#:
+#: ⛔ AND THE SEAM'S OWN KEYS ARE RESERVED TOO (review P2). `_mcp_result_count` reads
+#: `result`/`results`/`nodes` (`_MCP_RESULT_COLLECTION_KEYS`) to emit the scorecard's
+#: `result_count`; a refusal detail carrying one of them would make a FAILED call
+#: report a non-null count — a plausible wrong number in the series whose contract is
+#: "exact or refused". No door sends one today; the reservation is what keeps the
+#: promote-everything decision from ever letting it.
+_ENVELOPE_RESERVED = frozenset({"error", "status", "message", "code", "error_code",
+                                "result", "results", "nodes"})
+
+#: How deep `_jsonable` will walk before answering a placeholder. A refusal detail is
+#: flat in this repo; the bound is what makes a cyclic payload terminate instead of
+#: raising `RecursionError` out of a failure handler (review P2).
+_MAX_DETAIL_DEPTH = 8
+
+
+def _jsonable(value: object, _depth: int = 0) -> object:
+    """A JSON-serialisable copy of a refusal payload — NO container is repr'd.
+
+    `json.dumps` knows `dict`, not `Mapping`, and `default=str` answers a shape it
+    cannot serialise by RE-ENCODING ITS REPR — so a `MappingProxyType` nested one level
+    down came out as `"{'code': 'x'}"` inside otherwise-valid JSON (review P2). This
+    walks the structure itself: mappings and sequences become the matching JSON types,
+    bytes are decoded, sets become lists, a non-finite float becomes its name
+    (`"nan"`, `"inf"`) because strict JSON has no such literal, and only a leaf that
+    is none of those is `str()`-ed.
+    """
+    if _depth > _MAX_DETAIL_DEPTH:
+        return "…(nested too deep to render)"
+    if isinstance(value, Mapping):
+        return {_detail_key_text(k): _jsonable(v, _depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, _depth + 1) for v in value]
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if isinstance(value, float) and not math.isfinite(value):
+        # `json.dumps` emits bare `NaN`/`Infinity`, which `JSON.parse` rejects — the
+        # message must stay PARSEABLE, so the value travels as its name (review P2).
+        return str(value)
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return str(value)
+
+
+def _detail_key_text(key: object) -> str:
+    """A mapping KEY as JSON text — a tuple key becomes `["a", "b"]`, not `('a', 'b')`."""
+    if isinstance(key, str):
+        return key
+    return json.dumps(_jsonable(key), ensure_ascii=False)
+
+
+def _render_detail(detail: object) -> str:
+    """Render a caught ``detail`` as the ONE message string on an agent surface.
+
+    ⛔ NEVER ``str(detail)`` ON A CONTAINER. A dict stringifies to a Python repr with
+    `'` quoting that no agent's parser reads, and it buries the sentence the refusal
+    was worded as. Measured on this surface (#11231): a message-less structured
+    detail reached the caller as
+    ``{'code': 'ingest_rate_limited', 'scope': 'org', 'retry_after': 42}`` — and
+    `tortoise_graph_set_recording` published one unconditionally.
+
+    Order: a STRING detail is the message; a mapping's own ``message`` (or ``error``)
+    is the message; any other mapping or SEQUENCE is rendered as **JSON** — parseable
+    by the caller, which is the whole difference between a repr and a payload. A list
+    matters on its own: it is exactly FastAPI's ``detail`` for a 422 validation error,
+    and it was a repr under the old ``str(detail)`` too.
+
+    No container reaches `str()`: `_jsonable` walks it first, bytes included. `str()`
+    is reached only for a NON-container leaf (an int, `None`, an arbitrary object whose
+    only readable form is its own `__str__`).
+
+    The message branches are why a well-worded refusal keeps its exact sentence on
+    the wire (that is the #12992 convention, now enforced here rather than assumed).
+
+    ⛔ AND IT NEVER RAISES (review P2). It runs INSIDE an ``except`` arm, so an escape
+    replaces the refusal with an unhandled exception — the opposite of the job. A
+    virtual ``Mapping`` (registered, so the ABC's ``get``/``items`` mixins are absent)
+    or a mapping whose ``items()`` yields non-pairs used to do exactly that; whatever
+    defeats the reader now degrades to a named placeholder.
+    """
+    try:
+        return _render_detail_text(detail)
+    except Exception:  # the one place a broad catch is the point
+        return f"<unrenderable {type(detail).__name__} detail>"
+
+
+def _render_detail_text(detail: object) -> str:
+    """`_render_detail`'s body — split out so the guard above covers every branch."""
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, Mapping):
+        for key in ("message", "error"):
+            value = detail.get(key)
+            if isinstance(value, str) and value:
+                return value
+    if isinstance(detail, (Mapping, list, tuple)):
+        return json.dumps(_jsonable(detail), ensure_ascii=False)
+    return str(_jsonable(detail))
+
+
+def _detail_envelope(status: int, detail: object) -> dict:
+    """The failure envelope for a caught ``detail``: a sentence plus its typed facts.
+
+    ``error`` is always the rendered message (see `_render_detail`); every other key the
+    door's ``detail`` carries is published beside it (see `_ENVELOPE_RESERVED` for what
+    cannot be), and omitted when the detail does not carry it — an untyped refusal keeps
+    the shape it always had.
+
+    ⛔ THE CLASS COMES FROM EITHER HOUSE KEY (review P2). ``code`` is what the capture
+    door and ``quota`` publish; ``error_code`` is what ``hosted_api`` publishes at the
+    control-plane 503s — including ``_capture_control_plane_unavailable``, which is
+    wired onto the capture path. Promoting only ``code`` dropped the class from that
+    one, so the surface whose whole purpose is branchability could not be branched on.
+    """
+    out: dict = {"error": _render_detail(detail), "status": status}
+    if not isinstance(detail, Mapping):
+        return out
+    code = detail.get("code")
+    if not (isinstance(code, str) and code):
+        code = detail.get("error_code")
+    if isinstance(code, str) and code:
+        out["error_code"] = code
+    for key, value in detail.items():
+        if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
+            # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
+            # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
+            # REFUSAL reaches the client classified as a crash. Both halves of one
+            # envelope must be renderable.
+            out[key] = _jsonable(value)
+    return out
 
 
 class _SafeError(dict):
@@ -9432,8 +9671,16 @@ def tortoise_onboarding_seed(org_name: str | None = None,
     except _HTTPException as exc:
         # 503 graph-down (fail-loud FLOW write) etc. — surfaced honestly,
         # never a silent skip (agent retries when the graph is back).
-        return _SafeError({"error": str(exc.detail),
-                           "status": getattr(exc, "status_code", 500)})
+        # ⛔ RENDERED, NOT `str()` (#11231): the 503's detail is
+        # `{error_code, message}`, which `str()` turned into a Python repr.
+        # ⚠️ THIS HANDLER IS NOT REGISTERED ON THE MCP SURFACE TODAY — `seed` moved
+        # off it by the owner's 2026-09-22 ruling, so the repr this fixes was not
+        # agent-visible here (a review P2 corrected an earlier claim that it was).
+        # It is converted anyway because the renderer is the module's ONE contract:
+        # leaving one `str()` beside it is how a re-registration reintroduces the
+        # defect, and its `error_code` is now carried like every other refusal's.
+        return _SafeError(_detail_envelope(
+            getattr(exc, "status_code", 500), exc.detail))
     except Exception as exc:  # pragma: no cover - defensive
         return _SafeError({"error": f"seed failed: {exc}"})
 
@@ -10498,44 +10745,30 @@ def tortoise_session_capture(conversation: list[dict],
         # One mapping site covers every 402 this impl can raise, so REST and
         # MCP cannot drift on the class of a refusal.
         #
-        # ⛔ A TYPED `detail` IS RENDERED AS ITS MESSAGE (#12992 review P2), WITH
-        # THE WHOLE-VALUE `str()` KEPT AS A FALLBACK — and that fallback IS a repr
-        # for a dict with no truthy `message`, so this is a CONVENTION the refusal
-        # shapes happen to satisfy, not an invariant this line enforces. Say it that
-        # way rather than claiming more: the capture door's 429s became dicts — the
-        # capacity refusal in this PR, and ``ingest_rate_limited`` before it — so
-        # `str(detail)` reached this tool surface as
-        # `"{'code': 'capture_capacity_saturated', 'message': '…', …}"`: a repr,
-        # not JSON, with `'` quoting that an agent's parser cannot read, and the
-        # plain sentence the refusal was worded as lost inside it. Every `detail=`
-        # the capture door can build at this head carries a `message` (the capacity
-        # 429, `_ingest_rate_limited`, `quota_refusal_payload`, the 503's
-        # `{error_code, message}` and the 403/404 shapes), so no in-repo refusal
-        # reaches the fallback — a NEW dict detail without one would.
-        # This is the SAME rule `hosted_api._record_capture_last_error` already
-        # records for the dashboard sub-line ("a Python repr would leak structure.
-        # Stringify to the message") — one file, one convention, so the two
-        # consumers of one detail cannot disagree about it.
-        error_text = (str(detail.get("message") or detail)
-                      if isinstance(detail, dict) else str(detail))
-        out = _SafeError({"error": error_text, "status": status})
-        # ⛔ A 429 IS DELIBERATELY NOT TYPED HERE, and the reason is the vocabulary,
-        # not an oversight (#12992 review P2). `code` on this surface is the NUMERIC
-        # JSON-RPC vocabulary (`ERR_QUOTA = -32006` above), so there is no field on
-        # this envelope that can carry the door's STRING code
-        # (`capture_capacity_saturated`) without one of the two meanings silently
-        # changing — and a `retry_after` beside a numeric `code` would be a second
-        # spellings of one contract. The capacity refusal therefore reaches this
-        # surface as `status: 429` plus the sentence; REST (`detail.code` /
-        # `detail.retry_after` / the `Retry-After` header) is the typed surface, and
-        # `docs/infra-runbook.md` §4.1.1b publishes it there. ⚠️ A `retry_after` key
-        # on this result dict — a response FIELD — is NOT the approval-gated MCP/SDK
-        # surface change AGENTS.md names: that rule covers adding, removing or
-        # renaming a TOOL (`TOOL_REGISTRY`) or a public SDK method, and
-        # `tools/surface_manifest.py` classifies `response_fields` as "outside the
-        # gated surface". So a typed arm here is a CONTRACT change that needs its own
-        # review, not an owner-approval gate; it is deferred for SCOPE (#12992 types
-        # the REST body, the counter and `/health`), not because a gate forbids it.
+        # ⛔ THE DETAIL IS RENDERED BY `_render_detail`, NEVER BY `str()` (#11231).
+        # A dict's `str()` is a Python repr — `"{'code': 'capture_capacity_saturated',
+        # 'message': '…', …}"` — which an agent's parser cannot read, and it buries
+        # the sentence the refusal was worded as (#12992 review P2 measured the
+        # repr). The renderer also covers the shapes that have no `message` at all
+        # (a NEW dict detail), which `detail.get("message") or detail` did not: that
+        # fell through to the same repr.
+        #
+        # ⛔ AND THE REFUSAL'S TYPED FACTS TRAVEL WITH IT (#11231). REST publishes
+        # `detail.code` / `detail.retry_after` so a client branches on the class and
+        # waits the advertised delay; this surface published neither, so the same
+        # refusal told a REST caller what to do and left an MCP agent with the words
+        # "retry shortly" and no number — a third part it could not act on (#10183).
+        # `_detail_envelope` now publishes them beside `error`.
+        #
+        # ⛔ WHY THE CLASS IS `error_code` AND NOT `code` — the vocabulary, settled
+        # in #12992's review and unchanged here. `code` on this surface is the NUMERIC
+        # JSON-RPC vocabulary (`ERR_QUOTA = -32006` below), and the door's class is a
+        # STRING (`capture_capacity_saturated`, `ingest_rate_limited`); putting the
+        # string in `code` would silently change one of the two meanings. `error_code`
+        # is the house's existing field for a string class (the 503's
+        # `{error_code, message}`, `selfhost_api`), so the two vocabularies stay
+        # separate and a caller branches on `error_code` + `retry_after`.
+        out = _SafeError(_detail_envelope(status, detail))
         if status == 402:
             out["code"] = ERR_QUOTA
         return out
@@ -10612,7 +10845,10 @@ def tortoise_graph_set_recording(recording: bool | None,
     except Exception as e:
         status = getattr(e, "status_code", 500)
         detail = getattr(e, "detail", str(e))
-        return _SafeError({"error": str(detail), "status": status})
+        # ⛔ RENDERED, NOT `str()` (#11231): a dict detail stringified to a Python
+        # repr on an agent surface, and the typed facts (the class, the wait) were
+        # dropped. One renderer for every `detail` this module surfaces.
+        return _SafeError(_detail_envelope(status, detail))
 
 
 def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
