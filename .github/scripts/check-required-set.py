@@ -488,18 +488,28 @@ def _guard_position(condition: str) -> tuple[str, str]:
     pattern = _FORK_GUARD.pattern
     if _FORK_GUARD.fullmatch(text):
         return "only", ""
-    if re.search(r"!(\s*\()?\s*" + pattern, text):
+    # `[(\s]*` rather than one optional paren: `!((guard))` is the same predicate as `!(guard)`
+    # and must classify the same way.
+    if re.search(r"!\s*[(\s]*" + pattern, text):
         return "negated", ""
-    for joined in (r"\|\|\s*\(?\s*" + pattern, pattern + r"\s*\)?\s*\|\|"):
+    for joined in (r"\|\|\s*[\(\s]*" + pattern, pattern + r"\s*\)*\s*\|\|"):
         if re.search(joined, text):
             return "or", ""
     # `&&`: strip the guard AND the conjunction it was ANDed with, then hand the rest back.
-    for joined in (r"&&\s*\(\s*" + pattern + r"\s*\)", r"\(\s*" + pattern + r"\s*\)\s*&&",
-                   r"&&\s*" + pattern, pattern + r"\s*&&"):
-        stripped = re.sub(joined, "", text, count=1).strip()
-        if stripped != text:
-            return "and", stripped
-    return "and", ""
+    # REPEATED, not once: a predicate carrying the guard twice (`(G) && (G) && X`) leaves a
+    # second copy behind after one strip, and the caller's "the remainder cannot still carry the
+    # guard" guard would then fall through to PRODUCIBLE — the fail-open direction.
+    stripped = text
+    for _ in range(8):
+        for joined in (r"&&\s*\(\s*" + pattern + r"\s*\)", r"\(\s*" + pattern + r"\s*\)\s*&&",
+                       r"&&\s*" + pattern, pattern + r"\s*&&"):
+            candidate = re.sub(joined, "", stripped, count=1).strip()
+            if candidate != stripped:
+                stripped = candidate
+                break
+        else:
+            break
+    return "and", stripped
 
 
 def _is_a_zero_number(text: str) -> bool:

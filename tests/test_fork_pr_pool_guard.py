@@ -37,13 +37,14 @@ refuses a half-guard.
 ⛔ AND IT MUST BE `&&`-ED INTO AN EXISTING PREDICATE, NEVER SUBSTITUTED FOR IT — and the
 existing predicate must be PARENTHESISED. GitHub's expression operators bind `&&` tighter than
 `||`, so folding into `A || B` without parentheses yields `A || (B && guard)`: a fork PR whose
-`A` holds still runs the job. `test_the_guard_cannot_be_outranked_by_an_or…` is that arm.
+`A` holds still runs the job. `test_the_guard_is_a_top_level_conjunct_of_every_guarded_job`
+is that arm — it grades the guard's POSITION, so a disjunction either side is refused.
 
 WHAT THIS DOES NOT POLICE
 -------------------------
 Whether the pool ANSWERS a label at all is governed by `scripts/ci_runner_gate.sh` and the label
 contract in `docs/ops/ci-runner-x64.md`, not by this file — this change touches no `runs-on:` and
-no scheduling policy (pinned by `test_no_runs_on_value_changed_against_the_base_ref` and
+no scheduling policy (pinned by `test_no_runs_on_value_changed` and
 `test_only_the_recorded_jobs_name_the_self_hosted_pool`).
 
 The population here is "every job a `pull_request` event can REACH that steps an
@@ -56,12 +57,9 @@ called workflow, where the same scan applies if that workflow is in this repo.
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
@@ -89,10 +87,6 @@ RECORDED_EXEMPTIONS: dict[str, str] = {
                             "nothing from the checkout — a checksum-pinned gitleaks binary SCANS it",
     "security.yml:dependencies": "same pin, and it runs only the pinned dependency-review action "
                                  "over the API diff — no repo code is executed",
-    "python-ci.yml:ci-introduced-failure": "pinned to a LITERAL `if: always()` by "
-                                           "`tests/test_ci_new_failure_gate.py`: a skipped verdict "
-                                           "job REDs the required aggregate (#10911), so guarding "
-                                           "it would give every fork PR a red X — the opposite of A",
 }
 
 #: `file:job` → why this job is NOT in `_checkout_population()` — the boundary DECLARED rather
@@ -144,9 +138,12 @@ LITERAL_POOL_JOBS = frozenset({
     ("publish-selfhost.yml", "smoke"),
 })
 
-#: Each guarded job's PRE-EXISTING predicate, by a substring that must survive. This is the
-#: "ANDed in, not substituted" contract as data: the guard is additive, and a job whose own
-#: gate was replaced would run on every PR (a cost regression) or never (a silent disable).
+#: Each guarded job's PRE-EXISTING predicate, by a substring that must survive — the
+#: "ANDed in, not substituted" contract as data. A SPOT CHECK of six of the ~34 guarded jobs, not
+#: the whole set: the predicate text is pinned where it has a behavioural consequence elsewhere
+#: (`test_ci_selection.py` owns the path filters), and the universal arm is
+#: `test_the_guard_is_a_top_level_conjunct_of_every_guarded_job`, which grades the guard's
+#: position in EVERY guarded predicate. Stated so this map is not read as covering all of them.
 _GATING_CORES: dict[str, str] = {
     "ci.yml:repo-harnesses": "!cancelled()",
     "ci.yml:schema-drill": "needs.changes.outputs.pglite == 'true'",
@@ -168,11 +165,12 @@ _PUSH_ONLY_JOB = "python-ci.yml:canary-streak"
 _NON_PR_EVENTS = ("push", "schedule", "workflow_dispatch", "workflow_call")
 
 #: The issue's measured census (#15408): 37 jobs with a checkout in a `pull_request`-triggered
-#: workflow. This file's population is 38, because `security.yml` landed after that census and
-#: adds `secrets` + `dependencies` (+2) while the census counted two jobs no PR can reach:
-#: `canary-streak` (push-only by its own `if:`) and `security.yml:dependency-audit`
-#: (schedule/dispatch only) — both are now excluded by reachability, not by list. A FLOOR, not
-#: a ceiling — a new job is welcome (it must carry the guard); a SHRINKING scan is not.
+#: workflow. This file's population is 38, and the arithmetic is `37 - canary-streak + secrets`
+#: `+ dependencies`: the census counted `canary-streak` (push-only by its own `if:`, so no PR can
+#: reach it), and `security.yml` landed AFTER that census with its two jobs — so `dependency-audit`
+#: is not a second subtraction, it has simply never been in either count. Being schedule/dispatch
+#: only, it is excluded by reachability like `canary-streak`. A FLOOR, not a ceiling — a new job is
+#: welcome (it must carry the guard); a SHRINKING scan is not.
 _MEASURED_CENSUS = 37
 
 _FIRST_ARM_RE = re.compile(r"github\.event_name\s*(!=|==)\s*'([^']*)'")
@@ -474,37 +472,42 @@ def test_an_existing_if_is_and_ed_into_rather_than_replaced():
         )
 
 
-def test_the_guard_cannot_be_outranked_by_an_or_in_the_existing_predicate():
-    """`A || B && guard` is `A || (B && guard)` — GitHub binds `&&` tighter than `||`.
+def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
+    """`is_guard` proves the arms are PRESENT; this proves they are not OUTRANKED.
 
-    So folding the guard into an unparenthesised `||` predicate leaves the job RUNNING for a
-    fork PR whose `A` holds, which is the defect this change exists to close, dressed as a
+    GitHub binds `&&` tighter than `||`, so the guard only subtracts fork PRs when it is a
+    top-level CONJUNCT. Written as a disjunct it is defeated by the other operand:
+    `A || (guard)` runs the job for a fork PR whose `A` holds, and `(guard) || A` likewise —
+    both pass `is_guard`, and both are the defect this change exists to close, dressed as a
     guard. Reproduced while landing #15408: `ci.yml:schema-drill`'s
     `migrations == 'true' || pglite == 'true'` needed the extra parentheses.
+
+    Checked positionally rather than by searching for `" && <guard>"`, which found nothing for
+    the parenthesised spelling the tree actually uses and made an earlier revision of this pin
+    inert; the old shape also `continue`d on every disjunctive placement, which is exactly the
+    class it was written to catch.
     """
-    guarded = _guarded_jobs()
     offenders: list[str] = []
-    for key, predicate in guarded.items():
-        # BOTH spellings: a guard ANDed into an existing predicate is `(existing) && (guard)`,
-        # which is what the tree uses, so searching only ` && <bare core>` matched nothing and
-        # this pin could never fire.
-        offsets = [
-            predicate.find(spelling) for spelling in (f" && {FORK_GUARD}", f" && {FORK_GUARD_CORE}")
-        ]
-        offsets = [offset for offset in offsets if offset != -1]
-        if not offsets:
-            continue  # a bare guard: nothing to be outranked
-        first_arm = min(offsets)
-        core = predicate[:first_arm].strip()
-        if "||" not in core:
+    for key, predicate in _guarded_jobs().items():
+        text = normalise(predicate)
+        for spelling in (FORK_GUARD, FORK_GUARD_CORE):
+            at = text.find(spelling)
+            if at != -1:
+                break
+        else:  # pragma: no cover — `is_guard` already requires an arm pair
+            offenders.append(f"{key}: no guard spelling found")
             continue
-        balanced = core.startswith("(") and core.endswith(")")
-        if not balanced:
+        before = text[:at].strip()
+        after = text[at + len(spelling):].strip()
+        conjunct = (not before or before.endswith("&&")) and (
+            not after or after.startswith("&&")
+        )
+        if not conjunct:
             offenders.append(f"{key}: if: {predicate!r}")
     assert not offenders, (
-        "the guard is a conjunct of a predicate containing a bare `||`, and `&&` binds tighter "
-        "than `||` — a fork PR whose left arm holds still runs the job. Parenthesise the "
-        "existing predicate before ANDing the guard in:\n  " + "\n  ".join(offenders)
+        "the guard is not a top-level conjunct of the `if:`, so `||` can outrank it and a fork "
+        "PR whose other operand holds still runs the job. Parenthesise the existing predicate "
+        "and AND the guard in:\n  " + "\n  ".join(offenders)
     )
 
 
@@ -589,54 +592,85 @@ def test_only_the_recorded_jobs_name_the_self_hosted_pool():
     )
 
 
-def _base_ref() -> str | None:
-    """A resolvable ref to diff `runs-on:` against, or None when the checkout has no history."""
-    candidates = []
-    if os.environ.get("GITHUB_BASE_REF"):
-        candidates.append(f"origin/{os.environ['GITHUB_BASE_REF']}")
-    candidates += ["origin/main", "main", "HEAD~1"]
-    for ref in candidates:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-            cwd=REPO, capture_output=True, text=True,
-        )
-        if proc.returncode == 0:
-            return ref
-    return None
+#: `file:job` -> the `runs-on:` value every job in the guard's population carries, recorded at
+#: the time #15408 landed. A committed snapshot, not a diff against a base ref: the CI checkout is
+#: depth 1, where `origin/main` and `HEAD~1` do not resolve, so the diff arm went to
+#: `pytest.skip` on every CI run — the one guarantee the issue states twice ("no `runs-on:`
+#: value changed") was enforced only on a developer box, which is exactly where it does not
+#: matter. A snapshot is hermetic and deterministic, and it fails in both directions: a job that
+#: changes its runner AND a job that silently leaves the population (the key sets must match).
+#: Re-anchor only with a scheduling decision — routing is `scripts/ci_runner_gate.sh`'s.
+_RUNS_ON_SNAPSHOT: dict[str, str] = {
+    "ci.yml:changes": 'ubuntu-latest',
+    "ci.yml:client-build": 'ubuntu-latest',
+    "ci.yml:dashboard-e2e": 'ubuntu-latest',
+    "ci.yml:docs": 'ubuntu-latest',
+    "ci.yml:flip-gate": 'ubuntu-latest',
+    "ci.yml:hosted-e2e": 'ubuntu-latest',
+    "ci.yml:legal-e2e": 'ubuntu-latest',
+    "ci.yml:license-surface": 'ubuntu-latest',
+    "ci.yml:migration-append-only": 'ubuntu-latest',
+    "ci.yml:migration-unique-prefix": 'ubuntu-latest',
+    "ci.yml:ops-harnesses": 'ubuntu-latest',
+    "ci.yml:packaging-smoke": 'ubuntu-latest',
+    "ci.yml:pricing-artifact": 'ubuntu-latest',
+    "ci.yml:repo-harnesses": ['self-hosted', 'self-hosted-x64'],
+    "ci.yml:schema-drill": 'ubuntu-latest',
+    "ci.yml:test-isolation": 'ubuntu-latest',
+    "ci.yml:uv-lock-check": 'ubuntu-latest',
+    "ci.yml:website-functions-typecheck": 'ubuntu-latest',
+    "ci.yml:welcome-e2e": 'ubuntu-latest',
+    "closes-coherence.yml:closes-coherence": ['self-hosted', 'self-hosted-x64'],
+    "cypher-diff.yml:differential": 'ubuntu-latest',
+    "drift-guard.yml:drift-guard": 'ubuntu-latest',
+    "python-ci.yml:changes": 'ubuntu-latest',
+    "python-ci.yml:ci-introduced-failure": 'ubuntu-latest',
+    "python-ci.yml:manifest-integrity": 'ubuntu-latest',
+    "python-ci.yml:packs-compile": 'ubuntu-latest',
+    "python-ci.yml:surface-guard": 'ubuntu-latest',
+    "python-ci.yml:test": '${{ fromJSON(matrix.runner) }}',
+    "python-ci.yml:test-carve-out": 'ubuntu-latest',
+    "python-ci.yml:test-concurrency-falkor": 'ubuntu-latest',
+    "python-ci.yml:test-d14-hosted-api": 'ubuntu-latest',
+    "python-ci.yml:test-record-postgres": 'ubuntu-24.04',
+    "python-ci.yml:test-slow": 'ubuntu-24.04',
+    "python-ci.yml:test-track-b": 'ubuntu-latest',
+    "python-ci.yml:workflow-lint": 'ubuntu-24.04',
+    "redis-guard.yml:redis-guard": ['self-hosted', 'self-hosted-x64'],
+    "security.yml:dependencies": 'ubuntu-latest',
+    "security.yml:secrets": 'ubuntu-latest',
+}
 
 
-def test_no_runs_on_value_changed_against_the_base_ref():
-    """`runs-on:` is byte-identical to the base — the change is about code, not scheduling.
+def test_no_runs_on_value_changed():
+    """`runs-on:` is what it was — this change is about which CODE a job may run.
 
     A fork-PR guard that quietly moved a job onto (or off) the pool would be a different
-    decision wearing this one's clothes; the issue forbids it twice. Compared per JOB, from the
-    base blob, so a reformat elsewhere cannot hide a value change.
+    decision wearing this one's clothes; the issue forbids it twice, and the population it
+    applies to is exactly the set this file already certifies. Asserted against a committed
+    snapshot rather than a git base, because a depth-1 CI checkout has no base to diff and the
+    skip that produced was invisible.
     """
-    ref = _base_ref()
-    if ref is None:
-        pytest.skip("no base ref resolvable in this checkout — nothing to diff runs-on against")
-    problems: list[str] = []
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        rel = f".github/workflows/{path.name}"
-        proc = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=REPO,
-                              capture_output=True, text=True)
-        if proc.returncode != 0:
-            continue  # new workflow: nothing to compare
-        try:
-            base_doc = yaml.safe_load(proc.stdout) or {}
-            head_doc = yaml.safe_load(path.read_text()) or {}
-        except yaml.YAMLError:  # pragma: no cover — other pins own syntax
-            continue
-        base_jobs = base_doc.get("jobs") or {}
-        for job_id, job in (head_doc.get("jobs") or {}).items():
-            if not isinstance(job, dict) or job_id not in base_jobs:
-                continue
-            before = base_jobs[job_id].get("runs-on")
-            after = job.get("runs-on")
-            if before != after:
-                problems.append(f"{path.name}:{job_id}: {before!r} → {after!r}")
+    docs = _workflow_docs()
+    actual: dict[str, object] = {}
+    for key in _checkout_population():
+        file, _, job_id = key.partition(":")
+        job = (docs[file].get("jobs") or {}).get(job_id) or {}
+        actual[key] = job.get("runs-on")
+    problems = [
+        f"{key}: {_RUNS_ON_SNAPSHOT[key]!r} -> {actual[key]!r}"
+        for key in sorted(set(_RUNS_ON_SNAPSHOT) & set(actual))
+        if _RUNS_ON_SNAPSHOT[key] != actual[key]
+    ]
+    problems += [
+        f"{key}: new in the population, no recorded runner" for key in sorted(set(actual) - set(_RUNS_ON_SNAPSHOT))
+    ]
+    problems += [
+        f"{key}: no longer in the population, but a runner is recorded"
+        for key in sorted(set(_RUNS_ON_SNAPSHOT) - set(actual))
+    ]
     assert not problems, (
-        f"`runs-on:` changed against {ref} — the fork-pr guard must not move a job's runner "
-        "(#15408 constraint; scheduling is governed by scripts/ci_runner_gate.sh):\n  "
-        + "\n  ".join(problems)
+        "`runs-on:` moved, or the population moved under it — the fork-pr guard must not change "
+        "a job's runner (#15408 constraint; scheduling is governed by "
+        "scripts/ci_runner_gate.sh):\n  " + "\n  ".join(problems)
     )

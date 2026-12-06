@@ -4614,11 +4614,11 @@ jobs:
     #
     # Both extensions are linted: GitHub loads either `.yml` or `.yaml`, so a
     # `*.yml`-only glob would silently skip a `.yaml` workflow.
-    # Ungated on purpose: this leg has no diff selector, so its LEGS row is
-    # `-` and it must therefore always resolve to SUCCESS — the aggregate fails
-    # closed on a `skipped` row whose third field is not `false` (#5219). The
-    # malformed-file class applies to EVERY diff, so gating it on a selector
-    # would leave whole diff classes unguarded.
+    # Ungated on purpose: no diff selector, so its LEGS row is `-` and it must always
+    # resolve to SUCCESS — the aggregate fails closed on a `skipped` row whose third
+    # field is not `false` (#5219); EVERY diff has the malformed-file class, so a
+    # selector here would leave classes unguarded. #15408's fork skip is the one
+    # `skipped` row, correctly: a fork PR's aggregate is red anyway.
     #
     # Bounded like `manifest-integrity`: this job pulls a Docker image to feed
     # the REQUIRED aggregate, so a stalled registry must not hold
@@ -5413,9 +5413,9 @@ jobs:
     # cancelled run into a RED required check, which is a worse trade than the wedge.
     # The wedge belongs where the verdict is CONSUMED.
     #
-    # Pinned exactly by tests/test_ci_new_failure_gate.py
-    # ::test_both_jobs_stay_literal_always.
-    if: always()
+    # #15408: ANDed with the fork-PR skip — this job checks the PR head out and runs
+    # `runner-tools.sh` from it, and the guard is true on push/every MEMBER PR.
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # EXACTLY the arms that produce a TEST failure set — the only class #9984 lets the
     # predicate excuse. The gate's own deferrable set is this same list (pinned by
     # tests/test_ci_new_failure_gate.py), so a leg cannot be excused by a verdict that
