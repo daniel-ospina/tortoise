@@ -70,9 +70,9 @@ retry, and the retry is what fills the parking lot.
 | capacity | `hosted_api.py:453` `_CAPTURE_MAX_IN_FLIGHT = max(1, min(env, 16))`, default 8 | bound on concurrent captures |
 | admission gate | `hosted_api.py:1767` `_reserve_capture_slot`, refusal at `:1810` | **refuses** at capacity, typed body (`_CAPTURE_CAPACITY_CODE:539`); the count happens at the DOOR that answers it, not in the slot |
 | route | `hosted_api.py:24779` `POST /v1/sessions`; admission before any state is written | the door |
-| record phase | `:23914` — `_write_session_and_turns` (:Session MERGE + turn :Point nodes), sessionCaptured `:Event` mint, `:Source` materialization | **durable, and it completes before the ack** |
-| ack/complete split | #14261 — `:25816` phase `queued`, `:25870`+ returns `status: accepted`, `extraction.phase`, `status_url`, HTTP 200 | ack without waiting for the model call |
-| tail | `:24112` `_extract_capture` — a closure over the record-phase locals (`body.conversation`, `_turn_texts`) | the ~19 s model call |
+| record phase | `_write_session_and_turns` (:Session MERGE + turn :Point nodes), sessionCaptured `:Event` mint, `:Source` materialization | **durable, and it completes before the ack** |
+| ack/complete split | #14261 — `_capture_phase_view` phase `queued`, the accepted-body builder returns `status: accepted`, `extraction.phase`, `status_url`, HTTP 200 | ack without waiting for the model call |
+| tail | `_extract_capture` — a closure over the record-phase locals (`body.conversation`, `_turn_texts`) | the ~19 s model call |
 | tail registry | `_CAPTURE_TAIL_TASKS` (in-process `asyncio` set) | keeps the task alive; **not durable** |
 | phase retirement | `:23000` `_clear_capture_phase`, `_capture_abandoned_marker` (`capture_ok=false`) | every exit retires the claim (#14232 review F2) |
 | worker pool | `_CAPTURE_EXECUTOR` = `TORTOISE_CAPTURE_WORKERS`, default **4**, max 8 | the real execution concurrency |
@@ -112,7 +112,7 @@ processed".
 
 | Candidate | What it is | Verdict for this path |
 |---|---|---|
-| **#14261's ACK/async seam** (`hosted_api.py:25816`+) | After the record phase, the request answers `status: accepted` / `phase: queued` and the extraction runs as an `asyncio` task; `GET /v1/sessions/{id}` serves the phase. | **The status half is right and is REUSED.** The storage half is in-process only (`_CAPTURE_TAIL_TASKS`), so it does not survive a restart — and **it is downstream of admission**, so it never sees what the refusal turned away. It queues the *tail*, not the *intake*. |
+| **#14261's ACK/async seam** (`hosted_api.py`, `_capture_phase_view` + the accepted-body builder) | After the record phase, the request answers `status: accepted` / `phase: queued` and the extraction runs as an `asyncio` task; `GET /v1/sessions/{id}` serves the phase. | **The status half is right and is REUSED.** The storage half is in-process only (`_CAPTURE_TAIL_TASKS`), so it does not survive a restart — and **it is downstream of admission**, so it never sees what the refusal turned away. It queues the *tail*, not the *intake*. |
 | **`tortoise/batch_ingest.py`** (#14219 Track F4) | A full durable per-item queue: `BatchStore`/`GraphBatchStore` rows, a per-item state machine, `BatchWorker`, `BATCH_ITEMS_IN_FLIGHT=2`, an injected `ItemRunner`, resumability, cancel, content-hash dedup. | **Not reusable as the capture queue** — its items are documents, its runner is the per-file indexer, and its spend metering is the document half of the one token budget. Its **shape** is the precedent this plan copies (durable row → state machine → worker), and it is cited as such rather than re-invented. |
 | **the client spool** (`capture_spool.py`) | A durable queue on the *client*, with claim, attempts and backoff. | Already the right shape — and it is precisely why the server may refuse: the client keeps the bytes. **But it is not the product's memory**, and a background agent that moved past its turn cannot retry what the server bounced. |
 
