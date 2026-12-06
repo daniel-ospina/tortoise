@@ -89,7 +89,7 @@ RECORDED_EXEMPTIONS: dict[str, str] = {
                             "checkout as CWD (`.github/workflows/security.yml`), and `python -c` "
                             "puts the CWD on `sys.path` — so a plain `python3 -c` would import a "
                             "fork's `tomllib.py`. `-P` (`PYTHONSAFEPATH`) is what makes that "
-                            "unreachable, and `test_every_exempted_job_that_runs_inline_python_pins_the_safe_path_ "
+                            "unreachable, and `test_every_exempted_job_that_runs_inline_python_pins_the_safe_path_"
                             "flag` keeps it that way — scoped to the EXEMPTED jobs on purpose, since a "
                             "repo-wide deny-list reds on `$RUNNER_TEMP`-only readers and on "
                             "`pull_request_target` jobs that never check out the PR head. "

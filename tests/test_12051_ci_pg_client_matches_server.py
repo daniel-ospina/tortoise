@@ -2255,7 +2255,14 @@ def _normalise_if(value: object) -> str:
     """
 
     text = re.sub(r"\s+", " ", str(value)).strip()
-    text = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", text).strip()
+    # ⛔ THE EMPTINESS TEST READS THE VALUE WITH THE `${{ }}` ALREADY STRIPPED (#15408
+    # review). Testing the RAW string made `${{ }}` — the templated spelling of the same
+    # nothing — still read as a condition, because `"${{ }}".strip()` is truthy while the
+    # text after this line is `""`. Measured: `"${{ }}"`, `"${{}}"` and `"${{  }}"` all
+    # normalised to `always()`/`ok` while `origin/main` reported `''`/SKIP-GATE, so the
+    # comment below was false for exactly the spelling a copy-paste produces.
+    was_declared = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", text).strip()
+    text = was_declared
     # #15408: strip the fork-PR skip guard BEFORE every comparison below. It is ORTHOGONAL to
     # whether the job can skip on the healthy path — a member PR satisfies its first arm, so
     # the predicate under it alone decides — and a guard-only `if:` normalises to `always()`
@@ -2270,7 +2277,7 @@ def _normalise_if(value: object) -> str:
         # job-scope/step-scope skip gates (measured on HEAD against `origin/main`: `"if: ''
         # (JOB level)"` became `None`). An empty condition is not a condition; reading it as
         # `always()` is the exact fail-open shape this file reds everywhere else.
-        return "always()" if str(value).strip() else ""
+        return "always()" if was_declared else ""
     # PARENTHESES FIRST: tightening them afterwards would re-close the space the
     # `||` rule opens (`success() || failure()` -> `success()|| failure()`), which
     # is how the first cut of this fix still missed the set (measured).
@@ -6836,6 +6843,15 @@ def test_a_step_env_outside_the_pin_leg_window_is_not_an_offender() -> None:
 #: matched no entry in `NON_SKIPPING_IF`, so the row red the CORRECT `if:` —
 #: `${{ ! cancelled() }}` and `success()||failure()` (both measured false RED).
 NON_SKIPPING_IF_POLARITY = [
+    # ⛔ AN EMPTY CONDITION IS NOT A CONDITION (#15408 review). These three rows exist
+    # because the fork-guard strip introduced `if not text: return "always()"`, which
+    # mapped NOTHING to `always()` — so `if: ''` and a `${{ }}`-only `if:` stopped being
+    # reported as skip gates, and a revert to that bare return passed this whole file.
+    # An `if:` that evaluates to the empty string does not run the step, so every
+    # spelling of "nothing" belongs on the SKIPPING side of this table.
+    ("", True, "an empty `if:` skips the job — it is not a condition"),
+    ("  ", True, "whitespace-only is the same nothing"),
+    ("${{ }}", True, "the templated spelling of the same nothing"),
     ("success()", False, "the default condition"),
     ("${{ success() }}", False, "the templated default"),
     ("always()", False, "runs whenever the job is running at all"),

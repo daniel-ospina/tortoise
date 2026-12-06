@@ -1222,8 +1222,9 @@ def test_both_jobs_stay_literal_always():
         # this branch exists to remove, so the strip applies only where the `if:` actually
         # changed (`ci-introduced-failure`) and the aggregate is compared literally.
         stripped = cond if slug == "python-ci-gate" else without_fork_guard(cond)
+        suffix = "" if slug == "python-ci-gate" else " (optionally ANDed with #15408's fork guard)"
         assert stripped in ("always()", "${{ always() }}"), (
-            f"{slug}'s `if:` must be `always()`, optionally ANDed with #15408's fork guard "
+            f"{slug}'s `if:` must be `always()`{suffix} "
             f"(got {cond!r}, which strips to {stripped!r}). Skipping it is not a neutral "
             "no-op: a skipped required check reports Success to branch protection and is "
             "counted non-red by `admin-merge.sh` NON_RED_CONC, and a skipped verdict REDs "
