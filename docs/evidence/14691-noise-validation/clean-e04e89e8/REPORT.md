@@ -178,8 +178,12 @@ either pass's `relation_write`.
 | `chilled-goods operation` | `core:workflow` | **0.667** (doc-02: *"…on chilled goods?"*) | generalised into a workflow noun the corpus never uses |
 
 ⛔ **Read this as a NAME finding, not as invention.** At T5's 0.6 naming band both rows clear it (0.75 and
-0.667); at T1's 0.80 restatement band — the band `RULE_T3` borrows — they do not. The same asymmetry the two
-earlier clean runs recorded, on different names.
+0.667); at T1's 0.80 restatement band — the band `RULE_T3` borrows — they do not. ⚠️ **A recurrence, and the
+three runs do not share one shape:** `chilled-goods operation` (**0.667**, doc-02) is below the 0.8 band in
+**all three** runs — the one row they share. The rows joining it in the earlier runs score lower still:
+`the ownership map` (**0.500**, doc-04) in both, and `the cold-chain rules as operational preferences`
+(**0.600**, doc-02) in the root run. This run's second row, `cold-chain below 4 degrees rule` (**0.75**), is
+the closest of the seven to clearing the band, and it misses on the `rule` suffix alone.
 
 **The substantive defect T3 exposes is the missing producer, not the band:** 5 of the 6 orphans are
 description-like kinds (`core:standard` ×3, `core:workflow`, `core:review`) for which the extractor emits
