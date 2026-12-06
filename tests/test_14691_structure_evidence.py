@@ -6038,16 +6038,18 @@ def _query_literals(path: str, name: str) -> str:
     into a leg reds `covered == tokens` ("its filters carry [..., 'dependsOn', ...]").
     Module-level, the NATURAL spelling is silent: `_LEG1 = "-[r:IMPL|NAND|hasPart|dependsOn]-"`
     with `f"MATCH (n){_LEG1}(op:Point) "` passes — 105 here AND 19 in
-    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read.
-    A module-level fragment that WIDENS a leg is silent here (that is the residual). It
-    reds in two shapes, neither of which is this arm seeing the hoist: (a) its dashes sit
-    OUTSIDE the interpolation (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`,
+    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. The
+    residual is that no arm reads a module constant, so a hoisted fragment's CONTENT is
+    unseen: WIDENING a leg through one adds a predicate nothing grades. Such a fragment
+    can still red incidentally, in two shapes, NEITHER of which is this arm seeing the
+    hoist: (a) its dashes sit OUTSIDE the interpolation (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`,
     `f"MATCH (n)-{_LEG1}-(other) "`) — a formatting coincidence, since the two literal
     chunks abut as `)--(` after whitespace compaction, so the bracket-less arm fires on
     the seam; or (b) it takes a claimed token OUT of the function's own literals
     (`_LEG = "[r:IMPL|NAND|hasPart]"` used for every leg) — measured, `D4 says the read
-    covers hasPart; …QUERY does not mention it` and `D1's expand claim no longer covers
-    IMPL`, i.e. the remove direction reds on the claim rather than on the hoist.
+    covers IMPL; …QUERY does not mention it` (`sorted` makes it the FIRST missing token,
+    not whichever the set yielded) and `D1's expand claim no longer covers IMPL`, i.e. the
+    remove direction reds on the claim rather than on the hoist.
 
     So this is a STATED residual, not a covered case — and it is not closable textually
     for the same reason the unused-literal alibi is not: seeing a module constant
