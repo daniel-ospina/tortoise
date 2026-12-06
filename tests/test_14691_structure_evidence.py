@@ -6024,15 +6024,28 @@ def _query_literals(path: str, name: str) -> str:
     / the arrow arm) — both messages say the arm is decoration. ⛔ A PARTIAL hoist is
     NOT covered by a sibling suite: that file's ONLY literal clause pin is leg 2's
     (`"(n)-[d:IMPL|NAND]-(other)"`), and its hub comparison re-spells both legs itself,
-    so a leg-1 widening it never wires cannot be seen. ⛔ AND BOTH HOISTS RED HERE, so
-    neither is a residual (#15187 review, P3 measured both ways): a FUNCTION-LOCAL
-    fragment carrying `[r:IMPL|NAND|hasPart|dependsOn]` reds `covered == tokens`
-    ("its filters carry [..., 'dependsOn', ...]"), and a MODULE-LEVEL one interpolated
-    into a leg reds the bracket-less arm (`traverses [')--(']`) — `_QUERY_TEXT` admits a
-    typed bracket or an arrow wherever it is assigned, which is what makes the first
-    case visible. This comment previously claimed "105 passed" here and called the
-    module-level shape unowned; both were false, and the pointer it left on #15187
-    carried no such record. The alternatives (trust a variable name, or grade
+    so a leg-1 widening it never wires cannot be seen.
+
+    ⛔ A FUNCTION-LOCAL fragment is graded here, a MODULE-LEVEL one is STILL UNOWNED, and
+    the difference is measured rather than argued (#15187 review, P2). `_query_literals`
+    walks `ast.walk(fn)` — the function only — so `_QUERY_TEXT` never sees a module
+    constant. Function-local: `_leg1 = "[r:IMPL|NAND|hasPart|dependsOn]"` interpolated
+    into a leg reds `covered == tokens` ("its filters carry [..., 'dependsOn', ...]").
+    Module-level, the NATURAL spelling is silent: `_LEG1 = "-[r:IMPL|NAND|hasPart|dependsOn]-"`
+    with `f"MATCH (n){_LEG1}(op:Point) "` passes — 105 here AND 19 in
+    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. A
+    module-level fragment reds ONLY when its dashes sit OUTSIDE the interpolation
+    (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`, `f"MATCH (n)-{_LEG1}-(other) "`), and that red
+    is a formatting coincidence: the two literal chunks abut as `)--(` after whitespace
+    compaction, so the bracket-less arm fires on the seam, not on the hoist.
+
+    So this is a STATED residual, not a covered case — and it is not closable textually
+    for the same reason the unused-literal alibi is not: seeing a module constant
+    requires following the name, which is dataflow, and pinning the exact constant set
+    would re-pin the design. An earlier cut of this comment claimed "105 passed" was the
+    measured result of a hoist (it is the OPPOSITE: 105 is the failure to notice) and
+    that a module-level fragment was owned; both were false, and the pointer it left on
+    #15187 carried no such record either. The alternatives (trust a variable name, or grade
     only the widest string) are the false PASSes measured above; a decoy that carries
     none of the three shapes, and a body-wide token sweep, are still excluded.
 
@@ -6107,13 +6120,14 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
 #: The FIRST repo-relative `.py` path in a citation, normalised. Not a word or a path
-#: character on either side, so `tortoise/navigation.pyc` is NOT `tortoise/navigation.py`
-#: and a URL's `.../blob/main/tortoise/x.py` is not a repo path either.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./])((?:\./)?[\w./-]+?)\.py(?!\w)")
+#: character before it, and not a word or a further `.suffix` after it, so
+#: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
+#: a `//`-led URL, an absolute path and a `..`-led one are not repo paths either.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)((?:\./)?[\w][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
-    """The path a citation POINTS AT first, repo-relative, or ``None``.
+    r"""The path a citation POINTS AT first, repo-relative, or ``None``.
 
     ⛔ A CITATION IS ITS FIRST PATH (#15187 review, P3). Every arm below used to ask
     `module in citation` — a substring test over the whole string — so an unrelated
@@ -6123,11 +6137,16 @@ def _first_py_path(citation: str) -> str | None:
     ⛔ AND IT IS A PATH, NOT A TOKEN CONTAINING `.py` (#15187 review, P3): a bare
     `[\w./-]+\.py` matched the prefix of `tortoise/navigation.pyc`, so a citation
     naming a COMPILED artifact was graded as the module and passed both the membership
-    check and `is_file()` (measured GREEN). The boundaries make `.pyc` a non-match, and
-    `./tortoise/x.py` normalises to `tortoise/x.py` instead of being refused for its
-    spelling. A URL is deliberately not a match: the contract these arms grade is a
-    repo-relative cite, and a URL reds with the "names no repo-relative `.py` path"
-    message rather than being truncated into one.
+    check and `is_file()` (measured GREEN). Both boundaries are closed: `(?!\.\w)` also
+    refuses a further suffix, because `.pyc` was one spelling of the same hole and
+    `.py.orig` / `.py.bak` are the next ones (measured GREEN before this). `./tortoise/x.py`
+    normalises to `tortoise/x.py` instead of being refused for its spelling.
+
+    ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): a `//`-led URL,
+    an absolute path and a `..`-led one are refused here, so the message that says the
+    citation "names no repo-relative `.py` path" is TRUE of what this returns. A URL
+    citation is therefore refused rather than truncated at its scheme — deliberate: these
+    arms grade a cite a reader can follow in the tree.
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
