@@ -6908,8 +6908,13 @@ def _dropin_env(
     # would either fail (reding every arm for a reason unrelated to the arm) or MUTATE the box the
     # tests run on. The `sudo` stub EXECs its argv, so these are found on PATH and exit 0 — and they
     # are found only here, which keeps the developer's account database out of the test.
-    for _tool in ("useradd", "usermod", "chown"):
+    for _tool in ("useradd", "groupadd", "usermod", "chown"):
         _stub_tool(bin_dir, _tool, "exit 0")
+    # ⛔ `getent` SAYS "NO SUCH GROUP" HERE, for the same host-independence reason (#15407): the
+    # installer ensures the service GROUP before `useradd -g`, so without this the arms would depend
+    # on whether a `ci-runner` group happens to exist on the test host — and on a dev box `getent`
+    # does not exist at all, which would silently take the "absent" path for a reason of its own.
+    _stub_tool(bin_dir, "getent", "exit 1")
     # ⛔ `id` IS STUBBED TOO, AND THIS IS THE HOST-INDEPENDENCE HALF (#15267 B1). The installer
     # branches on `id -un` (the invoking login user) and on `id -u "$SERVICE_USER"` ("does the
     # account exist already?"), so without this the arms depend on the TEST HOST's account
@@ -7656,6 +7661,7 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     """
     env = _dropin_env(tmp_path, unit_present=False)
     unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    bin_dir = Path(env["PATH"].split(":")[0])
     _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, _unit_for(), log=tmp_path / "sudo.log")
 
     r = _run("--count", "1", "--fallback", "off", env={**env, "GITHUB_ACTOR": "the-login-user"})
@@ -7669,8 +7675,112 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     assert f"chown -R ci-runner:ci-runner {env['CI_RUNNER_BASE']}" in log, (
         f"the runner dir must be handed to the service user (chown -R):\n{log}"
     )
-    assert "useradd --system --create-home --shell /usr/sbin/nologin ci-runner" in log, (
-        f"the account must be created as a system account with no login shell:\n{log}"
+    # ⛔ THE GROUP IS THE PRECONDITION, NOT `-U`: `chown -R svc:svc` needs a GROUP of that name to
+    # exist, and `useradd -U` REFUSES when such a group already exists ("group … exists - if you
+    # want to add this user to that group, use -g") — which is exactly the state a pre-fix repair
+    # can leave behind. So the installer ensures the group, then hands it to `useradd -g`.
+    # The check is a token SET, not the flag ORDER: a reordered equivalent argv is the same
+    # behaviour, and pinning the order would red a harmless reflow (a shape pin).
+    useradd_flags = {"--system", "-g", "--create-home", "/usr/sbin/nologin"}
+    assert "groupadd --system ci-runner" in log, (
+        f"the service GROUP must be ensured before `useradd -g` (the getent stub says it is absent):\n{log}"
+    )
+    argv = next(ln.split() for ln in log.splitlines() if ln.startswith("useradd "))
+    assert useradd_flags <= set(argv) and argv[-1] == "ci-runner", (
+        f"the account must be created as a system account with its own group (-g) and no login "
+        f"shell, named last: {argv}\n{log}"
+    )
+    # …and the `--dry-run` narration must name the SAME command, or an operator planning a staged
+    # rollout is told about an argv the install does not run (the account name is separately printed
+    # on the same line, so the comparison is the flags), AND must say the restart clear keeps the
+    # caches — the belief that it wiped them entirely is what let the #15407 P2 defect ship.
+    planned = _run("--count", "1", "--dry-run", "--fallback", "off", env=env)
+    assert planned.returncode == 0, planned.stderr
+    echoed = planned.stderr[planned.stderr.index("useradd "):].splitlines()[0].split()
+    assert useradd_flags <= {tok.rstrip(",") for tok in echoed}, (
+        f"the dry-run narration must name the command the install actually runs ({sorted(useradd_flags)}):\n"
+        f"{planned.stderr}"
+    )
+    assert "except the _actions/_tool caches" in planned.stderr, (
+        "the dry-run plan must say the restart clear KEEPS the action cache and the toolcache:\n"
+        f"{planned.stderr}"
+    )
+
+    # ⛔ AND THE ENSURE IS IDEMPOTENT — the half a REPAIR hits. On a box where the GROUP exists but
+    # the account does not (a partial earlier run: group created, `useradd` failed; or an account
+    # removed by hand) an unconditional `groupadd` exits 9 and the install dies before anything is
+    # registered, so the repair re-run fails. `getent` answers PRESENT here and the privileged work
+    # must be `useradd` alone.
+    before = (tmp_path / "sudo.log").read_text()
+    _stub_tool(bin_dir, "getent", "exit 0")
+    again = _run("--count", "1", "--fallback", "off", env=env)
+    assert again.returncode == 0, again.stderr
+    tail = (tmp_path / "sudo.log").read_text()[len(before):]
+    assert "useradd " in tail and "groupadd" not in tail, (
+        f"an existing group must not be re-created — a second `groupadd` fails the install:\n{tail}"
+    )
+
+
+def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_path: Path):
+    """⛔ The REUSE branch's precondition is the GROUP, not the account's primary group (#15407 P3).
+
+    `chown -R svc:svc` needs a group of that name to EXIST; it does not need `svc` to be the
+    account's primary group. An account whose primary group is legitimately elsewhere (an
+    admin-configured service account, an LDAP one) is therefore HEALTHY, and refusing it would
+    block the very drop-in this change ships — a gate refusing a good box. What must be refused is
+    the account-with-no-group shape, BEFORE anything privileged runs, because the chown that
+    follows `config.sh` would otherwise fail with the runner already REGISTERED (a registered runner
+    with no unit). GUARD (2): nothing was attempted. The healthy shape must still install.
+
+    ⚠️ STATED LIMIT: this fixture pre-writes `.runner`, so the download/`config.sh` branch never runs
+    here and no assertion below can WATCH it be skipped. What is measured is that NO privileged
+    action at all ran (an empty `sudo` log — a refusal placed after the chown or after `svc.sh` reds
+    it), plus the control-flow order `ensure_service_user` BEFORE the per-instance loop.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    bin_dir = Path(env["PATH"].split(":")[0])
+    real_id = shutil.which("id") or "/usr/bin/id"
+
+    def _account_exists_and_group(group_present: bool) -> None:
+        """`id -u` says the account EXISTS; `getent group` is the precondition this arm sets."""
+        _stub_tool(
+            bin_dir,
+            "id",
+            f'REAL_ID="{real_id}"\n'
+            'case "$1" in\n'
+            '  -un) exec "$REAL_ID" -un ;;\n'
+            '  -u) printf "%s\\n" 4242 ;;\n'
+            '  *) exec "$REAL_ID" "$@" ;;\n'
+            'esac',
+        )
+        _stub_tool(bin_dir, "getent", "exit 0" if group_present else "exit 1")
+
+    _account_exists_and_group(False)                     # the damaged shape: account, no group
+    refused = _run("--count", "1", "--fallback", "off", env=env)
+    assert refused.returncode == 2, (
+        f"an account with no group of its own name must be a GUARD refusal (2, nothing attempted), "
+        f"got {refused.returncode}: {refused.stderr}"
+    )
+    assert "GROUP" in refused.stderr and "groupadd" in refused.stderr, (
+        f"the refusal must name the misconfiguration AND the repair:\n{refused.stderr}"
+    )
+    sudo_log = tmp_path / "sudo.log"
+    ran = sudo_log.read_text() if sudo_log.exists() else ""
+    assert ran.strip() == "", (
+        f"the refusal must come before ANY privileged action (download dir, chown, config.sh, "
+        f"svc.sh) — sudo was asked to:\n{ran}"
+    )
+
+    _account_exists_and_group(True)                      # the healthy shape: reuse must proceed
+    _svc_stub(
+        Path(env["CI_RUNNER_BASE"]),
+        Path(env["CI_RUNNER_UNIT_DIR"]),
+        _unit_for(),
+        log=tmp_path / "sudo.log",
+    )
+    ok = _run("--count", "1", "--fallback", "off", env=env)
+    assert ok.returncode == 0, (
+        f"an existing account whose group exists must still install, got {ok.returncode}: {ok.stderr}"
     )
 
 
@@ -7799,7 +7909,9 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
     """`ExecStartPre` clears `_work` — and ONLY `_work`: `_actions`/`_tool` are caches (#15267 B3).
 
     A wipe of the caches would make every start pay a re-download, so the "clears `_work`" half and
-    the "leaves the caches" half are the same assertion, checked against the REAL instance dir.
+    the "leaves the caches" half are the same assertion, checked against the REAL instance dir —
+    and the cache half is BEHAVIOURAL: the command the drop-in carries is RUN over the layout a
+    runner actually has on disk.
     """
     env = _dropin_env(tmp_path, unit_present=False)
     unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
@@ -7825,12 +7937,40 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
     assert f"{env['CI_RUNNER_BASE']}/_work" in joined, (
         f"ExecStartPre must clear THIS instance's `_work` dir:\n{joined}"
     )
-    # ⛔ THE CACHE HALF IS ASSERTED OVER **EVERY** `ExecStartPre=` LINE, not just the clear. Scoping
-    # both halves to `clear` narrowed this to ONE line, so a second `ExecStartPre` that wiped
-    # `_actions`/`_tool` — the natural way to implement "also clean the caches" — passed green.
-    every = " ".join(clears)
-    assert "_actions" not in every and "_tool" not in every, (
-        f"ExecStartPre must not wipe the runner caches (every start would re-download):\n{every}"
+    # ⛔ THE CACHE HALF IS RUN, NOT GREPPED FOR. It used to assert the literal strings `_actions`
+    # and `_tool` were ABSENT from the ExecStartPre text — which a command that DELETES them
+    # satisfies, and did: both were wiped at every service start (every `Restart=on-failure`
+    # included), so the next job re-downloaded every action and toolchain. The exclusions now sit
+    # in the command as `! -name`, so the only honest question is what the command DOES.
+    work = Path(env["CI_RUNNER_BASE"]) / "_work"
+    checkout = work / "tortoise" / "tortoise"
+    action_cache = work / "_actions" / "checkout"
+    tool_cache = work / "_tool" / "node"
+    for d in (checkout, action_cache, tool_cache):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # EVERY `ExecStartPre=` RUNS, IN ORDER — exactly what systemd does at a start. Running only the
+    # `find` would leave the "a SECOND ExecStartPre wipes the caches" mutant green, which is the
+    # natural way someone implements "also clean the caches".
+    for line in clears:
+        cmd = line.split("=", 1)[1]
+        ran = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True)
+        assert ran.returncode == 0, (
+            f"a non-zero ExecStartPre means the unit NEVER STARTS — got {ran.returncode} from `{cmd}`: "
+            f"{ran.stderr}"
+        )
+    assert not (work / "tortoise").exists(), (
+        f"a restart must not inherit the previous job's checkout — the ExecStartPre set left it in "
+        f"place:\n{' '.join(clears)}"
+    )
+    assert action_cache.is_dir(), (
+        "the ACTION cache (`_work/_actions`) must SURVIVE the clear — it is gone, so every service "
+        "start (every `Restart=on-failure` restart) makes the next job re-download every action:"
+        f"\n{' '.join(clears)}"
+    )
+    assert tool_cache.is_dir(), (
+        "the toolcache (`_work/_tool`) must SURVIVE the clear — it is gone, so every service start "
+        f"makes the next job re-download every toolchain:\n{' '.join(clears)}"
     )
 
 

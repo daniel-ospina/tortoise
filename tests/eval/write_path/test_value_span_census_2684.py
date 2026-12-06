@@ -43,8 +43,8 @@ observation: it answers *"what would the shipped mechanism stamp on these
 committed points?"*. The structural reason is that the measuring harness
 persists the S2 *model* output (``tests/eval/write_path/raw_vs_narrative.py`` →
 ``ev2.run_s2(...)``), which is pre-``pt_entry``; the span is stamped later, when
-``pt_entry`` is built (its ``turn_idx``/``span`` fields, the latter stamped by
-``_value_verbatim_span``). It is NOT a question of
+``pt_entry`` is built (its ``source_turn_id`` field, and the ``span_start``/
+``span_end`` pair stamped by ``_value_verbatim_span``). It is NOT a question of
 dates — the receipts (committed 2026-10-19, ``ecc7bc8ca8``) postdate #8659
 (``2312845b6``, 2026-10-14) — so no re-ingest through that harness can ever put
 a span key in a receipt.
@@ -789,8 +789,8 @@ def _same_turn_route(acc: dict, a: dict, b: dict, edus: list[dict]) -> None:
     """``retrieval._same_fact``'s SAME-SOURCE-TURN route, applied to one PAIR.
 
     ⛔ Both quotes are the ones production COMMITS (``_stamp_quote``), not the
-    receipt's raw strings: ``_same_fact`` compares the committed hit
-    (``_same_fact``'s quote comparison), which the write path already rewrote to
+    receipt's raw strings: ``_same_fact`` compares the committed hit, which the
+    write path already rewrote to
     ``[:_MAX_QUOTE]``. On the sealed corpus the published counts are
     clamp-invariant (3 points carry a longer quote, none of them moves a
     counter), so a corpus-shaped pin cannot tell the two readings apart — this
