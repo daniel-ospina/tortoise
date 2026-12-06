@@ -57,7 +57,7 @@ than words the business used.**
 | **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relations 15 → 10 (−5)**. **31 of 63** pass-2 receipt rows restate a pass-1 Point (49.2 %); pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `merges` **0**. Event-kind Points **40 → 80** — exactly double. | **FAIL** |
 | **T2** | same fact, two wordings | **+0 entities, +1 source link** | entity delta across the doc-06 ingest = `Object 0 + Subject 0` = **0** ✅ · source rows `5 → 6` = **+1** (⛔ the point→Source *link* itself is ungraded — D7) · **goal resolution: `shared` ids = `[]`** — doc-03 emits **1** goal point, doc-06 emits **4** candidates, none reuses a doc-03 id ❌. doc-06's own ingest added `Point +26`, `Event +2`. | **FAIL** |
 | **T3** | orphan share | low, **every orphan explainable** as standalone | orphan share **6 of 24 = 25 %** — the *majority* conjunct **passes** (75 % carry a written entity→entity edge) · traceability conjunct **fails on 2 of 6**: `cold-chain below 4 degrees rule` (best **0.75**, doc-02) and `chilled-goods operation` (**0.667**, doc-02). The other four clear the 0.8 band exactly or near-exactly (`temperature log`, `cold chain`, `food safety auditor`, `the ColdPath cold-chain audit`). | **FAIL** |
-| **T4** | type collapse | decisions as the decision/event type, roles as Subjects, documents as Sources | flat distribution **non-degenerate** (`Point 299 · Event 25 · Subject 10 · Object 15 · Source 12`) ✅ · documents leg **6/6** ingested documents carry a Source, `sources_with_points` 12 ✅ · roles leg **4** Subject-layer role entities (`Sales Lead`, `Finance Director`, `Operations Lead`, `food safety auditor`) ✅ · **decision leg: `decision_entities: []`** — **3** decisions are *stated* ("Decision: we choose ColdPath…", "Decision: we revert to NordicFreight…") and all land as `statement` Points; **no `core:decision` entity is minted**. **8** distinct kinds used. | **FAIL** |
+| **T4** | type collapse | decisions as the decision/event type, roles as Subjects, documents as Sources | flat distribution **non-degenerate** (`Point 299 · Event 25 · Subject 10 · Object 15 · Source 12`) ✅ · documents leg **6/6** ingested documents carry a Source, `sources_with_points` 12 ✅ · roles leg **4** Subject-layer role entities (`Sales Lead`, `Finance Director`, `Operations Lead`, `food safety auditor`) ✅ · **decision leg: `decision_entities: []`** — the artifact's `decisions_stated: 3` counts decision-worded Points (all from doc-05; the corpus has exactly **two** literal `Decision:` sentences, doc-01 and doc-05, and doc-01's landed as *"ColdPath Logistics is our chosen delivery partner"*, which the scorer's matcher does not catch), and every one lands as a `statement` Point; **no `core:decision` entity is minted**. **8** distinct kinds used. | **FAIL** |
 | **T5** | invented connections | every sampled relation stated or directly implied | **25 relations sampled** (all 15 pass-1 + all 10 pass-2), **24 supported** — **14 verbatim, 10 paraphrase**, **1 `none`**: `renegotiation with NordicFreight --ownedBy--> Marta Reyes` (source name best overlap **0.50**). ⛔ **The edge itself is stated verbatim in doc-05**: *"Marta Reyes owns renegotiating with NordicFreight."* — see §7. Predicate histogram `ownedBy` 13 · `related` 7 · `dependsOn` 3 · `managedBy` 1 · `IMPL` 1. | **FAIL** |
 
 **Five FAIL. The capstone's closing condition is not met.** Two of the five (T3, T5) fail on the measurement's
@@ -87,7 +87,7 @@ does not.** The `+1` Object is **one genuinely new entity**, `renegotiation with
 (`core:workItem`, created `20:27:31` — pass 2) — not a second copy of an existing one. ⚠️ The graph also holds
 **two** `core:goal` entities, and **both were created in pass 1** (`restaurant account growth goal` by doc-03
 at `20:25:10`, `the 40 restaurant accounts by December growth goal` by **doc-05** at `20:25:44`, which restates
-the goal in words — *"The goal of 40 restaurant accounts by December stands"*). That is why T2's doc-06-window
+the goal — *"The goal of 40 restaurant accounts by December stands"*). That is why T2's doc-06-window
 entity delta is 0: the duplication is a T2-class defect **inside pass 1**, not T1's +1.
 
 Three mechanisms, each measured in this run:
@@ -167,8 +167,12 @@ Points, and no `core:decision` node exists anywhere in the graph. `entity_kinds_
 
 **Classification: wrong kind / missing producer for the decision entity** — the decision is narrated, not
 structured. This is not a regression of one commit: across the **five** committed samples T4 reads
-**PASS, PASS, FAIL, PASS, FAIL**, and the three passes each rest on a *single* `core:decision` mint that the
-next run did not repeat. T4 is **unstable**, not trending — one model proposal either appears or does not.
+**PASS, PASS, FAIL, PASS, FAIL** (13, 12, 11, 11 and 8 kinds). **Two** runs mint no `core:decision` at all;
+the **three** that do mint **one**, and the two nodes that carry a distinguishable name disagree —
+`the delivery partner decision` (bundle root, and again at `c70009dbbb`) vs `delivery partner selection`
+(`0187bd5791`'s before side) — so even when minted the identity is not stable. ⛔ The verdict sequence is
+**instability, not a trend**: it fails whenever the single mint does not happen, and one Model proposal either
+appears or does not.
 
 ## 7. T5 — 24 supported, 1 flagged, and that one is stated in the text
 
@@ -192,9 +196,12 @@ uses**.
 
 **57 hold/veto warning lines across 12 captures**, in **four** shapes (the report counts lines, and the
 `NAND refused by the cross-arm veto (#14983)` family is excluded from that total): **14**
-`resolution … VETOED (kind_conflict)` · **21** `entity … identity UNRESOLVED` · **15**
-`operator endpoint HELD not minted (#10997 S3 HOLD)` · **7** `S3 HOLD (#11653)`. The table's
-"held-entity warnings" column is the second class;
+`resolution … VETOED (kind_conflict)` · **21** lines matching `identity UNRESOLVED` — of which **14** are the
+per-entity `entity '<name>' — identity UNRESOLVED … HELD, not created` form and **7** are the per-capture
+`S3 HOLD (#10997): N candidate(s) held — identity UNRESOLVED` summary · **15**
+`operator endpoint HELD not minted (#10997 S3 HOLD)` · **7** `S3 HOLD (#11653)`. The §8 table's
+"held-entity warnings" column is the **21** `identity UNRESOLVED` lines (14 + 7); the **14** per-entity ones
+equal `held_entities` on every row;
 
 - `resolution '<name>' → <id> VETOED (kind_conflict)` — the identity door proposes an id of the **wrong
   kind**. Measured: pass-2 doc-05 resolves the **organization** names `ColdPath Logistics` → `1a24d08b065`
@@ -235,7 +242,7 @@ is 0 on every capture), so the hold removed references and never silently delete
 - **D8 — four Point totals for one window** (§3). Unreconciled.
 - **NEW · the decision has no door.** Nothing in `graph_overview` / `search_knowledge` / `get_entity` /
   `explore_connections` answers *"what was decided, and why"* for a decision that is not a `core:decision`
-  entity — which is every decision in this graph. The 3 decision sentences are findable as text and carry no
+  entity — which is every decision in this graph. The decision sentences are findable as text and carry no
   structure. Recorded as a gap; ⛔ not filed as a new issue (this issue's own instruction).
 
 ## 10. What this does NOT establish
