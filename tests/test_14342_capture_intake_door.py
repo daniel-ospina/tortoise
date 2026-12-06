@@ -560,17 +560,28 @@ def test_a_permanently_unreadable_store_does_not_leave_an_immortal_drainer(
     # the real backoff is 30 s; the BOUND is what this test grades, not the wait
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_STORE_BACKOFF_S", 0.0)
 
-    async def _drive() -> str:
+    async def _drive() -> tuple[str, asyncio.Task]:
         ha._capture_intake_kick(_org(), None)
         assert key in ha._CAPTURE_INTAKE_DRAINERS, (
             "the kick did not start a drain, so this test would grade nothing")
-        for _ in range(200):
-            await asyncio.sleep(0)
-            if key not in ha._CAPTURE_INTAKE_DRAINERS:
-                break
-        return key
+        # ⛔ AWAIT THE DRAIN, never spin on `sleep(0)` (#14707 round 10, P2).
+        # Each claim is an `await asyncio.to_thread(...)` round-trip, which a
+        # single yield does not wait for — so a 200-yield budget could expire
+        # FIRST under load, `asyncio.run` then CANCELLED the drain, and the
+        # done-callback discarded the key: the assertion below would have been
+        # satisfied by CANCELLATION rather than by the bound actually ending the
+        # drain, while `len(calls)` graded the race. Captured before awaiting
+        # because `_done` discards the handle on completion.
+        task = next(iter(ha._CAPTURE_INTAKE_TASKS))
+        await asyncio.gather(task, return_exceptions=True)
+        return key, task
 
-    assert asyncio.run(_drive()) not in ha._CAPTURE_INTAKE_DRAINERS, (
+    landed, task = asyncio.run(_drive())
+    assert task.done() and not task.cancelled(), (
+        "the drain was still pending when the loop tore down, so its key was "
+        "released by CANCELLATION and not by the claim bound — this assertion "
+        "would then be green over exactly the immortal drainer it exists to catch")
+    assert landed not in ha._CAPTURE_INTAKE_DRAINERS, (
         "the drain is still registered after a permanently failing claim — an "
         "immortal drainer holds the key, and the sweep then skips this tenant "
         "forever, so `reclaim()` never runs for its stranded queue")
