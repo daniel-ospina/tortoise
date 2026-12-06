@@ -290,7 +290,12 @@ def main() -> int:
                     foreign.add(str(nid))
         if foreign:
             report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
-                                             "also_connected_to": sorted(foreign)[:5]})
+                                             "also_connected_to": sorted(foreign)[:5],
+                                             "would_delete": bool(not args.apply)})
+            continue
+        if not args.apply:
+            report["operators"].append({"id": oid, "touched": sorted(set(touched)),
+                                        "would_delete": True})
             continue
         try:
             out = _mcp_delete(oid, key)
