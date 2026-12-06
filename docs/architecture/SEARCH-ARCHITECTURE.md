@@ -868,8 +868,9 @@ no worker and no AGPL. Being ahead at DEPTH is the relevant half for a tail.
 putting a node BACK. The fault-in leg restores nothing: it answers from the record and returns, so the
 graph's fulltext index is never rebuilt on a search path and the tenant-blocking arm cannot be reached
 from here by construction. What the tenant pays instead is a repeated record read for a node that stays
-cold — exactly the `fault_in_rate` §9.2 measures (5.7 % `:Object` / 1.4 % `:Point` at pro's window on a
-150 MB graph) — and it is counted rather than assumed (`record_serve.FALLBACK_NOT_RESIDENT`).
+cold — exactly the `fault_in_rate` §9.2's own table measures, at pro's window on a 150 MB graph; the
+figure is NOT restated here, because §9.2 owns it and a second copy is a number that can go stale
+without its owner — and it is counted rather than assumed (`record_serve.FALLBACK_NOT_RESIDENT`).
 
 ⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
 with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
