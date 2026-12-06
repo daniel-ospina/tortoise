@@ -358,7 +358,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
     # head it reads `29239` (`grep -n 'dedup_reviewed IS NULL' tortoise/sdk.py` — one line, the
-    # filter), which is `+221` from `28907` (`+90` to `28997` before `#15144`, then that fold's `+131`).
+    # filter), which is `+332` from `28907` (`+90` to `28997` before `#15144`, then that fold's `+131`, then `#15245`'s `+111`).
     # ⛔ The components this clause used to sum — `main`'s `+24`
     # advance after that base, `main`'s `#15108` (`33a6e2739a798`) `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
     # what that `+90` comprised; the remaining `+34` arrived with `main`'s later landings, which is why the

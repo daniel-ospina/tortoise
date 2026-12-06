@@ -2149,12 +2149,12 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`
+    docstring at `tortoise/sdk.py:38743` and `_file_human_approval`'s `:38785`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
     (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
-    the two `:Document` docstring lines are `:38632` / `:38674` — ⛔ and these four
+    the two `:Document` docstring lines are `:38743` / `:38785` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2414,14 +2414,21 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38632` and `:38674` each occur TWICE in that paragraph (the move-list sentence and
+#: `:38743` and `:38785` each occur TWICE in that paragraph (the move-list sentence and
 #: the "re-measured" recap), so reverting the move-list mention to its predecessor while
 #: leaving the recap intact kept the first version of this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
+#: ⛔ AND ONCE MORE AT `#15245` (`928ba823dd84`): its `sdk.py` change is `+111/−0`
+#: (hunks at `:11650`, `:19859`, `:19932`, `:20747`), so both `sdk.py` addresses in
+#: this copy moved by exactly that much — re-derived BY CONTENT at this head, the
+#: fragment grepped and the pin re-anchored on the line carrying it: `:38632`/
+#: `:38674` → `:38743`/`:38785`. The `live.py` pair is UNMOVED by that insert, and
+#: the `+80` / `+131` / `+111` history above stays bound to the heads it was
+#: measured at.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38632, "``:Document`` node).", "`tortoise/sdk.py:38632`"),
-    ("tortoise/sdk.py", 38674, "``:Document`` node).", "`_file_human_approval`'s `:38674`"),
+    ("tortoise/sdk.py", 38743, "``:Document`` node).", "`tortoise/sdk.py:38743`"),
+    ("tortoise/sdk.py", 38785, "``:Document`` node).", "`_file_human_approval`'s `:38785`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
     # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
@@ -2452,7 +2459,7 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
     `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
     are four below; that pair read `:38315` / `:38357` there and the ``:Document`` lines
-    read `:38632` / `:38674` at this head, so this head's `Args:` lines are `:38628` /
+    read `:38632` / `:38674` at that tree, so that tree's `Args:` lines are `:38628` /
     `:38670`), and
     `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
