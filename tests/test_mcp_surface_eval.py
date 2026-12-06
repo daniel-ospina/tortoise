@@ -87,6 +87,7 @@ def test_the_tool_answers_what_its_contract_states(seeded, case):
     status, out = door.call(case["tool"], _fill(case["args"], seed))
 
     assert status == 200, f"{case['tool']}: transport status {status}, not a tool answer: {out!r}"
+    assert case["expect"], f"{case['tool']}: a line with no `expect` asserts nothing"
     for dotted, wanted in case["expect"].items():
         got = _lookup(out, _fill(dotted, seed))
         assert got == _fill(wanted, seed), (

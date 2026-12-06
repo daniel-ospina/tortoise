@@ -57,7 +57,7 @@ CASES = [
         "tool": "tortoise_delete_knowledge",
         "args": {"id": "@claim2@"},
         "expect": {"found": True, "deleted": False, "edges_removed": 2},
-        "why": "the first call is a PREVIEW: it finds the node and destroys nothing until the token is returned.",
+        "why": "the first call is a PREVIEW that FINDS the node and reports the 2 edges it would take with it. LIMIT: non-destruction is not re-read here — one line cannot chain a read-back, and `deleted` is the tool's own claim (V2 reads the node back instead).",
     },
     {
         "tool": "tortoise_get_historical_knowledge",
@@ -69,7 +69,7 @@ CASES = [
         "tool": "tortoise_link_entities",
         "args": {"relation": "IMPL", "from_id": "@claim@", "to_id": "@object@"},
         "expect": {"created": True, "direct_edge": "IMPL", "from": "@claim@", "to": "@object@"},
-        "why": "the edge is created between the two endpoints ASKED FOR, under the relation asked for.",
+        "why": "`created` is this writer's real creation flag (a re-link answers false), so the edge was made between the endpoints asked for. LIMIT: the reply's endpoint/relation fields are the request restated — the tool has no get lane to read them back from.",
     },
     {
         "tool": "tortoise_graph_overview",
@@ -80,7 +80,7 @@ CASES = [
     {
         "tool": "tortoise_search_knowledge",
         "args": {"query": "when does the capstone retrieval window ship", "mode": "hybrid"},
-        "expect": {"0.content": "The capstone retrieval window ships in Q3."},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
         "why": "a PARAPHRASE must retrieve the seeded decision — a verbatim query would pass on a tool that echoed the query back.",
     },
     {
@@ -92,7 +92,7 @@ CASES = [
     {
         "tool": "tortoise_check_confidence",
         "args": {"topic": "@topic@"},
-        "expect": {"0.content": "The capstone retrieval window ships in Q3."},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.pointKind": "decision"},
         "why": "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision.",
     },
     {
@@ -118,7 +118,7 @@ CASES = [
         "tool": "tortoise_supersede_knowledge",
         "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
         "expect": {"invalidated": True, "corrected_by": "@review_pair.0@", "edges_transferred": 1},
-        "why": "the old node is invalidated and points at the successor ASKED FOR, not an arbitrary one.",
+        "why": "the reply names the successor it corrected to, with the old node's edge count carried across. LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
     },
     {
         "tool": "tortoise_adjust_relationship",
@@ -146,8 +146,8 @@ CASES = [
             "point_ids": ["@claim@", "@claim2@"],
             "decision_content": "The surface eval approved this.",
         },
-        "expect": {"confidence_delta.@claim@": None, "confidence_delta.@claim2@": None},
-        "why": "every covered claim is keyed in the answer — asserted at N=2, so a one-element constant cannot pass. The fan-out is read here, not from `impl_operator_ids`, which carries ONE id even for two claims (measured on this head).",
+        "expect": {"confidence_delta.#": 2},
+        "why": "every covered claim is keyed in the answer — asserted at N=2 as a COUNT, so neither a one-element constant nor a pinned value can pass. The fan-out is read here, not from `impl_operator_ids`, which carries ONE id even for two claims (measured on this head).",
     },
     {
         "tool": "tortoise_manage_sources",
