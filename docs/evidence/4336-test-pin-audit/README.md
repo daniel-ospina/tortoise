@@ -41,7 +41,7 @@ formatting.
 
 | instrument the issue expects | present in tortoise? | evidence |
 |---|---|---|
-| an owner-approval token gate on canonical paths (T4) | **NO** | no `canonical_path` / owner-approval gate in `tools/` or `.github/scripts/`; the only `approval` hits are review attestations, not content permission |
+| an owner-approval token gate on canonical paths (T4) | **NO** | no `canonical_path` gate exists. The only owner-approval machinery is the roster's approval **record** (`tools/surface_manifest.py::read_approval`, `tools/mcp_surface_approval.py`, `config/surface-manifest.yml` `approval_status`/`approval_principal`), which can refuse a RECORD but cannot refuse an addition — see the caveat below |
 | `canonical: true` frontmatter | **NO** — zero files | `rg -l '^canonical:\s*true' --glob '*.md'` → no matches |
 | `CODEOWNERS` | **NO** | neither `.github/CODEOWNERS` nor `CODEOWNERS` exists |
 | a named manifest gating the tool roster | **YES** | `config/surface-manifest.yml` + `tools/surface-guard.py` + `tools/surface_manifest.py check` — but see the caveat below |

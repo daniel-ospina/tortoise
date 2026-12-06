@@ -35,9 +35,10 @@ import sys
 # 3.12+-only construct would otherwise fail first, and it would fail with a
 # traceback instead of this message. The gate that enforces this shape is
 # tests/test_entry_point_python_guard.py, not a style rule: the guard was missing
-# when this tool landed, and `tools/audit_doc_pins.py`-only changes are not
-# selected into that test file, so the red would have landed on the next lane
-# that touched `tools/`.
+# when this tool landed, and `tools/`-only changes WERE not selected into that test
+# file until the `CORE_ALSO` entry added with this tool (`tools/ci_selection.py`,
+# #4336 Part A) — so the red would otherwise have landed on the next lane that
+# touched `tools/`.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/audit_doc_pins.py requires Python >= 3.12 (got "
