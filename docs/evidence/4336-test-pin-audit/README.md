@@ -85,7 +85,7 @@ That excludes the two shapes a text grep gets wrong, and both were observed and 
 
 ```bash
 # 1. the population primitives (how to see the candidate space)
-git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,719 at this head (1,718 before this PR's own test file)
+git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,721 at this head (1,720 before this PR's own test file)
 git ls-files '*test*.sh'                                 # 20 files
 
 # 2. the report — the authoritative enumeration
@@ -97,9 +97,10 @@ uv run python tools/audit_doc_pins.py tests/foo.py  # one file
 
 **Measured population at `ad4cedfb74`:** `609` rows across `173` files; of those, **`256` rows across
 `71` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `353`
-assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`). Both counts are the
-tool's own `--by-file` footer rather than a hand tally, so they are reproducible at this head:
-`--by-file` prints `609 rows across 173 files`.
+assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`). The total is the
+tool's own `--by-file` footer rather than a hand tally, so it is reproducible at this head —
+`--by-file` prints `609 rows across 173 files`; the doc-tier split is a suffix filter over `--json`'s
+rows, which is why only the first of the two figures has a footer that states it.
 
 Three precision passes shrank the population, and all three are part of the method rather than a
 correction to it:
@@ -260,9 +261,12 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   off the root `README.md`. The name-held residual is #15400.
 - **The scanned population is the test tree minus five directories.** `repo_files()` globs
   `tests/test_*.py` / `tests/*_test.py`, and git's wildmatch does not cross `/` before the prefix, so
-  `tests/e2e/`, `tests/bench/`, `tests/eval/`, `tests/longmem_eval/` and `tests/integration/` are never
-  opened — **99 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
+  `tests/e2e/`, `tests/bench/`, `tests/eval/`, `tests/longmem_eval/` and `tests/mini_beir/` are never
+  opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
   doc-tier** (measured by running the scanner over the widened globs at this head: 609 → 620 rows).
+  The named `tests/integration/` a previous revision of this paragraph listed does not exist at this
+  head, so that list named a directory the tree does not have, and the excluded count it stated was
+  one short of the 100 the widened globs actually open.
   The `609 / 256` figures above are therefore the population this tool scans, not the whole test tree,
   and the candidate primitive printed above counts more files than it opens. Tracked on #15400, which
   also records why the wider glob is not shipped alone: those 5 rows would all be mis-credited to the

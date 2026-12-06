@@ -241,8 +241,8 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta's +0.4 s of net pool weight re-packs all twelve bins onto `eight at 795.0 /
-# four at 794.9` — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
+# delta; THIS delta's own re-pack is stated ONCE, in the head-delta clause above — so the +0.2 s
+# figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
@@ -309,7 +309,7 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the only
-# pool difference this delta creates is the member pair stated above, and THAT fold retired
+# pool difference this delta creates is the single member stated above, and THAT fold retired
 # nothing (the reverse direction — empty — is stated in the head-delta clause ABOVE; the
 # convention there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
@@ -335,7 +335,7 @@ version: 1
 # resolution was taken against, whose data region below `fast_shards:` is NOT the one carried here
 # (that is `f1ab791f5c0e`'s, and the effect of the `#15330` step between them is stated in the
 # revision ledger below) — BOTH directions were `[]` when that
-# resolution was taken; the member pair this delta adds is stated in the head-delta clause above,
+# resolution was taken; the single member this delta adds is stated in the head-delta clause above,
 # not here. Against `adab217981017`, the
 # `origin/main` tip this lane started from, the forward difference is TWO members —
 # `tests/test_14919_rest_ingest.py` (`#15164`) and `tests/test_15144_filing_discipline.py`
