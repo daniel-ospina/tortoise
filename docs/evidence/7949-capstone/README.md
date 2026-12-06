@@ -265,10 +265,8 @@ the `result["vet"]` block, and it is corrected to `:16904-16908` here — **not*
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes
-this line checkable: a bare number in this paragraph is read by no pin — it sat in the sweep's
-historical-exclusion list (`_BUNDLE_HISTORICAL`, itself deleted 2026-12-06) — so a reader
-re-deriving it must land on the block the sentence
-names, not on the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
+this line checkable: a reader re-deriving it must land on the block the sentence names, not on
+the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
 that a row moves only by RE-RUNNING the probe and removing the file it replaces, never by editing a
 number in place. Read this README (and the probes it pins) for CURRENT cites; read the log for the
 numbers measured at `e0fc940b5`. A re-run under a new `<new-head8>` is the supersede path.

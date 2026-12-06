@@ -26,7 +26,7 @@ for the surviving per-surface cite leg — the documents whose numbers it derive
 (`README.md`, the `docs/00_index.md` row) and the sources they are derived from
 (`sdk.py`, `extractor_v2.py`), read as TEXT only. ⛔ `projection/edges.py` was read
 here until 2026-12-06, when the bundle's cite sweep was deleted with the rest of
-the `file:line` pins; nothing but prose mentions it now.
+the `file:line` pins; no test reads it as a source any more.
 """
 from __future__ import annotations
 
@@ -5242,8 +5242,10 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     retracted-phrase check, a CONTENT check; it is not a `_cited_spans` input.
 #   * GONE — the rule-parsing sweep (`_BUNDLE_RULES`, `_bundle_sweep`,
 #     `_bundle_missing`, `_bundle_rule`, `_paragraph_spans`, `_BUNDLE_HISTORICAL`).
-#     Nothing resolves a cite against `sdk.py` / `edges.py` / `extractor_v2.py` any
-#     more, and nothing reports a cite it could not `unmatch`.
+#     Nothing resolves a cite against `sdk.py` / `edges.py` any more, and nothing
+#     reports a cite it could not `unmatch`. (`extractor_v2.py` still has two
+#     PRE-REGISTRATION legs resolving ITS cites from the document side; they are
+#     untouched by this cut and still green.)
 #   * UNCHECKED — the README's bare `` `symbol` `:NNN` `` step table. The symbol
 #     each row names is the claim; the number beside it is a convenience that may
 #     lag `main`.
