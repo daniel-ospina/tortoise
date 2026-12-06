@@ -16797,10 +16797,12 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
     `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
     `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — while
-    `ci_selection.py --integrity` stays GREEN (`6 failed, 505 passed, 1 skipped` on the
-    whole file; a narrower `-k` selection shows five, which is where an earlier cut of
-    this paragraph got its `FIVE` — it undercounted, and the enumeration and the
-    `6 failed` disagreed in one sentence). ⛔ THE EARLIER CUT ALSO SAID "every other
+    `ci_selection.py --integrity` stays GREEN. ⛔ The six NAMES are the figure; the
+    pass/skip integers an earlier cut quoted (`6 failed, 505 passed, 1 skipped`) are
+    already stale by one skip-vs-pass split — the same run measures
+    `6 failed, 506 passed` — which is this file's own reason for not quoting counts.
+    A narrower `-k` selection shows five, which is where that cut got its `FIVE`; a
+    full-file run is the only one that sees the sixth. ⛔ THE EARLIER CUT ALSO SAID "every other
     arm stays GREEN … no other arm reads a value", and that was true only on the
     PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
     arm could not see it. The membership entry this same PR adds is what brings it into

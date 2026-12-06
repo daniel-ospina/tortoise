@@ -53,7 +53,7 @@ CASES = [
             "node.statement": "The surface eval wrote this statement.",
             "identity.outcome": "minted",
         },
-        "why": "the write path applies the props it was handed, not a default or an empty node.",
+        "why": "the write path applies the props it was handed, not a default or an empty node. ⛔ LIMIT — BOTH halves are derivable from the request (`node.statement` is `props.statement`, `identity.outcome` is the constant `minted`), so a handler that minted nothing and echoed passes this line (MEASURED with a request-shaped stub); the created node is not read back here, and V2 owns the write.",
     },
     {
         "tool": "tortoise_delete_knowledge",
@@ -71,7 +71,7 @@ CASES = [
         "tool": "tortoise_link_entities",
         "args": {"relation": "IMPL", "from_id": "@claim@", "to_id": "@object@"},
         "expect": {"created": True, "direct_edge": "IMPL", "from": "@claim@", "to": "@object@"},
-        "why": "`created` is this writer's real creation flag (a re-link answers false), so the edge was made between the endpoints asked for. LIMIT: the reply's endpoint/relation fields are the request restated — the tool has no get lane to read them back from.",
+        "why": "`created` is this writer's real creation flag (a re-link answers false), so the edge was made between the endpoints asked for. ⛔ LIMIT — `direct_edge`/`from`/`to` are the request restated and `created: True` is a constant a stub can answer, so this line grades the door's reply shape and NOT the write (MEASURED with a request-shaped stub); the reply's endpoint fields have no get lane to be read back from, and V2 owns the edge.",
     },
     {
         "tool": "tortoise_graph_overview",
@@ -114,19 +114,21 @@ CASES = [
         "args": {"id": "@claim@", "props": {"statement": "The surface eval rewrote this statement."}},
         "expect": {"statement": "The surface eval rewrote this statement.",
                    "content": "The capstone V2 lane proves payloads, not statuses."},
-        "why": "the revise verb applies the new field and answers with the node it changed.",
+        "why": "the revise verb applies the new field and answers with the node it changed, whose OTHER field (the seeded `content`) is what it was before the call. ⛔ LIMIT — a handler that read the node and merged the props without writing passes this (MEASURED with a read-only stub), so the line grades the answer's composition, not the persistence; V2's `test_update_knowledge_lands_and_is_read_back` grades the write.",
     },
     {
         "tool": "tortoise_supersede_knowledge",
         "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
         "expect": {"invalidated": True, "corrected_by": "@review_pair.0@", "edges_transferred": 1},
-        "why": "the reply names the successor it corrected to, with ONE of the old node's edges carried across — this seeded node carries TWO (`delete_knowledge`'s preview on the same id reports `edges_removed: 2`), and `edges_transferred: 1` is the `IMPL` edge, so the figure is not the node's edge count and the earlier cut's `why` said it was. LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
+        "why": "the reply names the successor it corrected to, and `edges_transferred: 1` is the PRIMARY edge count, not the node's edge count: both of this seeded node's edges move (`delete_knowledge`'s preview on the same id reports `edges_removed: 2`) but the `IMPL` is counted and the `INPUT` mirror rides along uncounted — `sdk.py`'s own docstring says so (`edges_transferred` counts the PRIMARY edges (operator/direct/structural); the INPUT mirrors ride along uncounted). LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
     },
     {
         "tool": "tortoise_adjust_relationship",
         "args": {"id": "@operator@", "reason": "surface eval", "strength": 0.25},
-        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25, "pointKind": "statement"},
-        "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength.",
+        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25,
+                   "pointKind": "statement", "baseline_set": True,
+                   "baseline_source": "system-default"},
+        "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength — and the answer carries the EP BASELINE the write froze (`baseline_set: True`, `baseline_source: 'system-default'`), which are the graph's own values, not the request's; `content`/`mitigation_strength`/`pointKind` alone are request-shaped and a stub can answer them. LIMIT: the mitigation node is not read back here; V2's `test_adjust_relationship_requires_reason_then_writes_a_mitigation` grades the write.",
     },
     {
         "tool": "tortoise_refresh_confidence",
@@ -138,7 +140,7 @@ CASES = [
         "tool": "tortoise_write_question",
         "args": {"options": ["JSON", "YAML"], "evidence": ["JSON is already parsed here"], "choice": 0},
         "expect": {"option_ids.#": 2, "evidence_ids.#": 1},
-        "why": "one option Point per option and one per evidence statement. ⛔ LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries MINTED ids (`decision_id`, `option_ids.0`) that a stub cannot produce, but a minted id is not a value this table can state ahead of the call, and one line cannot chain a read-back — so the persistence of the question is V2's arm, not this one.",
+        "why": "one option Point per option and one per evidence statement. ⛔ LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries `decision_id` and minted `option_ids`, but a minted id is not a value that can be stated ahead of the call — the LIMIT is real, not a wording choice — and one line cannot chain the read-back that would resolve it, so V2 owns the write.",
     },
     {
         "tool": "tortoise_record_decision",
@@ -161,7 +163,7 @@ CASES = [
         "tool": "tortoise_register_source",
         "args": {"url": "https://surface-eval.test/a", "sourceKind": "web"},
         "expect": {"id": "https://surface-eval.test/a", "version": 1, "urlAliases.#": 1},
-        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint — AND the answer is a SERVER-SHAPED source record, not the request restated: `version` is minted by the write (an echo has no such field) and `urlAliases` is a list the tool builds around the seeded url. ⛔ the earlier cut asserted `id`/`url`/`sourceKind` only, which are the REQUEST's own three values, so a handler that wrote nothing and echoed passed it (MEASURED by a request-shaped stub); the two fields above are what make the line discriminate.",
+        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint — and the answer is a SERVER-SHAPED source record: `version` and `urlAliases` are fields the write produces, so the bare echo this line used to accept (the request's own `id`/`url`/`sourceKind`, MEASURED green) now reds. ⛔ what that does NOT prove: `version` is `coalesce(s.version, 1)` on a first write and `urlAliases` is `[url]`, so a stub that also fabricates those two passes; the registration itself is not read back here — V2 owns the write.",
     },
     {
         "tool": "tortoise_manage_source_trust",

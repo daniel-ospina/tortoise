@@ -223,11 +223,13 @@ version: 1
 # registrations and its one `durations` key) and re-packing reproduces the
 # ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
 # the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` AND THE `10/2 at
-# 795.2 / 795.1` THIS CLAUSE USED TO CREDIT TO "this delta" ARE THE FOLD THAT WROTE THIS BLOCK
-# (`#15147`, at its base `b0c304f4a9`), and they are kept with the heads they were read at rather
-# than restated as this tree's: an earlier cut typed that `10/2` move as THIS delta's, which is
-# `origin/main`'s emission at this head, not this tree's. `six at 793.7 / six at 793.8` is the
+# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
+# `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
+# while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
+# an earlier cut swept both figures into one attribution, which is wrong for the second, and
+# the same cut had typed that `10/2` as this DELTA's, which is wrong the other way.
+# `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
 # `794.8 / 794.7` is `#15164`'s, where `#15144` left it is stated above, and `main`'s `#15355`
@@ -735,8 +737,11 @@ version: 1
 # `8fd80ed441aa1` -> `794.4 / 794.5`, `4ca9bc751e642` -> `794.6 / 794.7`, `70e909be857e9` ->
 # `795.0 / 794.9`, then `a6604af99bcd6` -> `795.1 / 795.2`, and `#15355`'s landing -> `793.9 /
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
-# (`b0c304f4a9`) then took to `794.4 / 794.5`; THAT is the partition the
-# head-delta clause quotes as this delta's input, with
+# (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
+# CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` at
+# THIS head, which emits `10/2 at 795.2 / 795.1` (measured on both trees), and the `8/4 at
+# 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
+# pointed at the old figure. With
 # `4d1cf139c849c` re-packing the bins between the first
 # two without re-emitting this block at all, the same defect one landing on — and
 # this delta then takes it to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
