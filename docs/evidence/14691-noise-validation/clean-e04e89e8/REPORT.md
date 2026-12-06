@@ -214,7 +214,7 @@ equal `held_entities` on every row;
   the restated claim can no longer attach to the entity that already exists, and its carriers have the
   reference stripped (`stats.held_entity_refs_stripped`).
 
-Magnitude, per run, same corpus | `kind_conflict` vetoes | held-entity warnings | `stats.held` | `held_entities` | refs stripped |
+| Magnitude, per run, same corpus | `kind_conflict` vetoes | held-entity warnings | `stats.held` | `held_entities` | refs stripped |
 |---|---|---|---|---|---|
 | `31a320e392` (bundle root) | 8 | 14 | 11 | 8 | 20 |
 | `c70009dbbb` (clean) | 9 | 16 | 11 | 10 | 39 |
