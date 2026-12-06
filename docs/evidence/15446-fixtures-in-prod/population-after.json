@@ -349,7 +349,7 @@
   "source": "docs/evidence/15446-fixtures-in-prod/population-before.json",
   "named": 34,
   "source_fixture_extracted_points": 37,
-  "unread_by_this_recheck": 3,
+  "unread_by_this_recheck": 1,
   "resolving": 0,
   "unreadable": 0,
   "control": {
@@ -495,7 +495,9 @@
     "id": "pt_fe2c1784a9046bdbb7fc3414d3ed2067f7a91cb5ee924403b831f725dfeb6b",
     "resolves": false
    }
-  ]
+  ],
+  "source_graph_fixture_points": 35,
+  "duplicate_entries": 3
  },
  "residual_cache_reads": [
   {

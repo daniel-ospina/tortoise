@@ -38,9 +38,13 @@ USAGE
     uv run python docs/evidence/15446-fixtures-in-prod/probes/retire_fixtures.py \
         --population docs/evidence/15446-fixtures-in-prod/population-before.json --apply
 
-Exit codes: 0 = dry run (nothing written) or every retirement CONFIRMED · 1 = a
-retirement was refused, failed, or is UNCONFIRMED (a non-2xx the report does not
-name as an outcome — #15446 review, P2: the 504 run exited 0) · 2 = input/environment.
+Exit codes: 0 = nothing is UNCONFIRMED — in `--apply`, every retirement confirmed; in
+DRY RUN, nothing was written AND every id could be enumerated (the plan is complete).
+1 = something was refused, failed, or is UNCONFIRMED — including a DRY RUN whose
+gather could not read a Point or could not evaluate an operator's guard, because a
+plan built on an unenumerable set is not a clean plan (⛔ the earlier wording here
+said "0 = dry run (nothing written)", which is exactly the reading that made such a
+plan look clean) — #15446 review, P2: the 504 run exited 0 · 2 = input/environment.
 """
 from __future__ import annotations
 
