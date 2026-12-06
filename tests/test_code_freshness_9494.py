@@ -756,3 +756,293 @@ def test_staleness_hint_ignores_non_symbol_failures(monkeypatch):
     # No usable `.name` (a hand-raised ImportError): the MESSAGE is parsed for
     # the module, so the hint still has provenance.
     assert code_freshness.staleness_hint(ImportError(_SYMBOL_ERROR)) is not None
+
+
+# ── 4. the PUSH path: every successful reply says which code served it ──────
+#
+# Both consumers above are PULL or SYMPTOM paths. An agent that never calls
+# `tortoise_health` and never meets the `ImportError` learns nothing, so a
+# read-path fix stays invisible for the life of its session (#8483) and the
+# failure it eventually meets reads as a code defect (#8719). These tests drive
+# the REAL seam (`mcp.call_tool` IS `_wrapped_call_tool`) with a real registered
+# tool, because "the stamp is on the reply" is a claim about the envelope.
+
+
+@pytest.fixture
+def served_tool():
+    import contextlib
+    from fastmcp.tools import FunctionTool
+    from tortoise import mcp_server
+
+    def body(note: str = "") -> dict:
+        return {"id": "pt_1", "note": note}
+
+    mcp_server.mcp.add_tool(
+        FunctionTool.from_function(body, name="probe_9494", description="p"))
+    try:
+        yield mcp_server
+    finally:
+        with contextlib.suppress(Exception):
+            mcp_server.mcp.local_provider.remove_tool("probe_9494")
+
+
+def _server_code_of(result) -> dict | None:
+    return ((result.meta or {}).get("tortoise") or {}).get("server_code")
+
+
+@pytest.mark.asyncio
+async def test_a_stale_process_says_so_on_a_SUCCESSFUL_reply(
+        served_tool, tmp_path, monkeypatch):
+    """THE test #8483 asks for: the call does not have to fail to tell the truth.
+
+    A stale server answers perfectly well — that is what makes it dangerous — so
+    the reply itself must carry `stale: true`, the modules that drifted and the
+    restart. Before this, `meta` was `{}` and the content said nothing (measured
+    on this tree before the change).
+    """
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    code_freshness.check()
+    _rewrite(path)
+
+    result = await served_tool.mcp.call_tool("probe_9494", {"note": "hi"})
+
+    stamp = _server_code_of(result)
+    assert stamp is not None, "a successful reply carried no stamp at all"
+    assert stamp["stale"] is True, stamp
+    assert stamp["changed_count"] >= 1
+    assert module.__name__ in stamp["hint"], (
+        "the stamp must NAME the drifted module, not just say 'stale': " + str(stamp))
+    assert "Restart" in stamp["hint"]
+    # `_meta` and NOT prose: the payload contracts (`content[0]`) are untouched.
+    text = "\n".join(getattr(b, "text", "") for b in (result.content or []))
+    assert "stale" not in text.lower(), (
+        "the disclosure must stay out of the payload the CLI/HTTP bridge parses: "
+        + text)
+    assert result.structured_content == {"id": "pt_1", "note": "hi"}
+
+
+@pytest.mark.asyncio
+async def test_a_clean_process_states_fresh_so_absence_stays_unknown(served_tool):
+    """⛔ AN ABSENT STAMP IS NOT "FRESH" — it means "this process cannot say".
+
+    A server that predates the measurement carries no `server_code` at all. If a
+    measured-clean process also carried nothing, a client could not tell the two
+    apart, and the fleet's rule is that an absence is not a verdict — so a clean
+    process serves `stale: false` explicitly.
+    """
+    result = await served_tool.mcp.call_tool("probe_9494", {"note": "hi"})
+
+    stamp = _server_code_of(result)
+    assert stamp is not None, "a clean process must still state that it measured"
+    assert stamp["stale"] is False
+    assert stamp["hint"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_stale_refusal_keeps_its_message_and_its_meta_exact(
+        served_tool, tmp_path, monkeypatch):
+    """The stamp rides SUCCESS only — the refusal already carries the drift.
+
+    `_safe`'s stale branch puts the modules and the restart in the MESSAGE, which
+    is what the caller reads. Adding `_meta` here as well would duplicate one
+    fact on two channels, and it would break the wait-bound refusal's exact
+    ``{tortoise_wait_bound: True}`` meta contract that four suites assert as an
+    equality. Pinned so the scope is deliberate rather than re-derived later.
+    """
+    import contextlib
+    from fastmcp.tools import FunctionTool
+    from tortoise import mcp_server
+
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    code_freshness.check()
+    _rewrite(path)
+
+    def boom() -> dict:
+        raise RuntimeError("kaboom")
+
+    def failing() -> dict:
+        return mcp_server._safe(boom)
+
+    served_tool.mcp.add_tool(
+        FunctionTool.from_function(failing, name="probe_9494_failing",
+                                   description="p"))
+    try:
+        result = await served_tool.mcp.call_tool("probe_9494_failing", {})
+    finally:
+        with contextlib.suppress(Exception):
+            served_tool.mcp.local_provider.remove_tool("probe_9494_failing")
+
+    assert getattr(result, "is_error", False), "a `_safe` refusal is an error result"
+    assert _server_code_of(result) is None, (
+        "the refusal already names the drift in its message; the stamp is for "
+        "answers that LOOK fine")
+
+
+# ── 5. `mcp-status` surfaces the SERVED stamp ────────────────────────
+#
+# `mcp-status` runs in a process that just started, so its own baseline is fresh
+# by construction: it can only learn the server's revision by ASKING. These tests
+# pin both halves — that it asks, and that "could not ask" never reads as fresh.
+
+
+class _FakeResult:
+    def __init__(self, *, meta=None, structured=None, is_error=False):
+        self.meta = meta
+        self.structured_content = structured
+        self.is_error = is_error
+        self.content = []
+
+
+class _FakeClient:
+    """The two calls `probe()` makes, and the record of what it was asked."""
+
+    def __init__(self, *, stamp=None, meta_stamp=None, raise_on_call=None,
+                 payload_only=False):
+        self.calls: list[tuple[str, dict]] = []
+        self._stamp = stamp
+        self._meta_stamp = meta_stamp
+        self._raise = raise_on_call
+        self._payload_only = payload_only
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def list_tools(self):
+        return [types.SimpleNamespace(name="tortoise_health"),
+                types.SimpleNamespace(name="tortoise_query")]
+
+    async def call_tool(self, name, arguments=None, **kwargs):
+        self.calls.append((name, arguments or {}))
+        assert kwargs.get("raise_on_error") is False, (
+            "a refusal must come back as a PAYLOAD, not an exception — the "
+            "verdict has to be able to say 'not measured' and why")
+        if self._raise is not None:
+            raise self._raise
+        if self._payload_only:
+            return _FakeResult(structured={"server_code": self._stamp})
+        return _FakeResult(meta=({"tortoise": {"server_code": self._meta_stamp}}
+                                 if self._meta_stamp is not None else {}))
+
+
+@pytest.fixture
+def _probe_client(monkeypatch):
+    from tortoise import mcp_client, mcp_selfcheck
+
+    def install(client):
+        monkeypatch.setattr(mcp_client, "_client", lambda *_a, **_k: client)
+        return client
+
+    return install
+
+
+def test_mcp_status_surfaces_a_stale_server_on_the_line(_probe_client):
+    """The one command a stuck agent runs must be able to say it (#9494)."""
+    from tortoise import mcp_selfcheck
+
+    stale = {"stale": True, "changed_count": 2,
+             "changed": [{"module": "tortoise.sdk"},
+                         {"module": "tortoise.search_engine"}],
+             "hint": "Restart the MCP server."}
+    client = _probe_client(_FakeClient(meta_stamp=stale))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert ("tortoise_health", {}) in client.calls, (
+        "the probe never asked the server what code it is serving")
+    assert verdict.server_code == stale
+    assert verdict.ok is True, "a stale server is still a loadable one"
+    line = verdict.line()
+    assert "SERVER CODE IS STALE" in line, line
+    assert "tortoise.sdk" in line and "tortoise.search_engine" in line
+    assert "restart" in line.lower()
+
+
+def test_mcp_status_reads_the_payload_channel_when_meta_is_absent(_probe_client):
+    """A server older than the `_meta` arm still answers through `tortoise_health`.
+
+    One stamp, two channels: dropping the payload read would make this command
+    blind on every server that predates the seam.
+    """
+    from tortoise import mcp_selfcheck
+
+    stale = {"stale": True, "changed_count": 1,
+             "changed": [{"module": "tortoise.vector_write"}],
+             "hint": "Restart the MCP server."}
+    _probe_client(_FakeClient(stamp=stale, payload_only=True))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.server_code == stale
+    assert "tortoise.vector_write" in verdict.line()
+
+
+def test_mcp_status_never_greens_a_stamp_it_could_not_read(_probe_client):
+    """⛔ THE FAIL-OPEN THIS TEST EXISTS TO PREVENT: "could not ask" is not "fresh".
+
+    `tortoise_health` is `admin` risk, so a scoped read-only key is refused. The
+    verdict must then say NOT MEASURED — naming a fixable remedy — instead of
+    leaving a green that a reader would take as "serving the repo".
+    """
+    from tortoise import mcp_selfcheck
+
+    _probe_client(_FakeClient(raise_on_call=RuntimeError("AuthorizationError")))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.status == mcp_selfcheck.OK
+    assert verdict.server_code is None
+    assert verdict.server_code_reason, "an unmeasured stamp must say why"
+    assert "graphs:write" in verdict.server_code_reason, (
+        "the reason must carry the FIXABLE third part (#10183): "
+        + verdict.server_code_reason)
+    line = verdict.line()
+    assert "NOT measured" in line, line
+    assert "STALE" not in line
+
+
+def test_mcp_status_says_not_measured_when_the_server_has_no_stamp(_probe_client):
+    """A server that answers without a stamp is UNMEASURED, not clean."""
+    from tortoise import mcp_selfcheck
+
+    _probe_client(_FakeClient(meta_stamp=None))  # `{}` — no stamp anywhere
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.ok is True
+    assert verdict.server_code is None
+    assert "NOT a fresh verdict" in verdict.server_code_reason
+    assert "NOT measured" in verdict.line()
+
+
+def test_the_json_surface_carries_the_stamp_and_its_reason(monkeypatch, capsys):
+    """`--json` is what a script reads: the stamp must not live only in prose."""
+    from tortoise import __main__ as cli, mcp_selfcheck
+
+    verdict = mcp_selfcheck.Verdict(
+        status=mcp_selfcheck.OK, detail="live call succeeded — 27 tools registered",
+        server_code={"stale": True, "changed_count": 1,
+                     "changed": [{"module": "tortoise.sdk"}], "hint": "restart"},
+        tier=mcp_selfcheck.TIER_EAGER)
+    monkeypatch.setattr(mcp_selfcheck, "check", lambda *a, **k: verdict)
+
+    code = cli._cmd_mcp_status(types.SimpleNamespace(
+        harness="pi", dir=".", json=True, offline=False))
+
+    import json as _json
+    payload = _json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["server_code"]["stale"] is True
+    assert payload["server_code_reason"] == ""
+
+    verdict.server_code = None
+    verdict.server_code_reason = "`tortoise_health` was refused — re-run with a key that has graphs:write"
+    cli._cmd_mcp_status(types.SimpleNamespace(
+        harness="pi", dir=".", json=True, offline=False))
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["server_code"] is None
+    assert "graphs:write" in payload["server_code_reason"]
