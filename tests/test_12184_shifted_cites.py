@@ -104,8 +104,8 @@ _LIVE = "tortoise/live.py"
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
 _EV = "tortoise/entity_verdict.py"
 _HB = "tortoise/hosted_backup.py"
-#: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2732` for
-#: `_index_has_is_operator()`.
+#: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2763` for
+#: `_index_has_is_operator()` at this head.
 _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: `#11609` lane P12's retention record for the ONE door the batch left live (`tortoise_ingest`).
 #: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
@@ -381,12 +381,19 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_EV, "`sdk.py:29487`", _SDK, 29487,
      'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
-    # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
+    # `hosted_backup.py:2763` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
     # `#14560` head (`2683` on `main` → `2732` here, +11 from that PR's `hosted_backup.py` hunk and
     # +38 from the `#14560` review-F5 hold's docblock and prose): an offset-only edit would have
     # carried the cite TWO shifts' worth of staleness while reading as a correction.
-    (_PLAN_4997, "tortoise/hosted_backup.py:2732", _HB, 2732, "def _index_has_is_operator() -> bool:"),
+    # ⛔ RE-DERIVED BY CONTENT AGAIN at the `#15352` head: `2732` -> `2763` (+31), and the shift is
+    # three commits, not one — `0225d6ae2a2fd` (+18, to `2750`), `e5a36f6fa36d1` (+3, to `2753`)
+    # and `6fe6f79945f31` (+10, to `2763`). None re-pointed this cite, so the row went red on
+    # `main` and reddened a required `test` leg for every PR (the `#15228` class, a different
+    # root). Measured by `grep -n 'def _index_has_is_operator() -> bool:'
+    # tortoise/hosted_backup.py` — ONE occurrence, so the address is unambiguous; `2732 + 31`
+    # happens to agree, which is exactly why it is not the method used.
+    (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,
     # which was one line SHORTER than the rewrite, so both of the README's cites into that file
