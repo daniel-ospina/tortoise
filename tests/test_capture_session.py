@@ -6895,6 +6895,27 @@ def test_mcp_capture_429_publishes_the_class_and_the_wait(tmp_path, monkeypatch)
         "a refusal that spells its class `error_code` lost it on the way to the "
         f"agent: {dict(control_plane)!r}")
 
+    # ⛔ AND A FIELD OUTSIDE THE HAND-PICKED SET SURVIVES (review P2). The first cut
+    # promoted a 7-key allowlist, which silently dropped the capture points 402's
+    # `estimate` — the ONE number that refusal exists to convey ("240 in use + 15
+    # estimated exceeds 250") — from an envelope whose purpose is REST parity.
+    points = {"code": "quota_exceeded", "message": "points limit reached",
+              "resource": "points", "used": 240, "limit": 250, "estimate": 15}
+
+    def _refuse_points(*_a, **_k):
+        raise _ha.HTTPException(status_code=402, detail=points)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_points)
+        quota = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-pts")
+
+    assert quota.get("estimate") == 15, (
+        "a typed field the allowlist did not name was dropped — REST would show "
+        f"it: {dict(quota)!r}")
+    assert quota.get("code") == -32006, (
+        f"the 402 still carries the numeric quota code: {dict(quota)!r}")
+
 
 def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
         tmp_path, monkeypatch):

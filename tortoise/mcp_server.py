@@ -4040,25 +4040,66 @@ def _scrub_error(msg: str) -> str:
     return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
 
 
-#: Detail keys a refusal publishes on the envelope's TOP LEVEL, beside `error`.
+#: Envelope keys that are OURS, so the door's typed block cannot overwrite them.
 #:
-#: Why this exists at all (#11231). A door refuses with a TYPED `detail` so a client
-#: can branch on the class and read the wait instead of prose-matching the sentence
-#: (REST publishes exactly that: `detail.code`, `detail.retry_after`). The MCP twin
-#: used to keep only the sentence, so the same refusal told a REST caller what to do
-#: and left an MCP agent unable to act: `retry shortly` with no number, and no field
+#: Why the typed block exists at all (#11231). A door refuses with a TYPED `detail` so a
+#: client can branch on the class and read the wait instead of prose-matching the
+#: sentence (REST publishes exactly that: `detail.code`, `detail.retry_after`). The MCP
+#: twin used to keep only the sentence, so the same refusal told a REST caller what to
+#: do and left an MCP agent unable to act: `retry shortly` with no number, and no field
 #: naming the class. A refusal whose third part ("what to do") is unusable on the
 #: surface it is printed on is the AX failure class #10183 names.
 #:
-#: `code` is NOT one of these keys, deliberately. It already carries the NUMERIC
-#: JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and the door's class is a STRING
+#: ⛔ EVERY REMAINING KEY IS PROMOTED, not a hand-picked allowlist (review P2). A
+#: whitelist (`scope`, `resource`, `used`, `limit`, `unit`, `retry_after`, `in_flight`)
+#: silently dropped `estimate`/`estimated` from the capture points 402 — the very
+#: REST/MCP asymmetry this exists to remove — and would drop the next field a door
+#: adds. The detail is already the client-facing REST body, so carrying it whole is
+#: parity, not exposure.
+#:
+#: `code` is reserved, deliberately. It already carries the NUMERIC JSON-RPC vocabulary
+#: on this envelope (`ERR_QUOTA = -32006`), and the door's class is a STRING
 #: (`ingest_rate_limited`) — one field cannot hold both without one meaning silently
 #: changing (recorded at `tortoise_session_capture` and `docs/infra-runbook.md`
 #: §4.1.1b). The string class travels as `error_code` instead, which is the house's
 #: existing field for exactly this (the 503 `{error_code, message}` shape,
 #: `selfhost_api`), so neither vocabulary moves.
-_TYPED_REFUSAL_FIELDS = ("scope", "resource", "used", "limit", "unit",
-                         "retry_after", "in_flight")
+_ENVELOPE_RESERVED = frozenset({"error", "status", "message", "code", "error_code"})
+
+#: How deep `_jsonable` will walk before answering a placeholder. A refusal detail is
+#: flat in this repo; the bound is what makes a cyclic payload terminate instead of
+#: raising `RecursionError` out of a failure handler (review P2).
+_MAX_DETAIL_DEPTH = 8
+
+
+def _jsonable(value: object, _depth: int = 0) -> object:
+    """A JSON-serialisable copy of a refusal payload — NO container is repr'd.
+
+    `json.dumps` knows `dict`, not `Mapping`, and `default=str` answers a shape it
+    cannot serialise by RE-ENCODING ITS REPR — so a `MappingProxyType` nested one level
+    down came out as `"{'code': 'x'}"` inside otherwise-valid JSON (review P2). This
+    walks the structure itself: mappings and sequences become the matching JSON types,
+    bytes are decoded, and only a leaf that is none of those is `str()`-ed.
+    """
+    if _depth > _MAX_DETAIL_DEPTH:
+        return "…(nested too deep to render)"
+    if isinstance(value, Mapping):
+        return {_detail_key_text(k): _jsonable(v, _depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v, _depth + 1) for v in value]
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return str(value)
+
+
+def _detail_key_text(key: object) -> str:
+    """A mapping KEY as JSON text — a tuple key becomes `["a", "b"]`, not `('a', 'b')`."""
+    if isinstance(key, str):
+        return key
+    return json.dumps(_jsonable(key), ensure_ascii=False)
 
 
 def _render_detail(detail: object) -> str:
@@ -4077,9 +4118,9 @@ def _render_detail(detail: object) -> str:
     matters on its own: it is exactly FastAPI's ``detail`` for a 422 validation error,
     and it was a repr under the old ``str(detail)`` too.
 
-    The only ``str()`` left applies to a shape JSON cannot express (a non-string
-    mapping KEY, a cycle) — no refusal in this repo builds one, and it is stated as
-    the fallback rather than presented as the contract.
+    No container reaches `str()`: `_jsonable` walks it first, bytes included. `str()`
+    is reached only for a NON-container leaf (an int, `None`, an arbitrary object whose
+    only readable form is its own `__str__`).
 
     The message branches are why a well-worded refusal keeps its exact sentence on
     the wire (that is the #12992 convention, now enforced here rather than assumed).
@@ -4092,36 +4133,17 @@ def _render_detail(detail: object) -> str:
             if isinstance(value, str) and value:
                 return value
     if isinstance(detail, (Mapping, list, tuple)):
-        # ⛔ `json.dumps` KNOWS `dict`, NOT ANY MAPPING — a `MappingProxyType` falls to
-        # `default=str` and is re-encoded as its own repr, `"{'code': 'x'}"`, inside a
-        # JSON string. Normalise the container first, then serialise (review P2).
-        payload = dict(detail) if isinstance(detail, Mapping) else detail
-        try:
-            return json.dumps(payload, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):
-            return _flatten_detail(detail)
-    return str(detail)
-
-
-def _flatten_detail(detail: Mapping | list | tuple) -> str:
-    """``key=value`` pairs for a structure ``json.dumps`` refuses — never a repr.
-
-    Reached only for a non-string mapping key (``{('a', 'b'): …}``) or a cycle, which
-    ``json.dumps`` raises on. Recurses through `_render_detail`, so a nested message
-    is still read as a message rather than quoted as data.
-    """
-    if isinstance(detail, Mapping):
-        return "; ".join(f"{k}={_render_detail(v)}" for k, v in detail.items())
-    return "; ".join(_render_detail(v) for v in detail)
+        return json.dumps(_jsonable(detail), ensure_ascii=False)
+    return str(_jsonable(detail))
 
 
 def _detail_envelope(status: int, detail: object) -> dict:
     """The failure envelope for a caught ``detail``: a sentence plus its typed facts.
 
-    ``error`` is always the rendered message (see `_render_detail`); the typed keys
-    are published beside it so the caller can branch on the class and read the wait
-    WITHOUT parsing prose, and are omitted when the detail does not carry them (an
-    untyped refusal keeps the shape it always had).
+    ``error`` is always the rendered message (see `_render_detail`); every other key the
+    door's ``detail`` carries is published beside it (see `_ENVELOPE_RESERVED` for what
+    cannot be), and omitted when the detail does not carry it — an untyped refusal keeps
+    the shape it always had.
 
     ⛔ THE CLASS COMES FROM EITHER HOUSE KEY (review P2). ``code`` is what the capture
     door and ``quota`` publish; ``error_code`` is what ``hosted_api`` publishes at the
@@ -4137,9 +4159,9 @@ def _detail_envelope(status: int, detail: object) -> dict:
         code = detail.get("error_code")
     if isinstance(code, str) and code:
         out["error_code"] = code
-    for field in _TYPED_REFUSAL_FIELDS:
-        if field in detail:
-            out[field] = detail[field]
+    for key, value in detail.items():
+        if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
+            out[key] = value
     return out
 
 
