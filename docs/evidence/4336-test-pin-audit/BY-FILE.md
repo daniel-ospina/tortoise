@@ -59,7 +59,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_consent_key_runbook_10488.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_e1_e2_measurement.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_embedded_durability_claim.py` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tests/test_expansion_fusion_14344.py` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tests/test_expansion_fusion_14344.py` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `tests/test_extractor_v2.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_extractor_v4_failure_policy.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_fly_secret_drift.py` | 1 | 0 | 1 | 0 | 0 | 0 |

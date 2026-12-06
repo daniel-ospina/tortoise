@@ -132,13 +132,13 @@ them.
 
 ## Already authorised — not re-listed here
 
-The docs-pin retirement programme already has two OPEN issues whose files are still on `main`, so their
-deletions are **already authorised** and are **not** re-listed as fresh findings:
+The docs-pin retirement programme already has **one OPEN** issue (#15355) whose files are still on
+`main`, so their deletions are **already authorised** and are **not** re-listed as fresh findings:
 
 | issue | state | files it already authorises deleting |
 |---|---|---|
 | #15330 | **MERGED** | `tests/test_docs_citation_refs.py` (−818 lines) — **already gone from `main`** |
-| [#15351](https://github.com/daniel-ospina/tortoise/issues/15351) | OPEN | `tests/test_12184_shifted_cites.py`, `tests/test_10000_cache_projection_cite_pin.py` (both still on `main`) |
+| [#15351](https://github.com/daniel-ospina/tortoise/issues/15351) | **CLOSED — superseded by #15355** (2026-12-06; `set(#15351) − set(#15355) = ∅`) | its two files, `tests/test_12184_shifted_cites.py` and `tests/test_10000_cache_projection_cite_pin.py`, are carried by **#15355**, which lists both — the authorisation survives, the attribution moves |
 | [#15355](https://github.com/daniel-ospina/tortoise/issues/15355) | OPEN | 11 files / 103 tests (the issue's own tally: "103 of the functions were in the 11 deleted files"), plus 6 reduced |
 
 ## Classification
@@ -147,10 +147,10 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
-| **PIN** | **190** | delete — no owner permission is required to change this artifact |
+| **PIN** | **189** | delete — no owner permission is required to change this artifact |
 | **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
 | **UNCERTAIN** | **17** | do not touch — the specific question that would settle each row is named |
-| **BEHAVIOUR** | **6** | scanner false positive — grades the product, not a doc |
+| **BEHAVIOUR** | **7** | scanner false positive — grades the product, not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
 
 - `ROWS.md` — every row: `file:line · asserts · artifact · verdict · why`.
@@ -158,7 +158,7 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 The deletion work batches well: **`tests/test_s3_prior_ablation.py` carries 29 PIN rows**, then
 `test_curation_11469.py` 18 and `test_s4_reeemit_tax.py` / `test_ax_write_eval.py` 16 each. The ten
-files carrying the most PIN rows carry 128 of the 190 pins (counted from the `PIN` column, not from
+files carrying the most PIN rows carry 128 of the 189 pins (counted from the `PIN` column, not from
 the largest row counts — `test_bridge_table.py` has many rows and none of them is a pin).
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
@@ -176,7 +176,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | canonical member | present? | protected by a test? | protected by a token gate? |
 |---|---|---|---|
 | `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 4 rows** (`test_2350_validity_precision.py` ×3 + the owner-gate sentence in `test_doc_affiliation_frontmatter.py`) | **NO** |
-| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold. ⛔ That file is **NOT** covered by this list: OPEN #15355 tabulates it for whole-file deletion while OPEN #15351 rules KEEP for it, and the conflict is unsettled — do not delete it without an owner ruling | **NO** |
+| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold. ⛔ That file is **NOT** covered by this list: OPEN #15355 tabulates it for whole-file deletion; #15351, which ruled KEEP, was CLOSED as superseded by #15355 (`set(#15351) − set(#15355) = ∅`), so the conflict is RESOLVED in favour of deletion — still do not delete it without an owner ruling | **NO** |
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
@@ -230,9 +230,10 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
   that would add rows needing their own verdicts, so it is out of scope here and tracked on
   #15400; until it lands the list must not be read as exhaustive. ⛔ And that file is **not** covered
-  by this list in either direction: OPEN #15355 tabulates it for whole-file deletion while OPEN #15351
-  rules KEEP for it, so a lane must not delete it on the strength of either issue without an owner
-  ruling.
+  by this list in either direction: OPEN #15355 tabulates it for whole-file deletion, and #15351 —
+  which ruled KEEP — was **closed as superseded by #15355**, so the earlier conflict is resolved in
+  favour of deletion. A lane must still not delete it without an owner ruling, because this list
+  classifies rows, not whole files.
 - **A row whose document cannot be resolved is WITHDRAWN, not guessed.** The leaf tie-break used to
   pick the SHORTEST tracked path sharing a basename. Measured on the previous head, that fired on
   **77 doc rows**, and it made `docs/epics/2026-08-24-test-db-migration/research-brief.md` read as the
