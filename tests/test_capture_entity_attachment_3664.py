@@ -1512,3 +1512,202 @@ def test_entity_linked_vocabulary_drift():
     assert {t[0] for t in ENTITY_LINKED_TRIPLES} == ENTITY_LINKED_RELS
     assert {t[1] for t in ENTITY_LINKED_TRIPLES} <= ENTITY_LINKED_LABELS
     assert {t[2] for t in ENTITY_LINKED_TRIPLES} <= ENTITY_LINKED_LABELS
+
+
+# ── #15457: the id-less NAME-matched stub — measured journal coverage ──────
+#
+# ONTOLOGY §3.2 says the claim→Object edge of an id-less NAME-matched stub "is
+# live-only and does NOT survive replay". Measured on the SDK capture door, that
+# sentence describes only ONE of the two reachable shapes, and the difference is
+# whether the payload REGISTERS the entity:
+#
+#   * REGISTERED (`entities[]` names it) — registration runs before the anchor
+#     (`_extract_session_v2`'s entity loop precedes its point loop; the hosted
+#     lane's §6 registrations precede its anchor), and `create_entity`'s
+#     resolve-or-mint ADOPTS the single live id-less holder: it mints one opaque
+#     id onto that row and emits `ObjectRegistered`. The anchor then finds an
+#     `id`-carrying holder, so the edge rides `EntityLinked` — row AND edge both
+#     replay. This is the common capture shape.
+#
+#   * MENTIONED ONLY (nothing registered the name) — no door adopts the row, so
+#     it keeps no journal carrier at all. An `EntityLinked` naming it would fold
+#     `absent` (`_fold_entity_linked_reason` addresses endpoints by `id`), the
+#     fold may not mint (`resolve_or_mint` is a WRITE-door resolver; a fold-time
+#     mint is not replay-deterministic), and the id-keyed fold's name fallback is
+#     retired. So the anchor's raw name-based `MERGE` writes a live-only edge.
+#     This is §4.3's declared **residual non-durable class** — an `:Object`
+#     carries a REQUIRED `id`, so an id-less row is a legacy/raw producer's
+#     artifact, and the sibling about-name anchor already LEAVES SUCH A ROW OUT
+#     for exactly these reasons (`projection/edges.py::_resolve_subject_fold_target`).
+#
+# The first test is the durability CONTRACT for the common shape (nothing pinned
+# it). The second pins the boundary, so moving it can only ever be a deliberate,
+# visible act — an `id` derived from a name, a name-addressed `EntityLinked`, or
+# an adoption on a mere mention each red it and its own record must be updated.
+
+_IDLESS_CONV = [{"role": "user", "content": "the depot ships in Q3"}]
+
+
+def _capture_with_embed_payload(sdk, monkeypatch, *, session_id, entities,
+                                about):
+    """Drive the capture door with a REAL `execute_embed` payload (#12120's
+    seam), so the anchor walks the capture path's own spelling rather than a
+    hand-built dict. `about` is the point's `about_entities` spelling."""
+    import tortoise.extractor_v2 as ev2
+
+    embed = {
+        "entities": entities,
+        "events": [],
+        "points": [{"content": "the depot ships in Q3",
+                    "pointKind": "statement",
+                    "about_entities": about}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+    }
+    payload = ev2.execute_embed(embed, {}, session_id=session_id)["payload"]
+    monkeypatch.setattr(
+        ev2, "extract_session_v2",
+        lambda *a, **k: {"payload": payload, "errors": [], "warnings": []})
+    sdk._extract_session_v2(_IDLESS_CONV, session_id,
+                            "2026-01-01T00:00:00Z")
+
+
+def _journal_records(events):
+    import json
+
+    out = []
+    for name in sorted(p.name for p in events.iterdir()):
+        with open(events / name, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    out.append(json.loads(line))
+    return out
+
+
+def _claim_edges(g, name):
+    """(claim Point id, target Object id) for every NON-episodic Point→Object
+    edge on `name` — the extractor's claim attachment, not a turn edge."""
+    return [
+        (r[0], r[1]) for r in g.query(
+            "MATCH (p:Point)-[:aboutObject]->(o:Object {name:$n}) "
+            "WHERE coalesce(p.is_episodic, false) = false "
+            "RETURN p.id, o.id", params={"n": name}).result_set]
+
+
+def test_a_registered_id_less_stub_is_adopted_and_its_claim_edge_survives_rebuild(
+        tmp_path, monkeypatch):
+    """A payload that REGISTERS the entity adopts the id-less legacy row, and
+    both the row and the claim's `aboutObject` edge replay.
+
+    This is the common capture shape ONTOLOGY §3.2's paragraph is about, and it
+    is NOT live-only: `create_entity` → `resolve_or_mint` takes the single live
+    id-less holder (the `#3590` ADOPT arm), mints one opaque id onto it and
+    journals `ObjectRegistered`; the anchor then links by that id, so the edge
+    travels as `EntityLinked`.
+
+    MUTATION: drop `resolve_or_mint`'s `_adopt_idless_holder` call (the create
+    then mints a fresh id BESIDE the legacy row, or the anchor falls to its
+    id-less arm) → the journal loses `ObjectRegistered`/`EntityLinked` for this
+    Object and the post-rebuild comparison REDs. Reverting
+    `session_link.link_entity`'s `emit_entity_linked` REDs the same assertion.
+    """
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(str(tmp_path / "g.db"),
+                      event_log_path=str(events / "events.jsonl"))
+    try:
+        g = sdk._get_proj().g
+        # The legacy/raw construction the paragraph names: a NAME-matched row
+        # with NO id (an `:Object` is REQUIRED to carry one, §4.3).
+        g.query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
+        assert g.query("MATCH (o:Object) WHERE o.id IS NULL RETURN count(o)"
+                       ).result_set[0][0] == 1, "fixture drift: no id-less row"
+
+        _capture_with_embed_payload(
+            sdk, monkeypatch, session_id="s-15457-adopt",
+            entities=[{"name": "Acme Depot", "kind": "core:thing",
+                       "lifecycle": "created", "supersedes": None,
+                       "note": None}],
+            about=["Acme Depot"])
+
+        rows = g.query(
+            "MATCH (o:Object {name:'Acme Depot'}) RETURN o.id").result_set
+        assert len(rows) == 1, f"expected ONE carrier, found {rows}"
+        oid = rows[0][0]
+        assert oid, ("the registered entity did not adopt the id-less row — it "
+                     "is still unaddressable and its edge cannot be journaled")
+        live = _claim_edges(g, "Acme Depot")
+        assert live and live[0][1] == oid, live
+
+        records = _journal_records(events)
+        assert any(r.get("type") == "ObjectRegistered" and r.get("id") == oid
+                   for r in records), (
+            "no ObjectRegistered for the adopted Object — the row itself has no "
+            "journal carrier, so it cannot come back on replay")
+        assert any(r.get("type") == "EntityLinked"
+                   and r.get("target_label") == "Object"
+                   and r.get("target_id") == oid
+                   and r.get("edge_type") == "aboutObject"
+                   for r in records), (
+            "the claim's attachment was not journaled as EntityLinked")
+
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+
+        assert g.query(
+            "MATCH (o:Object {name:'Acme Depot'}) RETURN o.id"
+        ).result_set == [[oid]], "the adopted Object did not survive the rebuild"
+        assert _claim_edges(g, "Acme Depot") == live, (
+            "the claim's aboutObject edge did not survive the rebuild — "
+            f"live={live} post={_claim_edges(g, 'Acme Depot')}")
+    finally:
+        sdk.close()
+
+
+def test_an_unregistered_mentions_id_less_stub_is_the_declared_live_only_class(
+        tmp_path, monkeypatch):
+    """A claim that merely MENTIONS a name nothing registered cannot attach
+    durably to a legacy id-less row — the row has no journal carrier.
+
+    Pinned as the BOUNDARY, not as desired behaviour. Both halves of §4.3's
+    residual class are asserted: the live write happens (the anchor attaches to
+    the row it can see, so capture never silently drops what the graph holds),
+    and nothing in the journal can bring it back (`ObjectRegistered` /
+    `EntityLinked` absent, and the row + edge are gone after `rebuild_all`).
+
+    The row is model-invalid on its own terms — §4.3 makes `id` REQUIRED — and
+    the sibling about-name anchor already leaves such a row out for the same
+    reasons (`_resolve_subject_fold_target`: no id to journal, and a fold-time
+    mint is not replay-deterministic). A change to this boundary needs its own
+    record: minting on a mention contradicts #3590 D1's "records the miss and
+    mints nothing", and a name-addressed endpoint contradicts the id-keyed fold.
+    """
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(str(tmp_path / "g.db"),
+                      event_log_path=str(events / "events.jsonl"))
+    try:
+        g = sdk._get_proj().g
+        g.query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
+
+        _capture_with_embed_payload(
+            sdk, monkeypatch, session_id="s-15457-mention",
+            entities=[], about=["Acme Depot"])
+
+        live = _claim_edges(g, "Acme Depot")
+        assert live and live[0][1] is None, (
+            "fixture drift: the anchor no longer attaches to the id-less row — "
+            f"the boundary moved and this pin must be updated deliberately: {live}")
+
+        links = [r for r in _journal_records(events)
+                 if r.get("type") in ("ObjectRegistered", "EntityLinked")]
+        assert links == [], (
+            "a mention-only id-less carrier is now journaled — if that is "
+            f"deliberate, replace this pin with the durability contract: {links}")
+
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+
+        assert g.query(
+            "MATCH (o:Object {name:'Acme Depot'}) RETURN count(o)"
+        ).result_set == [[0]], "the id-less row came back across the rebuild"
+        assert _claim_edges(g, "Acme Depot") == []
+    finally:
+        sdk.close()
