@@ -6219,6 +6219,10 @@ assert _first_py_path("tortoise/../a.py") is None, (
 assert _first_py_path(".//a.py") is None, (
     "an ABSOLUTE result is not repo-relative — the `./` strip must not hand `REPO / path` "
     "something that discards the repo root (`.//a.py` returned `/a.py` before the loop)")
+assert _first_py_path("tools/a..b.py") == "tools/a..b.py", (
+    r"a `..` INSIDE a segment is not a traversal — the test must be per SEGMENT, or a "
+    r"substring test -- `..` matched anywhere -- refuses `a..b.py` and the arms' message is false "
+    r"about a file this tree could hold (measured: that mutant passed all six other pins)")
 assert _first_py_path("././x.py") == "x.py", (
     "repeated `./` is a spelling, not a path — one strip leaves `./x.py`, which no "
     "membership test contains")
