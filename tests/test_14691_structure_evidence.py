@@ -6135,7 +6135,7 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: character before it, and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
 #: a `//`-led URL, an absolute path and a `..`-led one are not repo paths either.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)(?!\.\.)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
+_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6169,29 +6169,41 @@ def _first_py_path(citation: str) -> str | None:
     # to a path no membership test contains (measured: `'tortoise/navigation'`).
     if not match:
         return None
-    # ⛔ A `..` SEGMENT IS REFUSED WHEREVER IT SITS (#15187 review, P3): the regex's
-    # `(?!\.\.)` only guards where the MATCH STARTS, so a `./` in front of a traversal
-    # hid it from that guard — `./../tortoise/a.py` matched and normalised to
-    # `../tortoise/a.py`, and `.//../a.py` to `/../a.py` (both measured), returned by a
-    # function whose contract says a `..`-led path is refused. A citation a reader can
-    # follow in the tree has no `..` segment at all, so this is a post-check and not a
-    # third lookahead.
+    # ⛔ A `..` IS REFUSED HERE, NOT BY A LOOKAHEAD (#15187 review, P2/P3). The regex
+    # used to carry `(?!\.\.)`, which only guards where the MATCH STARTS — a `./` in
+    # front of a traversal hid it (`./../tortoise/a.py` normalised to `../tortoise/a.py`,
+    # `.//../a.py` to `/../a.py`, both measured), and a `..`-LED path with no segment
+    # (`./..x/a.py` -> `..x/a.py`) was never refused at all. Two guards that each cover
+    # part of one contract is how the part each misses stays invisible, so the lookahead
+    # is GONE and this post-check is the single statement of it: a repo-relative path
+    # neither begins with `..` nor carries a `..` segment.
     path = match.group(0).removeprefix("./")
-    return None if ".." in path.split("/") else path
+    # ⛔ AND A `..`-LED PATH HAS NO SEGMENT TO CATCH (#15187 review, P3): `./..x/a.py`
+    # normalises to `..x/a.py`, which `".." in path.split("/")` does NOT refuse — the
+    # start-anchored guard hidden by `./` again, the same root as the segment case. So the
+    # refusal is stated on what this RETURNS: a repo-relative path neither begins with
+    # `..` nor carries a `..` segment.
+    return None if path.startswith("..") or ".." in path.split("/") else path
 
 
 # ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
-# (#15187 review, P3): reverting `[\w.]` to `[\w]`, dropping `(?!\.\.)`, and dropping
-# the `..`-segment post-check were ALL silent over the whole file — the over-block that
-# made the arms' message false can return without a red. Three lines, one behaviour each.
+# (#15187 review, P3): reverting `[\w.]` to `[\w]`, dropping the `..`-led `startswith`,
+# and dropping the `..`-segment test were ALL silent over the whole file — the over-block
+# that made the arms' message false, and the traversal the contract refuses, could each
+# return without a red. One line per arm, one behaviour each.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
-assert _first_py_path("../x.py") is None, (
-    r"a `..`-led path is not repo-relative — this is the half `(?!\.\.)` carries")
-assert _first_py_path("./../x.py") is None, (
-    r"a `..` SEGMENT is not repo-relative once `./` hides it from `(?!\.\.)` — this is "
-    r"the half the post-check carries (measured `.//../x.py` too)")
+assert _first_py_path("..tortoise/x.py") is None, (
+    r"a `..`-LED path is not repo-relative — this is the `startswith` arm, and it is "
+    r"pinned with a shape the SEGMENT test cannot cover (`..x` has no `..` segment)")
+assert _first_py_path("./..x/a.py") is None, (
+    r"a `..`-LED path is not repo-relative once `./` hides it from `(?!\.\.)` — the half "
+    r"the `startswith` arm carries, and the one the `..`-segment post-check cannot reach")
+assert _first_py_path(".//../a.py") is None, (
+    r"a `..` SEGMENT is not repo-relative — pinned with `.//../a.py`, whose `./` strip "
+    r"leaves `/../a.py`, a shape the leading-`..` test cannot see, so this is the half the "
+    r"segment test carries")
 
 
 def _cypher_values(text: str) -> str:
