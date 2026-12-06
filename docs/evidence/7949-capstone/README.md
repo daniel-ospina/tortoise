@@ -247,9 +247,11 @@ it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
 positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
-checked against the tree by the bundle's cite sweep UNTIL 2026-12-06, when the sweep was
-deleted with the rest of the `file.py:line` pins (AGENTS.md: a pin on an absolute line
-number measures the artifact ABOUT the product, and its only repair is a re-typed number).
+checked against the tree UNTIL 2026-12-06 — the file-named ones by the bundle's cite sweep,
+the bare call-site ones by the README/probe address pins in
+`test_7949_capstone_verdict_check.py` — when both went with the rest of the `file.py:line`
+pins (AGENTS.md: a pin on an absolute line number measures the artifact ABOUT the product, and
+its only repair is a re-typed number).
 Two of them are still re-checked, because a surviving pin derives them from the tree:
 `test_7949_capstone_measure.py::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
 reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
