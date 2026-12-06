@@ -2055,7 +2055,7 @@ def test_a_tracked_non_text_file_under_tortoise_is_a_stated_state_error(
     the literal bytes `:Document`, so excluding it narrows the population the
     figure is stated in — the same false-CLEAN class as the `.py`-only walk,
     arriving by a different door. There are zero such files at this head (all
-    361 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
+    362 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
     today; it exists so that adding one is a decision, not a silent subtraction.
     """
     target = _tracked_files_under(_TRACKED_DIR)[0]
@@ -2438,9 +2438,12 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     # CONTENT at that head, not by adding a constant. Measured, not assumed: reverting
     # ONLY the docstring's `:4668` back
     # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
-    # at 64 passed — the exact stale state this commit repairs, green, because
-    # `test_12184_shifted_cites` grades the DOCUMENT's copy and nothing graded
-    # this one. Both statements occur exactly once in this docstring.
+    # at 64 passed AT THAT HEAD — the exact stale state that commit repairs, green,
+    # because `test_12184_shifted_cites` then graded the DOCUMENT's copy and nothing
+    # graded this one. ⛔ That second file has since been DELETED by `#14924`, so the
+    # measurement is a record of that head, not a runnable recipe at this one; the
+    # rows above are now the only copy graded. Both statements occur exactly once in
+    # this docstring.
     ("tortoise/mcp_server.py", 4568,
      '# prop named "error" must not suppress the onboarding observation.',
      "`mcp_server.py:4568` is the"),
