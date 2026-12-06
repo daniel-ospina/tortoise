@@ -6135,8 +6135,10 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: character before it (`-` included, which a citation uses as a range or a flag tail),
 #: and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
-#: a `//`-led URL and an absolute path are not repo paths either, and a `..` SEGMENT is
-#: refused by `_first_py_path`'s post-check rather than by a lookahead here.
+#: an absolute path is not a repo path either, and neither is a `//`-hosted URL whose
+#: host is followed directly by `/`; a host followed by `:` or preceded by userinfo
+#: truncates at that token (see the docstring's residual). A `..` SEGMENT is refused by
+#: `_first_py_path`'s post-check rather than by a lookahead here.
 _FIRST_PY_PATH = re.compile(r"(?<![\w./\\-])([\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
@@ -6163,11 +6165,13 @@ def _first_py_path(citation: str) -> str | None:
     message that says the citation "names no repo-relative `.py` path" is TRUE of what
     this returns. A `//`-hosted URL is therefore refused rather than truncated at its
     HOST — deliberate: these arms grade a cite a reader can follow in the tree.
-    ⛔ UNLESS a `:` follows the host: `//host:8080/tortoise/a.py` truncates at the colon
-    to `8080/tortoise/a.py`, and `//host:tortoise/navigation.py` to
-    `tortoise/navigation.py` — which EXISTS, so that one is graded (measured). That is
-    the same truncation class as `file:` below, refused only where the fabricated path
-    is not a real repo path.
+    ⛔ UNLESS a `:` follows the host or `@` precedes it (userinfo): `//host:8080/x/a.py`
+    truncates at the colon to `8080/x/a.py`, `//host:tortoise/navigation.py` to
+    `tortoise/navigation.py`, and `//user@tortoise/navigation.py` to
+    `tortoise/navigation.py` — which EXISTS, so those are GRADED (all measured). That is
+    the same truncation class as `file:` below, refused only where the fabricated path is
+    not a real repo path; it is a STATED residual and it has no pin, because the shape
+    the pin would need (`is None`) is false.
 
     ⛔ A scheme WITHOUT slashes is a DIFFERENT shape and is NOT defended here: `file:a.py`
     returns `a.py` and `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme,
@@ -6200,8 +6204,10 @@ def _first_py_path(citation: str) -> str | None:
     # this post-check is the single statement of it: a repo-relative path carries no `..`
     # SEGMENT. A LEADING `..` is not the test, because it is not the traversal: `..x/a.py`
     # is a directory whose name begins with `..` and it resolves inside the tree, while
-    # `tortoise/../a.py` and `../a.py` do not — so a prefix test would refuse the first
-    # two spellings for their NAME, which is the over-block this file was reported for.
+    # `tortoise/../a.py` and `../a.py` do not — so a prefix test refuses `..x/a.py` and
+    # `../a.py` for their NAME (the over-block this file was reported for) AND lets the
+    # inner-segment `tortoise/../a.py` through (a hole): one wrong answer in each
+    # direction, which is why the test is per SEGMENT and not on the prefix.
     #
     # ⛔ AND THE SEPARATORS ARE NORMALISED, NOT STRIPPED (#15187 review, P3): a string
     # transform got this wrong in both directions. `removeprefix("./")` strips ONE
