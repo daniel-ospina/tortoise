@@ -174,13 +174,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs eight shards at 795.0 s (a, b, c, d, e, f, g, j) and four at 794.9 s (h, i, k, l), so
-# `ceil(795.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# packs twelve shards at 794.8 s (a, b, c, d, e, f, g, h, i, j, k, l), so
-# `ceil(794.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eight shards at 795.1 s (a, c, d, e, g, h, i, l) and four at 795.2 s (b, f, j, k), so
+# `ceil(795.2/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.0 = 2.0377) on every one of the twelve shards, so the two agree by construction
-# (1620 / 794.8 = 2.0382) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.2 = 2.0372) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -197,22 +194,21 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
-# `origin/main` the forward set difference is TWO pool members and TWO `durations`
-# keys, `tests/test_pip_constraints_gate.py` and
-# `tests/test_install_cpu_torch_constraint_15284.py` (both #15284: the pip-constraint drift gate's
-# own suite, and the `install-cpu-torch` merge block RUN rather than text-scraped — each registered
-# on `core` because each pins a file the `manifest-integrity` lane runs, each with a `durations`
-# row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has measured either, so each `2.0` is the header
-# default and NOT a reading); the reverse direction is `[]` — nothing is retired and no existing
-# weight is re-cut. THOSE TWO rows are the only bin move at this delta: they take `origin/main`'s
-# `eight at 794.6 / four at 794.7` to this head's `eight at 795.0 / four at 794.9`, +0.4 s at the
-# slowest bin — the +4.0 s of flat-default weight spread over twelve bins and re-packed, so EVERY
-# shard moves and none is a measurement — with the worst shard staying on the same 27 m watchdog
-# and the headroom ratio unmoved at 2.04. ⛔ `#15316`'S OWN LANDING IS THE STEP BEFORE IT AND IT IS
-# `main`'S: it added the ONE `core` row `tests/test_15316_migration_targets_declared.py` (the
-# `MIGRATIONS` target gate, registered because `tortoise/migrate_kinds.py` matches no
-# `SOURCE_PATTERN`) and took `794.3 / 794.2` to `794.4 / 794.5`, +0.2 s. That row sits in BOTH pools
-# here, so no set difference on this tree can name it — the TWO members above are the whole delta.
+# `origin/main` the forward set difference is ONE pool member ADDED and NO `durations` key —
+# `tests/test_audit_doc_pins.py` (#4336 Part A, the doc-pin census renderer's own property
+# suite) joins `core` carrying no row of its own, so its weight is the header's
+# `DEFAULT_FAST_WEIGHT` value and NOT a reading; the reverse direction is `[]` — nothing is
+# retired and no existing weight is re-cut. THAT member is the only bin move at this delta: it
+# takes `origin/main`'s `eight at 795.0 / four at 794.9` to this head's `eight at 795.1 / four at
+# 795.2`, +0.2 s at the slowest bin — the 2.0 s of flat-default weight spread over twelve bins
+# and re-packed, so EVERY shard moves and none is a measurement — with the worst shard staying on
+# the same 27 m watchdog and the headroom ratio unmoved at 2.04. ⛔ `#15284`'S LANDING IS THE STEP
+# BEFORE IT AND IT IS `main`'S: it added the TWO `core` rows
+# `tests/test_pip_constraints_gate.py` and
+# `tests/test_install_cpu_torch_constraint_15284.py` (the pip-constraint drift gate's own suite,
+# and the `install-cpu-torch` merge block RUN rather than text-scraped) and took
+# `794.6 / 794.7` to `795.0 / 794.9`, +0.4 s. Both of those sit in BOTH pools here, so no set
+# difference on this tree can name either — the member above is the whole delta.
 # ⛔ `#15251`'s landing (`tests/test_15251_security_baseline.py`, added on `core`) is `main`'s own
 # delta, folded into this head by the merge — it sits in BOTH pools here, so it is in neither
 # direction above and it moves no bin. ⛔ A previous revision of this clause carried that landing's
@@ -224,36 +220,11 @@ version: 1
 # sentence also corrected (two pointers out, `test_http_fixture_seam.py` in) is `main`'s own delta
 # against `c70009dbbb`, not this delta's; the record of it that survives is the
 # `test_http_fixture_seam.py` row in `durations`.
-# `origin/main` `2a96e3b5f6` the forward set difference is TWO pool members ADDED and none
-# removed — `tests/test_15251_security_baseline.py` (#15251 // #15287) joins on `core` at the
-# flat `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and
-# NOT a reading), and `tests/test_audit_doc_pins.py` (#4336 Part A) joins on `core` at the same
-# flat default; no existing weight is re-cut and nothing is retired. Those TWO rows move the
-# bins: `origin/main` packs `four at 794.4 / eight at 794.5` and this tree packs
-# `twelve at 794.8` — the second row is what COLLAPSES the split, because at this weight every
-# one of the twelve shards ends on the same 794.8 s, so the emission prints ONE group rather
-# than two. The worst shard stays on the same 27 m watchdog and the headroom ratio is unmoved
-# at 2.04. ⛔ The removal/addition pair a previous revision of this
-# `origin/main` the forward set difference is ONE pool member ADDED and none removed —
-# `tests/test_audit_doc_pins.py` (#4336 Part A) joins on `core` at the flat
-# `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and NOT a
-# reading); no existing weight is re-cut and nothing is retired. ⛔ `tests/test_15251_security_baseline.py`
-# is NOT this lane's: it is already registered on `origin/main`, and it reads as an addition only
-# against the older base `2a96e3b5f6`, which is what the passages below record. That ONE row moves
-# the bins — and it CLOSES them: `origin/main` packs `eight at 794.6 / four at 794.7` (and
-# `four at 794.4 / eight at 794.5` at the older base `2a96e3b5f6`), while this tree ends every one of
-# the twelve shards on the same 794.8 s, so the emission prints ONE group rather than two. The worst
-# shard stays on the same 27 m watchdog and the headroom ratio is unmoved at 2.04. ⛔ The
-# removal/addition pair a previous revision of this
-# clause stated (`tests/test_8920_harness_pointer.py` and
-# `tests/test_13634_9063_pointer_resolves.py` out, `tests/test_http_fixture_seam.py` in) is
-# `main`'s own delta against `c70009dbbb`, folded into this head by the merge — it is NOT this
-# delta's, and reading it as such credits moves this change did not make.
 # ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK THAT READS "the set difference is EMPTY" DESCRIBES
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
-# are all still `main`'s, so none of them is this delta's — the TWO members named above are.
+# are all still `main`'s, so none of them is this delta's — the member named above is.
 # ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
 # OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
 # graded sentence above — measured here, not read off another tree — while `six at 793.7 /
@@ -273,12 +244,6 @@ version: 1
 # delta; THIS delta's +0.4 s of net pool weight re-packs all twelve bins onto `eight at 795.0 /
 # four at 794.9` — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
-# delta; the `#15198` landing named in the previous clause moved no bin of ITS OWN either — it
-# re-partitions members at the same worst shard — so the +0.2 s figure in the sentence above is
-# `#15198`'s and is stated there, and the `#15316`-era one is `main`'s record further down.
-# NEITHER is restated here. ⚠️ THIS HEAD, by contrast, DOES move a bin: its ONE added `core`
-# row closes the twelve shards onto a single 794.8 s group, and that re-pack is stated ONCE, in
-# the head-delta paragraph above.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
@@ -360,7 +325,7 @@ version: 1
 # advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
-# at THIS head the SET DIFFERENCE against `origin/main` is the member pair the head-delta clause
+# at THIS head the SET DIFFERENCE against `origin/main` is the single member the head-delta clause
 # states, and no OTHER `durations` row moved — the `core` registration of `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
@@ -396,9 +361,6 @@ version: 1
 # they read `eight at 795.0 / four at 794.9` here against `origin/main`'s `eight at 794.6 /
 # four at 794.7` — each measured with the verb rather than one of them restated from the other, and
 # the +4.0 s of flat-default pool weight between them is this delta's two additions — and the
-# they read `twelve at 794.8` here against `origin/main`'s `eight at 794.6 /
-# four at 794.7` — each measured with the verb rather than one of them restated from the other, and the
-# +2.0 s of flat-default pool weight between them is this delta's ONE addition — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
