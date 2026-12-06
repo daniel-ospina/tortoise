@@ -5380,6 +5380,17 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert filters, (
         "`get_relationships` composes no `[var:PRED|…]` type filter, so the "
         f"'only' half of D4's sentence grades nothing: {code[:160]!r}")
+    # ⛔ AND AN UNPARSED BRACKET IS A DROP-OUT, NOT A TOLERANCE (#15187 review, P3):
+    # `_TYPE_FILTER` knows `[r:IMPL|NAND|hasPart]` (spacing and the variable name
+    # optional) but NOT a property map (`[r:… {idx: 0}]`) or a length suffix
+    # (`[r:…*1..2]`), and a WIDENED leg in either spelling silently left this half
+    # TRUE — measured: `-[r:IMPL|NAND|hasPart|dependsOn {idx: 0}]-` graded as the three
+    # predicates and stayed green. Every bracket that carries a `:` must be one of the
+    # parsed filters, so a spelling this parser does not know REDS instead of vanishing.
+    assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", code)) \
+        == len(_TYPE_FILTER.findall(code)), (
+            f"a type filter in `get_relationships`' query is spelled in a form "
+            f"`_TYPE_FILTER` does not parse, so the 'only' half ignores it: {code[:200]!r}")
     covered = set().union(*filters)
     assert covered == tokens, (
         f"D4 says the read is typed to {sorted(tokens)}; its filters carry "
@@ -5758,17 +5769,25 @@ def _query_literals(path: str, name: str) -> str:
         Excluding only the FIRST statement is not enough: an f-string docstring is a
         `JoinedStr`, not a `Constant` in first position (#15187 review, P3-2).
 
-    ⛔ SO THE QUERY IS THE ONE COMPOSED EXPRESSION, PICKED STRUCTURALLY: the widest
-    string-valued `Assign`/`Return` in the function, measured by total literal length.
+    ⛔ SO THE QUERY IS EVERY CANDIDATE THAT CARRIES A CYPHER CLAUSE, PICKED
+    STRUCTURALLY: the string-valued `Assign`/`AnnAssign`/`AugAssign`/`Return` values in
+    the function, each reduced to its OWN literal chunks (never a helper's arguments).
     Every bare string statement is an `ast.Expr` and is therefore never a candidate —
     the docstring is dropped by NODE KIND, not by position or by a line range, which
-    is also why an f-string docstring cannot sneak in. Margin, measured rather than
-    asserted: `get_relationships`' `template` is 868 chars and its nearest
-    `Assign`/`Constant` rival is `_related_kind` at 88 (10x), while the named
-    fallbacks are single short strings; `_hop_query` has exactly one candidate. A
-    refactor that stops composing the query as one wide expression reds loudly at the
-    callers (`assert filters` / the arrow check) rather than silently grading less —
-    fail-closed, and the message says to re-derive.
+    is also why an f-string docstring cannot sneak in. Margins, measured: the widest
+    candidate in `get_relationships` is `template` at 868 chars against a nearest rival
+    of 88 (10x), while the named fallbacks carry no Cypher clause at all; `_hop_query`
+    has exactly one candidate. Grading EVERY clause-carrying candidate is what makes a
+    split (`_leg1`/`_leg2`, `template += …`) visible instead of leaving half ungraded.
+
+    ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P3). The
+    candidate rule is TEXTUAL: a non-query string that writes a Cypher clause AND a
+    plausible `[var:PRED|…]` filter would be graded as query text, so that shape must
+    re-derive this read. A query hoisted out of the function is not read at all, which
+    reds loudly at `assert queries` (fail-closed, and the message says so). The
+    alternatives (trust a variable name, or grade only the widest string) are the false
+    PASSes measured above; a decoy that carries no clause, and a body-wide token sweep,
+    are still excluded.
 
     ⛔ #15187, the reason this derives from the SYMBOL rather than a line range: a
     citation is a claim about a range, and a range drifts. The artifact's
@@ -5859,10 +5878,12 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     byte-neutral, keeps the artifact's size and re-derives cleanly:
       D1: `hasPart` → `ownedBy` in `structural_edges_seen`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
-    Citation ORDINALS are deliberately no longer graded (#15187): both D1 ranges are
-    derived from the symbol, so re-pointing the artifact's `551-559` → `533-541`
-    (which this file DID catch before) is invisible here BY DESIGN — the frozen
-    bundle's ordinals are not claims this file polices any more.
+    Citation ORDINALS are deliberately no longer graded (#15187): both D1 claims are
+    derived from a SYMBOL (the `_hop_query` / `get_relationships` QUERY literals;
+    `_hop_query_range` is the free-figure guard's derivation, not this arm's), so
+    re-pointing the artifact's `551-559` → `533-541` (which this file DID catch
+    before) is invisible here BY DESIGN — the frozen bundle's ordinals are not claims
+    this file polices any more. The FILE each citation names is still asserted.
 
     D6's citation arm (which aimed at the mutant `sdk.py:62739-62758` →
     `:61000-61019`, unrelated code) is DELETED (#15411): it was a line-range pin
@@ -5937,8 +5958,8 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
         f"D1 cites {d1['explore_connections']!r} for the undirected read, but the "
         "citation no longer names `tortoise/navigation.py` — the module that holds "
         "`_hop_query`, the statement this arm derives the claim from")
-    assert (REPO / "tortoise" / "navigation.py").is_file(), (
-        "D1's citation names a file this tree does not have")
+    # (no `is_file()` here: the derivation above already read that file, so a missing
+    # one raises there — an assert here could never fire)
     # D1's expand claim is about `search_engine.get_relationships` — the leg
     # `entity_reads`' own docstring names — so the predicates are looked for in THAT
     # function's QUERY. Its body is not read: `mechanism = row[1] or "IMPL"` used to
@@ -5951,10 +5972,15 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # …and the citation names the module `entity_reads` routes the claim through, so a
     # re-point to an unrelated file cannot stay green (the ordinals stay ungraded —
     # see this function's docstring).
+    #
+    # ⛔ `entity_relations` IS A DIFFERENT READ (#15187 review, P3): it implements its
+    # own Cypher (direction + `type(r)`, no `get_relationships` call). `entity_reads`
+    # NAMES the expand leg — `search_engine.get_relationships` — in that read's
+    # docstring, and `sdk._expand_relationships` calls it as its epistemic leg.
     assert "tortoise/entity_reads.py" in d1["expand_relationships"], (
         f"D1 cites {d1['expand_relationships']!r} for the expand read, but the "
-        "citation no longer names `tortoise/entity_reads.py` — the module whose "
-        "`entity_relations` leg is the read this claim is about")
+        "citation no longer names `tortoise/entity_reads.py` — the module that NAMES "
+        "that leg (`search_engine.get_relationships`) in `entity_relations`' docstring")
     assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
         "D1's expand citation names a file this tree does not have")
 
