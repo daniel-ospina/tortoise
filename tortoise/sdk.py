@@ -13774,6 +13774,17 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
     _usage_record(label, rows)
 
 
+#: `**filters` keys that are the caller's NOT-SET spelling when FALSY — state
+#: BEHAVIOUR switches, not property constraints. ⛔ The distinction is the key, not
+#: the value: `ended_scope=False` says "the default read", while `isClosed=False` is
+#: a real constraint on a property NAMED `isClosed` (served by `full_text` as
+#: ``n.isClosed = false``). Treating every falsy value as "not set" would re-admit
+#: those as silent drops — the #15429 wrong-FULL class, one boolean over.
+_NOT_SET_WHEN_FALSY_FILTERS = frozenset({
+    "ended_scope", "include_terminal", "include_retracted",
+})
+
+
 #: The Point properties that ARE a stored vector, or that exist only as
 #: bookkeeping for one — the family #15429 removes from every served row.
 #:
@@ -13790,18 +13801,18 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
 #: `embedding_text_hash`) — meaningless without the array and no answer to any
 #: question the read is asked.
 #:
-#: ⚠️ The last FIVE are a SUPERSET, not a claim about the storage shape: they are
-#: the journal's server-managed embedding markers that `projection/entities.py`
-#: (§ the "never a node property" list) says must NOT become node properties — so
-#: ``properties(n)`` cannot currently yield them. They stay listed anyway: one
-#: unused deny-list entry costs a membership test, while a missing one puts a
-#: vector on the wire, and those two mistakes are not symmetric. ⛔ Counted, not
-#: assumed: `api.py`'s ``_SERVER_MANAGED_EMBEDDING_KEYS`` has SIX members and
-#: ``embedding_verbatim`` is one of them, but it IS a real node property, so it is
-#: listed above the marker block rather than described as journal-only. The
-#: never-a-node-property list in `projection/entities.py` is exactly three
-#: (``embedding_model``, ``embedding_revision``, ``embedding_text_hash``); listing
-#: the other two is deliberate over-inclusion.
+#: The last FIVE are the JOURNAL-ONLY family, and `projection/entities.py` declares
+#: every one of them "never a node property" (the #5004 identity stamps
+#: `embedding_model`/`embedding_revision`/`embedding_text_hash`, then
+#: `embedding_preserved` and `embedding_width` in their own clauses) — so
+#: ``properties(n)`` cannot currently yield them, and the entries are DEFENSIVE
+#: rather than observed. They stay because one unused deny-list entry costs a
+#: membership test while a missing one puts a vector on the wire, and those two
+#: mistakes are not symmetric. ⛔ Counted, not assumed: `api.py`'s
+#: ``_SERVER_MANAGED_EMBEDDING_KEYS`` has SIX members, and ``embedding_verbatim``
+#: is one of them — but it IS a declared node property (#5004 round-3, its own SET
+#: clause), so it is listed ABOVE the marker block instead of being described as
+#: journal-only.
 #:
 #: ⛔ The ledger is NOT disturbed by where this is applied: `_ledger_record` keys
 #: on the row's IDENTITY field (`read_ledger.row_key("Point")` is ``id``), which
@@ -31685,8 +31696,13 @@ class TortoiseSDK:
         # refused a call that asks nothing — measured by review on
         # `search_knowledge(mode="hybrid", query="q", ended_scope=False)`, which the
         # pre-#15429 tree served.
-        if "filters" not in applied and any(filters.values()):
-            dropped.append("filters")
+        unapplied_filters: list[str] = []
+        if "filters" not in applied:
+            unapplied_filters = sorted(
+                key for key, value in filters.items()
+                if value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
+            if unapplied_filters:
+                dropped.append("filters")
         if dropped:
             raise ValueError(
                 f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
@@ -31698,7 +31714,9 @@ class TortoiseSDK:
                 f"`mode='full_text'`; `agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
                 f"`tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
-                f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`.")
+                f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."
+                + (f" The filter key(s) this arm cannot apply: "
+                   f"{', '.join(unapplied_filters)}." if unapplied_filters else ""))
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,

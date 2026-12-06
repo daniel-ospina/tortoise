@@ -339,6 +339,46 @@ def _recorder_for(sink: list):
     return _record
 
 
+def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
+    """⛔ "Not set" is a property of the KEY, not of the value (#15429 review).
+
+    Cycle 3 narrowed the filter refusal to `any(filters.values())` so a caller
+    passing `ended_scope=False` (the default read) would not be refused. That fixed
+    one false block and RE-ADMITTED a silent drop: `isClosed=False` is a real
+    CONSTRAINT on a property named `isClosed`, not a not-set spelling — and on an
+    arm that does not forward filters it was then dropped again, which is the
+    #15429 wrong-FULL class one boolean over. Measured at base: `mode="tag",
+    isClosed=False` raised; with the naive narrowing it was silently dropped.
+
+    This pins both directions, so neither fix can be reverted alone.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = object.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda *a, **kw: []  # type: ignore[method-assign]
+    sdk._search_sessions = lambda *a, **kw: []  # type: ignore[method-assign]
+    sdk._query_points_by_tag = lambda *a, **kw: []  # type: ignore[method-assign]
+    monkeypatch.setattr("tortoise.sdk._ledger_record", lambda *a, **kw: None)
+
+    # The not-set spellings the STATE-BEHAVIOUR switches use: served.
+    for mode, extra in (("hybrid", {"ended_scope": False}),
+                        ("sessions", {"ended_scope": False})):
+        kwargs = {"mode": mode, "query": "q", **extra}
+        sdk.search_knowledge(**kwargs)
+
+    # A falsy value on any OTHER key is a CONSTRAINT: refused, never dropped.
+    for mode, extra in (("hybrid", {"isClosed": False}),
+                        ("tag", {"isClosed": False}),
+                        ("tag", {"status": ""}),
+                        ("sessions", {"outdated": False})):
+        kwargs = {"mode": mode, "query": "q", "tag": "t", **extra}
+        with pytest.raises(ValueError) as exc:
+            sdk.search_knowledge(**kwargs)
+        assert next(iter(extra)) in str(exc.value), (
+            f"the refusal does not name the filter key the caller passed, so it is "
+            f"not fixable in one step: {exc.value}")
+
+
 #: Where each arm's arguments actually LAND, and under what name. An INDEPENDENT
 #: oracle for the table: the target function's own signature, not the table itself.
 ARM_TARGETS = {
