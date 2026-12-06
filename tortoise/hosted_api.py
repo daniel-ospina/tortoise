@@ -4418,35 +4418,39 @@ def _start_liveness(app) -> None:
     # silently dropped — the "green by ordering luck" class again.
 
 
-def _task_loop_open(task) -> bool:
-    """Whether *task*'s event loop is still OPEN (and therefore awaitable/cancellable).
+def _task_awaitable_here(task, loop) -> bool:
+    """Whether *task* can be cancelled/awaited from *loop* right now.
 
-    ⛔ An entry left over from a CLOSED loop makes `cancel()` raise
-    `RuntimeError: Event loop is closed` and makes `asyncio.gather` raise
-    `ValueError: The future belongs to a different loop` before any await — poisoning the
-    whole list, so the live siblings are never awaited (#14707 merge review, P2). An
-    unreadable loop is treated as closed: it cannot be awaited either way.
+    ⛔ TWO RULES, BOTH NEEDED (#14707 merge review, P2). A task whose loop is CLOSED
+    makes `cancel()` raise `RuntimeError: Event loop is closed` and makes
+    `asyncio.gather` raise `ValueError: The future belongs to a different loop` before
+    any await — so it poisons the whole batch. A task on a DIFFERENT OPEN loop does the
+    same to `gather` even though its loop is alive. `_DETACHED_TELEMETRY` at shutdown
+    applies exactly these two rules (discard the closed one, then select the ones on
+    THIS loop); this predicate is that pair, so one stale or foreign entry cannot stop
+    the live siblings being awaited. An unreadable loop is treated as unusable.
     """
     try:
-        return not task.get_loop().is_closed()
+        task_loop = task.get_loop()
     except Exception:  # noqa: BLE001 - an unreadable loop cannot be awaited
         return False
+    return task_loop is loop and not task_loop.is_closed()
 
 
-def _capture_intake_live_tasks() -> list:
-    """This process's drain tasks whose event loop is still OPEN, pruning the rest.
+def _capture_intake_live_tasks(loop) -> list:
+    """This process's drain tasks that can be awaited from *loop*, pruning the rest.
 
-    ⛔ A STALE ENTRY POISONS `asyncio.gather` (#14707 merge review, P2): gather
-    CONSTRUCTS its future on the running loop and raises `ValueError: The future
-    belongs to a different loop` BEFORE any await when one argument belongs to a
-    CLOSED loop — so a single stale entry stops every LIVE drain being awaited, and
-    a drain cancelled mid-item never reaches `slot.release()`. Only a task whose
-    loop is closed can never settle, so only that one is discarded; the module
-    already applies exactly this rule to `_DETACHED_TELEMETRY` at shutdown.
+    ⛔ A STALE OR FOREIGN ENTRY POISONS `asyncio.gather` (#14707 merge review, P2):
+    gather CONSTRUCTS its future on the running loop and raises `ValueError: The future
+    belongs to a different loop` BEFORE any await when one argument belongs to a closed
+    or foreign loop — so one such entry stops every LIVE drain being awaited, and the
+    live drains stay pending (the "Task was destroyed but it is pending!" this function
+    promises to prevent). Only an entry that can never be awaited is discarded; the
+    module already applies exactly this rule to `_DETACHED_TELEMETRY` at shutdown.
     """
     live = []
     for task in list(_CAPTURE_INTAKE_TASKS):
-        if not _task_loop_open(task):
+        if not _task_awaitable_here(task, loop):
             _CAPTURE_INTAKE_TASKS.discard(task)
             continue
         live.append(task)
@@ -4489,9 +4493,10 @@ async def _stop_liveness(app) -> None:
     block_stop = getattr(app.state, "_loop_block_sampler_stop", None)
     if block_stop is not None:
         block_stop.set()
+    me = asyncio.get_running_loop()
     pending = [t for t in (getattr(app.state, attr, None)
                            for attr in _LIVENESS_TASK_ATTRS)
-               if t is not None and _task_loop_open(t)]
+               if t is not None and _task_awaitable_here(t, me)]
     # ⛔ THE CANCEL IS INSIDE ITS OWN GUARD (#14707 merge review, P2): `cancel()`
     # schedules on the task's OWN loop, so an entry left over from a CLOSED loop raises
     # `RuntimeError: Event loop is closed` — and outside a guard that aborted the rest of
@@ -4518,15 +4523,16 @@ async def _stop_liveness(app) -> None:
     # drop-free contract. The drainer set is cleared so a same-process re-entry kicks
     # cleanly instead of being skipped for a key whose task is gone.
     #
-    # ⛔ AND A STALE ENTRY WOULD POISON THE GATHER (#14707 merge review, P2):
+    # ⛔ AND A STALE OR FOREIGN ENTRY WOULD POISON THE GATHER (#14707 merge review, P2):
     # `asyncio.gather` CONSTRUCTS its future on the running loop and raises
     # `ValueError: The future belongs to a different loop` BEFORE any await when one
-    # argument belongs to a closed loop — so one stale entry stops every LIVE drain
-    # being awaited, leaving them pending (the exact "Task was destroyed but it is
-    # pending!" this function promises to prevent) and never reaching `slot.release()`.
-    # `_capture_intake_live_tasks` prunes those, the same rule `_DETACHED_TELEMETRY`
+    # argument belongs to a closed or foreign loop — so one such entry stops every LIVE
+    # drain being awaited. Pre-fix the live drains were then NEVER CANCELLED at all (the
+    # unguarded `cancel()` raised first, on a closed-loop entry), so a mid-item drain
+    # kept running past teardown and its `finally: slot.release()` was never reached.
+    # `_capture_intake_live_tasks` prunes those, the same two rules `_DETACHED_TELEMETRY`
     # already applies.
-    drains = _capture_intake_live_tasks()
+    drains = _capture_intake_live_tasks(me)
     with suppress(Exception):
         for task in drains:
             task.cancel()
