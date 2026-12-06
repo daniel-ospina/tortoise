@@ -166,7 +166,7 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | synthetic / fixture-invented entity stubs | **8** | **6 report `deleted` + 2 kept; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
 
-⛔ **The re-read's own shortfall, and why the committed `points_recheck` does not carry it.** The
+⛔ **The re-read's own shortfall — and it IS in the committed JSON.** The
 re-read population is derived from `per_id[*].points`, so it sees **34 distinct** ids: `37` is 37
 *entries* over those 34 (three ids sit under two sessions), while `graph.fixture_points` is **35** —
 the extra one is the graph-attached Point of the record-absent row, whose record row has no
@@ -246,7 +246,7 @@ whose stub rows wrote `deleted: true` as a **literal** after issuing the calls (
 reads the server's own `deleted`/`found` instead). So for those 6 the report is a claim, not
 proof — the only counter-evidence is the re-read, which per the caveat below has no `:Object`
 control. **No committed artifact records a later removal of the two `Stripe*` stubs**, so the table
-says `2 named`, not `2 deleted`. (An earlier version of this paragraph asserted a second pass; the
+says `2 kept`, not `2 deleted`. (An earlier version of this paragraph asserted a second pass; the
 artifact does not support it, and the mitigation above is treated as unrecorded for exactly the
 same reason.)
 

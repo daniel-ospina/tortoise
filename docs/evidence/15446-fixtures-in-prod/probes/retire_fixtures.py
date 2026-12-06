@@ -243,20 +243,23 @@ def main() -> int:
             # In the graph, not in the record window (or genuinely 404). Its
             # Points are retired by id in step 1b and the row is REPORTED.
             report["record_absent"].append(s["id"])
-            if not args.apply:
-                report["sessions"].append({"id": s["id"], "record_absent": True,
-                                           "would_delete_points": s["points"]})
-                continue
             if not s["points"]:
                 # ⛔ A 404 row has NO enumerable Points: the census only fills `points`
                 # from a 200 payload, so this branch has nothing to retire and the
                 # container is never attempted. Exiting 0 over it was a false clean —
                 # the exact shape README §4 records (#15446 review, round 7 P1). It is
-                # reported UNVERIFIED, so the run exits 1.
+                # reported UNVERIFIED so the run exits 1 — and this check sits BEFORE
+                # the dry-run gate on purpose: with no enumerable Points the container
+                # is never attempted, so a dry plan over it is not a plan and must not
+                # report complete while `--apply` reports unverified (round 8 P1).
                 report["sessions"].append({"id": s["id"], "record_absent": True,
                                            "unverified": True,
                                            "reason": "record row absent and the census names no "
                                                      "Point ids — container NOT attempted"})
+                continue
+            if not args.apply:
+                report["sessions"].append({"id": s["id"], "record_absent": True,
+                                           "would_delete_points": s["points"]})
                 continue
             for pid in s["points"]:
                 try:
