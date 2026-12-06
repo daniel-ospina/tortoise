@@ -5684,7 +5684,7 @@ jobs:
           #      cancelled        -> red, named (a cancelled leg certifies nothing)
           #      empty (#5219)    -> red, named (a missing leg is not a pass)
           #      skipped+selected -> red, named (a lost shard is not a pass)
-          #      skipped+declined -> pass (the selector declined this leg)
+          #      skipped+declined -> pass (the selector declined this leg); likewise EVERY leg on a FORK PR (#15408's guard schedules nothing), keyed on fork-ness and NOT on "changes skipped" — a member PR with a skipped `changes` is still a lost shard (#5219)
           #
           #    WHY `failure` IS THE ONE CLASS THAT IS HANDED ON (#9984). The gate used
           #    to ask "does anything fail anywhere?". Because it is ONE required check
@@ -5736,7 +5736,7 @@ jobs:
                 continue
                 ;;
               skipped)
-                if [ "$selected" = "false" ]; then
+                if [ "$selected" = "false" ] || { [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; }; then
                   echo "  $leg: skipped by the selector (not selected for this diff)"
                   continue
                 fi

@@ -21965,7 +21965,8 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                     f"`{leg}`'s row must gate on `{selector}` — the output its "
                     f"own `if:` reads; got {rows[leg]!r}")
 
-        def _render(results: dict, selected: dict, extra=(), src=None) -> str:
+        def _render(results: dict, selected: dict, extra=(), src=None,
+                    fork: bool = False) -> str:
             """Render the aggregate's GitHub expressions into literal values.
 
             `extra` appends result words to the `needs.*.result` join WITHOUT
@@ -21987,6 +21988,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             rendered = re.sub(
                 r"\$\{\{\s*needs\.changes\.outputs\.(\w+)\s*\}\}",
                 lambda m: selected.get(m.group(1), ""), rendered)
+            # #15408: the aggregate reads the EVENT to tell a FORK PR (where every job
+            # is intentionally skipped) from a member PR (where a skipped always-run
+            # leg is a lost shard, #5219). Both sides are rendered, because this
+            # harness refuses an unrendered expression rather than proving nothing.
+            rendered = re.sub(r"\$\{\{\s*github\.event_name\s*\}\}",
+                              lambda m: "pull_request", rendered)
+            rendered = re.sub(r"\$\{\{\s*github\.repository\s*\}\}",
+                              lambda m: "daniel-ospina/tortoise", rendered)
+            rendered = re.sub(
+                r"\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}",
+                lambda m: "outsider/fork" if fork else "daniel-ospina/tortoise", rendered)
             unrendered = re.findall(r"\$\{\{[^}]*\}\}", rendered)
             assert not unrendered, (
                 "this harness must render every GitHub expression the aggregate "
@@ -21994,7 +22006,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             return rendered
 
         def _verdict(results: dict, selected: dict | None = None,
-                     extra=(), src=None) -> tuple[int, str]:
+                     extra=(), src=None, fork: bool = False) -> tuple[int, str]:
             """Render and RUN the aggregate. Returns `(exit code, output)`.
 
             The OUTPUT is half the contract: a red that does not NAME the leg
@@ -22024,7 +22036,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             sel.update(selected or {})
             proc = subprocess.run(
                 ["bash", "-eo", "pipefail", "-c",
-                 _render(results, sel, extra, src)],
+                 _render(results, sel, extra, src, fork)],
                 capture_output=True, text=True)
             return proc.returncode, proc.stdout + proc.stderr
 
@@ -22205,6 +22217,30 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                 "shard and must red the required check")
             assert f"::error::leg '{leg}'" in out and "SKIPPED" in out, (
                 f"a `skipped` {leg} must be named as SKIPPED; got {out!r}")
+        # …but a FORK PR is the ONE shape where all of that is by design: #15408's
+        # guard skips `changes`, every leg `needs:` it, so nothing is scheduled and
+        # the required context must POST a non-red conclusion — a skipped required
+        # check is a green check the rail counts non-red (#10911), i.e. a bypass, and
+        # a red one contradicts the declaration (`ci.yml`: "a fork PR must not show a
+        # red X"). Keyed on FORK-NESS, never on "changes was skipped": the member-PR
+        # lost-shard vector asserted immediately above stays red, which is what proves
+        # this exception cannot be reached from a member PR.
+        fork_skips = {name: "skipped" for name in job_names}
+        rc, out = _verdict(fork_skips, fork=True)
+        assert rc == 0, (
+            "every leg skipping on a FORK PR is the intended #15408 skip, not a lost "
+            f"shard — the required check must not red on it; got {out!r}")
+        assert "::error::" not in out, (
+            f"a fork PR's intended skip must not emit an error annotation; got {out!r}")
+        # …and the exception is NARROW: a fork PR where a leg actually FAILED or was
+        # CANCELLED still reds, so the fork arm cannot launder a real verdict.
+        for red_leg, verdict in (("manifest-integrity", "failure"),
+                                 ("surface-guard", "cancelled")):
+            fork_red = dict(fork_skips)
+            fork_red[red_leg] = verdict
+            rc, out = _verdict(fork_red, fork=True)
+            assert rc == 1, (
+                f"a `{verdict}` leg on a fork PR must still red the aggregate; got {out!r}")
         # A leg the selector DID select reporting `skipped` is a lost shard...
         for leg, selector in DECLINABLE.items():
             lost = dict(green)

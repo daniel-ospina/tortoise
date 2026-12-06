@@ -3760,6 +3760,16 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code
 #:           swallowing, no early return; `grep -qE 'failure|cancelled'` survives as a
 #:           literal line of code (#9240).
+#:   #15408 — `python-ci-gate` → `Aggregate matrix result`: the `skipped` arm gains ONE
+#:           disjunct that is true only on a FORK PR (`event_name == 'pull_request'` and the
+#:           head repo is not this repo), because the guard skips `changes` and every leg
+#:           `needs:` it, so a fork PR schedules NOTHING. Keyed on FORK-NESS, never on
+#:           "`changes` was skipped": a member PR with a skipped `changes` is still a lost
+#:           shard and still reds (#5219), which
+#:           `tests/test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix`
+#:           asserts in both directions. No early return, no `env:`/`uses:`/`$GITHUB_ENV`
+#:           write, no exit-code swallowing; the `failure|cancelled` sweep and the row set
+#:           are unchanged, and the job still has exactly ONE step.
 #:   #15284 — `PIP_CONSTRAINT` is allowed at workflow scope, but ONLY with ONE pinned VALUE
 #:           (`_SAFE_ENV_VALUES`), and that distinction is the whole finding. The key does not hook
 #:           the interpreter by itself — it is read by `pip` alone — but this job RUNS pip
@@ -3838,7 +3848,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "c40947981e1f62d77e17de090244ed6e09a5877f6c61a32fbb87b31f291772d7"),
+         "6f4062091eca31e2b0186c977c71e9c98898d738ffede0abd088092282e17bd3"),
     ),
 }
 

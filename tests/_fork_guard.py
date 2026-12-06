@@ -64,7 +64,15 @@ def is_guard(predicate: object) -> bool:
     text = normalise(predicate)
     if _NEGATED_GUARD.search(text):
         return False
-    return all(arm in text for arm in GUARD_ARMS)
+    if not all(arm in text for arm in GUARD_ARMS):
+        return False
+    # …and it must be a CONJUNCT, not a disjunct: `if: needs.x == 'true' || (<guard>)`
+    # still runs the job on a fork PR whose left arm holds, so it is not a guard. Graded
+    # with the parentheses INTACT, because `(A || B) && guard` is a conjunction of a
+    # parenthesised disjunction and IS safe; `without_fork_guard` unwraps the parens,
+    # which would erase exactly the depth this check needs. The pins grade position;
+    # this refuses the shape at the detector, so a future caller cannot inherit it.
+    return not has_top_level_or(_strip_guard(text))
 
 
 def gates_a_mergeable_pr(job: dict) -> bool:
@@ -91,18 +99,55 @@ def gates_a_mergeable_pr(job: dict) -> bool:
     return bool(without_fork_guard(expr))
 
 
+def has_top_level_or(text: str) -> bool:
+    """True iff `text` contains an `||` that is NOT inside parentheses.
+
+    The difference between a guard ANDed into a predicate (`(A || B) && guard` — safe)
+    and one that is merely a DISJUNCT of it (`A || guard` — a fork PR whose `A` holds
+    still runs the job). Depth-tracked, because `&&` binds tighter than `||`.
+    """
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 0 and text[index : index + 2] == "||":
+            return True
+    return False
+
+
+def _unwrap_parens(text: str) -> str:
+    """Strip one FULLY-ENCLOSING paren pair at a time (`((A))` -> `A`).
+
+    A pair encloses only when its depth returns to 0 at the LAST character, so
+    `(A) || (B)` is left alone instead of being mangled into `A) || (B`. The
+    `startswith`/`endswith` test this replaces corrupted every such predicate; it was
+    latent only because the callers that matter fail closed on the result.
+    """
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, char in enumerate(text):
+            depth += (char == "(") - (char == ")")
+            if depth == 0 and index != len(text) - 1:
+                return text
+        text = text[1:-1].strip()
+    return text
+
+
+def _strip_guard(text: str) -> str:
+    """Remove every guard spelling from an already-normalised predicate, parens intact."""
+    for spelling in SPELLINGS:
+        text = text.replace(normalise(spelling), "")
+    return text.strip()
+
+
 def without_fork_guard(condition: object) -> str:
     """A job's `if:` with the fork guard stripped — the GATING semantics under it.
 
     A guard-only predicate strips to `""`: the job is ungated on every event it can run.
     """
-    text = normalise(condition)
-    for spelling in SPELLINGS:
-        text = text.replace(normalise(spelling), "")
-    text = text.strip()
-    while text.startswith("(") and text.endswith(")"):
-        text = text[1:-1].strip()
-    return text
+    return _unwrap_parens(_strip_guard(normalise(condition)))
 
 
 def admits_pull_request(condition: object) -> bool:
