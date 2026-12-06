@@ -3681,8 +3681,16 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # accepts both names in precedence order, so the fix is nameable.
         alias = _sibling_credential_names(set(unset))
         missing_cred = [n for n in unset if n in CREDENTIAL_ENV_NAMES]
+        # The credential name(s) the BEARER itself lost. The one-liner must be built
+        # from THIS list, not from `missing_cred[0]`: with three accepted names and
+        # the bearer reading the third, walk order would prescribe an export of a
+        # variable the bearer never interpolates — cycle 3's defect one edit away
+        # (unreachable while `_ENV_KEY_NAMES` holds two, and the whole point of
+        # deriving the tuple above is that it may not).
+        bearer_missing = [n for n in missing_cred if n in bearer_names]
         if alias and missing_cred:
             named = ", ".join(f"${n}" for n in alias)
+            missing_named = ", ".join(f"${n}" for n in missing_cred)
             # ⛔ THE CONCLUSION IS SCOPED, NOT THE ANTECEDENT, because the antecedent
             # is path-blind on purpose: this clause is TRUE for any leaf that lost
             # its expansion, while "so fix the credential reference" is only true
@@ -3696,15 +3704,18 @@ def _classify(harness: str, *, project_dir: Path | None = None
             #     alias (`mcp_client` reads `if value and value.strip()`), so the
             #     entry authenticates as it stands.
             # So the sentence states the two facts the code HAS (the name expands
-            # empty; a sibling accepted name is set) and names the class — a NAME
-            # mismatch, not a missing credential. It also avoids the removed
-            # overclaims: no "SAME key" (an equality nothing checked — the sibling
-            # is merely non-blank, and this module forbids value claims), no "the
-            # only thing missing" (false the moment a second unset name exists —
-            # measured on `{cwd: ${TORTOISE_HOME}, env: {VAR: ${TORTOISE_API_KEY}}}`).
+            # empty; a sibling accepted name is set), NAMES the variable it is about
+            # — several expansions can be empty at once, and "THE empty expansion"
+            # was false of the bearer's own one when an unrelated token was missing
+            # there — and names the class: a NAME mismatch, not a missing
+            # credential. It also avoids the removed overclaims: no "SAME key" (an
+            # equality nothing checked — the sibling is merely non-blank, and this
+            # module forbids value claims), no "the only thing missing" (false the
+            # moment a second unset name exists — measured on
+            # `{cwd: ${TORTOISE_HOME}, env: {VAR: ${TORTOISE_API_KEY}}}`).
             detail += (f"; {named} IS set, and the client accepts that name too "
-                       f"(#5200) — so the empty expansion is a NAME mismatch, not "
-                       f"a missing credential")
+                       f"(#5200) — so the empty expansion of {missing_named} is a "
+                       f"NAME mismatch, not a missing credential")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
@@ -3717,14 +3728,16 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 # a stdio bridge's `env`, a bearer that interpolates some other unset
                 # token) the request may authenticate as it stands or be broken for an
                 # unrelated reason, and prescribing an export there is the same
-                # false-cause class in the fix. The durable remedy — the
-                # credential-free bridge, which reads every accepted name and skips
-                # blanks — is named in every arm.
+                # false-cause class in the fix. So is a credential that rides a
+                # carrier this test does not look for (`x-api-key`, a query
+                # parameter): the export would fill THAT header too, but the guard is
+                # written against `Authorization` — the shape every tortoise recipe
+                # uses — and it withholds rather than guesses, while the durable
+                # remedy stays named in every arm.
                 (f"name the credential the entry reads, from the one that exists: "
-                 f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"`, then start the "
+                 f"`export {bearer_missing[0]}=\"${{{alias[0]}}}\"`, then start the "
                  f"harness from that shell (env is read at spawn) — or "
-                 if alias and missing_cred
-                 and (set(missing_cred) & bearer_names) else "")
+                 if alias and bearer_missing else "")
                 + "replace the entry with the credential-free bridge — no "
                   "`${VAR}` in the config at all: "
                   f"`tortoise onboard --harness {harness}`"),
