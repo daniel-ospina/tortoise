@@ -190,7 +190,7 @@ version: 1
 # `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `eee7e9b530518` (the tree this
 # branch has MERGED, so the reading is forward-only by construction), THIS head's POOL delta is ONE
 # member ADDED and none retired — `tests/test_15147_participation_predicate.py`, this lane's own
-# suite, `core`, carrying its own `durations` row — while no OTHER `durations` key moves (measured:
+# suite, dual `core`+`sdk` (TWO registrations, ONE pool member), carrying its own `durations` row — while no OTHER `durations` key moves (measured:
 # the forward set, the reverse set and the value-diff set are
 # `['test_15147_participation_predicate.py']`, `[]` and `[]`). The `core` registration of
 # `tests/test_15170_record_tenant_count.py` that this lane once added is `main`'s now (`#15198`,
@@ -223,8 +223,8 @@ version: 1
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
 # are all still `main`'s, so none of them is this delta's — the member named above is.
-# The worst shard sits on the same 27 m watchdog at every figure in this chain, which is why the
-# watchdog moved for none of them.
+# The worst shard sits on the same 27 m watchdog at every figure in this chain because each of
+# them stays under the 28 m boundary (`ceil(est/60 x 2)`), which is why the watchdog moved for none.
 # ⛔ TWO READINGS AN EARLIER CUT OF THIS CLAUSE CALLED FALSE ARE TRUE AT THIS HEAD, and both are
 # stated above rather than repeated: the delta IS ONE added `core` row (the head-delta clause), and
 # the bins DO differ from `main`'s (the graded clause). What `#15125` took away was the credit this
@@ -232,9 +232,9 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta's own re-pack is stated ONCE, in the head-delta clause above — so the +0.2 s
-# figure in the sentence above is `#15198`'s and is stated
-# there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
+# delta; THIS delta's own re-pack is stated ONCE, in the `NEITHER PARENT'S SPELLING` clause BELOW
+# — so the +0.2 s figure is `#15198`'s and is stated
+# above, and `main`'s later landings are their own record. NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph above, because a second statement of the same span is the splice this block polices.
@@ -303,8 +303,8 @@ version: 1
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the only
 # pool difference this delta creates is the single member stated above, and THAT fold retired
-# nothing (the reverse direction — empty — is stated in the head-delta clause ABOVE; the
-# convention there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# nothing (the reverse direction — empty — is stated in the measured pool-delta passage ABOVE, and
+# is not restated here). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -326,8 +326,8 @@ version: 1
 # ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because these readings are
 # both true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier
 # base this resolution was taken against, whose data region below `fast_shards:` is NOT the one
-# carried here (that is `f1ab791f5c0e`'s; `#15330` (`bd08ba21199e5`) retired
-# `tests/test_docs_citation_refs.py` and its `durations` row between them) — the forward difference is SEVEN members on this tree
+# carried here (that is `eee7e9b530518`'s — `main`'s, the tip this branch merged; `#15330`
+# (`bd08ba21199e5`) retired `tests/test_docs_citation_refs.py` and its `durations` row between them) — the forward difference is SEVEN members on this tree
 # (`test_15147_participation_predicate.py`, `test_15251_security_baseline.py`,
 # `test_15316_migration_targets_declared.py`, `test_audit_doc_pins.py`, `test_http_fixture_seam.py`,
 # `test_install_cpu_torch_constraint_15284.py`, `test_pip_constraints_gate.py`) and the backward
@@ -435,11 +435,12 @@ version: 1
 # head, in BOTH directions: this lane adds no test file" — TRUE on the head that wrote it (the tree
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and FALSE AT THIS HEAD as well: this tree registers its OWN
-# suite (`tests/test_15147_participation_predicate.py`, `core`, with a `durations` row), so the
+# suite (`tests/test_15147_participation_predicate.py`, dual `core`+`sdk`, with a `durations` row), so the
 # forward difference is ONE member. `#15198` (`ea5ba926f28a`) took the ONE `core` registration the
-# pre-`#15198` heads carried (`test_15170_record_tenant_count.py`), which is why THOSE heads' both
-# set differences were `[]` (measured) — a past-tense reading, not this head's. ⛔ NOT THIS HEAD'S: this tree adds one `core` member and one `durations`
-# key, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
+# pre-`#15198` heads carried (`test_15170_record_tenant_count.py`), which is why the heads BETWEEN
+# `#15198` and this delta's own suite had both set differences `[]` (measured) — a past-tense
+# reading, not this head's. ⛔ NOT THIS HEAD'S: this tree adds one `core` member and one `durations`
+# key (the file registers on `core` AND `sdk` — two registrations, ONE pool member), and it states them once, in the measured pool-delta passage above. That is the same rot in the
 # other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -485,7 +486,7 @@ version: 1
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
+# `main`'s rows as well, which is WHY those rows put nothing in the delta rather than because no row exists. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
@@ -680,7 +681,9 @@ version: 1
 # on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
 # while the one added row
 # is in both — either way no set difference at this delta is theirs.
-# `durations` on this tree is `main`'s, MEASURED and stated once in the head-delta paragraph above;
+# `durations` on this tree is `main`'s PLUS this delta's ONE added key, MEASURED and stated once in
+# the head-delta paragraph above (the keys-only-head set is
+# `['test_15147_participation_predicate.py']`, the keys-only-main set `[]`, the value-diff `[]`);
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
 # reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
@@ -732,13 +735,14 @@ version: 1
 # what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
 # bound-to-its-revision rule is why that pair is corrected rather than carried. The worst shard
 # stayed at 27 m across all of them, which is why the watchdog moved for none.
-# ⛔ NO MOVE HAPPENS AT THIS DELTA: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
+# ⛔ NONE OF THOSE FOUR RE-PACKS IS THIS DELTA'S: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
 # landing (`ea5ba926f28a`, which added `tests/test_15170_record_tenant_count.py` on `core` with no
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
 # (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding the `tests/test_14919_rest_ingest.py`
 # row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
-# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THIS HEAD AND
+# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. THIS delta's own move is
+# stated above (the ONE row it adds re-packs the bins). ⛔ THIS HEAD AND
 # `origin/main` do NOT emit the same partition: measured with the verb on ITS OWN tree, `origin/main`
 # `eee7e9b530518` packs its twelve bins into two bands 0.1 s apart — EIGHT shards on the 795.1 s band
 # and FOUR on the 795.2 s band — while this head's split is the one the graded clause above states,
@@ -780,8 +784,8 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and no shared
 # `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the one `core` member and the one `durations` key its own THIS HEAD'S DELTA
-# clause names above, so neither map is equal to `main`'s here;
+# tree's delta is the one `core` member and the one `durations` key the measured pool-delta passage
+# names above, so neither map is equal to `main`'s here;
 # while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
