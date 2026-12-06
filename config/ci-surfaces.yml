@@ -252,7 +252,8 @@ version: 1
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
-# delta's OWN added member together with its single new weight, and
+# delta's OWN added member alone — it carries NO `durations` row, so it packs at the header default
+# `2.0` like any unrowed pool member — and
 # `--emit-push-matrix` on both trees is where that is settled — not
 # restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
@@ -742,9 +743,12 @@ version: 1
 # `795.0 / 794.9`, then `a6604af99bcd6` -> `795.1 / 795.2`, and `#15355`'s landing -> `793.9 /
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
-# CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is THIS FOLD'S BASE,
-# `ecc80bbb39`, which emits `10/2 at 795.2 / 795.1` (measured on that tree) — while `origin/main`
-# `571700e9`, the tree this head now stands on, packs `6/6 at 795.4 / 795.3` — and the `8/4 at
+# CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` AT THIS
+# HEAD, `571700e9`, which emits `6/6 at 795.4 / 795.3` (measured on that tree) — while the `10/2 at
+# 795.2 / 795.1` is `ecc80bbb39`, the head this branch was cut at and the base this ci-surfaces
+# replay was run against: `main`'s own `test_mcp_surface_eval.py` landing is the step from that `10/2`
+# to the `6/6`, so both figures are true of their own heads and only one of them is this delta's
+# input — and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
 # pointed at the old figure. With
 # `4d1cf139c849c` re-packing the bins between the first
