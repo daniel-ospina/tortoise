@@ -52,7 +52,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests._fork_guard import without_fork_guard  # noqa: E402
+from tests._fork_guard import without_fork_guard
 
 REPO = Path(__file__).resolve().parent.parent
 CI = REPO / ".github" / "workflows" / "ci.yml"

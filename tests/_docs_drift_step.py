@@ -23,7 +23,7 @@ no `--check` flag (this one verifies by default), which is precisely how the
 duplication went stale.
 """
 
-from tests._fork_guard import without_fork_guard  # noqa: E402  (#15408 — see `gate_scope_violations`)
+from tests._fork_guard import without_fork_guard  # #15408, see `gate_scope_violations`
 
 # Every invocation the step's `run:` block must carry, in order. The `pip
 # install` is first because the siblings after it need the package installed;

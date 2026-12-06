@@ -314,7 +314,7 @@ import yaml
 #: below ("this job can actually run, and its precondition can actually fire") are graded on
 #: the gate UNDER the guard: the guard skips FORK PRs only, and a member PR satisfies its first
 #: arm, so the predicate underneath alone decides whether the job — and its precondition — runs.
-from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: E402
+from tests._fork_guard import without_fork_guard as _without_fork_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_CI = ROOT / ".github" / "workflows" / "python-ci.yml"

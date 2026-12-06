@@ -31,14 +31,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import merge_throughput as mt  # noqa: E402
 
-from tests._fork_guard import without_fork_guard  # noqa: E402
-
 from tests._docs_drift_step import (  # noqa: E402
     EXPECTED_DOCS_DRIFT_STEP,
     GATE_ENV_ALLOWANCE,
     gate_env_violations,
     gate_scope_violations,
 )
+from tests._fork_guard import without_fork_guard  # noqa: E402
 
 
 def run_check(name, json=None, **opts):

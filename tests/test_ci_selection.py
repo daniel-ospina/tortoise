@@ -32,9 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 #: below grade whether a leg is DIFF-GATED (`slow_run`), unconditional, or free of an event
 #: filter; the guard is orthogonal to all three (it skips FORK PRs only, so a member PR's gate
 #: is untouched), and a pin comparing the raw string would red a correct change.
-from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: E402
-
-from tools.ci_selection import (  # noqa: I001
+from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: I001
+from tools.ci_selection import (
     SOURCE_PATTERNS, SHARED_MODULES, load_manifest, select, integrity, slow_file_issues,
     unlisted_tests, register_tests, register, classify_test_file,  # noqa: F401
     surface_audit, render_surface_audit, duplicate_entries,

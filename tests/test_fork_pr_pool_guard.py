@@ -69,7 +69,6 @@ WORKFLOWS = REPO / ".github" / "workflows"
 
 from tests._fork_guard import (  # noqa: E402
     FORK_GUARD_CORE,
-    GUARD_ARMS,
     admits_pull_request,
     is_guard,
     normalise,
