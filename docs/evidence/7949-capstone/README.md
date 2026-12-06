@@ -255,13 +255,13 @@ Two of them are still re-checked, because a surviving pin derives them from the 
 reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
 README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
 table-scoped one: the same two spans also print elsewhere in this document, so a step-table
-row alone dropping or misprinting them would NOT red it. The rest — the nine bare `:NNNN`
-step cites — are re-checked by nothing: the symbol each row names is the claim, and the
+row alone dropping or misprinting them would NOT red it. The rest — the eight bare `:NNNN`
+step cites in this table — are re-checked by nothing: the symbol each row names is the claim, and the
 number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
-the `result["classify_later"]` block at `:16171-16177` here, not in the log. The `8288-8292` cite is
-the `result["vet"]` block, and it is corrected to `:16181-16185` here — **not** to the `:8534-8538`
+the `result["classify_later"]` block at `:16894-16900` here, not in the log. The `8288-8292` cite is
+the `result["vet"]` block, and it is corrected to `:16904-16908` here — **not** to the `:8534-8538`
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes

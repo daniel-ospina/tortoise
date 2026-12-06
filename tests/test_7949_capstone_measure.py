@@ -5233,11 +5233,13 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 # a present-tense claim advertising a check that no longer runs. So, stated as
 # the tree is:
 #
-#   * KEPT — `_BUNDLE_DOCS` (below), `_BUNDLE_CITE`, `_BUNDLE_ROW_FILTER` and
+#   * KEPT — `_BUNDLE_CITE`, `_BARE_CITE`, `_BUNDLE_ROW_FILTER` and
 #     `_bundle_in_scope`. They only collect spans and select rows: `_cited_spans`
 #     uses them to answer "does this document print this number", which is the
 #     question `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
 #     asks. They resolve NOTHING and check nothing on their own.
+#   * KEPT for a DIFFERENT leg — `_BUNDLE_DOCS` (below). Its live reader is the E2
+#     retracted-phrase check, a CONTENT check; it is not a `_cited_spans` input.
 #   * GONE — the rule-parsing sweep (`_BUNDLE_RULES`, `_bundle_sweep`,
 #     `_bundle_missing`, `_bundle_rule`, `_paragraph_spans`, `_BUNDLE_HISTORICAL`).
 #     Nothing resolves a cite against `sdk.py` / `edges.py` / `extractor_v2.py` any
@@ -5246,10 +5248,10 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     each row names is the claim; the number beside it is a convenience that may
 #     lag `main`.
 #
-# The two row-scoped documents stay row-scoped for the reason they always were:
-# the index routes 142 table rows and the extractor's architecture doc carries
-# ~15 cites belonging to other epics, so another epic's `sdk.py` cite must not be
-# told to add a phrase for a line it is not about.
+# ONE document is row-scoped: `docs/00_index.md` routes ~140 table rows, so another
+# epic's `sdk.py` cite there is not about these numbers. The extractor's
+# architecture doc was row-scoped too until 2026-12-06, when its filter was
+# deleted with the sweep; it is unscoped now, and nothing reads it.
 
 _BUNDLE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),
@@ -5282,7 +5284,7 @@ def _bundle_in_scope(doc_name: str, line: str) -> bool:
 
     Only for a scoped document, and only by the ROW the cite sits on: the unit is
     the line, never the paragraph (which is the whole markdown table for the
-    index). An unscoped document is swept whole.
+    index). A document with no filter is in scope whole.
     """
     scope = _BUNDLE_ROW_FILTER.get(doc_name)
     return scope is None or bool(scope.search(line))
@@ -5613,7 +5615,8 @@ _BARE_CITE = re.compile(r"(?<![\w:./])`(:\d+(?:-\d+)?)`")
 
 #: The documents whose prose prints the per-surface numbers. `E1-E5-PROOFS.md`,
 #: the probes and `EXTRACTOR-V4-ARCHITECTURE.md` do not restate the flag/gate set,
-#: so they are not this leg's business (their own cites are swept above).
+#: so they are not this leg's business (nothing sweeps their cites any more — see the
+#: KEPT/GONE note above `_BUNDLE_DOCS`).
 _BARE_CITE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),
     ("docs/00_index.md", _REPO / "docs/00_index.md"),
