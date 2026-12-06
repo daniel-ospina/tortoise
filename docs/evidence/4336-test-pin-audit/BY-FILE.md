@@ -19,7 +19,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_ci_selection.py` | 5 | 0 | 0 | 0 | 5 | 0 |
 | `tests/test_evidence_8503_claims.py` | 5 | 0 | 0 | 0 | 0 | 5 |
 | `tests/test_extractor_cost_measure.py` | 5 | 5 | 0 | 0 | 0 | 0 |
-| `tests/test_mcp_bridge.py` | 5 | 3 | 2 | 0 | 0 | 0 |
+| `tests/test_mcp_bridge.py` | 5 | 0 | 5 | 0 | 0 | 0 |
 | `tests/test_state_value_verbatim_10360.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_window_quality_m2.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_11739_composed_gate_probe.py` | 4 | 4 | 0 | 0 | 0 | 0 |
@@ -54,7 +54,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_ci_check_repair.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_ci_import_closure.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_claim_dense_leg_13732.py` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tests/test_client_status_vocabulary.py` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tests/test_client_status_vocabulary.py` | 1 | 0 | 1 | 0 | 0 | 0 |
 | `tests/test_cohort_cost_cap.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_consent_key_runbook_10488.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_e1_e2_measurement.py` | 1 | 1 | 0 | 0 | 0 | 0 |
@@ -68,10 +68,10 @@ Total **256 rows** across **71 files**.
 | `tests/test_mcp_selfcheck.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_memory_md_hygiene.py` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `tests/test_oauth_consent_bff_routes.py` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tests/test_onboarding_variants.py` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tests/test_onboarding_variants.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_paired_expansion_ab_2518.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_queue_window_observe.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_rebuild_config_preservation.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_retention_promise.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_surface_manifest.py` | 1 | 0 | 1 | 0 | 0 | 0 |
-| `tests/test_website_static.py` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tests/test_website_static.py` | 1 | 0 | 0 | 1 | 0 | 0 |

@@ -85,7 +85,7 @@ That excludes the two shapes a text grep gets wrong, and both were observed and 
 
 ```bash
 # 1. the population primitives (how to see the candidate space)
-git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,718 files
+git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,719 at this head (1,718 before this PR's own test file)
 git ls-files '*test*.sh'                                 # 20 files
 
 # 2. the report — the authoritative enumeration
@@ -146,9 +146,9 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
-| **PIN** | **200** | delete — no owner permission is required to change this artifact |
-| **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
-| **UNCERTAIN** | **8** | do not touch — the specific question that would settle each row is named |
+| **PIN** | **194** | delete — no owner permission is required to change this artifact |
+| **CANONICAL** | **38** | **keep** — the test is not the gate; gate the PERMISSION |
+| **UNCERTAIN** | **10** | do not touch — the specific question that would settle each row is named |
 | **BEHAVIOUR** | **5** | scanner false positive — grades the product (a selector's answer), not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
 
@@ -157,7 +157,7 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 The deletion work batches well: **`tests/test_s3_prior_ablation.py` carries 29 PIN rows**, then
 `test_curation_11469.py` 18 and `test_s4_reeemit_tax.py` / `test_ax_write_eval.py` 16 each. The ten
-files carrying the most PIN rows carry 128 of the 200 pins (counted from the `PIN` column, not from
+files carrying the most PIN rows carry 128 of the 194 pins (counted from the `PIN` column, not from
 the largest row counts — `test_bridge_table.py` has many rows and none of them is a pin).
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
@@ -179,7 +179,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
-| shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 2 rows** (`test_mcp_bridge.py`) | **NO** |
+| shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 7 rows across 3 test files** (`test_mcp_bridge.py` 5, `test_client_status_vocabulary.py` 1, `test_ci_selection.py` 1 — all CANONICAL except that last one, which is BEHAVIOUR) | **NO** |
 | machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each** (`test_deploy_workflow.py` ×3). CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
 
@@ -233,13 +233,15 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 - **The `artifact` column is a resolved path, and one residual class still degrades to a leaf.**
   `(BUNDLE / "README.md").read_text()` — where the directory is held in a NAME, not a literal —
   resolves to the root `README.md` (it is a tracked path, so the join step finds it). **47 rows still
-  name a bare basename**, and for most of them that is not the document read (evidence-bundle and tool
-  READMEs, a shipped dashboard `SKILL.md`). They are classified on the same reasoning as their true
-  document — all prose, no canonical-set member — so no verdict flips *today*, but that is a property
-  of this population, not of the instrument. **The deletion lane must therefore re-derive `artifact`
-  from the source for any row it acts on**, and treat a bare-basename cell as unverified. Two rows
-  that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md` /
-  `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL** rather than PIN.
+  name a bare basename**, and that splits: **42** degrade to the root `README.md` (not the document
+  read — evidence-bundle and tool READMEs, a shipped dashboard `SKILL.md`), while **5** are the
+  CORRECT root file (`requirements.txt` 1, `AGENTS.md` 3, `MEMORY.md` 1) and need no re-derivation. The
+  42 are classified on the same reasoning as their true document — all prose, no canonical-set member
+  — so no verdict flips *today*, but that is a property of this population, not of the instrument: the
+  42 include rows whose true document is a shipped skill. **The deletion lane must therefore re-derive
+  `artifact` from the source for any row it acts on**, and treat a bare-basename cell as unverified.
+  Two rows that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md`
+  / `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL** rather than PIN.
   `_is_text_read()` now resolves the path expression instead of the whole call (the encoding kwarg was
   treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
   off the root `README.md`. The name-held residual is #15400.
