@@ -25,8 +25,8 @@ is correct.
 gap in all three reports: nothing in the product compared "the code this process
 loaded" against "the code on disk".
 
-**What would have falsified the grouping:** two different failure mechanisms — e.g.
-#8719 being a genuine packaging/import defect and #9494 being only a bad error
+**What would have falsified the grouping:** two different failure mechanisms — for
+instance #8719 being a genuine packaging/import defect, and #9494 being only a bad error
 message. Falsification test performed: the symbols named in both reports exist and
 import cleanly in a fresh interpreter (`from tortoise.vector_write import
 stored_embedding_vector_expr` → OK; `git grep 'def _ledger_record'` → present at
@@ -46,7 +46,7 @@ byte-identical rewrite is not drift. It reached **two** consumers:
 Both require the reader to already be asking, or to already be failing. Measured
 on `origin/main` at dispatch:
 
-```
+```console
 $ # a measured-stale process answers a NORMAL call
 FRESH  meta = {}
 STALE  meta = {}
@@ -77,14 +77,14 @@ vocabulary to ask "is this process serving the repo?".
 
 ### After
 
-```
+```text
 FRESH  stale = False tracked = 80
 STALE  stale = True count = 1
 STALE  hint  = STALE PROCESS (not stale code): this server imported tortoise.sdk at
                start and it has changed on disk since …
 ```
 
-```
+```console
 $ tortoise mcp-status           # OK line, stale server
 Tortoise MCP: OK: … — ⚠️ SERVER CODE IS STALE: this server is serving the module
 graph it imported at start and 2 file(s) changed on disk since (tortoise.sdk,
@@ -154,7 +154,7 @@ remembered: `grep -c '^def test_\|^async def test_' tests/test_code_freshness_94
 (`git archive origin/main`) at `/tmp/wt9494pre`, `PYTHONPATH` pinned to the export
 (verified: `tortoise.__file__` resolves there, not to the lane's editable install):
 
-```
+```text
 7 failed, 1 passed, 29 deselected
 FAILED …::test_a_stale_process_says_so_on_a_SUCCESSFUL_reply
         AssertionError: a successful reply carried no stamp at all
