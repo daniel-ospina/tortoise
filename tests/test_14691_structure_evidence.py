@@ -5418,10 +5418,23 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # was GREEN here and in `tests/test_expand_relationships_6976.py` (105 + 19
     # passed). No leg count is pinned — only that no traversed relationship is
     # untyped — so a query written in two legs or five is graded the same.
-    traversed = re.findall(r"-\[([^\]]*)\]", code)
+    # ⛔ SPACING IS SPELLING, NOT CONTENT — the rule `_TYPE_FILTER` already states
+    # (#15187 review, P2). Requiring `-[` to be ADJACENT made this check blind one
+    # space deep: `MATCH (n) - [r] - (op)` is identical Cypher, emptied the same
+    # filter, and stayed GREEN in both files (measured), while a formatter that merely
+    # respaced the three real legs red the "traverses no relationship" assert — a
+    # false RED that would have read as thoroughness. Compact first, as the D1 arrow
+    # arm already does.
+    compact = re.sub(r"\s+", "", code)
+    traversed = re.findall(r"-\[([^\]]*)\]", compact)
     assert traversed, (
         f"`get_relationships` traverses no relationship at all: {code[:160]!r}")
-    untyped = [rel for rel in traversed if ":" not in rel]
+    # ⛔ A COLON IS NOT A TYPE (#15187 review, P3): `[r {idx: 0}]` has its filter
+    # removed and a PROPERTY MAP left behind — `":" in rel` called that typed and the
+    # read traversed everything (measured GREEN). A relationship type is the colon in
+    # the FIRST position, after an optional variable name.
+    untyped = [rel for rel in traversed
+               if not re.match(r"(?:[A-Za-z_]\w*)?:", rel)]
     assert not untyped, (
         f"`get_relationships` traverses {untyped} with no relationship TYPE, so the "
         f"read covers every predicate — D4's 'only IMPL|NAND|hasPart' is then false")
@@ -5439,6 +5452,16 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
         "D4's code_path names neither the module that NAMES the expand leg "
         f"(`entity_reads.py`) nor the one that composes the query it grades "
         f"(`search_engine.py`): {cited!r}")
+    # ⛔ AND THE CITED FILE MUST EXIST (#15187 review, P3). Dropping the hard-coded
+    # `is_file()` was right — it asserted one repo fact twice, from a literal the
+    # citation could drift away from — but it left "a file this tree does not have"
+    # ungraded (measured: moving `tortoise/entity_reads.py` away left both arms
+    # GREEN). Parsed FROM the citation, so it moves with it, and it is not dead
+    # weight: deleting the named file reds it.
+    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    assert cited_file, f"D4's code_path names no file at all: {cited!r}"
+    assert (REPO / cited_file.group(0)).is_file(), (
+        f"D4's code_path names {cited_file.group(0)}, which this tree does not have")
 
     # ⛔ IN MEMORY, for the reason the D1 arm above states: no committed artifact is
     # written, so a killed run cannot leave `out/readback.json` mutated.
@@ -5945,13 +5968,12 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     bundle from a measured head, and pinning a live test to them is the drift class
     behind #15187, #15411 and #15412. What each claim is ABOUT is graded against the
     SYMBOL (`_query_literals`), never against a committed ordinal and never against
-    prose (#15187). ⛔ So the two files are DELIBERATELY DIFFERENT and the pair is the
-    claim: `entity_reads.py` is where the read is named, `search_engine.py` is where
-    the query is composed and graded. Re-pointing D4's `code_path` at
-    `search_engine.py:6917-6945` is REFUSED on purpose (measured) even though that
-    range holds the query, because the finding is about `expand_relationships` being
-    the leg `entity_reads` names — drop the `entity_reads` citation and the sentence
-    still says "the read covers … only" about a module that no longer names any read.
+    prose (#15187). ⛔ SO THE TWO MODULES ARE BOTH TRUTHFUL AND BOTH ACCEPTED: D4's
+    `code_path` may name `entity_reads.py` (where the read is NAMED) or
+    `search_engine.py` (where the query is COMPOSED and graded), and re-pointing it at
+    the query it actually quotes is ACCEPTED, not refused — a guard that reds on a
+    MORE accurate citation is the re-pin treadmill (measured: both accepted, an
+    unrelated module still refused, and the cited file must exist).
     """
     score = _score()
     readback = _readback()
@@ -6040,6 +6062,13 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
         f"D1 cites {cited!r} for the expand read, but the citation names neither the "
         "module that NAMES that leg (`entity_reads.py`) nor the one that composes it "
         "(`search_engine.py`)")
+    # …and the cited FILE must exist, parsed from the citation so it moves with it
+    # (#15187 review, P3): dropping the hard-coded `is_file()` left a citation naming
+    # a deleted module GREEN (measured: `mv tortoise/entity_reads.py` away).
+    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    assert cited_file, f"D1's expand citation names no file at all: {cited!r}"
+    assert (REPO / cited_file.group(0)).is_file(), (
+        f"D1's expand citation names {cited_file.group(0)}, which this tree does not have")
 
     # ── D3: the counts must be the probes they name
     d3 = findings["D3"]["evidence"]
