@@ -92,21 +92,35 @@ def test_the_status_leg_routes_through_the_shared_declaration(monkeypatch):
 def test_a_label_whose_layer_has_no_status_is_not_read_as_live(monkeypatch):
     """The two spellings DISAGREE here — which is why there must be only one.
 
-    ``:Event`` carries ``eventStatus``, so ``status_as_reported(None,
-    label="Event")`` reports ``""`` ("this layer exposes no ``status``"), never
-    ``live``. A widened compared set therefore has to see the divergence; the
-    pre-fix inline copy reported ``live`` and silently passed.
+    ⚠️ **RETARGETED by #15147.** This test used ``:Event`` as its
+    no-status-family label, because #13100 made it one. The owner REVERSED that
+    on 2026-12-03 (#15147): an ``:Event`` now carries the same four-word
+    lifecycle every knowledge kind does, so ``status_as_reported(None,
+    label="Event")`` reports ``"live"`` and the old fixture proves nothing.
+
+    Since #15147 **no real label lacks the family**, so the property is pinned by
+    CONSTRUCTION instead: remove one label from the declaration and widen the
+    compared set to it. An inline ``(gv or "live")`` default would report no
+    divergence; the shared declaration reports ``""``, so the mismatch appears
+    and this leg reds. That is exactly what the finding protect: the NEXT label
+    whose layer has no ``status`` family, not today's list.
     """
+    from tortoise import live as live_module
+
     monkeypatch.setattr(
-        consistency, "_STATUS_COMPARED_LABELS", frozenset({"Object", "Subject", "Event"}))
+        live_module, "STATUS_CARRYING_EPISTEMIC_LABELS",
+        frozenset({"Object", "Subject"}))
+    monkeypatch.setattr(
+        consistency, "_STATUS_COMPARED_LABELS",
+        frozenset({"Object", "Subject", "Event"}))
 
     journal, graph = _rows(label="Event", journal_status="live", graph_status=None)
     mismatches, count, _ = consistency._compare_entities(journal, graph, set(), set())
 
     assert count == 1, (
-        "a journal `live` against an ABSENT :Event status must be reported — "
-        "an :Event has no `status` family, so `\"\"` is not `\"live\"`; the "
-        f"inline copy said live and passed vacuously. got {mismatches!r}")
+        "a journal `live` against an ABSENT status on a label the DECLARATION "
+        "says carries no `status` family must be reported — `\"\"` is not "
+        f"`\"live\"`; the inline copy said live and passed vacuously. got {mismatches!r}")
     assert mismatches[0]["field"] == "status", mismatches
 
 

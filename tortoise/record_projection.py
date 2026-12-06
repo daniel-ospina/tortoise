@@ -4970,6 +4970,31 @@ _TERMINAL_POINT_STATUSES: tuple[str, ...] = (
     "archived", "deprecated", "outdated", "retracted", "superseded",
 )
 
+#: The pipeline slot that records an ending, restated from
+#: `live.TERMINAL_STAGE_SLOT` for the SAME STANDALONE reason as the status set
+#: above (this module is loaded by file path in the PGlite harness, where
+#: `tortoise.live` is not importable). Pinned to the canonical literal by
+#: `test_the_position_axis_is_read_from_the_props_carrier`.
+_TERMINAL_POINT_SLOT: str = "terminal"
+
+#: The position-axis prop NAMES, the ones a `public.point` row can carry in its
+#: `props` tail (the journal names `_split_properties` tails verbatim).
+#:
+#: ⛔ THE PAIRING IS LOAD-BEARING, and the values must not swap (#15122): swapping
+#: them makes any pipeline-slot-bearing point read TERMINAL and re-parents
+#: `public.relation` rows at LIVE points; re-pointing an arm at the other constant
+#: does the same from one side. Both are pinned against the literal spellings in
+#: `test_the_position_axis_is_read_from_the_props_carrier`. There is deliberately
+#: no tuple over the two names — each arm reads its own constant, so an ordered
+#: listing would be a test fixture living in production code.
+#:
+#: ⛔ Not "written by" either: `pipeline.stage_move_props` emits BOTH names among
+#: others, but it is NOT the writer of `isClosed` on a `:Point` — that is the props
+#: passthrough, which stores a non-boolean verbatim (the REACHABLE residual
+#: `live.py:184-199` records). The DOOR is what pins the carrier.
+_POSITION_PROP_IS_CLOSED: str = "isClosed"
+_POSITION_PROP_PIPELINE_SLOT: str = "pipelineSlot"
+
 #: The bound on the `superseded_by` chase. The graph's `_final` walks its fold
 #: map, which cannot cycle; the record's is a table walk, so the recursion is
 #: both depth-bounded and `path`-guarded. The MOVE reads ONE hop (`depth = 2`,
@@ -4985,8 +5010,9 @@ _SUPERSEDE_CHAIN_DEPTH = 32
 
 
 def _terminal_point_sql(alias: str) -> str:
-    """The TERMINAL half of `live._terminal_excluded` over one `public.point`
-    alias, as SQL.
+    """The SQL mirror of `live._terminal_expression`'s four arms over one
+    `public.point` alias: lifecycle word, legacy `outdated`, `isClosed`, and a
+    stage in the `terminal` pipeline slot.
 
     The statuses are INLINED rather than bound: they are a fixed vocabulary this
     module declares (never caller input), and keeping them out of the parameter
@@ -5002,10 +5028,115 @@ def _terminal_point_sql(alias: str) -> str:
     '{}')`). A `props ->> 'outdated'` leg is therefore DEAD — it was always NULL,
     so a `PointInvalidated` point (flag set, status untouched) read as LIVE here
     while the fold read it as terminal.
+
+    ⛔ THE POSITION AXIS (#15116) IS THE OPPOSITE CASE, and the `outdated`
+    lesson is why it is worth stating: it reads `props` BECAUSE there is no
+    column to read. `public.point` has no `is_closed` and no `pipeline_slot`
+    column, and neither name is in the schema's `chk_point_props_no_derived`
+    refusal list, so the `props` tail is the marker's only **column-less**
+    destination — the same carrier the rest of this layer already reads
+    (`record_vector`, `props.get("isClosed")`). ⛔ "Column-less" is not "live":
+    the split's other destinations still apply (`drop`, `_STORED_ONLY_IF_COLUMNED`,
+    `GENERATED_COLUMNS`, `DERIVED_COLUMNS`, the refusal arm), plus
+    `_RECORD_ONLY_KEYS` and each effect's `from_payload`/`renames` upstream — and
+    any one of them eating this name makes the arm INERT with the schema
+    assertions still green (two review cycles each measured a different path to
+    that). `tests/test_record_projection.py::
+    test_the_position_axis_is_read_from_the_props_carrier` drives a REAL
+    `PointRevised` record and requires both names in the emitted `props`
+    parameter; that test, not this paragraph, is what keeps the carrier live.
+
+    ⛔ WHICH DOOR PUTS THE MARKER IN THE RECORD — stated because the obvious
+    reading is WRONG and a lane that trusts it will measure #15116 still live
+    (verified against the producers, not their names):
+      * `sdk.update_point(..., isClosed=True)` — `emit_props`
+        (`sdk.py:24248-24253`) reaches `_emit_event("PointRevised", **emit_props)`,
+        so the marker IS journalled and DOES land in this `props` tail;
+      * creation snapshots (`PointAdded`) carry it the same way;
+      * ⛔ `sdk.update_knowledge(point_id, isClosed=True)` does NOT: its Point arm
+        journals only `journaled_updates` (annotator dims + `mentions`,
+        `sdk.py:56047-56051`) and `_BELIEF_PROPS` (`sdk.py:8882`), so `isClosed`
+        is applied to the LIVE GRAPH and never journalled — and when nothing else
+        changes, no record is emitted at all (`sdk.py:57832-57835`). The marker is
+        then absent from `public.point.props` and this arm correctly reads the row
+        it is GIVEN (live), which is a WRITE-SIDE residual, not a defect of this
+        predicate. `live.py:519-524` makes the same statement about the GRAPH,
+        where it is true, and it is not evidence about the journal.
+
+    ⛔ WHAT THIS ARM CAN AND CANNOT CHANGE — measured, because the honest scope is
+    narrower than "#15116 was a live resurrection" and a reader who believes the
+    stronger claim will plan the wrong follow-up. This predicate feeds the chain
+    MOVE, whose anchor is the descriptor's `src` — the point being superseded —
+    read from `public.point` AS THE RECORD HOLDS IT AT THAT MOMENT. On every
+    PRODUCER-ordered journal the `PointSuperseded` patch has already written
+    `status='superseded'` + `outdated=true` on that row BEFORE the descriptors
+    run (that patch's own literals, and `sdk.supersede_point`'s order), so the
+    LIFECYCLE arm already answers and these `OR` arms — monotone — cannot change
+    the verdict. The arms decide only where the record's anchor is closed on the
+    POSITION axis alone: a journal carrying `superseded_by` without the patch,
+    which no producer emits. `supabase/tests/pglite/validate.mjs`'s
+    `9972-closed` case is exactly that shape, executed against a real database
+    (and its `isClosed: false` twin), so the arms cannot rot into decoration
+    unnoticed. So: the defect was an INCOMPLETE MIRROR (four arms in the Cypher
+    gate, two here) with a fail-open direction, not a measured row loss on a
+    producer journal — and the `props`-carrier arm changes no existing verdict
+    wherever the anchor is already terminal.
     """
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
-            f"OR coalesce({alias}.outdated, false) = true)")
+            f"OR coalesce({alias}.outdated, false) = true "
+            # The position axis, in the POSITIVE direction — the mirror of
+            # `_terminal_expression`'s two `<> false` / `= 'terminal'` arms. A
+            # row carrying NEITHER prop coalesces to `(false, '')` and keeps its
+            # verdict. A row that DOES carry one gains a terminal reading where
+            # the lifecycle arm did not already have one — see the docstring: for
+            # a producer-ordered journal the anchor is already terminal, so this
+            # is mirror fidelity there, and a verdict change only on the
+            # `superseded_by`-without-patch shape.
+            #
+            # ⛔ `<> 'false'::jsonb` on the JSONB VALUE, never `->> = 'true'` on
+            # its TEXT (measured): `->>` stringifies, so a
+            # stored `1`/`"yes"` became `'1'`/`'yes'` and read LIVE here while
+            # BOTH the Cypher arm (`coalesce(n.isClosed, false) <> false`) and
+            # this layer's own `record_vector` leg (`bool()`, so truthy) called it
+            # ENDED — i.e. the text form reintroduced the delete-leg resurrection
+            # this arm exists to close, for every TRUTHY non-boolean. Why the
+            # Cypher arm answers TRUE for a non-boolean at all: **FalkorDB compares
+            # types STRICTLY** (`live.py:410-414`), so a non-boolean matches the
+            # `<> false` comparison while it matched NEITHER side of the old
+            # `= true` / `= false` pair — NOT a type-rank comparison (jsonb does
+            # rank its scalars, Null<String<Number<Boolean<Array<Object; FalkorDB's
+            # is strict-type inequality). This arm needs only one property: values
+            # of different types never compare equal. It agrees with the measured
+            # Cypher table (`live.py:174-178`) because both were measured. The FALSY
+            # non-boolean class (`0`, `0.0`, `""`) is NOT out of contract the way
+            # `outdated` is — `live.py:184-199` records it explicitly: `isClosed`
+            # rides the props passthrough VERBATIM (`update_knowledge(id,
+            # isClosed=0)` STORES the integer), so it is REACHABLE, the residual is
+            # INHERITED from #13034, and the fix is intake normalisation — not a
+            # cast here. This arm follows the CYPHER arms rather than `bool()`
+            # because it mirrors the LIVE gate — ⛔ NOT because "the record rebuilds
+            # what the Cypher legs materialised", which is FALSE on the replay route
+            # (verified: `isClosed`/`pipelineSlot` appear
+            # NOWHERE in `projection/__init__.py`, so `_revise_point`'s enumerated
+            # `set_clauses` never replays the position axis). So a point closed
+            # after creation LOSES the marker in a `rebuild_all`, while this arm
+            # (which reads the journalled props) keeps it: that fold gap is a
+            # separate residual — a WRITE/REPLAY-side defect, filed as **#15129**
+            # (it owns the record-vs-rebuild MOVE divergence too) and out of scope
+            # here — and on this value class the intra-layer
+            # consequence is stated rather than hidden: `record_vector`'s `bool()`
+            # leg reads LIVE where this arm reads TERMINAL. Same root cause and
+            # same value class as #13034's Python/Cypher asymmetry, but NEWLY
+            # VISIBLE between these two record-side readers: before this arm the
+            # MOVE's gate ignored the position axis outright, so the two could not
+            # disagree.
+            # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
+            # absent prop) coalescing to `false`.
+            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
+            f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
+            f"OR coalesce({alias}.props ->> '{_POSITION_PROP_PIPELINE_SLOT}', '')"
+            f" = '{_TERMINAL_POINT_SLOT}')")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,
@@ -5022,8 +5153,19 @@ def _supersede_chain_cte(org_id: str, graph_id: str,
     Columns: `node_key` (this hop), `next_id` (its successor, NULL at the end),
     `depth` (1 = `src`), `path` (the cycle guard — Postgres forbids a second
     reference to the recursive CTE, so the walk carries its own path), and
-    `terminal` (`live.is_terminal_status` for THIS hop, which is what
-    `_src_is_terminal` reads on the graph side).
+    `terminal` — `_terminal_point_sql` for THIS hop, i.e. the POSITIVE-direction
+    restatement of `live._terminal_expression`, the De Morgan dual of
+    `live._terminal_excluded`, which is what `_src_is_terminal` reads on the
+    graph side. ⛔ NOT `live.is_terminal_status`: that Python arm answers the
+    falsy-non-boolean class differently from the Cypher arms (#13034's inherited
+    residual, `live.py:184-199`). ⛔ And NOT what the graph's REPLAY materialises:
+    `_revise_point` folds no position axis (#15129), so `_src_is_terminal` over a
+    REVISED-and-rebuilt node and this column can disagree, and the record's MOVE
+    then fires where a rebuild-driven `_terminal_excluded` would not. (That
+    divergence cannot arise through the supersede chain itself: the
+    `PointSuperseded` patch sets `status='superseded'`, which survives a rebuild.)
+    This column's commitment is to the CYPHER ARMS on one stored value, nothing
+    further.
     """
     terminal = _terminal_point_sql("n")
     return (
