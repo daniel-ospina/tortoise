@@ -5674,9 +5674,10 @@ def _cited_range(text: str):
 def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     r"""Reds if a door finding's `code_path`/citation, or its counted population, lies.
 
-    This function carries D1's two cited ranges and D6's owner population; the
-    "all six" it used to claim was never true (D2/D4/D5 have no arm here), and
-    D6's citation arm is now deleted outright (#15411) — see the note below.
+    This function carries D1's two cited ranges, D3's counted populations and
+    D6's owner population; the "all six" it used to claim was never true (D2/D4/D5
+    have no arm here), and D6's citation arm is now deleted outright (#15411) —
+    see the note below.
 
     ⛔ #14691 review, round 10. The round-9 arm pinned D4's range; the reviewer then
     measured the SAME defect on the other three findings — every one of these is
