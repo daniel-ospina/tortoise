@@ -861,6 +861,19 @@ response_fields:
     to judge the correction. Absent when the successor carries neither spelling. #14721'
   unchanged_when_off: NO — additive key inside an existing block, present only when the successor names a session.
     Not flag-gated
+- response: tortoise_search
+  field: superseded_by
+  emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor — the successor as the
+    WRITE DOOR stored it, which for a non-Point family is its NAME verbatim (§4.2/§4.3: `_supersede_entity`
+    takes an id and stores `str(name).strip()`), never an id and never a block. The OBJECT arm has served this
+    since its status projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier, i.e.
+    the reason the field is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought
+    the sibling `status` key to the same rows (`live`, or the stored word — a key Points have carried since
+    `#1353` D8 and Objects since `#1350`, read as `live` rather than `""` since `#10524`), so a replaced
+    Subject is labelled as well as ordered. THIS SPELLING never appears on a Point, whose carrier is the
+    `superseded_by` block the two rows above describe. #14853'
+  unchanged_when_off: 'NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
+    carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.'
 - response: tortoise_recall
   field: recall_ranking.draft
   emitted_when: 'the row is a Point with status `draft` — present only when true (the #1353 D8 / #2294 additive

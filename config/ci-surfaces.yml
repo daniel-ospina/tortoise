@@ -176,11 +176,11 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb, on THIS tree, whose pool is
-# those rows MINUS the two `durations` entries this delta retires, packs seven at 794.4 s
-# (a, e, g, h, i, k, l) and five at 794.5 s (b, c, d, f, j), so
-# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# those rows MINUS the two `durations` entries this delta retires, packs seven at 794.9 s
+# (a, e, g, h, i, k, l) and five at 795.0 s (b, c, d, f, j), so
+# `ceil(795.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.0 = 2.0377) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -206,7 +206,7 @@ version: 1
 # CARRIES (`test_the_fast_shards_header_block_calls_a_row_only_what_has_one`), and no row for
 # them survives to be named; the entries are REMOVED rather than zeroed, because a `durations` row
 # for a deleted file fails `tools/ci_selection.py --integrity`. Those two retirements are the only
-# bin move at this delta: they take `origin/main`'s `eight at 794.6 / four at 794.7` to this
+# bin move at this delta: they take `origin/main`'s `eight at 795.1 / four at 795.2` to this
 # head's `seven at 794.4 / five at 794.5`, -0.2 s on the worst shard — the retired 0.2 s and 2.1 s
 # of pool weight leaving a pool `main` GREW while this branch sat, re-packed over twelve bins, so
 # EVERY shard moves and none is a measurement — with the worst shard staying on the same 27 m
@@ -6025,6 +6025,20 @@ surfaces:
   # follows) — see the `api` entry.
   - test_capture_backlog_4197.py
   - test_audit_fallback_home_isolation.py
+  # #4336 Part A: the doc-pin census renderer. The tool is an analysis instrument,
+  # but its OUTPUT is `docs/evidence/4336-test-pin-audit/ROWS.md`, a committed
+  # document the REQUIRED `docs` check lints — and a bad `code_span` there reddened
+  # that check with 46 `MD038` findings. The suite pins the renderer's contract
+  # (one GFM cell per row, fence longer than any run inside, pipe escapes that
+  # leave an ODD backslash run) so the same class cannot re-red it silently.
+  # An UNLISTED `tools/` diff is a flat `NON_PYTHON_PREFIXES` entry, so it takes
+  # the docs-only early return and selects no surface (others select `sdk`/`api`/
+  # `eval`, or the full matrix) — `CORE_ALSO` in `tools/ci_selection.py` carries
+  # `tools/audit_doc_pins.py` so the diff that can break the renderer actually
+  # runs this suite. An unclassified
+  # `tests/**/test_*.py` also reds `--integrity`, a `needs:` leg of the REQUIRED
+  # `python-ci-gate`. Hermetic: stdlib only, no DB, no network.
+  - test_audit_doc_pins.py
   # #9675 Step 1: the write-pipeline eval instrument's scoring rules. Registered
   # here because `tools/ax_write_eval.py` matches no SOURCE_PATTERNS rule, so the
   # ONE thing a diff that edits the instrument must run is the file pinning its
@@ -8101,6 +8115,19 @@ surfaces:
   # (scratch trees; the live I1 read is injected) — it pins
   # tools/mergify_config_guard.py, which `core` runs on engine-wide changes.
   - test_mergify_config_guard.py
+  # #15284 review round 2 (P2): the pip-constraint drift gate. Hermetic (scratch
+  # repo trees; the committed tree is one of the arms) — it pins
+  # `.github/scripts/pip-constraints-check.py`, which `manifest-integrity` runs on
+  # every diff, and it is the file that makes that gate's fail-closed arms refuse
+  # a mutation instead of only being exercised by hand in a PR description.
+  - test_pip_constraints_gate.py
+  # #15284: the `install-cpu-torch` action WRITES `PIP_CONSTRAINT`, and the fix for the floated
+  # `fastapi`/`opentelemetry-api` pair depends on that write MERGING the workflow's file instead of
+  # replacing it. This pins the merge by RUNNING the action's own block (parsed from the YAML, never
+  # text-scraped): the inherited pins survive, three consecutive invocations are byte-identical with
+  # one `torch==` line, and an unreadable inherited path exits 1 leaving no output.
+  # Hermetic: bash, `tmp_path`, one YAML parse — no DB, no network, no key, no torch install.
+  - test_install_cpu_torch_constraint_15284.py
   - test_drift_guard.py  # #4174: the branch-drift gate must FETCH before it measures (a stale `origin/main` is not a pass) and must fail on a conflict-free revert, reporting paths + line counts
   # #4503: dual-registered -- the file also pins the EP edge-flush /
   # rebuild behaviour of `tortoise/ep.py` + the projection replay
@@ -14450,8 +14477,8 @@ carve_out:
 # WHY THE FIX IS HERE AND NOT IN THE WORKFLOW: the tier-2 PR legs are URI-EMPTY
 # (present and empty, never unset) BY DESIGN — both the URI and EXPECT_URI are
 # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape (it
-# arms only when full==true, where both are set; python-ci.yml:600-602 and
-# 1367-1368, epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
+# arms only when full==true, where both are set; python-ci.yml:1254-1255 — the
+# tier-2 branch that empties both — epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
 # reversal of a recorded decision, not a fix. A file that cannot collect in a
 # URI-less leg must therefore not be handed to one — the exact MIRROR of
 # `carve_out` above, which excludes files that cannot run in a URI-SET leg.
@@ -14466,7 +14493,7 @@ carve_out:
 # The derivation is BEHAVIOURAL, not syntactic. It runs the failing CI command
 # itself — `pytest --collect-only` over the candidate modules with the leg's own
 # environment shape (`TORTOISE_DB_URI` PRESENT AND EMPTY, not removed; see
-# python-ci.yml:606-624 and :671) — and takes "this module produced no nodeids"
+# python-ci.yml:1254-1255) — and takes "this module produced no nodeids"
 # as the rule. Four review cycles tried a static predicate (module `if`s, alias
 # renames, local wrappers, class bodies, decorators, lambdas, `**kwargs`
 # forwarding, constructed env names, transitive helpers, default arguments,
@@ -16119,6 +16146,8 @@ durations:
   test_onboarding_variants.py: 1.3  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 1.0
   test_operator_source_unit.py: 0.1
   test_pair_label_runner.py: 0.1  # ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 0.3
+  test_pip_constraints_gate.py: 2.0  # new in #15284 (review round 2, P2). The row must EXIST, not merely default ("a default is not a reading"): the `core` surface row above puts the file in `fast_pool()`, and `--integrity` stays green either way (the 0.90 coverage RATIO has headroom), so only this row records the weight. The flat `DEFAULT_FAST_WEIGHT` is deliberate and correct for a file a PR ADDS — the refresher samples push-to-main junit sweeps, so there is no CI reading yet (`#3400/#4348`); `tools/ci_timing.py --refresh-durations` replaces it from the first sweep that includes the file. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, so a later edit cannot drop this row silently. What the weight covers, hermetically (no DB, no network, no docker — every case builds a `tmp_path` repo tree and drives `.github/scripts/pip-constraints-check.py::main` in-process): the FOURTEEN fail-closed arms of the pip-constraint drift gate — a range pin, a duplicate, an empty file, a missing file, a pin disagreeing with `requirements.txt`, one disagreeing with `uv.lock` IN ISOLATION, a package the lock does not carry, an export COMMENTED OUT (the round-1 false pass the old whole-file substring test returned OK on), an export demoted to one step, a shadowing second top-level `env:`, a declared workflow that is missing, a decoy VALUE (`.bak`, and an absolute path into another tree), and a JOB- and a STEP-scoped `PIP_CONSTRAINT` override — plus the positive arms (the committed tree passes as shipped; the gate's declared population equals the workflows that actually export the file; both accepted spellings pass, including the accepted value re-stated at a narrower scope, which is the false-block half of the override arms).
+  test_install_cpu_torch_constraint_15284.py: 2.0  # new in #15284 (review round 3). The action's constraint merge was correct and pinned by NOTHING — its own comment names the failure mode (`the inherited pins would vanish with every check green`), so this suite runs the block out of the action's parsed YAML: inherited pins survive, three re-entries are byte-identical with exactly one `torch==` line, an unreadable inherited path exits 1 and writes no output. Hermetic: bash + `tmp_path`, no network, no torch install. Flat `2.0` like its sibling above (`#3400/#4348`: a file a PR ADDS has no junit reading yet).
   test_pipeline_cli.py: 0.1
   test_probe_json_mode.py: 0.1
   test_reader_prerendered.py: 0.1  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 0.7

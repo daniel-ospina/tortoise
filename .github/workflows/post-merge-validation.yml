@@ -78,7 +78,7 @@ permissions:
   actions: read
   issues: write
   pull-requests: write
-
+env: {PIP_CONSTRAINT: "${{ github.workspace }}/.github/pip-constraints.txt"}  # #15284: this lane runs the WHOLE suite (`python -m pytest tests/` below) against a pip prefix resolved FRESH from PyPI, so it floats `fastapi`/`opentelemetry-api` into exactly the pair that reds every FastAPI-app test in setup — the post-merge alarm would stay red for a reason this lane did not cause (same fix, same reason, as python-ci.yml/ci.yml). FLOW style in place of the blank line ON PURPOSE: this file's lines are cited by number (`:253`, `:269`, `:318`, …), so it must not grow.
 jobs:
   dedup-check:
     # #1474: sound-dedup gate. Decides whether python-ci's push-to-main full

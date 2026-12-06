@@ -470,7 +470,7 @@ REDIRECT_TARGET_RE = re.compile(
 #: five command files; exempting only the two this job happens to use made a
 #: legitimate `echo x >> "$GITHUB_OUTPUT"` red as a CLIENT-BINARY REPLACEMENT — a
 #: false RED with a message that is simply untrue, on an idiom the repo already
-#: uses elsewhere (`python-ci.yml:4219` writes `$GITHUB_STEP_SUMMARY`). A guard
+#: uses elsewhere (`python-ci.yml:4246` writes `$GITHUB_STEP_SUMMARY`). A guard
 #: that reds a correct write is the same defect class as one that passes a broken
 #: one, so the population is the runner's, not this job's.
 COMMAND_FILE_TARGET_RE = re.compile(

@@ -551,8 +551,8 @@ STORAGE_CHANGELOG = (
 #: the merge-base IS the corrected tree, and the measurement would invert.
 #: ⚠️ The gating CI job checks out at `fetch-depth: 1`, NOT with full history —
 #: this comment claimed `fetch-depth: 0` and was false for the only job that
-#: matters (`python-ci.yml:631`; the one `fetch-depth: 0` is the `changes` job at
-#: `:224`). The rev is made reachable by `_ensure_commit`, which fetches the
+#: matters (`python-ci.yml:977`; the `fetch-depth: 0` is the `changes` job at
+#: `:279`, with a second in `surface-guard` at `:4271`). The rev is made reachable by `_ensure_commit`, which fetches the
 #: `main` ref at a bounded depth; the provenance leg then SKIPS rather than passes on a
 #: history it genuinely could not read, and the skip message says so.
 PRE_FIX_REV = "01b5486ec"
