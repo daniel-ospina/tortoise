@@ -377,7 +377,7 @@ tortoise/log.py:2579:        ``read_after(token)`` will return all future events
 tortoise/change_feed.py:73:The fold sees ONE page — the rows ``read_after(..., limit=limit)`` returned —
 tortoise/webhook_delivery.py:1327:            events = read_after(proj, int(sub.get("cursor") or 0), types=types,
 tortoise/why_snapshot.py:526:        events = read_after(proj, int(min_cursor), limit=max(1, int(limit)))
-tortoise/sdk.py:13587:        evs = read_after(proj, after_seq, types=types, limit=limit)
+tortoise/sdk.py:16117:        evs = read_after(proj, after_seq, types=types, limit=limit)
 tortoise/sdk.py:13832:                seq = next_seq(proj)
 tortoise/sdk.py:13833:                append_event(proj, seq, type_, graph_payload, self.ulid())
 ```
@@ -387,7 +387,7 @@ by a list (`sdk.py:4658-4660`, `#12458` gate 1's verified quote). `GraphEventMet
 `tortoise/` (`rg -n 'GraphEventMeta' tortoise/ | wc -l`; **50** of them spell it `` `:GraphEventMeta` ``), of
 which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carries are
 `capture_watermark:557` / `reestablish_watermark:657`,`:738` / `hosted_backup.py:842`,`:914` /
-`webhook_delivery.py:1079` / `sdk.py:13582` (`first_seq` for the 410).
+`webhook_delivery.py:1079` / `sdk.py:16112` (`first_seq` for the 410).
 
 ### A2.5 The reconciliation
 
@@ -401,7 +401,7 @@ which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carr
 | `journal_event` byte-meter readers | **2** (py) + 1 RPC + 1 migration fn | §A2.3 |
 | `_GRAPH_EVENT_TYPES` members | **11** | `sdk.py:4671` |
 | `event_store` allocator call sites | **1** (`sdk.py:13832`) | §A2.4 (command reproduced there) |
-| `event_store` feed read sites | **3** (`sdk.py:13587`, `webhook_delivery.py:1327`, `why_snapshot.py:526`) | same block |
+| `event_store` feed read sites | **3** (`sdk.py:16117`, `webhook_delivery.py:1327`, `why_snapshot.py:526`) | same block |
 | `GraphEventMeta` mentions in `tortoise/` | **61** (50 spell `` `:GraphEventMeta` ``) | `rg -n 'GraphEventMeta' tortoise/ \| wc -l`, §A2.4 |
 
 **The number that reconciles the shape: the journal has 1 write primitive and 5 replay engines; the record has
@@ -597,7 +597,7 @@ break:
 | **diff boundary** | a second-resolution instant (`#1990`) | the diff verb | items older than the cursor's second are provisional |
 
 Plus the **expired-cursor** arm: `poll_events` answers **410** using `:GraphEventMeta.first_seq`
-(`sdk.py:13582`, `event-catalog.md`, `durability-posture.md:283-300`). `first_seq` is deliberately **not**
+(`sdk.py:16112`, `event-catalog.md`, `durability-posture.md:283-300`). `first_seq` is deliberately **not**
 carried across a rebuild — the truthful floor is `last_seq + 1`, so no cursor survives.
 
 ### A4.5 What breaks if the record allocates
@@ -735,7 +735,7 @@ client holds is the second one:
    A journal position has no such ceiling and no such refusal — so making the two coordinates one would make
    the *feed* inherit a bound it did not have, or the *journal* inherit a refusal it does not need.
 2. **`first_seq` is maintained BY PURGES**, and that is what makes a cursor's expiry legible.
-   `:GraphEventMeta.first_seq` is the truthful floor: `poll_events` answers 410 below it (`sdk.py:13582`), and
+   `:GraphEventMeta.first_seq` is the truthful floor: `poll_events` answers 410 below it (`sdk.py:16112`), and
    `first_seq` is deliberately **not carried across a rebuild** so no cursor survives one. If journal
    positions were served through that field, a **purge gap** and a **lost position** would be the same
    observation — and `journal_event` has no purge of its own to advance the field correctly anyway.
