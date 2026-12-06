@@ -209,7 +209,10 @@ def _token_bound_env_keys(*mappings: dict | None) -> set[str]:
 #     NOT a reliable detector: the scripts mostly *mention* `gh` in human-facing
 #     messages (deploy-bypass.sh prints "clear it: gh variable delete X"),
 #     workflows reference script NAMES as pattern strings and `isfile()` lists
-#     (ci.yml:285-287, :390), and some gh-calling scripts are test HARNESSES that
+#     (`ci.yml`'s `changes` job — the exclusions-array step, and the second list
+#     at the site that reads it; cited by JOB, not by line: #15408 inserted guard
+#     blocks above these and a line number here silently went stale, which is the
+#     re-pin treadmill #15350 removed), and some gh-calling scripts are test HARNESSES that
 #     stub `gh` and need no credential. A name-match scan of `.github/scripts/*.sh`
 #     yields ~12 false positives on this tree, which is worse than no check — a
 #     noisy guard gets bypassed. Detecting it properly needs invocation parsing
