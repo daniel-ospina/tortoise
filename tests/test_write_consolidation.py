@@ -374,7 +374,7 @@ class TestNudges:
         # probe. A fixture with no marker on either side passes on the pre-fix tree
         # as well (the deleted rule needed exactly one side marked) and one sharing
         # no 4+ character token is not even a candidate — both measured green at
-        # `HEAD~1`, i.e. discriminating nothing.
+        # `8af6e1845c` (the base), i.e. discriminating nothing.
         _make_point(sdk, content="the draft was not written to the staging ledger")
         probe = sdk.create_entity(
             "point",
