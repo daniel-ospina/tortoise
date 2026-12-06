@@ -112,6 +112,9 @@ version: 1
 # the reverse returns `[]`, and the ONLY `durations` delta in either direction is the two rows THIS
 # head adds (`tests/test_15138_filing_quality.py`, `tests/test_15138_retirement_gates.py`; flat
 # `DEFAULT_FAST_WEIGHT` until a sweep measures them) — set out in the head-delta
+# the reverse returns `[]`, and the `durations` delta is those TWO files and nothing else, each at
+# the flat `DEFAULT_FAST_WEIGHT` of `2.0` (a PR-added file has no CI junit reading yet, so `2.0` IS
+# the default: measured, keys-only-main `[]` and the VALUE-diff `[]`) — set out, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -141,7 +144,8 @@ version: 1
 # head's manifest contribution is TWO ADDED `core` ROWS (`tests/test_15138_filing_quality.py` and
 # `tests/test_15138_retirement_gates.py`), set out in the head-delta paragraph below: the `#15170`
 # registration this lane once added is `main`'s since `#15198`, sits in BOTH pools, and is not part
-# of that delta, and the `durations` difference is carried by the two rows the head-delta names — the two rows an earlier cut credited here belong to
+# of that delta; its `durations` entries are the two flat-`2.0` keys those suites bring, and the two
+# rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
@@ -158,6 +162,7 @@ version: 1
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
 # TWO ADDED `core` ROWS, and it is set out, there: the forward difference returns exactly those
 # two and the reverse is empty, while the only `durations` move is the two rows the head-delta names.
+# two and the reverse is empty, and the `durations` delta is those two keys at the flat `2.0`.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -199,6 +204,8 @@ version: 1
 # `ea5ba926f28a`) and sits in BOTH pools, so it is NOT one of the two — with nothing retired, and
 # `durations` differs ONLY by those two added keys (measured: keys-only-head = those two,
 # keys-only-main = `[]`, VALUE-diff = `[]`).
+# `durations` gains EXACTLY those two keys, both at the flat `2.0`, and moves nothing else —
+# measured: keys-only-head is those two files, keys-only-main `[]`, VALUE-diff `[]`.
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS TWO ADDED `core` ROWS (the reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: those two rows are packed
 # into the existing hulls, and `--emit-push-matrix` on THIS tree packs every one of the twelve
@@ -353,6 +360,7 @@ version: 1
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
 # BOTH sides, so it is NOT part of this delta's `durations` move rather than missing from it; nothing is
+# BOTH sides; the delta is the TWO keys this PR's own added suites bring, both at the flat `2.0`, and nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -468,6 +476,10 @@ version: 1
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
 # `main`'s rows as well, so they contribute NOTHING to this delta. It is named once, in the
 # head-delta paragraph above, and is not restated here. `tests/test_11609_p12_query_destination.py` and
+# `main`'s rows as well, so they contribute NOTHING to this delta — the delta is not empty in either
+# direction (its two keys are the head-delta's), it simply is not theirs. The
+# `main`'s rows as well, which is why they are not part of this delta. The `durations` delta itself —
+# those two keys at the flat `2.0` — lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
