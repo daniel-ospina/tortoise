@@ -57,10 +57,7 @@ OBSERVED rate needs an end-to-end run — wave scoping §6's T-2, re-homed to
 census counts whether a value can be re-read verbatim from an address; it says
 nothing about whether the reader then sums it correctly.
 
-Hermetic: no DB, no network, no model. Reads committed JSON only — plus one
-`git ls-files` call per bare-basename cite in the FINAL sweep (it needs a `git`
-binary and a readable git dir; the sweep says so BY NAME when it cannot ask, so
-an environment failure is never read as a broken cite).
+Hermetic: no DB, no network, no model, no subprocess. Reads committed JSON only.
 """
 
 from __future__ import annotations
