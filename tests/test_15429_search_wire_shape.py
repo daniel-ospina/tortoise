@@ -177,6 +177,72 @@ def test_the_diary_read_serves_no_vector(door, monkeypatch):
     _assert_wire_row(listed[0], "list_knowledge(kind='diary')")
 
 
+#: Arguments an arm applies WITHOUT forwarding them to another call, so a
+#: "did the value reach what the arm calls?" probe cannot see them. Kept to two
+#: and justified one by one: `tag` slices its page in-method (`offset`) and filters
+#: tombstones in-method (`include_retracted`) over the accessor's whole population.
+IN_METHOD_APPLICATION = {("tag", "offset"), ("tag", "include_retracted")}
+
+
+def test_every_table_entry_is_TRULY_applied_by_its_arm(monkeypatch):
+    """The OTHER direction: each table entry must be CONSUMED, not just permitted.
+
+    `test_no_declared_argument_is_silently_dropped_on_any_arm` reads the same table
+    the guard reads, so on its own it cannot tell whether an entry is TRUE of the
+    arm — a false entry there re-introduces exactly the #15429 drop with a green
+    suite. This drives the real method with each entry and requires the VALUE to
+    arrive at whatever the arm calls.
+
+    ⛔ Measured by a fresh-context review: before this case existed, adding
+    `agent` to the `hybrid` row (an argument that arm never forwards) left the
+    suite green while `search_knowledge(mode="hybrid", agent="a")` silently
+    dropped it. That is the defect this test closes.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    table = TortoiseSDK.SEARCH_ARM_ARGUMENTS
+    for mode, applied in table.items():
+        for arg in sorted(applied):
+            # `filters` is the `**filters` PSEUDO-argument, not a declared one; its
+            # forwarding is graded by
+            # `test_11609_p12_query_destination::test_filters_on_the_full_text_arm_are_forwarded`.
+            if arg == "filters" or (mode, arg) in IN_METHOD_APPLICATION:
+                continue
+            value = PROBE_VALUES[arg]
+            landed: list = []
+
+            def _recorder(*a, **kw):
+                landed.extend(a)
+                landed.extend(kw.values())
+                return []
+
+            sdk = object.__new__(TortoiseSDK)
+            for arm in ("_tortoise_fts_query", "_search_sessions",
+                        "_suggest_entry_points", "_query_points_by_tag"):
+                setattr(sdk, arm, _recorder)  # type: ignore[method-assign]
+            sdk.list_knowledge = _recorder  # type: ignore[method-assign]
+            sdk._issue_insight = _recorder  # type: ignore[method-assign]
+            monkeypatch.setattr("tortoise.sdk._ledger_record", lambda *a, **kw: None)
+
+            needs = dict(ARM_NEEDS[mode])
+            if mode == "issue_insight" and arg == "query":
+                # `subject = title or query` is the arm's contract, so a filler
+                # `title` would SHADOW the probed query and the assertion below
+                # would grade the wrong value. Query alone satisfies the arm.
+                needs.pop("title")
+            kwargs = {"mode": mode, **needs, arg: value}
+            try:
+                sdk.search_knowledge(**kwargs)
+            except ValueError as exc:
+                raise AssertionError(
+                    f"SEARCH_ARM_ARGUMENTS[{mode!r}] claims {arg!r}, but its own guard "
+                    f"refused it — a false BLOCK: {exc}") from None
+            assert value in landed, (
+                f"SEARCH_ARM_ARGUMENTS[{mode!r}] claims {arg!r}, but {value!r} never "
+                f"reached what the arm calls — the argument is accepted-and-dropped, "
+                f"which is #15429 itself (got {landed!r})")
+
+
 # ── the guard and the arm table must agree (the class, not one spelling) ──────
 
 #: A NON-DEFAULT probe value for every argument the door declares (bar `limit`,
@@ -221,9 +287,10 @@ def test_no_declared_argument_is_silently_dropped_on_any_arm(monkeypatch):
     accepted and dropped — is the defect, and it is what this reds on.
 
     ⚠️ It reads the table the guard reads, so it cannot tell whether a table entry
-    is TRUE of the arm; that direction is pinned by
-    `test_hybrid_really_has_no_offset_to_offer` and by the suite that owns each
-    arm's own forwarding.
+    is TRUE of the arm — that direction is graded by
+    `test_every_table_entry_is_TRULY_applied_by_its_arm` (plus
+    `test_hybrid_really_has_no_offset_to_offer`, which pins why the entry that
+    matters most is ABSENT).
     """
     from tortoise.sdk import TortoiseSDK
 

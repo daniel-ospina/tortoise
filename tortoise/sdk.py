@@ -13807,8 +13807,8 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
 _ROW_VECTOR_PROPS = (
     "embedding", "embeddingText", "embedding_verbatim",
     # defensive superset — journal-only markers, never node properties
-    "embedding_width", "embedding_preserved", "embedding_revision",
-    "embedding_text_hash",
+    "embedding_width", "embedding_model", "embedding_preserved",
+    "embedding_revision", "embedding_text_hash",
 )
 
 
@@ -31502,10 +31502,11 @@ class TortoiseSDK:
     #: value, because served it would answer as if the argument had applied.
     #:
     #: The entries were verified by probing the door, one argument per arm, and
-    #: `tests/test_15429_search_wire_shape.py` re-derives the correspondence: a
-    #: name added here without the arm forwarding it re-opens the silent drop, and
-    #: a name removed refuses a read that works.
-    SEARCH_ARM_ARGUMENTS = {
+    #: `tests/test_15429_search_wire_shape.py` grades BOTH directions: the guard
+    #: refuses exactly the complement (over-block), and every entry is TRULY
+    #: consumed by its arm — by checking the value reaches what the arm calls, so a
+    #: false entry reintroducing the silent drop cannot pass green.
+    SEARCH_ARM_ARGUMENTS: ClassVar[dict[str, frozenset[str]]] = {
         # `query` is refused on `full_text`/`tag`: they are enumeration arms.
         "hybrid": frozenset({
             "query", "kind", "entity_type", "min_confidence", "order_by",
@@ -31591,10 +31592,13 @@ class TortoiseSDK:
         cost on every reply and a disclosure of a derived representation of the
         stored text, which is also the field that made a wrong-answer page
         unreadable. `list_knowledge` (claim AND diary), both row-serving search
-        arms and the deprecated tag alias share :func:`_drop_vector_props`.
-        ⚠️ NOT every read in this SDK does: the point-by-id read keeps the vector
-        deliberately (read-modify-write needs it) and the hosted ``GET /v1/points``
-        list route is a separate door with its own wire shape — a narrower claim,
+        arms, the deprecated ``tortoise_paginated_query`` tool (which calls
+        ``_paginated_query`` directly) and the deprecated tag alias all share
+        :func:`_drop_vector_props` — so a caller of any of them sees the same
+        narrower row than before, which is the point. ⚠️ NOT every read in this SDK
+        does: the point-by-id read keeps the vector deliberately
+        (read-modify-write needs it) and the hosted ``GET /v1/points`` list route is
+        a separate door with its own wire shape (#15444) — a narrower claim,
         because the absolute one was false.
         """
         mode = (mode or "hybrid").strip().lower()
@@ -31669,7 +31673,8 @@ class TortoiseSDK:
         # included, where `filters` itself IS forwarded.
         dropped += [k for k in ("text", "page") if k in filters]
         # `**filters` is a property filter only where the arm forwards it; on any
-        # other arm it is accepted and dropped.
+        # other arm it is REFUSED here, like every other argument this arm cannot
+        # apply.
         if filters and "filters" not in applied:
             dropped.append("filters")
         if dropped:

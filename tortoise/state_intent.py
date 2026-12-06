@@ -887,13 +887,16 @@ _ENDING_BASE = (
 #:   parameter is declared only on the PRIVATE ``_tortoise_fts_query``, and no
 #:   public door FORWARDS it (#13558). What the two doors DO with it differs,
 #:   which is why the flat "no surface accepts it" is wrong about the SDK door:
-#:   ``search_knowledge`` declares ``**filters``, so the keyword BINDS there — the
-#:   ``hybrid`` arm then drops it (its forwarding call names every argument, none
-#:   of them this one, so the default population is served) and the ``full_text``
-#:   arm passes ``**filters`` into ``list_knowledge``, where
+#:   ``search_knowledge`` declares ``**filters``, so the keyword BINDS there — and
+#:   since #15429 the ``hybrid`` arm REFUSES a bound filter it cannot apply, so
+#:   that arm is no longer silent. The ``full_text`` arm is the ONE remaining silent
+#:   path: it DOES forward ``**filters`` into ``list_knowledge``, where
 #:   ``_property_filter_clause`` reinterprets it as an ``n.ended_scope`` property
 #:   filter and the arm answers ZERO ROWS (the same measurement
-#:   `EXTRACTOR-V4-ARCHITECTURE.md` §13.8 Q2 records). ⛔ The MCP door is the ONE
+#:   `EXTRACTOR-V4-ARCHITECTURE.md` §13.8 Q2 records). ⛔ An earlier cut of this note
+#:   said the ``hybrid`` arm DROPS it and serves the default population; that stopped
+#:   being true when the #15429 guard landed, and it is corrected here rather than
+#:   left to misdescribe the door. ⛔ The MCP door is the ONE
 #:   that fails LOUDLY, which is the reverse of the earlier reading here:
 #:   `mcp_server.py::tortoise_search` declares no such parameter AND FastMCP
 #:   builds its tool schema with `additionalProperties: False` (the `fastmcp`
@@ -904,9 +907,9 @@ _ENDING_BASE = (
 #:   (An earlier cut of this note cited `fastmcp.utilities.func_metadata.arg_model` and
 #:   pydantic's `extra="ignore"`; that module does not exist in fastmcp 3.x, so the
 #:   measurement it recorded was never reproducible here.) So the THREE paths over
-#:   those two doors fail DIFFERENTLY and only two silently: `search_knowledge`'s
-#:   `hybrid` arm serves the default population and its `full_text` arm serves zero
-#:   rows, while the MCP tool raises. ⚠️ That last half is true of BOTH MCP doors and
+#:   those two doors fail DIFFERENTLY and only ONE silently: `search_knowledge`'s
+#:   `hybrid` arm REFUSES the keyword (#15429's guard), its `full_text` arm serves
+#:   zero rows, and the MCP tool raises. ⚠️ That last half is true of BOTH MCP doors and
 #:   the LIVE one is `tortoise_search_knowledge` (#14780 review, finding 6): its
 #:   declaration carries `include_retracted`, not `ended_scope`/`include_terminal`,
 #:   and its schema is `additionalProperties: False` too, so a caller who followed the
