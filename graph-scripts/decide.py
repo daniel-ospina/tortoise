@@ -351,7 +351,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # and refuse an illegal (endedAt, outcome, word) combination at the write
     # door). This script writes the two things it can own: the MENU (which
     # entities this decision weighed) and the OUTCOME when the caller supplies
-    # one. Two deliberate omissions, both stated rather than silent:
+    # one. Two deliberate decisions, both stated rather than silent:
     #
     #   ✅ `status` IS written when the caller declares one, and never invented.
     #      #13100 / S7 used to refuse a `status` on an `:Event` (that is why an
