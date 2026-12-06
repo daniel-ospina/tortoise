@@ -343,12 +343,14 @@ version: 1
 # `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
 # sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
 # and is not presented as one: measured on this tree against the same base, the forward difference
-# is ELEVEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
-# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows
-# (`#15179`) and this delta's own ONE row —
+# is FOURTEEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `test_15138_graph_topology.py`,
+# `main`'s two `#15147` rows (`#15179`) and `main`'s
+# `test_15147_participation_predicate.py`, `main`'s `test_mcp_surface_eval.py` (`#15434`) and this
+# delta's own ONE row —
 # and the backward direction is FOURTEEN (the eleven document-shape pins `#14924` deletes, plus
 # `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
-# `test_docs_citation_refs.py`). Against the older base `189d8831` those read NINE forward and
+# `test_docs_citation_refs.py`). Against the older base `189d8831` those read TWELVE forward and
 # FOURTEEN back on this tree, not the empty pair an earlier cut of this paragraph claimed. The base
 # alone does not identify a reading; the head does, so a base-bound sentence that does not name its
 # head is a fact about the past stated as one about now.
@@ -377,11 +379,12 @@ version: 1
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S PLUS THIS DELTA'S THREE LINES: the ONE `core` registration
+# `fast_shards:` IS `main`'S PLUS THIS DELTA'S TWO LINES: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, so it is not this delta's — what moves in `durations` here is this delta's OWN new row
-# (stated above), nothing is
+# BOTH sides, so it is not this delta's — and no `durations` key moves here at all: this delta's TWO
+# added lines are both `surfaces` registrations (`core` + `api`) and carry no weight row (stated
+# above), nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -762,10 +765,10 @@ version: 1
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THIS HEAD AND
 # `origin/main` do NOT emit the same partition: `f999d92e721a` (a PAST tip of `main`) emitted
 # `eight at 793.9 /
-# four at 794.0`, `0fd000dc01810` (also a PAST tip — this branch's merge base) emitted
+# four at 794.0`, `0fd000dc01810` (a PAST tip of `main`) emitted
 # `eight at 794.3 / four at 794.2`, `ecc80bbb39` (this head's OWN fold base — `origin/main` at
 # that time) emits `ten at 795.2 / two at 795.1`, and this head
-# the split the graded clause above states — each of these
+# packs the split the graded clause above states — each of these
 # re-derived on its own tree, none restated here.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
