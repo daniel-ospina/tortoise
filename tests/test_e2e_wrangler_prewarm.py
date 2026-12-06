@@ -97,7 +97,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from tests._fork_guard import without_fork_guard  # noqa: E402
+from tests._fork_guard import gates_a_mergeable_pr, without_fork_guard  # noqa: E402
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 VERSION_FILE = REPO_ROOT / "config" / "wrangler-version"
@@ -971,8 +971,11 @@ def test_the_ci_yml_wrangler_wiring_is_exercised_by_an_ungated_job() -> None:
     ci_jobs = _load(WORKFLOWS / "ci.yml")["jobs"]
     verified = {job for job, _step in _steps_named(VERIFY_STEP)} & set(ci_jobs)
     assert verified, f"no job in ci.yml carries {VERIFY_STEP!r} — the probe is wrong"
+    # ⛔ `gates_a_mergeable_pr`, not a strip-and-truthiness test (#15408 review): the
+    # strip maps a falsy `if:` to `""`, so `if: false` counted as "the ungated job that
+    # exercises the wiring" — a disabled job standing in for the wiring proof.
     ungated = {
-        job for job in verified if not without_fork_guard(ci_jobs[job].get("if"))
+        job for job in verified if not gates_a_mergeable_pr(ci_jobs[job])
     }
     assert ungated, (
         "every job carrying the wrangler wiring is gated by `changes`, and ci.yml is in "

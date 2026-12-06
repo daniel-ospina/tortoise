@@ -519,7 +519,7 @@ jobs:
             #   — measured, `no leaks found`, rc=0 over a real key. (A relative path happens to
             #   fail inside the probe because its CWD is not the checkout, so a relative-only
             #   guard catches the bypass by accident and the absolute form not at all.)
-            if ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' \
+            if ! python3 -P -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' \
                  "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
               echo "::error::the base .gitleaks.toml at ${config_base} is not parseable TOML — a scan cannot apply a policy it cannot load, and gitleaks exits 1 with no finding for it (indistinguishable from 'the policy fired' to a check that reads only the exit code). Refusing."
               exit 1
@@ -541,7 +541,7 @@ jobs:
             # already relies on that for `UseDefault` / `Rules`), so `[extend]\nPath = "…"` and
             # `[Extend]` load the same rule file while a plain `cfg.get("extend")` sees nothing —
             # measured: `path` refused, `Path` and `[Extend]` PASSED.
-            policy_verdict=$(python3 -c 'import sys,tomllib; c={str(k).lower():v for k,v in tomllib.load(open(sys.argv[1],"rb")).items()}; e={str(k).lower():v for k,v in c["extend"].items()} if isinstance(c.get("extend"),dict) else {}; dr=e.get("disabledrules"); al=([c["allowlist"]] if isinstance(c.get("allowlist"),dict) else [])+(c["allowlists"] if isinstance(c.get("allowlists"),list) else []); al=[t for t in al if isinstance(t,dict)]; vk=[k2 for t in al for k2 in ("regexes","stopwords","entropy") if {str(k).lower():vv for k,vv in t.items()}.get(k2)]; print("path" if e.get("path") else ("disabledrules:"+",".join(map(str,dr)) if isinstance(dr,list) and dr else ("allowlist:"+",".join(vk) if vk else "")))' "$RUNNER_TEMP/gitleaks.toml") || {
+            policy_verdict=$(python3 -P -c 'import sys,tomllib; c={str(k).lower():v for k,v in tomllib.load(open(sys.argv[1],"rb")).items()}; e={str(k).lower():v for k,v in c["extend"].items()} if isinstance(c.get("extend"),dict) else {}; dr=e.get("disabledrules"); al=([c["allowlist"]] if isinstance(c.get("allowlist"),dict) else [])+(c["allowlists"] if isinstance(c.get("allowlists"),list) else []); al=[t for t in al if isinstance(t,dict)]; vk=[k2 for t in al for k2 in ("regexes","stopwords","entropy") if {str(k).lower():vv for k,vv in t.items()}.get(k2)]; print("path" if e.get("path") else ("disabledrules:"+",".join(map(str,dr)) if isinstance(dr,list) and dr else ("allowlist:"+",".join(vk) if vk else "")))' "$RUNNER_TEMP/gitleaks.toml") || {
               echo "::error::the base .gitleaks.toml at ${config_base} could not be inspected — refusing"
               exit 1
             }

@@ -5736,8 +5736,17 @@ jobs:
                 continue
                 ;;
               skipped)
-                if [ "$selected" = "false" ] || { [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; }; then
+                if [ "$selected" = "false" ]; then
                   echo "  $leg: skipped by the selector (not selected for this diff)"
+                  continue
+                fi
+                # ⛔ NOT "declined by the selector" (#15408 review). On a fork PR no
+                # selector RAN — `changes` never executed — so the honest cause is the
+                # fork itself, and naming the selector sends the operator to an artefact
+                # that cannot contain the answer (#9240's class, inverted: a green that
+                # misdirects). `selected` is `-` on every fork row, which is the signal.
+                if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+                  echo "  $leg: skipped — FORK PR (#15408: outsider code never runs on the pool; landing requires a member branch)"
                   continue
                 fi
                 echo "::error::leg '$leg' is SKIPPED although the selector selected it (selected='$selected') — a lost shard is not a pass (#5219); merge blocked"
@@ -5758,10 +5767,24 @@ jobs:
                 # manifest, workflow-lint, or the verdict job itself) can never be
                 # excused as "pre-existing", and the verdict job in particular must not
                 # be deferred — that would make the verdict ask itself.
+                #
+                # ⛔ DELEGATION ALSO REQUIRES THE PREDICATE TO HAVE RUN (#15408 review).
+                # "The leg failed" and "something adjudicated it" are two facts, and the
+                # second one used to be assumed: the fork-PR arm above SKIPS a leg whose
+                # `selected` is `-`, which excludes the verdict job's own row — so on a
+                # fork PR a failed deferrable leg reached here with NO certifier and was
+                # reported as "certified every failing id as main's own pre-existing red"
+                # over a job that never executed. An absent verdict is not a clean one
+                # (`tests/test_ci_new_failure_gate.py` case (d), #9984 constraint 1).
                 case " $DEFERRABLE_LEGS " in
                   *" $leg "*)
-                    echo "  $leg: reported '$result' (selector: selected='$selected') — delegated to the introduced-failure predicate (#9984)"
-                    RED_LEGS="$RED_LEGS$leg "
+                    if [ "${{ needs.ci-introduced-failure.result }}" = "success" ]; then
+                      echo "  $leg: reported '$result' (selector: selected='$selected') — delegated to the introduced-failure predicate (#9984)"
+                      RED_LEGS="$RED_LEGS$leg "
+                    else
+                      echo "::error::leg '$leg' reported '$result' but ci-introduced-failure is '${{ needs.ci-introduced-failure.result }}' — a failed arm with no verdict certifying it is merge-blocking (#9984); merge blocked"
+                      FAILED_LEGS="$FAILED_LEGS$leg "
+                    fi
                     ;;
                   *)
                     echo "::error::leg '$leg' reported '$result' (selector: selected='$selected') — not a test arm, so it is not delegable; merge blocked"
@@ -5836,5 +5859,10 @@ jobs:
             RED_COUNT=$(printf '%s\n' $RED_LEGS | sort -u | wc -l | tr -d ' ')
             echo "✅ $RED_COUNT leg(s) failed ($RED_LEGS), and $PREDICATE_JOB certified every failing id as main's own pre-existing red — this PR did not introduce it (#9984)"
           else
-            echo "✅ every declared leg ran to success, or was declined by the selector"
+            if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+              # Fork PR: correct outcome, wrong cause unless it is named (#15408 review).
+              echo "✅ FORK PR (#15408): every leg skipped by the fork-guard instead of running, so no pool runner executed this PR's code; landing requires a member to push it."
+            else
+              echo "✅ every declared leg ran to success, or was declined by the selector"
+            fi
           fi

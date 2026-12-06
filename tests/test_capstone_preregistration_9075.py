@@ -3770,6 +3770,23 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           asserts in both directions. No early return, no `env:`/`uses:`/`$GITHUB_ENV`
 #:           write, no exit-code swallowing; the `failure|cancelled` sweep and the row set
 #:           are unchanged, and the job still has exactly ONE step.
+#:   #15408 review (re-cut) — `python-ci-gate` → `Aggregate matrix result`, second cut of the
+#:           same change. The first cut left TWO holes a fresh reviewer reproduced, and both
+#:           are in this step's text, so the digest moves again:
+#:             ① the fork-PR arm SKIPS every `skipped` row, including `ci-introduced-failure`
+#:               (whose selector is `-`). So on a fork PR a failed DEFERRABLE leg reached the
+#:               verdict with no certifier and printed "certified every failing id as main's own
+#:               pre-existing red" over a job that never executed. Delegation now requires
+#:               `needs.ci-introduced-failure.result == 'success'`; otherwise the leg reds. An
+#:               absent verdict is not a clean one (#9984 constraint 1).
+#:             ② the fork branch reused the selector's wording — "skipped by the selector (not
+#:               selected for this diff)" for 13 legs on a run where NO selector executed
+#:               (`changes` was never scheduled). #9240's class inverted: a green that sends the
+#:               operator to an artefact that cannot contain the answer. The fork cause is now
+#:               named per leg, and the summary line is branched on the same predicate.
+#:           Still ONE step, still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no
+#:           exit-code swallowing, no early return; the row set, the `failure|cancelled` sweep and
+#:           the `if: always()` on the job are all unchanged.
 #:   #15284 — `PIP_CONSTRAINT` is allowed at workflow scope, but ONLY with ONE pinned VALUE
 #:           (`_SAFE_ENV_VALUES`), and that distinction is the whole finding. The key does not hook
 #:           the interpreter by itself — it is read by `pip` alone — but this job RUNS pip
@@ -3848,7 +3865,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "6f4062091eca31e2b0186c977c71e9c98898d738ffede0abd088092282e17bd3"),
+         "505a6f4ef5b8b98de147c321f64b342e8c3241e8e18c718c0c664ee0243837a4"),
     ),
 }
 

@@ -83,8 +83,14 @@ from tests._fork_guard import (  # noqa: E402
 RECORDED_EXEMPTIONS: dict[str, str] = {
     # ── measured additions: each one a pin that would otherwise be reversed ─────────────
     "security.yml:secrets": "`tests/test_15251_security_baseline.py` pins this job REACHABLE on "
-                            "pull_request (its resolver refuses a compound `if:`), and it runs "
-                            "nothing from the checkout — a checksum-pinned gitleaks binary SCANS it",
+                            "pull_request (its resolver refuses a compound `if:`), and the gitleaks "
+                            "binary itself executes none of the checkout. ⛔ NOT 'runs nothing from "
+                            "the checkout': two inline `python3 -P -c` TOML reads DO run with the "
+                            "checkout as CWD (`.github/workflows/security.yml`), and `python -c` "
+                            "puts the CWD on `sys.path` — so a plain `python3 -c` would import a "
+                            "fork's `tomllib.py`. `-P` (`PYTHONSAFEPATH`) is what makes that "
+                            "unreachable, and `test_no_pull_request_job_runs_python_with_the_cwd_on_sys_path` "
+                            "keeps it that way",
     "security.yml:dependencies": "same pin, and it runs only the pinned dependency-review action "
                                  "over the API diff — no repo code is executed",
 }
@@ -700,4 +706,52 @@ def test_no_runs_on_value_changed():
         "`runs-on:` moved, or the population moved under it — the fork-pr guard must not change "
         "a job's runner (#15408 constraint; scheduling is governed by "
         "scripts/ci_runner_gate.sh):\n  " + "\n  ".join(problems)
+    )
+
+
+# ── the OTHER way an exempted job can run the checkout's code: the CWD ───────
+# `RECORDED_EXEMPTIONS` certifies a job SAFE. One of the reasons in that map said
+# the job "runs nothing from the checkout" — which was false: two inline
+# `python3 -c` TOML reads run with the checkout as CWD (`.github/workflows/
+# security.yml`), and for `-c` the interpreter puts `''` on `sys.path`, so a plain
+# `import tomllib` loads a FORK's `tomllib.py` and executes its body on a pool
+# runner (`-P` / `PYTHONSAFEPATH` is what removes that entry). An exemption is a
+# claim the scanner cannot check, so the claim is graded here: every exempted job
+# that shells out to inline Python must pin the safe-path flag, and the test names
+# the job that stopped doing it rather than leaving it to the reason's prose.
+# Scoped to the exempted jobs ON PURPOSE: a repo-wide deny-list would red on
+# `$RUNNER_TEMP`-only readers and `pull_request_target` jobs that never check out
+# the PR head, and a gate that cries wolf is the one that gets relaxed.
+_INLINE_PY_RE = re.compile(r"\bpython3?(?:\s+[^\s|;&]+)*\s+-c\b")
+_SAFEPATH_FLAGS = ("-P", "-I")
+
+
+def test_every_exempted_job_that_runs_inline_python_pins_the_safe_path_flag():
+    """An exemption saying "no checkout code runs" is graded, not believed."""
+    docs = _workflow_docs()
+    offenders: list[str] = []
+    for key in RECORDED_EXEMPTIONS:
+        file, _, job_id = key.partition(":")
+        job = (docs.get(file, {}).get("jobs") or {}).get(job_id)
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            for line in run.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                match = _INLINE_PY_RE.search(line)
+                if not match:
+                    continue
+                head = (line[: match.start()] + line[match.start() : match.end()]).split()
+                if any(flag in head for flag in _SAFEPATH_FLAGS) or "PYTHONSAFEPATH" in line:
+                    continue
+                offenders.append(f"{key} — {line.strip()[:110]}")
+    assert not offenders, (
+        "an EXEMPTED job runs inline Python with the checkout as CWD, and `-c` puts "
+        "`sys.path[0] = ''` — so a fork's own module is imported and executed. Either add "
+        "`-P` (`PYTHONSAFEPATH`) / run it from `$RUNNER_TEMP`, or delete the exemption and "
+        "guard the job (#15408):\n  " + "\n  ".join(offenders)
     )

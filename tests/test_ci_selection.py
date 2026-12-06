@@ -32,7 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 #: below grade whether a leg is DIFF-GATED (`slow_run`), unconditional, or free of an event
 #: filter; the guard is orthogonal to all three (it skips FORK PRs only, so a member PR's gate
 #: is untouched), and a pin comparing the raw string would red a correct change.
-from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: I001
+from tests._fork_guard import gates_a_mergeable_pr as _gates_a_mergeable_pr  # noqa: I001
+from tests._fork_guard import without_fork_guard as _without_fork_guard
 from tools.ci_selection import (
     SOURCE_PATTERNS, SHARED_MODULES, load_manifest, select, integrity, slow_file_issues,
     unlisted_tests, register_tests, register, classify_test_file,  # noqa: F401
@@ -21760,11 +21761,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         "would skip the check itself")
     assert runs_integrity("manifest-integrity"), \
         "the drift job must actually run the integrity check"
-    assert (_without_fork_guard(drift.get("if")) or "always()") in _always, (
-        "the drift job must be unconditional (push/PR) — an `if:` "
-        "would silently drop drift enforcement on the events it excludes. The #15408 fork "
-        "guard is stripped first: it skips FORK PRs only, so the drift job still runs on "
-        "every event that can reach main)")
+    # ⛔ `gates_a_mergeable_pr`, NOT `_without_fork_guard(...) or "always()"` (#15408
+    # review). The strip maps EVERY falsy `if:` to `""`, so `if: false`, `if: 0`, `if: ''`
+    # and an explicit YAML null all became `"always()"` and satisfied "unconditional" —
+    # a pin whose subject is "the drift job always runs" accepting the one shape that
+    # disables it. `gates_a_mergeable_pr` checks key presence FIRST and only a non-empty
+    # STRING can be a guard, which is the same fix this branch applied to four other pins.
+    assert not _gates_a_mergeable_pr(drift), (
+        "the drift job must be unconditional (push/PR) — an `if:` would silently drop drift "
+        "enforcement on the events it excludes, and `if: false` is the extreme case of that. "
+        "The #15408 fork guard is the ONE admitted predicate: it skips FORK PRs only, so the "
+        "drift job still runs on every event that can reach main")
     assert not drift.get("continue-on-error"), (
         "the drift job must not be continue-on-error: a failed check would "
         "report success and the required aggregate would go green (#2656)")
@@ -22241,6 +22248,29 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             rc, out = _verdict(fork_red, fork=True)
             assert rc == 1, (
                 f"a `{verdict}` leg on a fork PR must still red the aggregate; got {out!r}")
+        # ⛔ AND THE EXCEPTION MUST NOT CERTIFY WHAT NEVER CERTIFIED IT (#15408
+        # review). "The leg failed" and "something adjudicated it" are two facts; a
+        # DEFERRABLE leg is delegated to `ci-introduced-failure`, and on a fork PR that
+        # job's own row is `-` and therefore SKIPPED by the arm above — so a fork PR with
+        # a failed test arm used to reach the verdict and print "certified every failing
+        # id as main's own pre-existing red" over a job that never executed. Unreachable
+        # today only because every deferrable leg carries the guard too; the invariant is
+        # not a property of the legs, so it is pinned here. `tests/
+        # test_ci_new_failure_gate.py` case (d) states the rule: an absent verdict is not
+        # a clean one (#9984 constraint 1).
+        assert DECLINABLE, "the aggregate must have deferrable legs to assert on"
+        for leg in DECLINABLE:
+            fork_delegated = dict(fork_skips)
+            fork_delegated[leg] = "failure"
+            rc, out = _verdict(fork_delegated, fork=True)
+            assert rc == 1, (
+                f"`{leg}` failed on a fork PR while {PREDICATE} was SKIPPED — a failed arm "
+                f"with no verdict certifying it must red the required check; got {out!r}")
+            assert f"::error::leg '{leg}'" in out, (
+                f"the unadjudicated failure must be named, not just counted; got {out!r}")
+            assert "certified every failing id" not in out, (
+                "the aggregate must never report a certification that never ran; got "
+                f"{out!r}")
         # A leg the selector DID select reporting `skipped` is a lost shard...
         for leg, selector in DECLINABLE.items():
             lost = dict(green)
