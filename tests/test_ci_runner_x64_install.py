@@ -4359,11 +4359,11 @@ _REFUSAL_CITATION_SITES = (".github/workflows/ci.yml", ".github/actionlint.yaml"
 #: not. Re-derive each from the workflow, never offset the old number by the insert's size.
 _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # #15262: the two install-command needles gained `-c .github/ci-constraints.txt`
-    # (the extras no longer resolve unpinned from PyPI). The numbers did NOT move —
-    # the flag was inserted into each existing line — so this is the needle being
-    # re-read from the live file, exactly as the note above requires. The doc's own
-    # prose (`.[test,postgres]`, `install-cpu-torch` + `.[test,embeddings]`) still
-    # names what it points at.
+    # (the extras no longer resolve unpinned from PyPI). This branch changed only the
+    # NEEDLES — the line numbers here are `main`'s, re-derived on the forward merge of
+    # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
+    # + `.[test,embeddings]`) still names what it points at and is not reworded with
+    # the flag.
     ("python-ci.yml:4847",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
     ("python-ci.yml:2966-2973",
