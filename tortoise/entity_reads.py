@@ -88,8 +88,10 @@ from typing import Any
 #: Re-attaching it would resurrect a retired field on a hybrid at every door at
 #: once. #14659 was filed as an MCP-vs-REST divergence on this field and measured
 #: as NO divergence on main (the echo it cites survives only on unmerged #14621
-#: refs — the review branch ``wip/cy-14593`` and its snapshot/backup refs — and
-#: never landed); the parity pin lives in
+#: refs — the review branch ``refs/wip-review/cy-14593``, with snapshot refs
+#: ``refs/heads/cy-14593`` and ``refs/heads/backup-23578``; the names are the ones
+#: ``git for-each-ref --contains 9c42c8ded470`` prints, so a lane chasing this can
+#: check it) — and never landed); the parity pin lives in
 #: ``tests/test_14592_read_parity.py``.
 LAYER_KIND_PROP: dict[str, str] = {
     "Object": "objectKind",

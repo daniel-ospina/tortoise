@@ -852,7 +852,7 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     `publishable_payload(dict(r[0]), …)` (`entity_reads.list_layer`) and
     `hosted_api._layer_payload` returns `publishable_payload(...)` — no
     re-attach arm exists in either. So this arm
-    pins the state of MAIN, and a resurrected `wip/cy-14593` SHOULD red it: that
+    pins the state of MAIN, and a resurrected `refs/wip-review/cy-14593` SHOULD red it: that
     branch reintroduces the very divergence #14659 reports. What it removes is
     the possibility of a SILENT one, which is the only shape this defect class
     closes in (a divergence stays invisible until someone diffs two payloads by
@@ -941,6 +941,15 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
         rows = [o for o in page["objects"] if o.get("id") == hybrid_id]
         assert rows, f"the LIST door dropped the hybrid rather than redacting it: {page}"
         doors["REST GET /v1/objects (list row)"] = rows[0]
+        # …and the OTHER half of the docstring's claim, which nothing else pins: the
+        # `?kind=` filter still SELECTS the same redacted row rather than dropping
+        # it. A change that filtered the PUBLISHED payload instead of the node would
+        # drop hybrid rows from every kind-filtered page with this file still green.
+        filtered = client.get("/v1/objects",
+                              params={"kind": "goal", "limit": 100}).json()
+        assert any(o.get("id") == hybrid_id for o in filtered["objects"]), (
+            "the `?kind=` filter DROPPED the redacted hybrid instead of selecting "
+            f"it — the row is redacted, never dropped: {filtered}")
 
     for door, payload in doors.items():
         assert payload, (
