@@ -370,6 +370,16 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             extra["startedAt"] = started
         if "endedAt" in decision_spec:
             extra["endedAt"] = decision_spec["endedAt"]
+        # ⛔ THE LIFECYCLE WORD IS FORWARDED, never invented (#15147 S3's write door):
+        # a decision declaring `endedAt`/`outcome` is REFUSED unless the caller also
+        # names its row ('live' concluded, 'deprecated' called off, 'superseded'
+        # replaced). This writer used to drop the field, so a concluded decision could
+        # not be filed AT ALL — the door refused every one — while the caller's JSON
+        # said `status`. Measured on main's `test_decide.py` re-run arm: 0 records
+        # minted where 1 was expected. No default is derived here: the door owns the
+        # five rows, and guessing a word would report a state the caller did not state.
+        if "status" in decision_spec:
+            extra["status"] = decision_spec["status"]
         if "outcome" in decision_spec:
             raw_outcome = decision_spec["outcome"]
             # The outcome slot holds an option id or the literal `none` — an
