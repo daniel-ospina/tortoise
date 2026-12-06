@@ -6137,7 +6137,7 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
 #: a `//`-led URL and an absolute path are not repo paths either, and a `..` SEGMENT is
 #: refused by `_first_py_path`'s post-check rather than by a lookahead here.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./\\-])((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
+_FIRST_PY_PATH = re.compile(r"(?<![\w./\\-])([\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6159,10 +6159,15 @@ def _first_py_path(citation: str) -> str | None:
     ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): an absolute path
     is refused by the START BOUNDARY itself — the lookbehind refuses a match that begins
     after `/` or `\`, so `/abs/a.py`, `//host/a.py` and `C:\Windows\a.py` yield no
-    candidate at all — and a path whose FIRST SEGMENT is `..` is refused below, so the
+    candidate at all — and a path carrying a `..` SEGMENT is refused below, so the
     message that says the citation "names no repo-relative `.py` path" is TRUE of what
     this returns. A `//`-hosted URL is therefore refused rather than truncated at its
     HOST — deliberate: these arms grade a cite a reader can follow in the tree.
+    ⛔ UNLESS a `:` follows the host: `//host:8080/tortoise/a.py` truncates at the colon
+    to `8080/tortoise/a.py`, and `//host:tortoise/navigation.py` to
+    `tortoise/navigation.py` — which EXISTS, so that one is graded (measured). That is
+    the same truncation class as `file:` below, refused only where the fabricated path
+    is not a real repo path.
 
     ⛔ A scheme WITHOUT slashes is a DIFFERENT shape and is NOT defended here: `file:a.py`
     returns `a.py` and `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme,
@@ -6243,12 +6248,20 @@ assert _first_py_path("tortoise//navigation.py") == "tortoise/navigation.py", (
 assert _first_py_path("/abs/tortoise/a.py") is None, (
     "an ABSOLUTE path is not repo-relative — the lookbehind's `/` is what refuses it "
     "(a match can never start with `/`)")
+assert _first_py_path("/../tortoise/navigation.py") is None, (
+    "a `./`-prefixed traversal is refused by the lookbehind's `.` — without it the "
+    "match starts at the second dot and normalises onto `tortoise/navigation.py`, the "
+    "module this tree HAS (measured with `.` removed: that path)")
+assert _first_py_path("-tortoise/navigation.py") is None, (
+    "a flag / range tail is not a boundary a path may start after — the lookbehind's "
+    "`-` refuses it, or `-tortoise/navigation.py` is graded as the module (measured)")
 assert _first_py_path(r"C:\Windows\tortoise\a.py") is None, (
     r"a `C:\`-led path is refused by the lookbehind's `\` — without it only the TAIL "
     r"(`tortoise\a.py` truncated at `a.py`) is graded, i.e. the drive is silently dropped")
 assert _first_py_path("//host/tortoise/a.py") is None, (
-    "a `//`-HOSTED path is a URL, not a repo path — nothing may widen the start class "
-    "(`:` is not in it) without reddening here")
+    "a `//`-HOSTED path is a URL, not a repo path — the lookbehind's `/` is what refuses "
+    "it (a match can never start with `/`); widening the start class alone does NOT, "
+    "measured")
 assert _first_py_path("https://host/tortoise/a.py") is None, (
     "a scheme-qualified URL is not a repo path either — the arms grade a cite a reader "
     "can follow in the tree, and this is the case the docstring promises is REFUSED")
@@ -6263,7 +6276,8 @@ assert _first_py_path("././x.py") == "x.py", (
 assert _first_py_path("..x/a.py") == "..x/a.py", (
     r"a first segment BEGINNING with `..` is a directory NAME, not a traversal — it "
     r"resolves inside the tree, and refusing it is the over-block `.github/scripts/x.py` "
-    r"was (measured: a prefix test reds exactly THIS pin and leaves every other pin green)")
+    r"was (measured: a prefix test reds THIS pin AND the inner-`..` pin above, which "
+    r"fires first at import)")
 assert _first_py_path("../a.py and tortoise/b.py") is None, (
     r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
     r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
