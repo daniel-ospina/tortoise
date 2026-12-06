@@ -13,6 +13,7 @@ import sys
 import threading
 import time as _time
 from contextvars import ContextVar
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -4067,29 +4068,51 @@ def _render_detail(detail: object) -> str:
     `'` quoting that no agent's parser reads, and it buries the sentence the refusal
     was worded as. Measured on this surface (#11231): a message-less structured
     detail reached the caller as
-    ``{'code': 'ingest_rate_limited', 'scope': 'org', 'retry_after': 42}``.
-    `tortoise_graph_set_recording` published one unconditionally, and
-    `tortoise_onboarding_seed` did the same for the 503's `{error_code, message}`
-    body.
+    ``{'code': 'ingest_rate_limited', 'scope': 'org', 'retry_after': 42}`` — and
+    `tortoise_graph_set_recording` published one unconditionally.
 
     Order: a STRING detail is the message; a mapping's own ``message`` (or ``error``)
-    is the message; anything else structured is rendered as **JSON** — parseable by
-    the caller, which is the whole difference between a repr and a payload. The
-    message branches are why a well-worded refusal keeps its exact sentence on the
-    wire (that is the #12992 convention, now enforced here rather than assumed).
+    is the message; any other mapping or SEQUENCE is rendered as **JSON** — parseable
+    by the caller, which is the whole difference between a repr and a payload. A list
+    matters on its own: it is exactly FastAPI's ``detail`` for a 422 validation error,
+    and it was a repr under the old ``str(detail)`` too.
+
+    The only ``str()`` left applies to a shape JSON cannot express (a non-string
+    mapping KEY, a cycle) — no refusal in this repo builds one, and it is stated as
+    the fallback rather than presented as the contract.
+
+    The message branches are why a well-worded refusal keeps its exact sentence on
+    the wire (that is the #12992 convention, now enforced here rather than assumed).
     """
     if isinstance(detail, str):
         return detail
-    if isinstance(detail, dict):
+    if isinstance(detail, Mapping):
         for key in ("message", "error"):
             value = detail.get(key)
             if isinstance(value, str) and value:
                 return value
+    if isinstance(detail, (Mapping, list, tuple)):
+        # ⛔ `json.dumps` KNOWS `dict`, NOT ANY MAPPING — a `MappingProxyType` falls to
+        # `default=str` and is re-encoded as its own repr, `"{'code': 'x'}"`, inside a
+        # JSON string. Normalise the container first, then serialise (review P2).
+        payload = dict(detail) if isinstance(detail, Mapping) else detail
         try:
-            return json.dumps(detail, ensure_ascii=False, default=str)
+            return json.dumps(payload, ensure_ascii=False, default=str)
         except (TypeError, ValueError):
-            return str(detail)
+            return _flatten_detail(detail)
     return str(detail)
+
+
+def _flatten_detail(detail: Mapping | list | tuple) -> str:
+    """``key=value`` pairs for a structure ``json.dumps`` refuses — never a repr.
+
+    Reached only for a non-string mapping key (``{('a', 'b'): …}``) or a cycle, which
+    ``json.dumps`` raises on. Recurses through `_render_detail`, so a nested message
+    is still read as a message rather than quoted as data.
+    """
+    if isinstance(detail, Mapping):
+        return "; ".join(f"{k}={_render_detail(v)}" for k, v in detail.items())
+    return "; ".join(_render_detail(v) for v in detail)
 
 
 def _detail_envelope(status: int, detail: object) -> dict:
@@ -4099,11 +4122,19 @@ def _detail_envelope(status: int, detail: object) -> dict:
     are published beside it so the caller can branch on the class and read the wait
     WITHOUT parsing prose, and are omitted when the detail does not carry them (an
     untyped refusal keeps the shape it always had).
+
+    ⛔ THE CLASS COMES FROM EITHER HOUSE KEY (review P2). ``code`` is what the capture
+    door and ``quota`` publish; ``error_code`` is what ``hosted_api`` publishes at the
+    control-plane 503s — including ``_capture_control_plane_unavailable``, which is
+    wired onto the capture path. Promoting only ``code`` dropped the class from that
+    one, so the surface whose whole purpose is branchability could not be branched on.
     """
     out: dict = {"error": _render_detail(detail), "status": status}
-    if not isinstance(detail, dict):
+    if not isinstance(detail, Mapping):
         return out
     code = detail.get("code")
+    if not (isinstance(code, str) and code):
+        code = detail.get("error_code")
     if isinstance(code, str) and code:
         out["error_code"] = code
     for field in _TYPED_REFUSAL_FIELDS:
@@ -9507,9 +9538,13 @@ def tortoise_onboarding_seed(org_name: str | None = None,
         # 503 graph-down (fail-loud FLOW write) etc. — surfaced honestly,
         # never a silent skip (agent retries when the graph is back).
         # ⛔ RENDERED, NOT `str()` (#11231): the 503's detail is
-        # `{error_code, message}`, so `str(exc.detail)` put a Python repr on an
-        # agent surface — measured. `_render_detail` keeps the sentence and
-        # `_detail_envelope` keeps the class the caller branches on.
+        # `{error_code, message}`, which `str()` turned into a Python repr.
+        # ⚠️ THIS HANDLER IS NOT REGISTERED ON THE MCP SURFACE TODAY — `seed` moved
+        # off it by the owner's 2026-09-22 ruling, so the repr this fixes was not
+        # agent-visible here (a review P2 corrected an earlier claim that it was).
+        # It is converted anyway because the renderer is the module's ONE contract:
+        # leaving one `str()` beside it is how a re-registration reintroduces the
+        # defect, and its `error_code` is now carried like every other refusal's.
         return _SafeError(_detail_envelope(
             getattr(exc, "status_code", 500), exc.detail))
     except Exception as exc:  # pragma: no cover - defensive

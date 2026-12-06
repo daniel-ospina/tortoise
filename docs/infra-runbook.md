@@ -1048,17 +1048,22 @@ team/graph` — carries **no `code`** and no `retry_after`: it is an org policy 
 `detail.code` is what makes that branch decidable; before #14700 **neither `409` carried a code**, so
 the log line (`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
 
-**The MCP twin is typed too, under DIFFERENT field names** (#11231).
-`tortoise_session_capture` publishes `{error: <the sentence>, status: 429,
- error_code: "ingest_rate_limited" | "capture_capacity_saturated", retry_after: n, scope,
- resource, used, limit, unit}`. `code` is deliberately NOT the carrier of the class: on the MCP
-envelope `code` is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and a door's class is a
-STRING, so one field cannot hold both without one meaning silently changing. `error_code` is the
-house's existing field for a string class (the 503 `{error_code, message}` shape) — the two
-vocabularies stay separate. An MCP agent branches on `error_code` and waits `retry_after`; the
-envelope carries no headers, so before #11231 the wait was unrecoverable there and the class was
-lost. A `detail` that carries no sentence is rendered as JSON, never as a Python `repr`
-(`_render_detail` in `tortoise/mcp_server.py`).
+**The MCP twin is typed too, under DIFFERENT field names** (#11231). Every refusal that carries
+a class publishes `error_code` (the STRING class) and `retry_after` (the wait) beside `error`
+(the sentence) and `status` — `code` is deliberately NOT the carrier: on the MCP envelope `code`
+is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and a door's class is a STRING, so one
+field cannot hold both without one meaning silently changing. `error_code` is the house's
+existing field for a string class (the 503 `{error_code, message}` shape) — the two vocabularies
+stay separate. The rest of the typed block **mirrors THE DOOR'S OWN `detail`**, so read it there
+rather than from this paragraph: an `ingest_rate_limited` 429 adds `scope`/`resource`/`used`/
+`limit`/`unit`, a `capture_capacity_saturated` 429 adds `in_flight`/`limit` (no `scope`/
+`resource`/`used`/`unit`), and the sibling **in-flight `409`** is typed on this surface as well
+(`error_code: "capture_session_in_flight"` + `retry_after: 30`) — the RECORDING-DISABLED `409`
+carries no class, exactly as on REST. An MCP agent branches on `error_code` and waits
+`retry_after`; the envelope carries no headers, so before #11231 the wait was unrecoverable there
+and the class was lost. A `detail` that carries no sentence is rendered as JSON (a mapping or a
+sequence, including FastAPI's 422 list), never as a Python `repr` (`_render_detail` in
+`tortoise/mcp_server.py`).
 
 A `429` here is a DEFERRAL, not a lost capture **so long as the drain runs**: the record is
 on the client's durable substrate and the drain retries it (the cursor does not advance on a

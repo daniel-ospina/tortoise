@@ -6875,6 +6875,26 @@ def test_mcp_capture_429_publishes_the_class_and_the_wait(tmp_path, monkeypatch)
         "`code` is the numeric JSON-RPC vocabulary — a string class put there "
         f"changes one of the two meanings: {dict(result)!r}")
 
+    # ⛔ THE CLASS HAS TWO HOUSE SPELLINGS, AND EITHER ONE MUST SURVIVE (review P2).
+    # `hosted_api` publishes its string class as `error_code` at the control-plane
+    # 503s — including `_capture_control_plane_unavailable`, which is wired onto THIS
+    # capture path. Promoting only `detail["code"]` dropped the class from that one,
+    # so the surface whose purpose is branchability could not be branched on.
+    def _refuse_control_plane(*_a, **_k):
+        raise _ha.HTTPException(
+            status_code=503,
+            detail={"error_code": "control_plane_unavailable",
+                    "message": "Sign-in is temporarily unavailable"})
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_control_plane)
+        control_plane = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-ec")
+
+    assert control_plane.get("error_code") == "control_plane_unavailable", (
+        "a refusal that spells its class `error_code` lost it on the way to the "
+        f"agent: {dict(control_plane)!r}")
+
 
 def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
         tmp_path, monkeypatch):
@@ -6909,6 +6929,41 @@ def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
     assert json.loads(captured["error"]) == unworded, (
         "a structured detail reached the agent unparseable — a Python repr, not "
         f"JSON: {captured['error']!r}")
+
+    # A LIST is the same defect and not a hypothetical one: it is exactly FastAPI's
+    # `detail` for a 422 validation error, and the old `str(detail)` repr'd it.
+    listed = [{"loc": ["body", "harness"], "msg": "field required"}]
+
+    def _refuse_list(*_a, **_k):
+        raise _ha.HTTPException(status_code=422, detail=listed)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_list)
+        listed_result = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-list")
+
+    assert json.loads(listed_result["error"]) == listed, (
+        "a sequence detail reached the agent as a repr instead of JSON: "
+        f"{listed_result['error']!r}")
+
+    # A MAPPING that is not a `dict` is the shape that survived the first fix by being
+    # re-encoded as its own repr INSIDE a JSON string (`"{'code': 'x'}"`), because
+    # `json.dumps` serialises `dict`, not `Mapping` (review P2).
+    import types
+
+    proxied = types.MappingProxyType({"code": "graph_scope_denied"})
+
+    def _refuse_mapping(*_a, **_k):
+        raise _ha.HTTPException(status_code=403, detail=proxied)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_mapping)
+        mapped = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-map")
+
+    assert json.loads(mapped["error"]) == dict(proxied), (
+        "a non-dict mapping was re-encoded as its own repr inside JSON: "
+        f"{mapped['error']!r}")
 
     tok_org = _current_org_id.set("team-11231-repr")
     tok_scope = _current_scopes.set(["team:manage"])
