@@ -235,7 +235,7 @@ reachable **and decisive**:
 
 ⛔ **The key is the RESOLVED turn, never the receipt's `source_turn_id`** —
 §2.1's rule, one leg over. Production overwrites the model's advisory index with
-the resolver's answer before the point is committed (`_resolve_source_turn`'s answer), and `_same_fact` groups on the committed field (`_pkg_turn_key` and its equality test).
+`_resolve_source_turn`'s answer before the point is committed, and `_same_fact` groups on the committed field (`_pkg_turn_key` and its equality test).
 Grouping by the advisory index instead gives
 `43 / 26 / 1 / 2` over all extracted points — a population no package holds, and
 this section's third population error. That reading is **published here and

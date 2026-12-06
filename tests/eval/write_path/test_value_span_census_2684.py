@@ -769,7 +769,7 @@ def _resolved_turn_key(point: dict, edus: list[dict]) -> str:
 
     ⛔ Not the receipt's own ``source_turn_id``. That field is the S2 model's
     ADVISORY index; production overwrites it with ``_resolve_source_turn``'s
-    answer before the point is committed (``_resolve_source_turn``'s answer),
+    answer before the point is committed,
     and ``_same_fact`` groups on the committed field
     (``_pkg_turn_key`` and its equality test). Same defect class as §2.1's, one leg over —
     grouping by the advisory index counts pairs production never forms."""
