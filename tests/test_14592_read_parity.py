@@ -838,8 +838,11 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     `git show 9c42c8ded470` (`fix(14592): … the list, by-id and MCP doors
     published a hybrid :Source's denied payload`) adds exactly that echo in
     `_layer_payload` and `entity_reads`, and it survives only on unmerged
-    #14621 refs (the `wip/cy-14593` branch, "not for merge", and its snapshot/
-    backup refs) — the reconciled squash that landed
+    #14621 refs (the `refs/wip-review/cy-14593` branch, "not for merge", and its
+    snapshot/backup refs — `refs/heads/cy-14593` and `refs/heads/backup-23578`,
+    the names `git for-each-ref --contains 9c42c8ded470` prints, so a lane can
+    check this instead of hunting a name that resolves to nothing) — the
+    reconciled squash that landed
     (`bbef0b8840d7`) carries none of it. ⛔ The `-S` check is stated PER FILE,
     because the two halves of that commit use DIFFERENT spellings and one
     command cannot see both: `hosted_api` re-attached via `_kind_prop`
