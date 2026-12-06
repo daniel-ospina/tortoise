@@ -194,6 +194,12 @@ from ._gate_memo import GateMemo
 from .entity_resolver import normalize_entity_name  # #12296: the alias fold
 from .env_truthy import env_flag, is_truthy  # #4097: the declared truthy contract
 
+# #15456: the ONE terminal-exclusion predicate (``live._terminal_excluded``) — the
+# structural prior leg must read the same liveness rule every other Point reader
+# reads. ``live`` is a LEAF (its only imports are stdlib), so this cannot cycle,
+# and re-spelling the clause here is exactly the #2901 defect class.
+from .live import _terminal_excluded
+
 # #5006: D12/O4's FUSION half — the union of both sides' attachments, executed
 # at S3 after the S2.2b verdict. Stdlib-only, so importing it costs nothing on
 # the capture path.
@@ -3054,7 +3060,15 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
     place) — the classifier's entity gate (D2) + later-date guard (CG-2)
     inputs. Anti-N+1: a single query for the whole candidate set. Best-
     effort: any failure leaves the rows un-enriched (never degrades the
-    search). Mock/embedded callers without a projection are skipped."""
+    search). Mock/embedded callers without a projection are skipped.
+
+    #15456: the same read also collects the attached entity **ids** (Object via
+    ``aboutObject``, Subject via ``aboutSubject``), because a candidate point's
+    attachments are one of the two seed sets the structural prior leg traverses
+    from. Two ``OPTIONAL MATCH``es would multiply the rows (|o| x |s|) — every
+    collect is ``DISTINCT`` for that reason, and the names half keeps its
+    existing meaning exactly.
+    """
     if not points:
         return
     get_proj = getattr(sdk, "_get_proj", None)
@@ -3071,7 +3085,9 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
         rows = proj.g.query(
             "MATCH (p:Point) WHERE p.id IN $ids "
             "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
-            "RETURN p.id, collect(o.name), p.when, p.createdAt",
+            "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
+            "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
+            "collect(DISTINCT o.id), collect(DISTINCT s.id)",
             params={"ids": ids}).result_set
     except Exception:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return
@@ -3087,6 +3103,173 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
             p["when"] = row[2]
         if row[3]:
             p["created_at"] = row[3]
+        # #15456: the traversal seeds, not classifier inputs — kept OFF
+        # ``about_entities`` so the entity gate's documented meaning (the
+        # ``aboutObject`` names) does not widen silently with this change.
+        object_ids = [str(i) for i in (row[4] or []) if i]
+        subject_ids = [str(i) for i in (row[5] or []) if i]
+        if object_ids:
+            p["about_object_ids"] = object_ids
+        if subject_ids:
+            p["about_subject_ids"] = subject_ids
+
+
+def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, list[str]]:
+    """The entity ids the structural prior leg traverses FROM (#15456).
+
+    Two sources, and they answer different halves of the same question:
+
+    * **the entity legs' own resolved rows** — a capture that names an entity
+      gets that entity's prior set, whether or not the new sentence's wording
+      would have surfaced any of its claims. These are read PRE-FOLD
+      (``results["entities"]``), which is strictly wider than the folded set and
+      independent of it: the fold maps a retired carrier onto its survivor, and
+      the carrier keeps its edges, so both ids are worth traversing. It also
+      keeps this leg working when the fold REFUSES (``_PriorFoldUnresolvable``)
+      — a fold that cannot answer must not silently empty the traversal too.
+    * **the entities a CANDIDATE POINT is attached to** (from
+      ``_enrich_point_priors``). This is the recursion that makes the leg
+      useful for subjects: the entity legs derive queries for ``object`` only,
+      so a Subject-kind entity never arrives through them — but a claim the
+      point leg DID retrieve carries its own ``aboutSubject`` id.
+
+    Label-scoped, per ``_entity_facts``' rule: an unlabelled ``id`` match scans
+    every label in the graph, and ``id`` is a natural key on exactly two of them.
+    """
+    seeds: dict[str, list[str]] = {label: [] for label, _rel in _STRUCTURAL_REL_BY_LABEL}
+    seen: set[str] = set()
+
+    def _add(label: str, ids: list[str]) -> None:
+        bucket = seeds.setdefault(label, [])
+        for rid in ids:
+            if rid and rid not in seen:
+                seen.add(rid)
+                bucket.append(rid)
+
+    for row in (results.get("entities") or {}).values():
+        rid = str(row.get("id") or "")
+        # Every row in `results["entities"]` entered from an ``object``/``subject``
+        # leg, so the label map always knows it. A row it does not know is not
+        # guessed at: labelling it wrong would silently traverse the wrong label
+        # and report a measured absence of the priors that exist.
+        label = entity_labels.get(rid)
+        if rid and label:
+            _add(label, [rid])
+    for row in (results.get("points") or {}).values():
+        _add("Object", [str(i) for i in (row.get("about_object_ids") or []) if i])
+        _add("Subject", [str(i) for i in (row.get("about_subject_ids") or []) if i])
+    return seeds
+
+
+def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
+                           session_id: str | None = None) -> dict:
+    """#15456: live claims ATTACHED to the entities this capture resolved.
+
+    One query per attachment label present on the seeds (so one, in the shipped
+    shape — the entity legs derive ``object`` queries only) and capped rows per
+    entity, mirroring the existing legs' bounds. The liveness rule is
+    ``live._terminal_excluded`` — the ONE terminal predicate, never a hand-rolled
+    status set (#2901: a hand-written subset is how ``outdated`` was omitted from
+    three readers) — so a superseded/retracted claim cannot enter the prior set
+    as a live contradiction target.
+
+    ⛔ **It only widens the candidate set.** ``classify_consolidation``'s
+    value-difference test still decides, so this leg cannot MANUFACTURE a
+    contradiction — it can only stop missing one. That is why it is allowed to
+    fail open: a read that raises returns the priors the other legs found, and a
+    capture is never blocked by it. The failure is REPORTED
+    (``report["error"]``) rather than swallowed, because a leg that silently
+    degrades is the measured-absence shape §4.4 I1 is about.
+
+    Two things are deliberately NOT done here:
+
+    * no new ``query_coverage`` leg — the failure policy's leg vocabulary is
+      section-keyed (``LEG_BY_SECTION``) and ``_short_legs`` iterates ``LEGS``,
+      so a fourth leg key would grade a lookup PARTIAL while naming no short leg
+      in the S4 note;
+    * no ``about_entities`` synthesis beyond what the traversal itself proves:
+      the row IS attached to the entity it was reached through, so that name is
+      set — the same key ``_enrich_point_priors`` fills from ``aboutObject``.
+
+    Returns ``{"rows": [...], "report": {...}}``; the rows are in the SAME shape
+    the FTS point leg produces (``{id, content, kind}`` + the enrichment fields),
+    because they land in the same list.
+    """
+    report: dict = {"entities": sum(len(v) for v in seeds.values()),
+                    "rows": 0, "error": None}
+    if not report["entities"]:
+        return {"rows": [], "report": report}
+    get_proj = getattr(sdk, "_get_proj", None)
+    if not callable(get_proj):
+        return {"rows": [], "report": report}
+    try:
+        graph = getattr(get_proj(), "g", None)
+    except Exception as e:  # noqa: BLE001, RUF100 — fail open, report the failure
+        report["error"] = f"{type(e).__name__}: {e}"
+        return {"rows": [], "report": report}
+    if graph is None:
+        return {"rows": [], "report": report}
+    live_pred = _terminal_excluded("p.status")
+    found: dict[str, dict] = {}
+    for label, rel in _STRUCTURAL_REL_BY_LABEL:
+        ids = seeds.get(label) or []
+        if not ids:
+            continue
+        cypher = (
+            f"MATCH (e:{label}) WHERE e.id IN $ids "
+            f"MATCH (p:Point)-[:{rel}]->(e) "
+            f"WHERE {live_pred} "
+            # top-N per entity: the slice is taken inside the per-entity group,
+            # so one well-connected entity cannot fill the whole leg.
+            "WITH e, p ORDER BY coalesce(p.createdAt, '') DESC, p.id "
+            "WITH e, collect(p)[0..$per] AS pts "
+            "UNWIND pts AS p "
+            "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, "
+            "collect(DISTINCT e.name)"
+        )
+        try:
+            rows = graph.query(
+                cypher,
+                params={"ids": ids,
+                        "per": _STRUCTURAL_PRIOR_PER_ENTITY}).result_set
+        except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
+            report["error"] = f"{type(e).__name__}: {e}"
+            continue
+        for r in rows or []:
+            rid = str(r[0] or "")
+            if not rid or rid in found:
+                # Deduped ACROSS labels: a claim attached to both an Object and
+                # a Subject is one prior, and keeping the first is enough — the
+                # traversal is a membership test, not a ranking.
+                continue
+            row = {"id": rid,
+                   "content": str(r[1] or ""),
+                   "kind": "" if r[2] is None else str(r[2]),
+                   "about_entities": [n for n in (r[5] or []) if n]}
+            if r[3]:
+                row["when"] = r[3]
+            if r[4]:
+                row["created_at"] = r[4]
+            # #2552/#4509: this capture's OWN turn echoes are TRANSCRIPT, not
+            # memory — the S3 prior set must never contain them, or the claim
+            # being extracted NOOP-folds onto the wording it was extracted from.
+            # The canonical predicate (not a re-spelled id shape), imported at
+            # the use site so this module does not take on ``retrieval``'s import
+            # cost at module load (the ``fallback_snapshot`` idiom). An attached
+            # echo is a defect in a writer, and it is dropped HERE rather than
+            # trusted to be absent.
+            if session_id:
+                from .retrieval import is_turn_echo_row
+                if is_turn_echo_row(
+                        session_id, {"id": rid, "content": row["content"],
+                                     "point_kind": row["kind"]}):
+                    continue
+            found[rid] = row
+    rows = sorted(found.values(),
+                  key=lambda r: (str(r.get("created_at") or ""), r["id"]),
+                  reverse=True)[:_STRUCTURAL_PRIOR_MAX_ROWS]
+    report["rows"] = len(rows)
+    return {"rows": rows, "report": report}
 
 
 #: S3's entity legs address ONE label each, and a prior row carries no label (the
@@ -3412,6 +3595,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # measured absence, which §4.4 I1 makes
                                        # license a CREATE.
          "points": [{id, content, kind}],
+         "structural_prior": {entities: int, rows: int, error: str|None},
+                                       # #15456: the traversal leg's own record.
+                                       # `rows` are ALREADY inside `points`
+                                       # (they are added to the same union the
+                                       # classifier reads); this only says how
+                                       # the leg went. `error` set + `rows: 0`
+                                       # means the traversal did not run — the
+                                       # graph is NOT proven attachment-free.
          "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
                                        # run order — the RENDER's round-robin
                                        # input (the `points` list stays the
@@ -3598,6 +3789,27 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         # create record say `found: None`, never `found: false` (#5095).
         ran_keys = [k for k in ran_keys
                     if not k.startswith(("object:", "subject:"))]
+    # ── #15456: the STRUCTURAL prior leg — traversal, not sentence search ──
+    #
+    # Runs AFTER the entity fold (and after `_enrich_point_priors`, which supplies
+    # the point-side seeds) and BEFORE either exit, so BOTH return paths carry the
+    # same `structural_prior` record. It reads its seeds from the PRE-fold entity
+    # rows deliberately: a fold that refused must not also empty the traversal,
+    # and a merge-retired carrier keeps its ``about*`` edges. Placed on the
+    # degraded path too — where the seed set is empty, so the leg issues no query
+    # and contributes nothing rather than being special-cased away.
+    #
+    # It ADDS rows and never removes any, and it decides nothing: the widened
+    # candidate set still goes through `classify_consolidation`. That is the whole
+    # safety argument for the leg being fail-open (see `_structural_prior_rows`).
+    structural = _structural_prior_rows(
+        sdk, _structural_prior_seeds(results, entity_labels),
+        session_id=session_id)
+    _present_point_ids = {str(pid) for pid in results["points"]}
+    for _row in structural["rows"]:
+        if _row["id"] in _present_point_ids:
+            continue
+        results["points"][_row["id"]] = _row
     if degraded is not None:
         return {
             "mode": mode, "degraded": True, "reason": degraded,
@@ -3612,6 +3824,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             # zero" from "not reported".
             "query_coverage": coverage,
             "query_results": {"ran": [], "failed": []},
+            # #15456: reported on BOTH exits so a reader never has to infer
+            # whether the traversal leg ran. On this path its seed set is empty
+            # (no entity/point row survived), so it reports `entities: 0`.
+            "structural_prior": structural["report"],
         }
     out = {
         "mode": mode, "degraded": False, "reason": reason,
@@ -3622,6 +3838,11 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         "queries_run": q_run,
         "query_coverage": coverage,
         "query_results": {"ran": ran_keys, "failed": failed_keys},
+        # #15456: `{entities: N, rows: N, error: str|None}` — the structural prior
+        # leg's own record. `error` is the fail-open report: the capture proceeds
+        # on the other legs' priors, and the run says the traversal did not run
+        # instead of letting its absence read as "nothing is attached".
+        "structural_prior": structural["report"],
     }
     if entities_unresolved:
         out["entities_unresolved"] = entities_unresolved
@@ -7366,6 +7587,38 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: search results", "never invent an id"). The render narrowing touches the
 #: PROMPT only; the fold decision still reads the full union above.
 _POINT_PRIOR_WINDOW = 40
+
+
+# ── #15456: the STRUCTURAL prior leg ────────────────────────────────────────
+#
+# The point leg above is a FULL-TEXT search of the extraction's own output: it
+# asks "does this SENTENCE appear in the corpus", and it ranks. Measured
+# consequence (#15456, the #15428 harness): the same contradiction pair captured
+# five times wired 1/5, because a prior whose wording does not rank inside the
+# 40-row window is simply not in the set `classify_consolidation` adjudicates
+# against — recall degrades as the corpus grows, without any code changing.
+#
+# The edges that answer the question structurally already exist
+# (`docs/ONTOLOGY.md` §3.2 — ``aboutObject`` "what Object this describes", and
+# the §5 Subject binder's ``aboutSubject``), so "which claims are attached to
+# this entity" is a traversal, not a search. These two constants are its bound:
+# the leg is ONE query per attachment label per capture (two at most), and the
+# rows it may contribute are capped per attached entity AND for the run.
+#
+#: Rows the structural leg takes from EACH attached entity (#15456).
+_STRUCTURAL_PRIOR_PER_ENTITY = 8
+#: Hard ceiling on rows the structural leg contributes to ONE capture's prior set
+#: — the set ``classify_consolidation`` scans per candidate claim, so it is a
+#: cost bound as much as a recall bound.
+_STRUCTURAL_PRIOR_MAX_ROWS = 60
+#: ``(attachment label, relationship)`` — the two spellings a claim can carry.
+#: ⛔ BOTH, because they are written by different producers: capture writes
+#: ``aboutObject`` (§3.2) and the subject binder writes ``aboutSubject`` for a
+#: declared §5 Subject kind. A leg reading one of them misses half the graph's
+#: attachments, and which half depends on the entity's KIND — so the omission
+#: would look like "that claim was never attached".
+_STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
+                            ("Subject", "aboutSubject"))
 
 
 class DecisionRecord:
