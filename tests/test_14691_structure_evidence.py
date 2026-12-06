@@ -5407,6 +5407,10 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # several commits after the regex learned both — a count no reader should re-derive,
     # because what matters is the stale claim, which read as a protection this line does
     # not give).
+    # The residual is stated rather than guessed: a filter spelled `WHERE type(r) IN
+    # ['IMPL','NAND','hasPart']` carries D4's claim in a canonical Cypher idiom this
+    # parser does not read, so it reds below (measured) — fail-closed, and the message
+    # says the half grades nothing rather than that the read is wider than it is.
     assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", values_blanked)) \
         == len(_TYPE_FILTER.findall(values_blanked)), (
             f"a type filter in `get_relationships`' query is spelled in a form "
@@ -5451,9 +5455,12 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # own claim, "no traversed relationship is untyped", was not).
     #
     # ⛔ AND IT IS ANCHORED BETWEEN NODE PARENS, WITH EVERY DIRECTION SPELLED (#15187
-    # review, P2). A bare `--` scan over query text has no notion of string LITERALS, so
-    # the first `'a--b'` in a value red the arm on a claim that had not changed (measured);
-    # `-->` also mis-reported as `--`, because `--` consumed both dashes. A relationship
+    # review, P2). BEFORE `_cypher_values` blanked string values, a bare `--` scan had no
+    # notion of literals, so the first `'a--b'` in a value red the arm on a claim that had
+    # not changed (measured; with the blanking in place a bare scan is GREEN, so it is the
+    # blanking that closes that direction and the anchoring is not credited with it).
+    # `-->` still mis-reports as `--` under a bare scan, because `--` consumes both
+    # dashes — that is what the spelled-out direction list below is for. A relationship
     # is what sits BETWEEN two node parentheses — typed legs are `-[r:…]-` /
     # `-[r:…]->` / `<-[r:…]-` and so cannot contain a bare `--` between parens.
     # `<-->` was dropped when this was first anchored and the engine accepts it (measured),
@@ -5487,23 +5494,25 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # `tortoise/…` made the "first" path mean "the first TORTOISE path", so a
     # `tests/…` (or `tools/…`) lead was skipped and the truthful mention behind it was
     # graded instead — measured GREEN at all three arms with a `tests/` path first.
-    # Any `.py` token is the leading path; whether it is one of the truthful homes is
-    # the next assert's question, never this regex's.
+    # `_first_py_path` names the leading path: repo-relative, boundary-anchored (so
+    # `tortoise/navigation.pyc` is NOT the module) and `./`-normalised (so a truthful
+    # cite is not refused for its spelling). Whether it is one of the truthful homes is
+    # this assert's question, never the parse's.
     cited_modules = {"tortoise/entity_reads.py", "tortoise/search_engine.py"}
     cited = d4["evidence"]["code_path"]
-    cited_file = re.search(r"[\w./-]+\.py", cited)
-    assert cited_file and cited_file.group(0) in cited_modules, (
-        "D4's code_path names neither the module that NAMES the expand leg "
-        f"(`entity_reads.py`) nor the one that composes the query it grades "
-        f"(`search_engine.py`): {cited!r}")
+    cited_file = _first_py_path(cited)
+    assert cited_file and cited_file in cited_modules, (
+        "D4's code_path names no repo-relative `.py` path first that is either the "
+        "module that NAMES the expand leg (`entity_reads.py`) or the one that composes "
+        f"the query it grades (`search_engine.py`): {cited!r}")
     # ⛔ AND THE CITED FILE MUST EXIST (#15187 review, P3). Dropping the hard-coded
     # `is_file()` was right — it asserted one repo fact twice, from a literal the
     # citation could drift away from — but it left "a file this tree does not have"
     # ungraded (measured: moving `tortoise/entity_reads.py` away left both arms
     # GREEN). Parsed FROM the citation, so it moves with it, and it is not dead
     # weight: deleting the named file reds it.
-    assert (REPO / cited_file.group(0)).is_file(), (
-        f"D4's code_path names {cited_file.group(0)}, which this tree does not have")
+    assert (REPO / cited_file).is_file(), (
+        f"D4's code_path names {cited_file}, which this tree does not have")
 
     # ⛔ IN MEMORY, for the reason the D1 arm above states: no committed artifact is
     # written, so a killed run cannot leave `out/readback.json` mutated.
@@ -6013,14 +6022,17 @@ def _query_literals(path: str, name: str) -> str:
     decoy that carries no clause. A query hoisted out of the function is not read at all, which reds
     loudly at `assert candidates` (nothing to read) or at the callers (`assert filters`
     / the arrow arm) — both messages say the arm is decoration. ⛔ A PARTIAL hoist is
-    NOT covered by a sibling suite, measured: with `_leg1 =
-    "[r:IMPL|NAND|hasPart|dependsOn]"` interpolated into the query, this file passed 105
-    AND `tests/test_expand_relationships_6976.py` passed 19 — that file's ONLY literal
-    clause pin is leg 2's (`"(n)-[d:IMPL|NAND]-(other)"`), and its hub comparison
-    re-spells both legs itself, so a leg-1 widening it never wires cannot be seen. A
-    function-local fragment is graded here now (`_QUERY_TEXT` accepts a typed bracket or
-    an arrow); a MODULE-level fragment is still unowned — recorded on #15187 rather than
-    credited to a suite that does not grade it. The alternatives (trust a variable name, or grade
+    NOT covered by a sibling suite: that file's ONLY literal clause pin is leg 2's
+    (`"(n)-[d:IMPL|NAND]-(other)"`), and its hub comparison re-spells both legs itself,
+    so a leg-1 widening it never wires cannot be seen. ⛔ AND BOTH HOISTS RED HERE, so
+    neither is a residual (#15187 review, P3 measured both ways): a FUNCTION-LOCAL
+    fragment carrying `[r:IMPL|NAND|hasPart|dependsOn]` reds `covered == tokens`
+    ("its filters carry [..., 'dependsOn', ...]"), and a MODULE-LEVEL one interpolated
+    into a leg reds the bracket-less arm (`traverses [')--(']`) — `_QUERY_TEXT` admits a
+    typed bracket or an arrow wherever it is assigned, which is what makes the first
+    case visible. This comment previously claimed "105 passed" here and called the
+    module-level shape unowned; both were false, and the pointer it left on #15187
+    carried no such record. The alternatives (trust a variable name, or grade
     only the widest string) are the false PASSes measured above; a decoy that carries
     none of the three shapes, and a body-wide token sweep, are still excluded.
 
@@ -6092,6 +6104,35 @@ _TYPE_FILTER = re.compile(
 
 #: A Cypher STRING value: `'…'` or `"…"`, escapes included.
 _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+#: The FIRST repo-relative `.py` path in a citation, normalised. Not a word or a path
+#: character on either side, so `tortoise/navigation.pyc` is NOT `tortoise/navigation.py`
+#: and a URL's `.../blob/main/tortoise/x.py` is not a repo path either.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./])((?:\./)?[\w./-]+?)\.py(?!\w)")
+
+
+def _first_py_path(citation: str) -> str | None:
+    """The path a citation POINTS AT first, repo-relative, or ``None``.
+
+    ⛔ A CITATION IS ITS FIRST PATH (#15187 review, P3). Every arm below used to ask
+    `module in citation` — a substring test over the whole string — so an unrelated
+    module could lead while a truthful one trailed, and the citation a reader follows
+    is the first one.
+
+    ⛔ AND IT IS A PATH, NOT A TOKEN CONTAINING `.py` (#15187 review, P3): a bare
+    `[\w./-]+\.py` matched the prefix of `tortoise/navigation.pyc`, so a citation
+    naming a COMPILED artifact was graded as the module and passed both the membership
+    check and `is_file()` (measured GREEN). The boundaries make `.pyc` a non-match, and
+    `./tortoise/x.py` normalises to `tortoise/x.py` instead of being refused for its
+    spelling. A URL is deliberately not a match: the contract these arms grade is a
+    repo-relative cite, and a URL reds with the "names no repo-relative `.py` path"
+    message rather than being truncated into one.
+    """
+    match = _FIRST_PY_PATH.search(citation or "")
+    # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
+    # to a path no membership test contains (measured: `'tortoise/navigation'`).
+    return match.group(0).removeprefix("./") if match else None
 
 
 def _cypher_values(text: str) -> str:
@@ -6237,12 +6278,11 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # tortoise/navigation.py)`, where the path a reader follows is the wrong module —
     # and the FIRST PATH IS OF ANY SHAPE (P3), so a `tests/…` lead is graded rather than
     # skipped in favour of the truthful mention behind it.
-    d1_cited_file = re.search(r"[\w./-]+\.py", d1["explore_connections"])
-    assert (d1_cited_file is not None
-            and d1_cited_file.group(0) == "tortoise/navigation.py"), (
-        f"D1 cites {d1['explore_connections']!r} for the undirected read, but the "
-        "citation no longer names `tortoise/navigation.py` — the module that holds "
-        "`_hop_query`, the statement this arm derives the claim from")
+    d1_cited_file = _first_py_path(d1["explore_connections"])
+    assert d1_cited_file == "tortoise/navigation.py", (
+        f"D1 cites {d1['explore_connections']!r} for the undirected read, but its first "
+        "repo-relative `.py` path is not `tortoise/navigation.py` — the module that "
+        "holds `_hop_query`, the statement this arm derives the claim from")
     # (no `is_file()` here: the derivation above already read that file, so a missing
     # one raises there — an assert here could never fire)
     # D1's expand claim is about `search_engine.get_relationships` — the leg
@@ -6272,18 +6312,18 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # truthful one trailed, and the leading path — of ANY shape — is the one a reader
     # follows.
     cited = d1["expand_relationships"]
-    cited_file = re.search(r"[\w./-]+\.py", cited)
+    cited_file = _first_py_path(cited)
     assert (cited_file is not None
-            and cited_file.group(0) in ("tortoise/entity_reads.py",
-                                        "tortoise/search_engine.py")), (
-        f"D1 cites {cited!r} for the expand read, but the citation names neither the "
-        "module that NAMES that leg (`entity_reads.py`) nor the one that composes it "
-        "(`search_engine.py`)")
+            and cited_file in ("tortoise/entity_reads.py",
+                               "tortoise/search_engine.py")), (
+        f"D1 cites {cited!r} for the expand read, but its first repo-relative `.py` "
+        "path is neither the module that NAMES that leg (`entity_reads.py`) nor the one "
+        "that composes it (`search_engine.py`)")
     # …and the cited FILE must exist, parsed from the citation so it moves with it
     # (#15187 review, P3): dropping the hard-coded `is_file()` left a citation naming
     # a deleted module GREEN (measured: `mv tortoise/entity_reads.py` away).
-    assert (REPO / cited_file.group(0)).is_file(), (
-        f"D1's expand citation names {cited_file.group(0)}, which this tree does not have")
+    assert (REPO / cited_file).is_file(), (
+        f"D1's expand citation names {cited_file}, which this tree does not have")
 
     # ── D3: the counts must be the probes they name
     d3 = findings["D3"]["evidence"]
