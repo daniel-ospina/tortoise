@@ -4418,6 +4418,41 @@ def _start_liveness(app) -> None:
     # silently dropped — the "green by ordering luck" class again.
 
 
+def _task_loop_open(task) -> bool:
+    """Whether *task*'s event loop is still OPEN (and therefore awaitable/cancellable).
+
+    ⛔ An entry left over from a CLOSED loop makes `cancel()` raise
+    `RuntimeError: Event loop is closed` and makes `asyncio.gather` raise
+    `ValueError: The future belongs to a different loop` before any await — poisoning the
+    whole list, so the live siblings are never awaited (#14707 merge review, P2). An
+    unreadable loop is treated as closed: it cannot be awaited either way.
+    """
+    try:
+        return not task.get_loop().is_closed()
+    except Exception:  # noqa: BLE001 - an unreadable loop cannot be awaited
+        return False
+
+
+def _capture_intake_live_tasks() -> list:
+    """This process's drain tasks whose event loop is still OPEN, pruning the rest.
+
+    ⛔ A STALE ENTRY POISONS `asyncio.gather` (#14707 merge review, P2): gather
+    CONSTRUCTS its future on the running loop and raises `ValueError: The future
+    belongs to a different loop` BEFORE any await when one argument belongs to a
+    CLOSED loop — so a single stale entry stops every LIVE drain being awaited, and
+    a drain cancelled mid-item never reaches `slot.release()`. Only a task whose
+    loop is closed can never settle, so only that one is discarded; the module
+    already applies exactly this rule to `_DETACHED_TELEMETRY` at shutdown.
+    """
+    live = []
+    for task in list(_CAPTURE_INTAKE_TASKS):
+        if not _task_loop_open(task):
+            _CAPTURE_INTAKE_TASKS.discard(task)
+            continue
+        live.append(task)
+    return live
+
+
 async def _stop_liveness(app) -> None:
     """Shutdown half: cancel the loop tasks, stop the watchdog.
 
@@ -4455,9 +4490,17 @@ async def _stop_liveness(app) -> None:
     if block_stop is not None:
         block_stop.set()
     pending = [t for t in (getattr(app.state, attr, None)
-                           for attr in _LIVENESS_TASK_ATTRS) if t is not None]
-    for task in pending:
-        task.cancel()
+                           for attr in _LIVENESS_TASK_ATTRS)
+               if t is not None and _task_loop_open(t)]
+    # ⛔ THE CANCEL IS INSIDE ITS OWN GUARD (#14707 merge review, P2): `cancel()`
+    # schedules on the task's OWN loop, so an entry left over from a CLOSED loop raises
+    # `RuntimeError: Event loop is closed` — and outside a guard that aborted the rest of
+    # this function (the drainer set stayed populated, so every later kick answered
+    # "already draining" and the queue was stranded), while the caller's
+    # `suppress(Exception)` hid the cause.
+    with suppress(Exception):
+        for task in pending:
+            task.cancel()
     if pending:
         with suppress(Exception):
             await asyncio.gather(*pending, return_exceptions=True)
@@ -4475,14 +4518,15 @@ async def _stop_liveness(app) -> None:
     # drop-free contract. The drainer set is cleared so a same-process re-entry kicks
     # cleanly instead of being skipped for a key whose task is gone.
     #
-    # ⛔ THE CANCEL IS INSIDE THE SUPPRESSION (#14707 merge review, P2): `Task.cancel()`
-    # schedules on the task's OWN loop, so a task left over from a closed loop raises
-    # `RuntimeError: Event loop is closed`. Outside a guard that would abort this block
-    # BEFORE the drainer set is cleared, leaving a key that makes every later kick a
-    # no-op — a permanently stranded queue — while the caller's `suppress(Exception)`
-    # hides the cause. The module already guards its other task set for exactly this
-    # hazard; the cancel loop now sits in the same suppression as the gather.
-    drains = list(_CAPTURE_INTAKE_TASKS)
+    # ⛔ AND A STALE ENTRY WOULD POISON THE GATHER (#14707 merge review, P2):
+    # `asyncio.gather` CONSTRUCTS its future on the running loop and raises
+    # `ValueError: The future belongs to a different loop` BEFORE any await when one
+    # argument belongs to a closed loop — so one stale entry stops every LIVE drain
+    # being awaited, leaving them pending (the exact "Task was destroyed but it is
+    # pending!" this function promises to prevent) and never reaching `slot.release()`.
+    # `_capture_intake_live_tasks` prunes those, the same rule `_DETACHED_TELEMETRY`
+    # already applies.
+    drains = _capture_intake_live_tasks()
     with suppress(Exception):
         for task in drains:
             task.cancel()
