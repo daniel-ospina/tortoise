@@ -2224,10 +2224,21 @@ def _capture_intake_forget_tenant(key: str, generation: int) -> None:
     ⛔ The registry used to grow with every tenant the process had EVER served,
     and the sweep re-drained each one every 60 s with a fresh SDK open, so the
     cost of the sweep grew with cumulative tenants rather than with queued work
-    (#14707 review P2). Eviction is what bounds it: the registry holds tenants
-    with work outstanding. The generation check is what keeps it correct — a
-    request that arrived during the drain may have written a row this drain
-    cannot see, and evicting then would strand it until the tenant's NEXT capture.
+    (#14707 review P2). This check is what bounds it, and the bound it gives is
+    precise: the registry holds the tenants that have sent a request (or been
+    re-enrolled) since their last completed drain — the tenants that MAY have
+    written a row this drain could not see, and evicting one then would strand
+    that row until its next capture.
+
+    ⛔ IT DOES NOT HOLD ONLY "tenants with work outstanding", and an earlier
+    docstring said so (#14707 merge review, measured):
+    `_capture_intake_note_tenant` bumps the generation on EVERY capture request,
+    deliberately — any request may enqueue, which is the point of noting the
+    tenant before admission (see the capture endpoint's `#14707 review P2`
+    note). So a tenant that captures at least once inside each drain window
+    stays registered, and that is the intended cost: it is an ACTIVE tenant,
+    bounded by traffic rather than by history. What is bounded away is the
+    tenant the process served long ago and has not heard from since.
     """
     if _CAPTURE_INTAKE_GENERATION.get(key, 0) != generation:
         return
@@ -2620,16 +2631,26 @@ async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> st
 
     A CONDITION → `defer` (requeue, no attempt charged). A VERDICT the item
     cannot pass → `park` (visible `failed` row immediately, re-armed later). Any
-    other FAULT → `fail` (the attempt bound, which is what it is for — and which
-    is REACHABLE precisely because the condition set is closed). Never raises:
-    the item's own record is at stake and a raise here would also skip this
-    function's own reporting.
+    other FAULT — including the whole `5xx` family — → `fail` (the attempt bound,
+    which is what it is for — and which is REACHABLE precisely because the
+    condition set is closed). Never raises: the item's own record is at stake and
+    a raise here would also skip this function's own reporting.
     """
     if _capture_intake_fault_is_a_condition(exc):
         return await _capture_intake_defer_sync(
             org, item, f"{type(exc).__name__}: {exc}"[:800])
-    if getattr(exc, "status_code", None) is None:
-        # Not an HTTP verdict: our own store/body fault. It charges an attempt.
+    status = getattr(exc, "status_code", None)
+    # ⛔ A 5xx IS A FAULT, NOT A VERDICT ABOUT THE ITEM (#14707 review P1).
+    # This function's docstring, `_capture_intake_fault_is_a_condition`'s and
+    # `CaptureIntake.fail`'s all state that the 5xx family charges an attempt —
+    # but a status-only test sent EVERY status-coded exception to `park`, so the
+    # attempt bound was unreachable for exactly the faults it exists for: a
+    # one-second provider blip cost an accepted turn a flat 30-minute park
+    # (`CAPTURE_INTAKE_REARM_AFTER_S`) whose client copy our 202 had already
+    # pruned. Route by CLASS: no status (our own store/body fault) or `5xx` →
+    # `fail` (charge the attempt, back off, reach the bound); a `4xx` verdict
+    # about the item or the entry (402/409/400/422) → `park`, visible at once.
+    if status is None or status >= 500:
         return await _capture_intake_fail_sync(org, item, exc)
     return await _capture_intake_park_sync(org, item,
                                           f"{type(exc).__name__}: {exc}"[:800])
@@ -4270,6 +4291,14 @@ _LIVENESS_TASK_ATTRS = (
     # orphaned or never-started sweep means no notice is ever sent and nothing
     # else in the system notices.
     "_capacity_notice_task",
+    # #14707 review: the capture-intake sweep. Process-lifetime and periodic
+    # like the rest (`_capture_intake_sweep` is `while True: await sleep`), and
+    # it is the ONLY thing that resumes a queue stranded by a restart — the
+    # PR's own #14712 closure. Left out of this tuple it was neither cancelled
+    # nor awaited at shutdown (a pending task at teardown) and a same-process
+    # re-entry (TestClient restart) armed a SECOND sweep over the module-global
+    # tenant registry, doubling drain kicks for every tenant.
+    "_capture_intake_sweep_task",
 )
 
 
