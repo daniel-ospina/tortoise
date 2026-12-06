@@ -381,6 +381,32 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 >   never delete the pin when nothing asserts the behaviour, because an unasserted
 >   behaviour is a regression, not a cleanup.
 >
+> ⛔ **AND A THIRD CLASS IS NOW DELETED RATHER THAN KEPT: the ADDRESS pin** (`#14924`). A
+> test whose subject is a *citation* — a `file:line` number inside a document, a markdown
+> table's counts, a document's own line cap, or a document's list of test NAMES — reds when
+> prose moves and never when the product misbehaves. A stale address is a documentation
+> defect: it is fixed in the document, not policed by the suite. `#14924` removed that class
+> (`test_12184_shifted_cites.py`, `test_10000_cache_projection_cite_pin.py`,
+> `test_13098_cypher_inventory.py`'s ~25-count pins and its §0/§1 prose arms,
+> `test_memory_md_hygiene.py`'s line cap, and the report/evidence/plan-consistency pins),
+> and where such a check has value it lives in the TOOL that measures it
+> (`tools/cypher_inventory.py --check`, run by `cypher-diff.yml`) rather than in a test.
+> **OVERRIDES:** the `invariant-protecting` carve-out above, on TWO of its three examples.
+> (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
+> not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
+> address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is KEPT — this PR
+> changes only its own explanatory prose, never its resolver — and
+> still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
+> `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
+> needs is still legal and still gated. (2) *"a design's own
+> table stays internally consistent"* — a document's own arithmetic is not behaviour either, so
+> a pin that recomputes a report's stated totals from its own rows was NOT kept: it reds when the
+> prose moves and never when the product misbehaves. ⛔ The carve-out's remaining example — *"a
+> document's frontmatter contract validates"* — is UNTOUCHED and still on the keep side
+> (`tests/test_doc_affiliation_frontmatter.py`), because frontmatter does not move on a rebase and
+> a fail-open validator there is genuinely a product hazard. Evidence and the per-file
+> classification: `#14924`'s PR body.
+>
 > **A RED IS A TO-DO, NOT AN ARGUMENT.** When a behaviour test cannot pass without a code
 > change, file the code change with the failing test as its evidence. Do not soften the
 > assertion to keep the old pin green, and do not edit the document to match the current

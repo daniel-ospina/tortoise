@@ -124,11 +124,13 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("software",     "dev:software",                  "object"),
     ("infrastructure", "dev:infrastructure",          "object"),
     # `deployment` is a CORE event kind (ONTOLOGY §5); dev no longer declares it
-    # as an objectKind (#7848), so there is no pack form to migrate a legacy
-    # `objectKind: deployment` to. Such nodes are LEFT AS-IS — a row here could
-    # only set `objectKind` to another Object kind, which would mislabel a
-    # build/deploy event as an entity. Canonical form is `:Event
-    # {eventKind: 'deployment'}`; relocating it is #2786's cross-layer work.
+    # as an objectKind (#7848), so there is no pack form to migrate either
+    # `objectKind: deployment` (bare) or `objectKind: dev:deployment` to — the
+    # latter is what the row this replaces wrote, and it survives only as a
+    # `LEGACY_KIND_ALIASES` read alias (`pack_registry.py:357`). Such nodes are
+    # LEFT AS-IS: a row could only set `objectKind` to another Object kind,
+    # mislabelling a build/deploy event as an entity. Canonical is `:Event
+    # {eventKind:'deployment'}` — an OBJECT→EVENT move; #15336 owns it.
     # `indicator` is the #7860 promotion's other end: it is a CORE Object kind
     # (ONTOLOGY §5) and `dev` may no longer declare it — the pack keeps only the
     # subclass `doraMetric: indicator`. So `dev:indicator` is a spelling NO
@@ -177,9 +179,10 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the
     # label from ENTITY_LABELS — it SETs a kind property, it cannot relocate a
-    # node between labels. Legacy `:Point {pointKind:'requirement'}` nodes are
-    # therefore not migrated; deciding point→object relocation is the same
-    # follow-up the `bug` note below carries (#2786).
+    # node between labels. Legacy `:Point {pointKind:'requirement'}` nodes — and
+    # the `:Point {pointKind:'dev:requirement'}` points the row this replaces
+    # wrote — are therefore not migrated; their point→object move is #15336's
+    # row 2, which names both spellings (and, below, the four siblings).
     ("requirement",  "product-strategy:requirement",  "object"),
     # #15147 S11 promoted the four `product-strategy` option/state kinds to
     # objectKinds (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`), so
@@ -204,7 +207,11 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # through the BARE spelling (`read_filter_kinds('useCase')` ->
     # `['useCase', 'product-strategy:useCase']`), while the namespaced spelling
     # does not expand back (the #6146 asymmetry pinned in `pack_registry`).
-    # Whether point→object relocation is repaired is #2786's cross-layer work.
+    # Whether point→object relocation is repaired is #15336's cross-layer work.
+    # ⛔ #2786 used to be cited here and at the other notes; it is CLOSED
+    # (COMPLETED 2026-10-21) and its scope is core kind-vocabulary divergence
+    # (CANONICAL_* vs runtime EVENT_KINDS), never node relocation — following it
+    # told a reader the deferred half was finished.
     ("useCase",          "product-strategy:useCase",          "object"),
     ("jobToBeDone",      "product-strategy:jobToBeDone",      "object"),
     ("userJourney",      "product-strategy:userJourney",      "object"),
@@ -229,7 +236,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `{'workflow', 'core:workflow'}`, so the bare spelling stays readable, and
     # re-typing a POINT with a core OBJECT spelling is the mislabelling
     # `curation.py` refuses to type with an object kind. Point→object relocation
-    # is #2786's cross-layer work, exactly as for `bug`/`deployment` above.
+    # for both workflow spellings is #15336's fifth move; #2786 is CLOSED (see above).
     # ⚠️ RESIDUAL THAT A ROW CANNOT REACH: a graph that already ran a release with
     # this row holds `pointKind:'product-strategy:workflow'` points — and unlike
     # the `indicator` residual above, no `MIGRATIONS` row can re-type them. ⛔ It is
@@ -244,14 +251,15 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # and arm 3 refuses it again (every `$new` must be namespaced). The bare
     # spelling is therefore READABLE but UNREACHABLE from a row under those rules.
     # So the repair is a ONE-OFF statement over historical data (or the
-    # extraction-side re-type), tracked on #15319; measured, a row shaped
+    # extraction-side re-type), which #15319 owns; RELOCATING both workflow
+    # populations is #15336's fifth move. A row shaped
     # `('product-strategy:workflow', 'workflow', 'point')` reds arms 2 AND 3.
     # Retiring the row stops NEW damage; it does not undo that.
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
-    # (commit-schema calibration). Legacy dev:bug points pre-date the re-
-    # model; follow-up decides point→object relocation (risk is the point
-    # form).
+    # (commit-schema calibration). Legacy bare `bug` AND `dev:bug` points —
+    # the latter what the retired `("bug","dev:bug","point")` row wrote — both
+    # pre-date the re-model; their point→object move is #15336's (row 3).
     ("technicalDebt", "dev:technicalDebt",            "point"),
 
     # ── Document kinds ─────────────────────────────────────────────────
