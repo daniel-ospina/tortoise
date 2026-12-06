@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15376-1796484308-p3345871-2a996724",
+  "_sha": "989bf4d3fe1903656d17bde084e052d6b7822b2a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15376.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15376-guard-residuals"
+    },
+    {
+      "kind": "sha",
+      "value": "673c43bfc5aa531f3d54b1313f988a05cc2faef1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15376"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 31219,
+  "ended_at": 1796515527,
+  "exit_code": 0,
+  "heartbeat_at": 1796515527,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15376-1796484308-p3345871-2a996724",
+  "lease_until": 1796552127,
+  "pid": 3345871,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796484308,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15376",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15376"
+}
