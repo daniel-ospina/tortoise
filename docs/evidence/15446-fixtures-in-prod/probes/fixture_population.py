@@ -445,9 +445,25 @@ def main() -> int:
                       - {r["session_id"] for r in graph_rows}):
         try:
             conn = _rpc("tortoise_explore_connections", {"node_id": sid, "hops": 1}, key) or {}
-            residual_cache_reads.append({"id": sid, "cache_resolves": bool(conn.get("entity")),
-                                         "connected": {k: len(v or []) for k, v in
-                                                       (conn.get("connected") or {}).items()}})
+            row = {"id": sid, "cache_resolves": bool(conn.get("entity")),
+                   "connected": {k: len(v or []) for k, v in
+                                 (conn.get("connected") or {}).items()}}
+            if not row["cache_resolves"]:
+                # ⛔ THE SAME DISCRIMINATOR AS points_recheck, for the same reason:
+                # `explore_connections` is served through `_safe`, so a failed read
+                # arrives as the PAYLOAD `{"error": ...}` and carries no buckets at
+                # all. Written naively that becomes `cache_resolves: false` plus a
+                # `connected` object asserting every bucket is 0 — the NEGATIVE of
+                # README §4's central reading for the one row this file is about,
+                # produced from a payload that answered nothing, at exit 0
+                # (#15446 review, round 10 P1).
+                row["empty_kind"] = ("error" if conn.get("error")
+                                     else "not-hot" if conn.get("residency") else "absent")
+                if row["empty_kind"] != "absent":
+                    # A reader of the JSON ALONE must not be able to take this as the
+                    # negative finding: `false` means "asked, and it is not there".
+                    row["cache_resolves"] = None
+            residual_cache_reads.append(row)
         except SystemExit as e:
             residual_cache_reads.append({"id": sid, "cache_resolves": None, "error": str(e)})
         except Exception as e:  # a transport failure is "could not read", i.e. exit 2
@@ -545,7 +561,9 @@ def main() -> int:
     # ⛔ The residual walk is the ONLY measurement behind README §4's "a `:Session`
     # node with this id is still in the graph", so a row that could not answer must
     # not read as clean (#15446 review, round 9 P2).
-    residual_unreadable = any(r.get("cache_resolves") is None for r in residual_cache_reads)
+    residual_unreadable = any(
+        r.get("cache_resolves") is None or r.get("empty_kind") not in (None, "absent")
+        for r in residual_cache_reads)
 
     text = json.dumps(census, indent=1, sort_keys=False)
     if args.out:
