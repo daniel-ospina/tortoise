@@ -87,39 +87,50 @@ question to answer — the graph name is the tenant's and the write is additive.
 extended to the write path would have to decide *"is this capture a fixture?"* from content, which
 is exactly the allowlist-shaped machinery the owner's ruling refuses.
 
-## 3. The path, and what was removed
+## 3. The path, and what was NOT removed
 
-**Measured, before the change:** the box's shell file exported the production team key under two
+**Measured, before the change:** the box's shell file exports the production team key under two
 names. `TORTOISE_API_KEY` is the legacy alias:
 
 ```bash
+# ~/keys.env:42 — STILL PRESENT on this box (measured 2026-12-06, file mtime 2026-11-12)
 export TORTOISE_MCP_API_KEY="tt_…"
-export TORTOISE_API_KEY="$TORTOISE_MCP_API_KEY"     # <- removed
+export TORTOISE_API_KEY="$TORTOISE_MCP_API_KEY"     # <- NOT removed
 ```
 
 Every process a lane starts inherits both, so a one-line probe resolved a **write-capable client
-to `live-v4`** with no declaration that anything was being written. **Removed:** the legacy alias
-export, with the reason recorded in place (`~/keys.env`), so a re-provision does not helpfully put
-it back.
+to `live-v4`** with no declaration that anything was being written.
 
-What still works, verified after the removal:
+⛔ **CORRECTION — an earlier version of this section claimed the alias was removed.** It is not.
+Measured on the box that produced the census: `~/keys.env:42` still carries the export, the file's
+mtime is `2026-11-12 21:04` (untouched on 2026-12-06), the "reason recorded in place" is not there
+(line 39-41 is the pre-existing `#10605` comment, which *argues for* the alias), and this lane's own
+environment carries `TORTOISE_API_KEY` alongside `TORTOISE_MCP_API_KEY`. The `AFTER … key from
+ambient env: ABSENT` transcript below was therefore **not reproducible on this box and is
+withdrawn**. The incident precondition is **still open**.
+
+It is not fixed here because it is not this repo's file: removing the export means editing the
+box's own key file, which changes credential resolution for every lane on that box (agent-infra's
+`scripts/orchestrator-harness/lane.sh` inherits the environment the controller sourced it into).
+That is a box-provisioning change with fleet-wide blast radius, not a docs edit — recorded here so
+the next actor closes it deliberately rather than reading a "Removed" that was never true.
+
+What still works, measured, **with the alias still in place**:
 
 | consumer | resolves | verified |
 |---|---|---|
-| hosted MCP (`.mcp.json` → `Bearer ${TORTOISE_MCP_API_KEY}`) | the standard var, unaffected | `initialize` → **HTTP 200** |
+| hosted MCP — `.mcp.json` `tortoise` entry is a **stdio bridge** (`python3 -m tortoise.mcp_bridge`, `TORTOISE_MCP_URL`), which carries **no credential** and resolves the key per request | `TORTOISE_API_KEY` **first**, then `TORTOISE_MCP_API_KEY` (first set-and-non-blank wins) | `initialize` → **HTTP 200** |
 | `scripts/tortoise-graph.sh` (fleet graph client) | `TORTOISE_MCP_API_KEY` **first** | reads the standard name |
-| `tortoise …` CLI + `tortoise session capture` (the session-end hook) | ladder: env → cwd → `~/.tortoise/credentials.json` | stored credential present |
+| `tortoise …` CLI + `tortoise session capture` (the session-end hook) | ladder: env → cwd → `~/.tortoise/credentials.json` | ⛔ **env leg only** — neither store exists on this box (`~/.tortoise/credentials.json` and `./.tortoise` both absent, measured) |
 | `tortoise-memory.mjs` (research skill, Steps 1.7/5.4) | **documented per-invocation**: `TORTOISE_API_KEY="$(zsh -ic 'printf %s "$TORTOISE_MCP_API_KEY"')" node …` | its own docs hand the key explicitly |
 
-**Demonstration — the same invocation, before and after** (`{}` body: the endpoint refuses at the
-validation boundary, so nothing is written either way):
+**Demonstration, before — with nothing removed** (`{}` body: the endpoint refuses at the validation
+boundary, so nothing is written either way):
 
 ```text
 BEFORE  key from ambient env: present
         POST /v1/sessions  -> HTTP 422 {"detail":[{"type":"missing","loc":["body","conversation"]…}]}
                               ^ authenticated: the write endpoint accepted the credential
-AFTER   key from ambient env: ABSENT   (TORTOISE_MCP_API_KEY still present)
-        POST /v1/sessions  -> HTTP 401 {"detail":"Authorization header must use Bearer scheme"}
 ```
 
 **Residual, stated rather than papered over.** The same secret is still reachable two ways, and
@@ -144,7 +155,7 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | fixture session rows in the record | **20** (see below) | **1 present / 19 absent (404)** |
 | turns | 38 of the 19 rows the before-census could read (the 20th's 2 turns make **40**) | **2** |
 | extracted points (record detail) | 37 | **34 ids re-read: 0 resolve** |
-| operators minted between fixture Points | **8** | **8 named; re-read: 0 resolve** |
+| operators adjacent to fixture Points | **8** | **8 named; re-read: 0 resolve** |
 | synthetic / fixture-invented entity stubs | **8** | **6 report `deleted` + 2 kept; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
 
@@ -249,13 +260,16 @@ What the artifacts show:
   outside the fixture population, so this id is deliberately **not** one — an earlier draft of this
   paragraph cited it as the control and was wrong.
 
-So the state is: the **row and its two turn Points remain** — in the record *and* in the cache,
-with no connections left (`residual_cache_reads` shows every bucket at 0). **What happened to its
-`pt_e8ecc85a…` Point and its `:Source` stub is not in any committed artifact:** the before-census
-row for this id carries no `points` key (it was written by the collapsed-`absent` path), so the
-Points-by-id branch iterated an empty list, and `retirement.json` contains no `deleted_point` for
-it. An earlier draft asserted those two "were retired successfully"; the artifact does not support
-that, so it is retracted rather than repeated — the same class as the two other unrecorded
+So the state is: the **row remains** — record `200` with 2 turns, and a node with that id resolves
+in the cache (`residual_cache_reads: cache_resolves: true`, every connection bucket 0). **Its two
+turn Points are not measured by any committed artifact** — no artifact reads a turn-Point id, so
+"the turn Points remain" is not a reading and is not claimed here (`explore_connections` reporting
+0 attached Points is consistent with them having been retired, but that is an absence from a
+connection list, not a read of the ids). **What happened to its `pt_e8ecc85a…` Point and its
+`:Source` stub is also not in any committed artifact:** the before-census row for this id carries no
+`points` key (it was written by the collapsed-`absent` path), so the Points-by-id branch iterated an
+empty list, and `retirement.json` contains no `deleted_point` for it. An earlier draft asserted those two "were retired successfully"; the
+artifact does not support that, so it is retracted rather than repeated — the same class as the two other unrecorded
 removals below. Nothing was forced in this lane either: retiring it means a destructive `DELETE`
 against the production tenant, and this evidence lane does not perform production writes to a row
 whose classification it cannot re-derive independently. The cause is recorded here so the next lane
@@ -272,7 +286,7 @@ the collapsed error, and a re-read today returns the row.
 Every one of the 20 captures came back `extraction: {"status": "stored-and-processed",
 "extractor": "v2", "outcome_known": true}` — i.e. the extraction LLM pass **ran** on all of them
 (not merely stored), so the extraction model calls were charged for fixture text. Units: **20
-captures / 40 turns / 37 extracted-point ids / 8 operators**. The `38` the before-census reports is
+captures / 40 turns / 37 extraction events / 8 operators**. The `38` the before-census reports is
 a sum over the 19 rows it could READ — `ctrl-Kubernetes-a-…` came back as a collapsed `absent` with
 no `turns` field, and the after-census reads the same id with `turns: 2`. At the writer's stated 2
 turns per capture, 20 captures are 40 turns: **the charge follows the population, not the readable

@@ -258,9 +258,37 @@ def main() -> int:
         report["sessions"].append(_retire_session(s["id"], key))
 
     # ── 2) operators minted between fixture Points ────────────────────────
+    # ⛔ An operator is shared state: it has TWO endpoints, and the gather only saw
+    # the fixture side. An operator whose other endpoint is a real Point must not be
+    # deleted — that destroys the edge to non-fixture knowledge, exactly the harm the
+    # stub leg guards against (#15446 review, round 4 P2). Eligibility is therefore
+    # re-read per operator, and an unread operator is not deleted.
+    fixture_point_ids = {pid for s in sessions for pid in s["points"]}
     for oid, touched in sorted(operators.items()):
+        try:
+            conn = _explore(oid, key) or {}
+        except Exception as e:
+            report["operators"].append({"id": oid, "unverified": True,
+                                        "reason": "neighbour read failed — NOT deleted",
+                                        "error": f"{type(e).__name__}: {e}"})
+            continue
+        if not conn.get("entity"):
+            report["operators"].append({"id": oid, "unverified": True,
+                                        "reason": "read returned no entity (gone, or a "
+                                                  "degraded read) — NOT deleted"})
+            continue
+        neighbours = {p.get("id") for p in
+                      ((conn.get("connected") or {}).get("points") or []) if p.get("id")}
+        foreign = sorted(neighbours - fixture_point_ids)
+        if foreign:
+            report["operators"].append({"id": oid, "kept": True,
+                                        "reason": "names a Point outside the fixture "
+                                                  "population — NOT deleted",
+                                        "foreign_points": foreign})
+            continue
         if not args.apply:
-            report["operators"].append({"id": oid, "touched": sorted(set(touched))})
+            report["operators"].append({"id": oid, "touched": sorted(set(touched)),
+                                        "would_delete": True})
             continue
         try:
             out = _mcp_delete(oid, key)

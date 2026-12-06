@@ -423,11 +423,11 @@ def main() -> int:
         with open(args.verify_retirement) as f:
             rep = json.load(f)
         control_id = control_session
+        # ⛔ ONE control read — the same one the exit gate reads. This block used to
+        # re-read the control and publish THAT verdict while the gate tested the
+        # discovery read, so a degraded second read printed `verifiable: false`
+        # with exit 0 (#15446 review, round 4 P1).
         control_resolved = control_session_resolved
-        if control_id:
-            ctrl = _rpc("tortoise_explore_connections",
-                        {"node_id": control_id, "hops": 1}, key)
-            control_resolved = bool((ctrl or {}).get("entity"))
 
         def _reread(ids: list[tuple[str, str]]) -> list[dict]:
             rows = []
@@ -438,6 +438,12 @@ def main() -> int:
                 rows.append({
                     "id": nid, "label": label,
                     "resolves": bool(entity),
+                    # ⛔ An EMPTY `entity` is also what a degraded walk returns —
+                    # `entityProfile` answers an empty shape when its walk found
+                    # nothing, including after a swallowed branch failure (#15446
+                    # round-3 P0). Flagged per row so "0 resolve" is never read as
+                    # "0 exist" (§7952).
+                    "empty_entity": not bool(entity),
                     "attached": sum(len(connected.get(b) or []) for b in connected),
                 })
             return rows
@@ -449,7 +455,17 @@ def main() -> int:
                         for o in rep.get("entity_stubs_kept") or [] if o.get("id")])
         verification = {
             "source": args.verify_retirement,
-            "control": {"id": control_id, "resolved": control_resolved},
+            "control": {"id": control_id, "resolved": control_resolved,
+                        "kind": "session"},
+            # The control is a :Session; the ids re-read here are operators and
+            # :Object stubs. A Session control cannot prove the door answers for
+            # THOSE kinds, so the summary says so instead of implying coverage.
+            "rechecked_kinds": ["operator", "object"],
+            "control_kind_covers_rechecked_kinds": False,
+            "caveat": "an empty `entity` is what this door returns both for an absent "
+                      "node and for a degraded walk; `empty_entity` marks those rows and "
+                      "`resolves: false` must be read as 'did not resolve', never 'does "
+                      "not exist'",
             "operators": ops, "entity_stubs_removed": removed, "entity_stubs_kept": kept,
             "operators_named": len(ops),
             "operators_resolving": sum(1 for r in ops if r["resolves"]),

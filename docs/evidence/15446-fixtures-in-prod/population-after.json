@@ -1,6 +1,6 @@
 {
  "api": "https://api.premiselabs.co",
- "measured_at_utc": "2026-12-06T21:01:50.021346+00:00",
+ "measured_at_utc": "2026-12-06T21:13:52.904948+00:00",
  "prefixes_checked": [
   "det-",
   "ctrl-",
@@ -210,55 +210,70 @@
   "source": "docs/evidence/15446-fixtures-in-prod/retirement.json",
   "control": {
    "id": "bf7ba774-9867-43b2-890b-23c306e0ed16",
-   "resolved": true
+   "resolved": true,
+   "kind": "session"
   },
+  "rechecked_kinds": [
+   "operator",
+   "object"
+  ],
+  "control_kind_covers_rechecked_kinds": false,
+  "caveat": "an empty `entity` is what this door returns both for an absent node and for a degraded walk; `empty_entity` marks those rows and `resolves: false` must be read as 'did not resolve', never 'does not exist'",
   "operators": [
    {
     "id": "1a24bfb76f5-d60407e8f58d",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c21fdfc-bddbceddb317",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c231809-5e71d407a843",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c23835b-82e0add920ca",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c238524-8b1f0e09197e",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c244d35-810af17a3534",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c2522b4-169e67fdc888",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c252460-7395bc8fff10",
     "label": "operator",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    }
   ],
@@ -267,36 +282,42 @@
     "id": "1a24bf8a441-13c06eec1d26",
     "label": "objects:Vexmoor",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24bf96269-b1a9e2b1b922",
     "label": "objects:Wexbridge",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24bfa33d0-39ebe92b04b1",
     "label": "objects:Yardley",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24bfbdbc6-752e4a8ca3c3",
     "label": "objects:Aldergate",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c22342a-77e25793040b",
     "label": "objects:Sentry",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c230eff-7111bccb7690",
     "label": "objects:Datadog",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    }
   ],
@@ -305,12 +326,14 @@
     "id": "1a24c24ada1-2ce737526be7",
     "label": "objects:Stripe",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    },
    {
     "id": "1a24c24b14f-dc15a470c53d",
     "label": "objects:Stripe webhook retry window",
     "resolves": false,
+    "empty_entity": true,
     "attached": 0
    }
   ],
