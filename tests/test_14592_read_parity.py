@@ -962,9 +962,16 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
             f"{door} published the :Source half's body: {payload}")
     # The #14659 class itself: one node, N doors, ONE published payload — VALUES,
     # not just keys, because a key-set comparison leaves two doors free to publish
-    # different values under the same names while this arm stays green. Without
-    # this, a re-attach on a single door leaves the others withholding and not one
-    # assertion notices — the divergence would be back, silently.
+    # different values under the same names while this arm stays green.
+    # ⛔ WHAT THIS LOOP BUYS IS **NOT** THE KIND, and saying otherwise invites a
+    # maintainer to loosen the per-door `objectKind` assertion above on the belief
+    # that this loop still holds it. The loop ABOVE runs PER DOOR and reds on a
+    # single-door re-attach before this comparison is reached
+    # (measured: re-attaching in `_get_entity`'s redacted arm fails with the
+    # "published the RETIRED `objectKind`" message, not this one). This loop pins
+    # everything the three assertions above do not NAME — a door publishing a
+    # different `name`, or an extra key (measured: one added key in
+    # `_layer_payload` reds here and nowhere else).
     reference_door = next(iter(doors))
     for door, payload in doors.items():
         assert payload == doors[reference_door], (
