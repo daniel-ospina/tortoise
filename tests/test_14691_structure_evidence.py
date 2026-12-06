@@ -5361,7 +5361,12 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # the tokens — its string constants, not its body: the Python fallback
     # `row[1] or "IMPL"` used to satisfy this loop on its own (#15187 review, P2).
     code = _query_literals("tortoise/search_engine.py", "get_relationships")
-    for token in tokens:
+    # ⛔ SORTED, because `tokens` is a SET (#15187 review, P3): the loop's message names
+    # whichever token it reached first, so the same defect reported `hasPart` under one
+    # `PYTHONHASHSEED` and `IMPL` under another — a "measured" failure quote that
+    # re-measures differently reads as fabricated. Order is not a claim here; the message
+    # is, so it is pinned.
+    for token in sorted(tokens):
         assert token in code, (
             f"D4 says the read covers {token}; `search_engine.get_relationships`'s "
             f"QUERY does not mention it: {code[:160]!r}")
@@ -6033,11 +6038,18 @@ def _query_literals(path: str, name: str) -> str:
     into a leg reds `covered == tokens` ("its filters carry [..., 'dependsOn', ...]").
     Module-level, the NATURAL spelling is silent: `_LEG1 = "-[r:IMPL|NAND|hasPart|dependsOn]-"`
     with `f"MATCH (n){_LEG1}(op:Point) "` passes — 105 here AND 19 in
-    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. A
-    module-level fragment reds ONLY when its dashes sit OUTSIDE the interpolation
-    (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`, `f"MATCH (n)-{_LEG1}-(other) "`), and that red
-    is a formatting coincidence: the two literal chunks abut as `)--(` after whitespace
-    compaction, so the bracket-less arm fires on the seam, not on the hoist.
+    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. The
+    residual is that no arm reads a module constant, so a hoisted fragment's CONTENT is
+    unseen: WIDENING a leg through one adds a predicate nothing grades. Such a fragment
+    can still red incidentally, in two shapes, NEITHER of which is this arm seeing the
+    hoist: (a) its dashes sit OUTSIDE the interpolation (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`,
+    `f"MATCH (n)-{_LEG1}-(other) "`) — a formatting coincidence, since the two literal
+    chunks abut as `)--(` after whitespace compaction, so the bracket-less arm fires on
+    the seam; or (b) it takes a claimed token OUT of the function's own literals
+    (`_LEG = "[r:IMPL|NAND|hasPart]"` used for every leg) — measured, `D4 says the read
+    covers IMPL; …QUERY does not mention it` (`sorted` makes it the FIRST missing token,
+    not whichever the set yielded) and `D1's expand claim no longer covers IMPL`, i.e. the
+    remove direction reds on the claim rather than on the hoist.
 
     So this is a STATED residual, not a covered case — and it is not closable textually
     for the same reason the unused-literal alibi is not: seeing a module constant
@@ -6120,10 +6132,12 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
 #: The FIRST repo-relative `.py` path in a citation, normalised. Not a word or a path
-#: character before it, and not a word or a further `.suffix` after it, so
+#: character before it (`-` included, which a citation uses as a range or a flag tail),
+#: and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
-#: a `//`-led URL, an absolute path and a `..`-led one are not repo paths either.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)((?:\./)?[\w][\w./-]*?)\.py(?!\w)(?!\.\w)")
+#: a `//`-led URL and an absolute path are not repo paths either, and a `..` SEGMENT is
+#: refused by `_first_py_path`'s post-check rather than by a lookahead here.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./-])(?!//)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6144,14 +6158,98 @@ def _first_py_path(citation: str) -> str | None:
 
     ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): a `//`-led URL,
     an absolute path and a `..`-led one are refused here, so the message that says the
-    citation "names no repo-relative `.py` path" is TRUE of what this returns. A URL
-    citation is therefore refused rather than truncated at its scheme — deliberate: these
-    arms grade a cite a reader can follow in the tree.
+    citation "names no repo-relative `.py` path" is TRUE of what this returns. A `//`-hosted
+    URL is therefore refused rather than truncated at its HOST — deliberate: these arms
+    grade a cite a reader can follow in the tree. ⛔ A scheme WITHOUT slashes is a
+    DIFFERENT shape and is not defended here: `file:a.py` returns `a.py` and
+    `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme, not refused.
+    A truncation onto a REAL repo path is graded as that path (`file:tortoise/navigation.py`
+    -> `tortoise/navigation.py`, measured, so it names the file it names); anything else
+    fails closed downstream on membership / `is_file()`. A stated residual, not a promise.
+    ⛔ AND A HIDDEN DIRECTORY IS STILL
+    REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
+    refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
+    false for them — so a leading `.` is allowed. A `..` SEGMENT is refused wherever it
+    sits, and an ABSOLUTE result is refused after the `./` strip — both carried by the
+    post-check below, not by the regex. It is the SEGMENT, not the leading `.`, because a
+    segment is what a traversal IS: a first segment that merely BEGINS with `..`
+    (`..hidden/a.py`, `..x/a.py`) is repo-relative and is accepted, the same way
+    `tools/a..b.py` is (a `..` inside a segment is not a traversal). Refusing those is
+    the over-block `.github/scripts/x.py` was, one spelling over.
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
     # to a path no membership test contains (measured: `'tortoise/navigation'`).
-    return match.group(0).removeprefix("./") if match else None
+    if not match:
+        return None
+    # ⛔ A `..` IS REFUSED HERE, NOT BY A LOOKAHEAD (#15187 review, P2/P3). The regex
+    # used to carry `(?!\.\.)`, which only guards where the MATCH STARTS — a `./` in
+    # front of a traversal hid it (`./../tortoise/a.py` normalised to `../tortoise/a.py`,
+    # `.//../a.py` to `/../a.py`, both measured), and a traversal reached through a prefix
+    # it could not see was never refused at all. Two guards that each cover part of one
+    # contract is how the part each misses stays invisible, so the lookahead is GONE and
+    # this post-check is the single statement of it: a repo-relative path carries no `..`
+    # SEGMENT. A LEADING `..` is not the test, because it is not the traversal: `..x/a.py`
+    # is a directory whose name begins with `..` and it resolves inside the tree, while
+    # `tortoise/../a.py` and `../a.py` do not — so a prefix test would refuse the first
+    # two spellings for their NAME, which is the over-block this file was reported for.
+    #
+    # ⛔ AND THE `./` STRIP IS A LOOP, NOT `removeprefix` (#15187 review, P3): one strip
+    # leaves `.//a.py` as `/a.py` — an ABSOLUTE path returned by a function whose
+    # contract says absolute paths are refused, and `REPO / '/a.py'` discards the repo
+    # root — and leaves `././x.py` as `./x.py`, a truthful citation refused because no
+    # membership test contains a `./`-prefixed path (both measured). Every `./` prefix is
+    # stripped, and an empty or absolute result is refused HERE rather than handed to a
+    # caller that joins it onto the repo.
+    path = re.sub(r"^(?:\./)+", "", match.group(0))
+    if not path or path.startswith("/"):
+        return None
+    # ⛔ AND A `..` IS A SEGMENT, NOT A PREFIX (#15187 review, P3): the refusal is stated
+    # per segment because that is what a traversal is. `..x/a.py` and `tools/a..b.py` both
+    # resolve inside the tree and are accepted; `../a.py` and `tortoise/../a.py` are not.
+    return None if ".." in path.split("/") else path
+
+
+# ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
+# (#15187 review, P3): reverting `[\w.]` to `[\w]`, or dropping the `..`-segment test,
+# the absolute refusal or the `./` loop, were ALL silent over the whole file — the
+# over-block that made the arms' message false, and the traversal the contract refuses,
+# could each return without a red. One line per measured SPELLING, and each names the arm
+# that refuses it: a pin two arms can satisfy stays green with either one gone, which is
+# how this block started out. The two SUFFIX guards are pinned at the end, because they
+# carry the `.pyc` / `.py.orig` boundary the docstring above records as measured GREEN,
+# and dropping either was silent over the whole file.
+assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
+    "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
+    "message false about a citation that names one")
+assert _first_py_path("tortoise/../a.py") is None, (
+    r"an INNER `..` segment is not repo-relative — and it starts with neither `..` nor "
+    r"`/`, so ONLY the segment test refuses it")
+assert _first_py_path(".//a.py") is None, (
+    "an ABSOLUTE result is not repo-relative — the `./` strip must not hand `REPO / path` "
+    "something that discards the repo root (`.//a.py` returned `/a.py` before the loop)")
+assert _first_py_path("tools/a..b.py") == "tools/a..b.py", (
+    r"a `..` INSIDE a segment is not a traversal — the test must be per SEGMENT, or a "
+    r"substring test (`..` matched anywhere) refuses `a..b.py` and the arms' message is "
+    r"false about a file this tree could hold (measured: a substring test reds THIS pin "
+    r"and the `..x` accept pin, and nothing else)")
+assert _first_py_path("././x.py") == "x.py", (
+    "repeated `./` is a spelling, not a path — one strip leaves `./x.py`, which no "
+    "membership test contains")
+assert _first_py_path("..x/a.py") == "..x/a.py", (
+    r"a first segment BEGINNING with `..` is a directory NAME, not a traversal — it "
+    r"resolves inside the tree, and refusing it is the over-block `.github/scripts/x.py` "
+    r"was (measured: a prefix test reds exactly THIS pin and leaves the other six green)")
+assert _first_py_path("../a.py and tortoise/b.py") is None, (
+    r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
+    r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
+    r"behaviour this helper exists to remove")
+assert _first_py_path("tortoise/navigation.pyc") is None, (
+    r"a COMPILED artifact is not the module — `(?!\w)` is the only guard that refuses "
+    r"it, and the path it would otherwise yield EXISTS")
+assert _first_py_path("tortoise/navigation.py.orig") is None, (
+    r"a BACKUP spelling is not the module — `(?!\.\w)` is the only guard that refuses "
+    r"it (`.py.bak` is the same arm)")
 
 
 def _cypher_values(text: str) -> str:
