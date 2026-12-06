@@ -32,8 +32,8 @@ lane executes deletions from this list, because deleting a test is the one irrev
   source/authority). ⛔ Read this clause as a CLASS, not as a probe for the frontmatter key alone: no
   markdown document carries `canonical: true` in its frontmatter (the row below measures zero). The
   only **file** in the tree that SETS it is `config/surface-manifest.yml`, in two per-tool entries —
-  this document and its sibling pages quote the literal in prose, so a bare text grep hits those too,
-  and neither is a declaration — and that file is canonical by the named-manifest branch above. A
+  this page quotes the literal in prose, so a bare text grep hits it too, and a quotation is not a
+  declaration — and that file is canonical by the named-manifest branch above. A
   reader who requires
   that key alone finds the set empty and judges the CANONICAL rows below unjustified — the two promise
   documents qualify by the sentence and the `note`, and a deletion lane that misses them deletes two
@@ -108,8 +108,8 @@ uv run python tools/audit_doc_pins.py tests/foo.py  # one file
 **Measured population at `ad4cedfb74`:** `609` rows across `173` files; of those, **`256` rows across
 `71` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `353`
 assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`). The total is the
-tool's own `--by-file` footer rather than a hand tally, so it is reproducible at this head —
-`--by-file` prints `609 rows across 173 files`; the doc-tier split is a suffix filter over `--json`'s
+tool's own `--by-file` footer rather than a hand tally, so it is reproducible at `ad4cedfb74`, the head this
+block measures — there `--by-file` prints `609 rows across 173 files`; the doc-tier split is a suffix filter over `--json`'s
 rows, which is why only the first of the two figures has a footer that states it.
 
 Three precision passes shrank the population, and all three are part of the method rather than a
@@ -213,7 +213,7 @@ absent from a table headed "The canonical set as found".
 
 A member is here only on a ground another member does not share. `docs/client-server-split.md` is
 **not** one: it ships nowhere and its only distinguishing property — being cited by
-`tools/ci_selection.py` (its guarded-surface entry) and `validation/check-license-surface.py` — is shared by 37 rows this
+`tools/ci_selection.py` (its guarded-surface entry) and `validation/check-license-surface.py` — is shared by 36 rows this
 audit calls PIN, so registration cannot ground CANONICAL without also grounding those. Its four rows
 are therefore **UNCERTAIN**, with that question named, rather than kept on a criterion their sibling
 rows refute.
@@ -295,7 +295,7 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   client contract — `client/pyproject.toml:32`), and are **CANONICAL** rather than PIN. The same
   assertion also reads `docs/client-server-split.md`, whose own four rows are `126/164/198` plus
   `test_client_status_vocabulary.py:324` — those are **UNCERTAIN**, not CANONICAL, because the only
-  ground they offer is shared by 37 rows this audit calls PIN.
+  ground they offer is shared by 36 rows this audit calls PIN.
   `_is_text_read()` now resolves the path expression instead of the whole call (the encoding kwarg was
   treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
   off the root `README.md`. The name-held residual is #15400.
@@ -307,7 +307,9 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   subdirectory is named `*_test.py`, so it contributes nothing there. That leaves `tests/bench/` (4),
   `tests/e2e/` (48), `tests/eval/` (28), `tests/longmem_eval/` (19) and `tests/mini_beir/` (1) never
   opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
-  doc-tier** (measured by running the scanner over the widened globs at this head: 609 → 620 rows).
+  doc-tier** (measured by running the scanner over the widened globs at `ad4cedfb74`: 609 → 620 rows;
+  at this head the same run is 582 → 593, the same 11 rows and 5 doc-tier, because the scanner's own
+  population moves with the test tree).
   The named `tests/integration/` a previous revision of this paragraph listed does not exist at this
   head, so that list named a directory the tree does not have, and the excluded count it stated was
   one short of the 100 the widened globs actually open; the "wildmatch does not cross `/`" reason it
