@@ -219,11 +219,18 @@ equal `held_entities` on every row;
 
 | Magnitude, per run, same corpus | `kind_conflict` vetoes | held-entity warnings | `stats.held` | `held_entities` | refs stripped |
 |---|---|---|---|---|---|
-| `31a320e392` (bundle root) | 8 | 14 | 11 | 8 | 20 |
+| `31a320e392` (bundle root, clean) | 8 | 14 | 11 | 8 | 20 |
 | `c70009dbbb` (clean) | 9 | 16 | 11 | 10 | 39 |
+| `0187bd5791`/before (clean) | 13 | 17 | 17 | 11 | 35 |
+| `0187bd5791`/after (⛔ **11 of 12 captures — not a clean run**) | 15 | 23 | 17 | 16 | 46 |
 | **`e04e89e8` (this run)** | **14** | **21** | **18** | **14** | **44** |
 
-So the mechanism is **not new at this head** — it is present, and larger, in every committed run. It is a
+All **five** committed samples are tabulated, so the comparison's population is stated rather than chosen.
+The mechanism is **not new at this head**: it is present in every committed run, and this run is **larger than
+all three earlier clean runs** on every column. ⛔ It is **not** the largest on record — the
+`0187bd5791`/after side reads **15** vetoes and **23** held-warnings against this run's 14 and 21 — so no
+"larger than every run" claim is made; that side is a partial capture (11 of 12, `ok:true`), which is why it
+is not a clean comparator and is shown for completeness only. It is a
 **contributor** to T1's Point growth (a restatement that cannot attach still becomes a new Point) and to T3's
 orphans (the hold strips the structural references). It is reported here as a measured mechanism, not as a
 cause attributed to any commit — §10.1 explains why no such attribution is available.
