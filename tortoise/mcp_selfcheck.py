@@ -48,6 +48,7 @@ import os
 import re
 import shutil
 import urllib.parse
+import warnings
 from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1547,6 +1548,19 @@ class Verdict:
     #: is the answer to "is this file the one that RUNS", which the endpoint probe
     #: can never supply (#14904).
     loader: str = ""
+    #: #9494: what the SERVING PROCESS says about the code it is serving —
+    #: `code_freshness.check()` read back from a live call, i.e. the stamp the
+    #: process computed about ITSELF. `None` means the call was not made or was
+    #: refused, and `server_code_reason` says which; it never means "fresh".
+    #:
+    #: This is the ONLY staleness signal available to `mcp-status`: the command
+    #: runs in a process that just started, so its own `code_freshness` baseline
+    #: is fresh by construction and can never notice that the SERVER is old.
+    server_code: dict | None = None
+    #: Why `server_code` is `None`, in the fixable form the AX rule requires
+    #: (#10183) — e.g. a key carrying no graph data scope (`graphs:read` is enough:
+    #: `tortoise_health` is `risk="read"`). Empty when the stamp was measured.
+    server_code_reason: str = ""
 
     @property
     def ok(self) -> bool:
@@ -1590,9 +1604,48 @@ class Verdict:
         # a separate fact; only the promise is gated.
         if self.tier == TIER_LAZY and self.status in (OK, RESOLVES_UNPROBED):
             line += f" — ⚠️ {self.tier_note()}"
+        # #9494: A GREEN IS NOT "THIS SERVER SERVES THE REPO". `ok` proves a tool
+        # surface exists; it says nothing about WHICH REVISION is behind it, and a
+        # process started before a fix keeps answering from the code it imported
+        # at start (measured: four live servers, the oldest 2d4h older than a
+        # symbol every call then failed to import). Said on the OK line because
+        # that is the line the reader believes, and said as NOT MEASURED rather
+        # than left blank when the call could not be made — an absence is not a
+        # verdict, and silence here would read as "fresh".
+        #
+        # Only on a LOADABLE line: a DOWN verdict already has the reader's
+        # attention and a remedy, and its two facts must not compete.
+        code = self.server_code
+        if self.status in (OK, RESOLVES_UNPROBED):
+            if isinstance(code, dict) and code.get("stale"):
+                line += (f" — ⚠️ SERVER CODE IS STALE: this server is serving the "
+                         f"module graph it imported at start and "
+                         f"{code.get('changed_count', '?')} file(s) changed on disk "
+                         f"since ({self._stale_modules(code)}); restart it so it "
+                         f"serves the repo's current code")
+            elif code is None and self.server_code_reason:
+                line += (f" — server code NOT measured ({self.server_code_reason}), "
+                        f"so this green says the endpoint answers, not that it "
+                        f"serves the repo's code")
         if self.fix and not self.ok:
             line += f" — {self.fix}"
         return line
+
+    @staticmethod
+    def _stale_modules(code: dict) -> str:
+        """Which drifted modules to NAME, without growing with the drift.
+
+        `code_freshness.check()` already caps its `changed` list and its hint; this
+        reads the same capped list so the CLI line and the served stamp agree
+        about which modules they name.
+        """
+        names = [row.get("module") for row in (code.get("changed") or [])
+                 if isinstance(row, dict) and row.get("module")]
+        if not names:
+            return "its files"
+        listed = ", ".join(names[:3])
+        total = code.get("changed_count") or len(names)
+        return listed if total <= 3 else f"{listed} and {total - 3} more"
 
     def tier_note(self) -> str:
         """The one clause a LAZY verdict must carry. Empty for every other tier."""
@@ -4169,9 +4222,11 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
             provider.auth_flow = _declared_only_flow.__get__(provider)
         async with _client(provider) as client:
             tools = await client.list_tools()
+            _read_server_code[0] = await _server_code_from(client)
             return list(tools or [])
 
     graded = target or "the client-resolved endpoint"
+    _read_server_code: list = [None]
     try:
         with _as_the_child(target):
             tools = mcp_client._run(_call())
@@ -4209,7 +4264,200 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
     return Verdict(
         status=OK,
         detail=f"live call succeeded — {len(tools)} tools registered (graded {graded})",
-        transport="http")
+        transport="http",
+        **(_server_code_fields(_read_server_code[0])))
+
+
+#: The tool whose payload IS the #9494 stamp. `tortoise_health` is the tool an
+#: agent (and the issue's own acceptance criteria) call first, so asking it is the
+#: cheapest question that can be answered about the PROCESS rather than the
+#: endpoint.
+#:
+#: ⛔ ITS RISK CLASS IS `read`, NOT `admin` — verified in `tool_registry.py`
+#: (`risk="read"`, `writes=False`), so `_enforce_mcp_tool_scope` needs only a graph
+#: data scope (`graphs:read`, which `graphs:write` also satisfies). The first cut of
+#: this comment claimed `admin`/`graphs:write` and the consequence was a remedy that
+#: told a read-only operator to over-provision — a wrong fixable third part is
+#: worse than none, because it is actionable and wrong (#10183).
+_SERVER_CODE_TOOL = "tortoise_health"
+
+#: The scope the stamp needs, named in the remedy. Read-only is enough.
+_SERVER_CODE_SCOPE = "graphs:read"
+
+#: Bounded so a status command cannot hang on a slow health probe. The tool's own
+#: budget is larger (it probes the graph); this bound exists so `mcp-status` fails
+#: as an abstention instead of hanging when the server is wedged — which is one of
+#: the states this command is run to diagnose.
+_SERVER_CODE_TIMEOUT_S = 20.0
+
+
+def _server_code_fields(stamp: dict | str | None) -> dict:
+    """The `Verdict` fields for a measured (or unmeasured) served stamp.
+
+    ⛔ THE ONLY THING THAT COUNTS AS MEASURED IS A DICT CARRYING ``stale``. An
+    empty/short dict is NOT a stamp: accepting one let a payload of
+    ``{"result": {"server_code": {}}}`` produce ``server_code={}``, which
+    `line()` then rendered as a PLAIN GREEN with no clause at all — the exact
+    fail-open this command exists to remove (found in review, reproduced before
+    fixing).
+    """
+    if isinstance(stamp, dict) and "stale" in stamp:
+        return {"server_code": stamp, "server_code_reason": ""}
+    reason = stamp if isinstance(stamp, str) and stamp else (
+        "the server answered without a usable `server_code` stamp — this is NOT "
+        "a fresh verdict")
+    return {"server_code": None, "server_code_reason": reason}
+
+
+def _stamp_from_payload(payload: object) -> dict | None:
+    """The served stamp, read from EITHER channel the server puts it on.
+
+    `tortoise_health`'s payload carries `server_code` (#9538) and since #9494 every
+    successful tool reply carries the same object in `_meta.tortoise.server_code`.
+    Both are read, payload first: a server that predates the `_meta` arm still
+    answers the payload.
+
+    All three branches apply the SAME test (a dict carrying ``stale``), because this
+    function serves UNKNOWN-SHAPED older servers — the branch that trusted a bare
+    dict was the one that could turn a shapeless payload into a green.
+    """
+    if not isinstance(payload, dict):
+        return None
+    # ⛔ THE NAMED CHANNEL FIRST. `server_code` is the stamp's address; the whole
+    # payload is only a CANDIDATE because a caller may hand the stamp itself. The
+    # order matters the day the health payload grows its own top-level `stale` (graph
+    # data has a live staleness concept — `graph_overview(section="stale")`): the
+    # heuristic would then win over the stamp and a plain green could be printed
+    # over `server_code.stale: true` (review finding, round 2; inert today —
+    # `monitoring.metrics()` has no top-level `stale` — and fixed rather than left
+    # as a trap for whoever adds one).
+    for candidate in (payload.get("server_code"), payload):
+        if isinstance(candidate, dict) and "stale" in candidate:
+            return candidate
+    inner = payload.get("result")
+    if isinstance(inner, dict):
+        inner_stamp = inner.get("server_code")
+        if isinstance(inner_stamp, dict) and "stale" in inner_stamp:
+            return inner_stamp
+    return None
+
+
+def _authz_scope_leads() -> tuple[str, ...]:
+    """The refusal leads that mean "this key lacks a graph data scope".
+
+    Taken from `mcp_auth` rather than re-spelled, so the classifier cannot drift
+    from the producer of the message. Lazy import + a fallback: this module is
+    imported by the CLI on boxes where the graph stack is absent, and a status
+    command must not become unimportable because of a diagnostic nicety.
+
+    ⛔ A BARE `except Exception` HERE WAS A SILENT-FAILURE HOLE (review round 3):
+    the fallback strings are only correct until `mcp_auth` renames a constant, and a
+    rename would have made the scope branch unreachable with no error, no log, and —
+    because the quoted server text also contains `graphs:read` — no red test. So the
+    two causes are named (`ImportError` = the stated reason for the fallback,
+    `AttributeError` = the constant MOVED, which is drift), and drift WARNS. A
+    stale copy is then visible in the one place that shows it (the reason string).
+    """
+    try:
+        from tortoise import mcp_auth
+        return (mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD,
+                mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD)
+    except ImportError:
+        # The graph stack is genuinely absent on this box — the documented reason
+        # this fallback exists. Nothing has drifted; stay quiet.
+        return ("Key lacks a graph data scope (graphs:read) for tool ",
+                "Key lacks graphs:write scope for tool ")
+    except AttributeError:  # pragma: no cover - exercised by a test that renames
+        warnings.warn(
+            "mcp_auth's scope-refusal leads are missing or renamed; falling back to "
+            "a COPY, which will drift. Re-point _REFUSAL_AUTHZ_*_SCOPE_LEAD or "
+            "update this fallback.",
+            UserWarning, stacklevel=2)
+        return ("Key lacks a graph data scope (graphs:read) for tool ",
+                "Key lacks graphs:write scope for tool ")
+
+
+def _refusal_text(result) -> str:
+    """A refused call's OWN first line, bounded — the server's words, not ours.
+
+    `raise_on_error=False` means a tool-level refusal arrives as a RESULT with
+    `is_error`, not as an exception (`fastmcp/client/mixins/tools.py`:
+    ``if result.is_error and raise_on_error: raise ToolError(...)``). The first cut
+    of `_server_code_from` only caught exceptions, so every real refusal fell into
+    the "the server predates the measurement" branch — an honest-sounding reason
+    that was FALSE, with the server's own explanation thrown away (found in review;
+    the test passed only because its fake RAISED, a branch production cannot take
+    for a tool-level refusal).
+    """
+    for block in (getattr(result, "content", None) or []):
+        text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            first = text.strip().splitlines()[0]
+            return first if len(first) <= 200 else first[:199] + "…"
+    return "the call was refused and its message was empty"
+
+
+async def _server_code_from(client) -> dict | str | None:
+    """Ask the live server what code it is serving; never raise.
+
+    Returns the stamp, or a STRING naming why it could not be measured (the
+    `server_code_reason`). Every failure mode is one of those two outcomes — there
+    is no path that returns "fresh" by default, which is the whole point: the
+    command must not be able to green a server it never asked.
+    """
+    try:
+        result = await client.call_tool(_SERVER_CODE_TOOL, {},
+                                        timeout=_SERVER_CODE_TIMEOUT_S,
+                                        raise_on_error=False)
+    except Exception as exc:
+        # ⛔ THE TIMEOUT ARRIVES AS `MCPError`, NOT AS `TimeoutError` — measured
+        # against a real client with `timeout=0.15` on a sleeping tool: fastmcp
+        # raises `MCPError | Request 'tools/call' timed out`, and `isinstance(e,
+        # TimeoutError)` is False. A separate `except TimeoutError` arm was
+        # therefore UNREACHABLE (review finding, round 2), so the branch that was
+        # supposed to print the bound's own sentence never printed it. The bound
+        # still fires; only its message was lost. Detected by TEXT here so both
+        # the SDK's shape and a bare asyncio timeout reach the same sentence.
+        detail = _first_line(exc)
+        if isinstance(exc, TimeoutError) or "timed out" in detail.lower():
+            return (f"`{_SERVER_CODE_TOOL}` did not answer within "
+                    f"{_SERVER_CODE_TIMEOUT_S:.0f}s ({detail}) — the server may be "
+                    f"wedged; restart it, then re-run `tortoise mcp-status`")
+        return (f"`{_SERVER_CODE_TOOL}` could not be called "
+                f"({type(exc).__name__}: {detail}) — re-run once the transport is "
+                f"healthy, or call `{_SERVER_CODE_TOOL}` yourself")
+    # ⛔ A REFUSAL IS A RESULT, NOT AN EXCEPTION. Cheap enough to check first, and
+    # the order is the point: reading the stamp before this branch is what turned
+    # "the key lacks a graph scope" into "the server predates the measurement".
+    #
+    # ⛔ AND THE SCOPE REMEDY IS ONLY FOR A SCOPE REFUSAL. Round 1 fixed one
+    # universal false explanation ("the server predates the measurement"); appending
+    # the scope clause to EVERY refusal is the same defect one cause over — a wedged
+    # server answers with the wait-bound refusal (`_TRANSPORT_WAIT_BOUND_S = 10s`,
+    # i.e. BEFORE this call's 20 s bound), and telling an operator to provision
+    # `graphs:read` for a wedged server is an actionable and wrong third part
+    # (#10183). The leads come from the producer; anything else quotes the server's
+    # own message, which for the wait-bound case already carries its retry guidance.
+    if getattr(result, "is_error", False):
+        text = _refusal_text(result)
+        if text.startswith(_authz_scope_leads()):
+            return (f"`{_SERVER_CODE_TOOL}` was refused: {text} — the stamp needs a "
+                    f"key carrying a graph data scope "
+                    f"(`{_SERVER_CODE_SCOPE}` is enough); re-run with one")
+        return (f"`{_SERVER_CODE_TOOL}` was refused: {text} — the stamp was not "
+                f"read; `{_SERVER_CODE_TOOL}` answers it directly once the server "
+                f"can serve calls")
+    meta = getattr(result, "meta", None) or {}
+    tortoise_meta = meta.get("tortoise") if isinstance(meta, dict) else None
+    if isinstance(tortoise_meta, dict):
+        stamp = tortoise_meta.get("server_code")
+        if isinstance(stamp, dict) and "stale" in stamp:
+            return stamp
+    stamp = _stamp_from_payload(getattr(result, "structured_content", None))
+    if stamp is not None:
+        return stamp
+    return (f"`{_SERVER_CODE_TOOL}` answered without a `server_code` stamp — the "
+            f"server predates the measurement; this is NOT a fresh verdict")
 
 
 @contextlib.contextmanager

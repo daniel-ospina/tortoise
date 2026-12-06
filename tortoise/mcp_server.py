@@ -2627,6 +2627,17 @@ def _take_graph_argument(name: str,
 # channel — the `result` VALUE's type — not about extra keys.)
 _GRAPH_DISCLOSURE_KEY = "graph_resolution"
 
+#: The #9494 staleness stamp on a tool reply's ``_meta``. The value is
+#: ``code_freshness.check()`` — the SAME shape ``tortoise_health`` serves under
+#: ``server_code``, deliberately: one stamp, two doors, so a reader never has to
+#: learn a second vocabulary to ask "is this process serving the repo?".
+#:
+#: ⛔ AN ABSENT KEY IS NOT "FRESH" — it means the process predates this
+#: measurement (or could not make one). Serving ``{stale: false}`` on a clean
+#: process is what makes that distinction readable; the fleet's rule is that an
+#: absence is not a verdict.
+_SERVER_CODE_META_KEY = "server_code"
+
 
 #: The own-graph selector names, for the seams that must not disclose over a
 #: write that names its own target (`#9340`). Used by
@@ -2950,6 +2961,71 @@ def _manage_sources_call_indexes_into_the_default_graph(
     source = str(args.get("source") or "").strip().lower()
     spec = _SOURCE_ROSTER.get(source)
     return bool(spec) and spec.get("connection") == "github"
+
+
+def _disclose_server_code(result: Any) -> Any:
+    """Attach the #9494 staleness stamp to a successful reply's ``_meta``.
+
+    WHY THIS ARM EXISTS AT ALL. `tortoise_health` has carried `server_code` since
+    #9538, and `_safe` answers a symbol-shaped failure on a measured-stale process
+    with the drift + the restart. Both are pull/symptom paths: an agent that never
+    calls health and never hits the `ImportError` learns nothing, so a read-path
+    fix stays invisible for the whole life of its session (#8483) — and the
+    failure it will eventually meet reads as a code defect (#8719). This is the
+    third and only push path: every answer the server gives states what code it
+    gave it from.
+
+    ``_meta`` and NOT a content block. #10084 appends a text block because its
+    disclosure changes what the caller should BELIEVE about their data; this one
+    is a property of the transport process, and appending prose to every answer
+    would (a) change every payload's ``content[0]`` contract that the CLI, the
+    HTTP helpers and the CRM bridge parse, and (b) spend the caller's context on a
+    fact that is almost always ``stale: false``. A client that cares branches on
+    ``meta.tortoise.server_code``; a client that does not sees no change.
+
+    Error results are left UNTOUCHED, and that is not a gap: a refusal is not
+    being served stale DATA, and `_safe`'s stale branch already puts the drift and
+    the restart in the message the caller reads. It also keeps the wait-bound
+    refusal's ``meta`` contract exact (``{tortoise_wait_bound: True}``), which
+    four suites assert as an equality.
+
+    ``check()`` is measured on EVERY successful dispatch (~0.55 ms for 80 tracked
+    modules, measured on this tree). That cost is paid to stat files, not to read
+    them: digests are computed only for a mismatched stat.
+
+    ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
+    payload through pydantic, which is both a cost and a hazard (review finding,
+    both reproduced before fixing):
+
+    * cost — on a 270 KB ``structured_content`` the rebuild measured **2.0 ms** per
+      dispatch, on the event loop, versus **0.007 ms** for ``model_copy``. #10084
+      gets away with the rebuild because it stamps WRITES only; this one rides
+      EVERY successful call, so the difference is a per-call tax on the whole
+      surface rather than on one tool class.
+    * hazard — rebuilding as the base class drops a subclass:
+      ``InputRequiredToolResult`` (SEP-2322 ``input_required``) would silently become
+      a plain ``ToolResult``. ``model_copy`` preserves the class and the
+      ``structured_content`` object identity.
+    """
+    if not isinstance(result, ToolResult) or getattr(result, "is_error", False):
+        return result
+    try:
+        stamp = _code_freshness.check()
+    except Exception:  # never turn a measurement bug into a failed tool call
+        _log.debug("code_freshness.check failed at the MCP seam", exc_info=True)
+        return result
+    meta = dict(getattr(result, "meta", None) or {})
+    tortoise_meta = meta.get("tortoise")
+    meta["tortoise"] = {
+        **(tortoise_meta if isinstance(tortoise_meta, dict) else {}),
+        _SERVER_CODE_META_KEY: stamp,
+    }
+    try:
+        return result.model_copy(update={"meta": meta})
+    except Exception:  # a result shape we cannot copy: omit the stamp, never fail
+        _log.debug("could not stamp server_code onto %r", type(result).__name__,
+                   exc_info=True)
+        return result
 
 
 def _disclose_graph_resolution(result: Any, name: str,
@@ -3433,6 +3509,10 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         if status == "ok":
             result = _disclose_graph_resolution(
                 result, name, graph_ref, arguments)
+        # #9494: ...and the SERVER'S OWN freshness rides every successful reply.
+        # Applied LAST so it can neither mask nor be masked by any classification
+        # above, and only on a non-error result (see `_disclose_server_code`).
+        result = _disclose_server_code(result)
         return result
     except asyncio.CancelledError:
         # A cancelled dispatch is neither an "ok" nor an exec error — classifying

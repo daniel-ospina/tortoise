@@ -13979,6 +13979,13 @@ def _cmd_mcp_status(args) -> int:
             # parsing prose out of `detail`.
             "tier": verdict.tier,
             "tier_source": verdict.tier_source,
+            # ⛔ SEPARATE FROM `ok` FOR THE SAME REASON THE TIER IS (#9494): `ok`
+            # says the ENDPOINT answers. It cannot say which revision is behind
+            # it — a process started before a fix keeps serving the code it
+            # imported at start, and this is the one field that answers it.
+            # `null` with a `server_code_reason` means NOT MEASURED, never fresh.
+            "server_code": verdict.server_code,
+            "server_code_reason": verdict.server_code_reason,
             "exit_code": verdict.exit_code,
         }, indent=2, ensure_ascii=False))
     else:
