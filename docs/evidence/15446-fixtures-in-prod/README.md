@@ -34,7 +34,7 @@ Measured from the record (`GET /v1/sessions/{id}`), not inferred from the graph:
 
 The call chain is therefore one hop, with no product code inventing it:
 
-```
+```text
 python (inline, uncommitted)                 # run by the lane investigating #15428
   └─ POST https://api.premiselabs.co/v1/sessions          # hosted_api.py::capture_session
        Authorization: Bearer $TORTOISE_API_KEY            # <- the box's ambient production key
@@ -105,7 +105,7 @@ What still works, verified after the removal:
 **Demonstration — the same invocation, before and after** (`{}` body: the endpoint refuses at the
 validation boundary, so nothing is written either way):
 
-```
+```text
 BEFORE  key from ambient env: present
         POST /v1/sessions  -> HTTP 422 {"detail":[{"type":"missing","loc":["body","conversation"]…}]}
                               ^ authenticated: the write endpoint accepted the credential
