@@ -476,10 +476,6 @@ version: 1
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
 # `main`'s rows as well, so they contribute NOTHING to this delta. It is named once, in the
 # head-delta paragraph above, and is not restated here. `tests/test_11609_p12_query_destination.py` and
-# `main`'s rows as well, so they contribute NOTHING to this delta — the delta is not empty in either
-# direction (its two keys are the head-delta's), it simply is not theirs. The
-# `main`'s rows as well, which is why they are not part of this delta. The `durations` delta itself —
-# those two keys at the flat `2.0` — lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
