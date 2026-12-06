@@ -6872,8 +6872,8 @@ def test_the_in_flight_409_is_NOT_written_to_the_org_last_error_on_the_mcp_surfa
     (`tests/test_14700_capture_in_flight_typed_refusal.py`) asserts the MCP call
     site MENTIONS `_is_capture_in_flight_refusal(` and does not carry the old
     equality compare — both assertions SURVIVE the mutant that keeps the call
-    and deletes its `not`. Inverting it (`and not …` -> `and …` at
-    `mcp_server.py:10879`) makes the in-flight refusal satisfy the guard, so a
+    and deletes its `not`. Inverting it (`and not …` -> `and …`) in
+    `tortoise_session_capture`'s in-flight guard makes the in-flight refusal satisfy the guard, so a
     server concurrency condition is painted on the dashboard as an org capture
     failure and — the worse half — every GENUINE failure stops being written
     (the predicate is False for the policy 409, the 403/402/503 details,
@@ -6886,7 +6886,8 @@ def test_the_in_flight_409_is_NOT_written_to_the_org_last_error_on_the_mcp_surfa
     (`tests/test_14700_capture_in_flight_typed_refusal.py`), and the polarity is
     no longer graded only by a sibling's opposite assertion.
 
-    MUTATION THAT REDS THIS: delete the `not` at `mcp_server.py:10879`. The
+    MUTATION THAT REDS THIS: delete the `not` in `tortoise_session_capture`'s in-flight
+    guard (`and not _is_capture_in_flight_refusal(detail)`). The
     in-flight body then satisfies the guard, `_record_capture_last_error` is
     called, and a `session_capture_last_error_*` key appears where there must be
     none.

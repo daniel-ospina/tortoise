@@ -22,18 +22,18 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
-| `ubuntu-latest` | 78 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), and `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it) |
+| `ubuntu-latest` | 81 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), and `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it) |
 | `ubuntu-24.04` | 10 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
 
-Counts are JOBS (not files), re-measured 2026-12-02 at this head (`yaml.safe_load` each workflow,
-count each job's `runs-on`): **78 / 10** — the label classes `--status`'s `label-coverage` block
+Counts are JOBS (not files), re-measured 2026-12-05 at this head (`yaml.safe_load` each workflow,
+count each job's `runs-on`): **81 / 10** — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
 pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
 online runner(s)` (a bare version pin is measured against the x64 sub-pool, its own denominator,
 and only ONLINE runners are counted — an offline runner cannot be handed a job) and
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
-static label set at all (see *Verify it*); it counted 89 / 13 before it stripped whole-line
+static label set at all (see *Verify it*); it counted 92 / 13 before it stripped whole-line
 comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
@@ -62,7 +62,7 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2187` is "Do NOT change it back to `ubuntu-latest`, and
+  header in `.github/workflows/python-ci.yml:2196` is "Do NOT change it back to `ubuntu-latest`, and
   never to `self-hosted`", and the reason is recorded at `:2151-2181` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
@@ -332,7 +332,7 @@ surface, reported green.
 
 ⛔ **On THIS tree that read refuses — `exit 4`, and ZERO `<label> = <n> of <m>` rows — and that is
 the instrument working, not a broken check.** The no-verdict arms run BEFORE any per-label verdict,
-so `.github/workflows/python-ci.yml:745`'s `runs-on: ${{ fromJSON(matrix.runner) }}` (#10186 — the
+so `.github/workflows/python-ci.yml:754`'s `runs-on: ${{ fromJSON(matrix.runner) }}` (#10186 — the
 selector emits the per-row label array) makes the whole block no-verdict here: it prints
 `⛔ label-coverage could not read 1 runs-on: block(s) as a STATIC label set`, then exits `4`. The
 inventory above is therefore a HAND measurement, never this read's transcript, and a `--status && …`
@@ -531,22 +531,22 @@ within twenty seconds. That is a **state read, not a default**: with GitHub-host
 same command registers `self-hosted-x64` only, and the gate attaches the fallback label when it
 falls back.
 
-- `--count N` → `tools/install-ci-runner-x64.sh:1659` (the scale loop) · the two mode blocks the
-  paragraphs below cite: `install` `:1457` (arch refusal dies at `:1462`) and `uninstall` `:1516` ·
-  guards at `:1457-1513` (forks `:1465`, disk `:1485`, cpu/memory `:1492`) · sha256 pin +
-  registration at `:1667-1680` (verify `:1670`, token `:1673`, one argv `:1678`,
-  `config.sh` `:1680`; the run at `:1662` is the dry-run echo) · systemd install/start at `:1689-1699` · label
-  resolution at `:451-552` (`fallback_engaged` `:455`, `resolve_os_label` `:483`, `resolve_labels`
-  `:515`, whose body ends at its `}` on `:552`) · the union's label algebra at `:554-594` and the
-  repair that uses it, `repair` `:1226` · the label-coverage block `:629-1204` (its header `say` at
-  `:629`, its three no-verdict arms at `:969`, `:977` and `:986`, the uncovered verdict at `:1204`)
-  and the `--status` block that contains it `:606-1206` · `--print-labels` `:1430`.
-- `--count` is validated ONCE, before the mode dispatch, for EVERY mode (`:256`): a `--count 0
+- `--count N` → `tools/install-ci-runner-x64.sh:1871` (the scale loop) · the two mode blocks the
+  paragraphs below cite: `install` `:1611` (arch refusal dies at `:1616`) and `uninstall` `:1670` ·
+  guards at `:1611-1667` (forks `:1619`, disk `:1639`, cpu/memory `:1646`) · sha256 pin +
+  registration at `:1879-1892` (verify `:1882`, token `:1885`, one argv `:1890`,
+  `config.sh` `:1892`; the run at `:1874` is the dry-run echo) · systemd install/start at `:1941-1955` · label
+  resolution at `:598-699` (`fallback_engaged` `:602`, `resolve_os_label` `:630`, `resolve_labels`
+  `:662`, whose body ends at its `}` on `:699`) · the union's label algebra at `:701-741` and the
+  repair that uses it, `repair` `:1380` · the label-coverage block `:783-1358` (its header `say` at
+  `:783`, its three no-verdict arms at `:1123`, `:1131` and `:1140`, the uncovered verdict at `:1358`)
+  and the `--status` block that contains it `:753-1360` · `--print-labels` `:1584`.
+- `--count` is validated ONCE, before the mode dispatch, for EVERY mode (`:281`): a `--count 0
   --uninstall` is a usage error (exit 1), not a silent no-op that reports success having deregistered
-  nothing. `CI_RUNNER_OS_LABEL` is validated in the same place (:478-481), so a typo is refused in
+  nothing. `CI_RUNNER_OS_LABEL` is validated in the same place (:625-628), so a typo is refused in
   `--status` and `--uninstall` too — not only in the three modes that resolve labels.
 - **`--repair-labels` UNIONS — it can ADD a label, and the ONLY labels it removes are the two named
-  carve-outs below; never `ubuntu-latest` or a custom label a workflow targets** (:1226-1419). The
+  carve-outs below; never `ubuntu-latest` or a custom label a workflow targets** (:1380-1573). The
   absolute form of that sentence was wrong one bullet later — `test-slow` and `workflow-lint` name
   the version pin, and the version-pin carve-out removes it — so the carve-outs are named here as the
   removals they are. It reads the runner's CURRENT labels and PUTs `current ∪ computed`, because the old
@@ -558,10 +558,10 @@ falls back.
   GitHub owns (`self-hosted`, `Linux`/`macOS`/`Windows`, `X64`/`ARM64`/`ARM` — refused by the API with
   HTTP 422) are left out of the body, and the before/after sets plus the derived `removed=[…]` list
   are printed BEFORE the PUT, so a removal would be visible in the output instead of inferred from a
-  queue that never moves. An unreadable current label set is a REFUSAL (:1251) — never "use
+  queue that never moves. An unreadable current label set is a REFUSAL (:1405) — never "use
   the computed set", which is the same strip through a different door — but it refuses THAT RUNNER,
   not the batch: it reports exit 3 and continues, because with `--count 2` an earlier runner's PUT
-  may already have succeeded and exit 2 promises "nothing was changed" (`:111-138`). The same holds
+  may already have succeeded and exit 2 promises "nothing was changed" (`:123-155`). The same holds
   for the loop's illegal-label and empty-union guards.
   ⛔ **OVERRIDES:** `PUT …/runners/<id>/labels` is GitHub's **Set custom labels** verb, whose own
   description is "Remove all previous custom labels and set the new custom labels" — a REPLACE of
@@ -570,16 +570,16 @@ falls back.
   workflow targets it": it stripped `ubuntu-latest` from the only pool answering the REQUIRED
   `python-ci-gate` aggregate (runs 40898791192 / 40901844458 — `jobs=0`, every PR blocked). The only
   removals left are the two named carve-outs below, and both are PRINTED.
-  ⛔ **`relabelled …` IS A CLAIM ABOUT THE SERVER, NOT ABOUT THE PUT'S EXIT STATUS** (:1398): the
+  ⛔ **`relabelled …` IS A CLAIM ABOUT THE SERVER, NOT ABOUT THE PUT'S EXIT STATUS** (:1552): the
   Set verb's own 200 carries the runner's resulting label set, and every label the repair asked for
   must be in it. A pool has already reported `set_labels ok=16 fail=0` for a label that was never
   attached (#6897), so a write that is accepted but not reflected is exit 3 with the returned set in
   the warning — never a `relabelled` line over a state nobody looked at.
-  ⛔ **`--repair-labels --fallback off` is REFUSED (exit 2, before any read or PUT)** (:1233-1235):
+  ⛔ **`--repair-labels --fallback off` is REFUSED (exit 2, before any read or PUT)** (:1387-1389):
   a union cannot DETACH `ubuntu-latest`, so that invocation used to be accepted, print `removed=[]`,
   say `relabelled …` and exit 0 while the label it was asked to remove stayed attached. Detaching is
   the gate's writer; by hand it is `DELETE repos/<repo>/actions/runners/<id>/labels/ubuntu-latest`.
-- **⚠️ TWO NAMED CARVE-OUTS from that union, and neither is the fallback label** (:578-594).
+- **⚠️ TWO NAMED CARVE-OUTS from that union, and neither is the fallback label** (:725-741).
   `foreign-arch` is ALWAYS dropped; the version pin only where **this run's resolution** claims it —
   `CI_RUNNER_OS_LABEL=on`, or `auto` on a host whose `/etc/os-release` reports the pinned release —
   so in the claiming state **the one spelling this box may claim (`ubuntu-24.04`) joins the union and
@@ -591,7 +591,7 @@ falls back.
   (#10275). Both classes are PRINTED, never silently skipped — keeping either makes a false PASS
   permanent — and
   `_preserve_labels` drops both on re-registration, reading NO flag. The WRITERS that can put the
-  class back are the repair above and `tools/install-ci-runner-x64.sh::resolve_os_label` (`:483`) on
+  class back are the repair above and `tools/install-ci-runner-x64.sh::resolve_os_label` (`:630`) on
   the install side. ⛔ WHICH STATE A BOX IS IN CANNOT BE READ OFF THIS PAGE — the flag is an
   environment value on the box, so `systemctl show -p Environment runner-autoscale.service` (or just
   `env`) is the measurement, and the LIVE label set is read back with
@@ -632,7 +632,7 @@ falls back.
      `self-hosted-x64` and KEPT on `ubuntu-latest` — that keep is exactly the measured false red (an
      arm64 box wins an `ubuntu-latest` job and dies in "Set up job", one shard per run). The
      host-derived label is the one witness a caller cannot talk the script out of.
-- **`--status` answers "who answers this `runs-on:` label"** (:629-1204): per label the workflows
+- **`--status` answers "who answers this `runs-on:` label"** (:783-1358): per label the workflows
   name, it counts the ONLINE self-hosted runners that CAN answer it (the sub-pool for that label's
   architecture, so a two-arch pool is not misread as erosion), prints `N of M online runner(s)` —
   and only ONLINE carriers count, with the offline ones printed as context — and reports
@@ -641,8 +641,8 @@ falls back.
   from BOTH `.github/workflows/*.yml` and `*.yaml`, in every documented `runs-on:` form (a scalar, a
   flow array in either quoting, a block sequence, and a `group:`/`labels:` mapping — a runner GROUP
   is consumed, never counted as a label), and a `runs-on:` it cannot read as a STATIC label set is
-  refused (`:977`), never cleared: a partial read is not a coverage verdict. It reads nothing at all
-  → `:969`; it parses the files but finds no label to check → `:986`. All three are exit **4**.
+  refused (`:1131`), never cleared: a partial read is not a coverage verdict. It reads nothing at all
+  → `:1123`; it parses the files but finds no label to check → `:1140`. All three are exit **4**.
   ⛔ **`0` is not a verdict on its own.** A zero answer is the incident ONLY when this pool is ASKED
   to serve that label — read from `CI_RUNNER_OS_LABEL` in the invoking shell, which is why the
   intent read can only ADD a verdict, never subtract one: `n > 0` (a measured carrier) outvotes a
@@ -652,9 +652,9 @@ falls back.
   readings — #6897's pin applied correctly, or erosion to zero — because one shell cannot tell them
   apart; `ubuntu-latest` at zero is likewise a report (that is the healthy state). `0 < n < M` is
   `⚠️ PARTIAL`, and its remedy is class-correct: only the bare pin is re-applied by this script.
-  Exit **5** when the pool IS asked for a required label and answers with none (:1204).
+  Exit **5** when the pool IS asked for a required label and answers with none (:1358).
 - **`--uninstall` deletes only what it can PROVE is a runner install, and only after its unit is
-  gone** (`:1515-1642`; the proof is `is_runner_install` at `:447`, which accepts `.runner` or  `bin/Runner.Listener` — a lone `config.sh` is NOT proof): one of those must exist in the directory, every target is validated BEFORE the first
+  gone** (`:1669-1796`; the proof is `is_runner_install` at `:594`, which accepts `.runner` or  `bin/Runner.Listener` — a lone `config.sh` is NOT proof): one of those must exist in the directory, every target is validated BEFORE the first
   deletion, and every removal token is minted BEFORE the first deletion — so a refusal in any of
   those phases leaves every directory untouched, never a half-uninstalled set. `CI_RUNNER_BASE` is
   operator input, so "a directory exists at this path" is not evidence of a runner — the earlier
@@ -665,7 +665,7 @@ falls back.
   registration and all**, and reported (exit 3): the unit would otherwise survive pointing at a
   deleted working directory, and a still-registered runner would lose the only local record that a
   retry — and `--status` — can read, so `--uninstall` reported a clean removal while exiting 0.
-- **Exit codes** (`:111-138`; `--help` prints the same block): `0` ok · `1` usage · `2` guard
+- **Exit codes** (`:123-155`; `--help` prints the same block): `0` ok · `1` usage · `2` guard
   refused — headroom, arch, an undecidable fallback, an explicit `--repair-labels --fallback off`
   (the repair only unions, so it cannot detach the fallback label), or an uninstall target that is
   not provably a runner, with nothing downloaded or registered,
@@ -694,8 +694,8 @@ falls back.
   operator or a future `--status && …` guard, not a change any caller currently reads.
 - `--print-labels` answers BEFORE the arch and headroom guards, so the label invariant is
   checkable on any host (including the Apple-Silicon dev box and the ARM64 pool runners); the
-  arch refusal still governs every INSTALL — and only an install (`:1457`, the `MODE = install`
-  block; the refusal itself dies at `:1462`). `--status`, `--repair-labels` and `--print-labels` are
+  arch refusal still governs every INSTALL — and only an install (`:1611`, the `MODE = install`
+  block; the refusal itself dies at `:1616`). `--status`, `--repair-labels` and `--print-labels` are
   **not** gated by the host's architecture: they reach only `gh`, download nothing and run no local
   binary, so a runner can be inspected or relabelled from any host.
 
@@ -753,6 +753,139 @@ Recorded on 2026-10-22 (queue: 75 tortoise + 48 agent-infra runs waiting, 5/5 AR
 | 39787791937 | `sigpipe-guard` | 119855408820 | success | `pi-runner-x64-1` |
 | 39786848662 | `legal-e2e` | 119852676052 | success | `pi-runner-x64-1` |
 | 39786088684 | `test (c)` | 119851988988 | success | `pi-runner-x64-2` |
+
+## The pool's own identity and the unit sandbox (#15267 B)
+
+Until #15267 the pool ran its jobs as **whatever login account ran the installer**
+(`svc.sh install "${GITHUB_ACTOR:-cmux}"`) — the same account that holds this box's fleet
+checkouts, credentials and agent state. `--user` (default `ci-runner`) changes that, and the unit
+gains the sandbox keys that make the identity mean something.
+
+```bash
+# the plan: prints the resolved service user, and creates NOTHING
+tools/install-ci-runner-x64.sh --count 1 --dry-run
+
+# the install: creates the account if absent, hands it the runner dir, installs the unit FOR IT
+tools/install-ci-runner-x64.sh --count 1 --user ci-runner
+
+# the proof: systemd's own record of which account is serving — not what the last plan intended
+tools/install-ci-runner-x64.sh --status    # `… user=ci-runner` beside each unit
+systemctl show -p User --value actions.runner.daniel-ospina-tortoise.pi-runner-x64-1.service
+```
+
+What the unit carries, and what each part buys:
+
+| Part | What it does | What it does NOT do |
+| --- | --- | --- |
+| `svc.sh install ci-runner` + `chown -R` | jobs run as the dedicated account, which owns only its own runner dir | it is not a container: the account still shares the kernel, network and `/tmp`-adjacent state |
+| `_work` at mode 0700 | a job's checkout is writable by the service user and nobody else | it does not clear the checkout between jobs on its own (that is `ExecStartPre`) |
+| `ProtectHome=yes`, `ProtectSystem=strict` | `/home`, `/root`, `/run/user` and `/usr`, `/boot`, `/etc` are out of reach; `ReadWritePaths=<runner dir> /tmp` is the only write surface | a path under a home dir as `CI_RUNNER_BASE` is REFUSED (exit 2) — the unit could not start |
+| `NoNewPrivileges`, `RestrictSUIDSGID`, `RestrictRealtime`, `ProtectKernel*`, `ProtectControlGroups`, `PrivateTmp`, `RemoveIPC`, `LockPersonality` | no setuid escalation, no RT starvation, no sysctl/module/cgroup access, a private `/tmp` | none of it survives a `docker` socket — see the residual below |
+| `ExecStartPre=<runner dir>/_work` clear | a (re)start cannot inherit the previous job's checkout | `_actions` / `_tool` are deliberately KEPT: they are caches, and wiping them makes every start re-download |
+
+### Staged rollout — one box, then the fleet
+
+⛔ **This is an ops run, not a `git push`.** The installer changes nothing by landing; applying it to
+18 boxes needs box access. Do it in this order, and write the revert down BEFORE step 2.
+
+1. **Plan on one box.** `--dry-run` (above) — paste the printed `service user:` line and the unit
+   plan into the PR/issue for the ops run. A dry run creates nothing, so this step is free.
+2. **One runner only**, on a canary box: `--count 1 --user ci-runner`. Everything is per-instance, so
+   instance 1 (only) gains the rewritten drop-in now; its identity still waits for step 3.
+3. ⛔ **RE-POINT THE UNIT AND HAND IT THE DIRECTORY — the installer will NOT do either, and says so.** Every fleet box's unit
+   already exists, and a re-run prints `WARNING: … already exists and its unit runs as '<old>',
+   not 'ci-runner'`. That is deliberate: `runner_autoscale.py` calls this installer **on a
+   schedule**, and a restart from a repair run would kill whatever job the runner is serving — and
+   reassigning the directory on that pass would break the account the unit still runs as. So the
+   migration is one explicit step, on a box you have decided to take out of service, and it carries
+   **both** halves:
+
+   ```bash
+   cd /opt/gh-runner-x64                    # /opt/gh-runner-x64-<n> for instance n
+   sudo ./svc.sh stop                       # this IS the maintenance window
+   sudo ./svc.sh uninstall                  # removes the systemd unit; the REGISTRATION survives
+   sudo ./svc.sh install ci-runner          # writes the unit with the new User=
+   sudo chown -R ci-runner:ci-runner /opt/gh-runner-x64   # ownership follows the identity
+   sudo chmod 700 /opt/gh-runner-x64/_work || true        # absent on a fresh box; ExecStartPre creates it
+   sudo systemctl daemon-reload && sudo ./svc.sh start
+   ```
+
+4. **Prove it, on the artifact.** Three reads, all required:
+   - `--status` shows `user=ci-runner` for THAT unit (systemd's record, not the plan);
+   - a job actually **schedules to that runner and passes** — `gh api
+     "repos/daniel-ospina/tortoise/actions/runs/<RUN>/jobs?per_page=100&filter=all"` and read
+     `runner_name` (§*Verify it is actually serving*);
+   - the runner is not in the wedged state below. **A runner that is ONLINE and IDLE and serves
+     nothing reads exactly like a healthy idle one** — §*A runner can be ONLINE, IDLE and serve
+     NOTHING — the wedged work dir*.
+5. **The rest, one box at a time.** Re-run the same three reads per box. `--status` on each is
+   cheap; a box that skipped step 4 is the one that will fail silently.
+
+⚠️ **A fresh install takes step 3 automatically** — the installer runs `svc.sh install
+"$SERVICE_USER"` when the unit is ABSENT (a rebuilt box), and only the already-installed case needs
+the manual step above. The drop-in is written on every run either way; the `chown -R` and the
+`_work` mode are applied **only** where the unit does not exist yet or already runs as
+`$SERVICE_USER`. On a mismatched box those, and `User=`, are reported and left alone — assign
+ownership on purpose as step 3, never on a scheduled pass.
+
+**Revert (write it down before step 2).** The SAME TWO HALVES, reversed — re-pointing the
+unit without handing the directory back leaves the old account unable to start it: the tree is
+`ci-runner`-owned (`_work` at 0700) after the forward step, so the drop-in's own
+`ExecStartPre` would fail as the old user and the unit would not start:
+
+```bash
+cd /opt/gh-runner-x64          # or /opt/gh-runner-x64-<n> for instance n
+sudo ./svc.sh stop
+sudo ./svc.sh uninstall
+sudo ./svc.sh install <the-old-login-user>   # e.g. the account that ran the pre-#15267 install
+sudo chown -R <the-old-login-user>:<the-old-login-user> /opt/gh-runner-x64   # ownership follows the identity
+sudo systemctl daemon-reload && sudo ./svc.sh start
+tools/install-ci-runner-x64.sh --status      # `user=<the-old-login-user>` AND a live unit
+```
+
+Re-running the installer with `--user <the-old-login-user> --allow-login-user` after that keeps the
+script's own view consistent — it prints the partial-isolation warning, which is correct: that IS
+what the old state was. The sandbox keys and the `ExecStartPre` clear stay in place either way; they
+are independent of which account serves.
+
+### Residual: `--ephemeral` is deliberately NOT implemented — the pool would drain to zero (#15267 B4)
+
+A runner registered `--ephemeral` serves **one** job and then deregisters. Without something minting
+replacements, that is not isolation — it is a countdown: 18 runners, 18 jobs, **zero capacity**, and
+the failure mode reads as "the pool is up" right up until the last job. It is the exact
+"damaged fleet" outcome this change exists to avoid, so it is not in this change.
+
+Two designs, neither decided here (each is its own change):
+
+- **Autoscaler-minted ephemerals** — `tools/runner_autoscale.py` already reconciles the pool size
+  (`converge`, DEAD/ORPHANED re-registration); that loop would mint a fresh one-job registration per
+  completion. Requires the autoscaler to be authoritative over registration, which it is not today.
+- **A systemd re-registration loop** — a unit that runs `config.sh` with `--ephemeral`, and
+  re-registers on exit. Simpler to reason about per box, but it puts a token-minting loop on every
+  runner and has to survive the same start-limit bounds the drop-in sets.
+
+Until one lands, **`_work` is cleared on every (re)start instead** (`ExecStartPre` above), which
+covers the carry-over a job restart can cause — not the drive-by a long-lived runner allows.
+
+### Residual: `docker` group membership is ROOT-EQUIVALENT, so the sandbox is partial for docker jobs (#15267 B2)
+
+`JOB_TOOLS` expects `docker` on a pool box, and a container job is the normal case here. Membership
+of the `docker` group grants the daemon socket, and **the socket can mount `/` and start a
+privileged container** — so for any job that touches docker every key in the table above is
+decorative. `NoNewPrivileges`, `ProtectSystem`, `ProtectHome` and the rest bound the *runner
+process*; they do not bound a root container started on its behalf.
+
+That is why the installer does **not** add the account to `docker` implicitly:
+
+- `--allow-docker` is required to do it, is **off by default**, and prints a warning that says
+  isolation is now PARTIAL. Use it on a box whose jobs need containers, knowing what it costs.
+- ⛔ **Without `--allow-docker`, docker-requiring legs on that runner will FAIL** (`docker: command
+  not found`, or a permission error on the socket) — a red job, not a silent skip. That is the
+  honest trade and it is why the flag exists rather than a default.
+- The real fix is a separate decision, with three known shapes: **rootless docker** (per-user
+  daemon), **a per-job daemon** the runner starts and discards, or **keeping docker-requiring
+  shards off the pool** entirely. None is implemented here; do not treat `--allow-docker` as the
+  answer to it.
 
 ## Known residuals
 
@@ -820,7 +953,7 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
 
 One flag decides whether a box claims a version-pinned hosted label (`ubuntu-24.04`). **Both sides
 now live in this tree and read the same three values.** The WRITERS: `resolve_os_label` in
-`tools/install-ci-runner-x64.sh` (`:483`), reached from `resolve_labels` — so install, repair and
+`tools/install-ci-runner-x64.sh` (`:630`), reached from `resolve_labels` — so install, repair and
 `--print-labels` all emit it, and `--status` calls it to READ the intent (it registers nothing) —
 plus `runner_autoscale.py::_os_labels` for the ORPHANED re-registration path, and `tools/install-runner-autoscale-schedule.sh`, which renders the value into
 the timer so a scheduled fill inherits the box's choice. The READER that decides the version-pin
@@ -972,7 +1105,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2187` and above forbids.
+`python-ci.yml:2196` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:
@@ -986,7 +1119,7 @@ job itself:
   self-hosted runner lost communication with the server"*. The zero-step count is the
   discriminator: none of the job's own steps ran, so none of them caused it. Re-run before
   investigating a harness — a red here READS as a harness defect, which is #9018's misdiagnosis one
-  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5620`) buys no landing:
+  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5629`) buys no landing:
   the rail blocks on any red on the PR's tree, so this one costs a re-run.
 
 ⛔ **Do not copy this pin onto a required leg.** The override is scoped to NON-REQUIRED jobs whose red
@@ -995,7 +1128,7 @@ pins recorded in *Residual: the two #13596 housekeeping pins* below. A required 
 reddens the aggregate, which is why
 no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
 the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), and records its own cost
-under its `OVERRIDES:` block above (`:910-935`). It bypasses the label attachment
+under its `OVERRIDES:` block above (`:1043-1068`). It bypasses the label attachment
 `scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
 ### Scope of the #10237 canary's proof — scheduling only; the ask's proof list is NOT discharged
@@ -1052,9 +1185,9 @@ them; `redis-guard.yml`'s own header records the same), so the departure is scop
 the #10237 canary above: a pin whose red costs a WAIT and a re-run, never a required leg.
 
 What it costs, stated rather than inherited, in the three modes this page records. A "WAIT with no
-hosted half" is only the first (`:963` states it as the canary's accepted cost, and `:977` records
+hosted half" is only the first (`:1096-1097` states it as the canary's accepted cost, and `:1110` records
 it as "one of its two modes"; the canary measures TWO — QUEUED and RED with ZERO steps
-(`:980-990`); the third, a red from a missing tool, is the #9018 mode recorded at `:269-272`). While
+(`:1113-1123`); the third, a red from a missing tool, is the #9018 mode recorded at `:269-272`). While
 the pool is down or the label is detached, `closes-coherence` never advises on **any** PR (that
 workflow carries no `paths:` filter) and `redis-guard`'s `push: main` run never measures — a QUEUED
 job with no red and no annotation.
@@ -1062,9 +1195,9 @@ job with no red and no annotation.
 ⛔ The other two modes are not a missing measurement, which is why this pin is not free: a pool box
 without `gh` reds `closes-coherence` by design (the `Ensure gh` bullet below fails closed), and a
 runner that claims the job and drops it reports ZERO steps (the canary's recorded mode above,
-`:982-990`). `closes-coherence` is unfiltered, so either red sits on every PR's tree, and the rail
+`:1115-1123`). `closes-coherence` is unfiltered, so either red sits on every PR's tree, and the rail
 merges with `--admin` — required-ness decides nothing, so any red on that tree blocks the head's
-landing until someone re-runs it (`:964-966`). Non-required is what keeps this work out of the
+landing until someone re-runs it (`:1097-1101`). Non-required is what keeps this work out of the
 aggregate; it is NOT what makes its red free.
 
 `redis-guard` is the cheaper half: it is filtered both ways (`paths:` on `pull_request` and on
@@ -1342,7 +1475,7 @@ MemoryMax=8G
   starts writing on such a box, remove the manual file: `sudo rm
   /etc/systemd/system/<unit>.service.d/restart.conf && sudo systemctl daemon-reload`. `--uninstall` removes
   **only** `10-restart-and-memory.conf`, and the `.d/` directory only if that leaves it EMPTY
-  (`sudo rmdir --ignore-fail-on-non-empty`, `:433`) — a drop-in another operator wrote is left where
+  (`sudo rmdir --ignore-fail-on-non-empty`, `:580`) — a drop-in another operator wrote is left where
   it is, which is why the directory survives on a box that carries one.
 - **`Restart=on-failure` does NOT cover the wrapper's `exit 0` deaths.** `run-helper.sh.template` exits `0`
   for listener codes 0/1/5 and for unknown codes; code 5 is *"Session Conflict — stop the service, no retry

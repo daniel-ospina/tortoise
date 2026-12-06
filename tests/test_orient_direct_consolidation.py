@@ -882,7 +882,7 @@ class TestRegistry:
         for t in TOOL_REGISTRY:
             if t.name in ("tortoise_graph_overview", "tortoise_get_entity"):
                 assert t.http_policy is True
-                assert t.annotations.readOnlyHint is True
+                assert t.annotations.read_only_hint is True
 
     def test_handlers_exist_in_mcp_server_globals(self):
         """FastMCPAdapter registers registry entries by name in globals —

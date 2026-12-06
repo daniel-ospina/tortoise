@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10678,8 +10680,8 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        `0` would be satisfied by a command that never ran: the `#4309` shape this block exists
        to close, reproduced inside its own pin.
     2. FALSE RED — that same empty stdout was compared against a real count, so on python-ci's
-       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:968`,
-       inside the `test:` job header at `:680`) this pin failed on a CORRECT tree on every PR. The
+       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:977`,
+       inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
        never shallow-ified, because `tests/test_9397_about_edge_properties.py::_ensure_commit`
@@ -11386,7 +11388,7 @@ def test_any_workflow_line_citation_here_resolves_to_a_real_line_and_the_test_jo
     The census guard's premise — *the `test` job's only checkout is a bare `actions/checkout@v4`,
     so the job runs at the default `fetch-depth: 1`* — was cited as `.github/workflows/python-ci.yml`
     line 898. ⚠️ Quoted WITHOUT the `:<n>` suffix on purpose: this pin reads this file's own source,
-    so a live-looking `python-ci.yml:898` in a docstring would be treated as a claim (the sibling
+    so a live-looking `python-ci.yml:907` in a docstring would be treated as a claim (the sibling
     `ci-surfaces` pin documents the same convention). That number was CORRECT at the head the
     sentence was
     written on and rotted **during this PR's own merge of `origin/main`**: at `fc92a8e3c` the line
@@ -11799,3 +11801,1690 @@ def test_every_citation_of_the_backup_key_pair_resolves():
         "cites its companion pin by name, so an empty walk means this leg is not "
         "looking where the citations are"
     )
+
+
+# ---------------------------------------------------------------------------
+# `requirements.txt` must BE the export of `uv.lock` (#494, measured on #15312)
+#
+# WHY. The image installs ONLY from `requirements.txt`, and that file is
+# GENERATED: `pyproject.toml` -> `uv.lock` -> `requirements.txt` (its own header
+# says never to hand-edit a pin). `deploy-hosted.yml` enforces the chain with a
+# fail-closed parity gate that re-derives the expected file from the lock
+# (`uv lock --check`, then `uv export --frozen --no-dev --no-editable`, then a
+# diff against the committed file).
+#
+# ⛔ THAT GATE RUNS ON `push: branches: [main]` AND `workflow_dispatch` — it has
+# NO `pull_request` trigger, which is the fact that matters here. So a PR that
+# moves a pin in the GENERATED file while
+# leaving `uv.lock` (the source of truth) behind is GREEN on the PR and RED on
+# `main`, where it blocks the hosted deploy. #15312 was exactly that shape at
+# head 07ff06578754: Dependabot bumped `exceptiongroup` 1.3.1 -> 1.3.2 in
+# `requirements.txt` and left `uv.lock` at 1.3.1 — measured there, `uv export
+# --frozen --no-dev --no-editable` still emitted the 1.3.1 sdist+wheel hashes,
+# so the parity diff failed on that one hunk, after the merge rather than before
+# it. (The repair is to carry the bump in `uv.lock`; this test pins the two
+# together so the next one cannot land either.)
+#
+# BOTH HALVES ARE RUN. The gate runs two commands (`uv lock --check`, then the
+# export), and a lock that has gone stale against `pyproject.toml` passes the
+# SECOND one silently — `uv export --frozen` happily exports a stale lock. The
+# `uv-lock-check` job does not cover that hole either: it is gated on
+# `changes.outputs.uv_lock` (`.github/workflows/ci.yml`), which is true only for
+# a `pyproject.toml`/`uv.lock` diff, so a requirements-only change (the
+# dependabot head's shape, `07ff06578754`) runs neither command at PR time.
+#
+# HOW, AND WHY NOT A PLAIN TEXT DIFF. The gate's own `diff -u` also reddens on a
+# cosmetic reorder. That is acceptable for it — `deploy-hosted.yml` pins the uv
+# version that generated the lock for exactly this reason (#493) — but it is NOT
+# acceptable here, because the `test` job installs uv UNPINNED
+# (`pip install -e '.[test,embeddings]' uv`, python-ci.yml): a formatting-only
+# difference would be a FALSE BLOCK on unrelated PRs. So the comparison is
+# paired:
+#   * `name -> (version, hashes)` — the contract pip actually installs;
+#   * every other line the gate's **ANCHORED** `grep -vE '^#|^\.$'` keeps.
+# The second half matters because the grep is anchored: uv's INDENTED
+# `    # via <dependents>` attribution SURVIVES it and IS diffed by the gate,
+# and it moves whenever a lock's dependency EDGES change while every version and
+# hash stays identical — a real lock change a pins-only comparison cannot see,
+# i.e. a false green in the class this test exists to close.
+#
+# WHAT IS STILL LEFT TO THE GATE, explicitly — the complete list, so nobody
+# reads this enumeration as "everything else is byte-faithful": (1) the ORDER of
+# package blocks and of `--hash=` lines, and of the `# via` comments within a pin
+# line (prose: sorted, so their order does not matter), and the POSITION of an
+# option line among the pins — a global option line UPDATES the finder and the
+# resolver reads its FINAL state (`pip/_internal/req/req_file.py`
+# `handle_option_line` assigns one `finder.search_scope`; `handle_line`'s own
+# docstring says non-requirement lines "affect the finder"), so the same
+# `--index-url` above, between or below the pins installs identically — measured,
+# pip 26.2.1: a pin resolves from the bad index in all three positions and from
+# PyPI with no option line — so its position is cosmetic, and anchoring it would
+# red a pure block reorder, which is the false block this list exists to avoid;
+# (2) blank lines;
+# (3) WHITESPACE, on every axis but the one that binds a hash: re-indentation,
+# trailing whitespace, ANY run of spaces/tabs INSIDE a REQUIREMENT OR OPTION line
+# (the join strips each part and rejoins with a single space, and `_gate_facts`
+# splits on arbitrary whitespace, so `aaa==1.0.0  --hash=…` and
+# `aaa==1.0.0\t--hash=…` both compare equal — measured `[]`), and extra spaces
+# BEFORE a continuation's `\`. The TOKEN TEXT and the continuation BINDING are
+# compared; the spacing of a requirement is not. ⚠️ A `#`/`# via` COMMENT line is
+# an exception: it is compared as TEXT, so spacing INSIDE it IS graded here —
+# exactly as the gate's own `diff` grades it (`# via  dep-a` vs `# via dep-a`
+# -> drift), so the guard stays a subset of the gate and never a false block.
+# ⛔ A space
+# AFTER the `\` is NOT cosmetic — it breaks pip's join altogether, so it is
+# graded — and this list previously said trailing whitespace was tolerated only
+# "on a line that does not carry the continuation", which asserted the opposite
+# of the measurement for the before-the-`\` case (#15312 review round 2; the
+# comment-line exception is round 5).
+# The continuation itself is NOT tolerated: it binds a `--hash=`
+# line to its requirement, pip IGNORES a detached one (and the build then aborts
+# in hash mode, which every other hashed pin auto-enables), so the continuation
+# TOKEN is compared — including these shapes that break it without changing a
+# visible character of the pin: a
+# trailing space AFTER the `\` (pip then cannot parse the requirement at all),
+# a blank line inside the chain (the gate keeps the blank line, so it reds on
+# that line but not on the detachment), and a column-0 comment inside it (the
+# gate drops the comment from both sides and stays GREEN — only this guard
+# catches that broken chain). ⛔ That list is NOT exhaustive, and one further
+# shape is deliberately left to the gate: whitespace to the LEFT of the `\` is
+# rewritten to a single space by the join, so
+# `aaa==1.0.0\` + `--hash=sha256:11` (no space, DE-INDENTED hash line) fuses
+# into `aaa==1.0.0--hash=sha256:11` for pip — a corrupt pin that this guard
+# compares EQUAL to the correct spelling (measured `[]`), because the join
+# normalised both sides to the same logical line. (4) HASH-LINE MULTIPLICITY — a duplicated
+# `--hash=` line is collapsed by the `frozenset`; (5) the PHYSICAL LAYOUT of a
+# continuation chain — WHICH TOKENS SHARE A LINE. The JOIN is graded, so
+# `aaa==1.0.0 \` + `    --hash=sha256:11` and `aaa==1.0.0 --hash=sha256:11` bind
+# the same hash for pip (measured: `_requirement_drift` returns `[]` between them)
+# while the pinned `diff -u` sees two different texts and FAILS — so a
+# hand-collapsed hash line lands GREEN on the PR and RED on `main`, which is the
+# shape this guard exists to close. It is cosmetic for pip, so it is listed here
+# rather than compared. All of those are cosmetic for pip — none changes what
+# is installed or from where — and the pinned gate still compares them. (A
+# duplicated PIN line IS compared: each pin line is its own entry, so a
+# duplicate name — uv's universal resolution — cannot be collapsed either.) The
+# substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE AND
+# PER VARIANT (so two packages — or two variants of one package — swapping
+# dependents is caught: that is an edge change with identical versions and
+# hashes), and option lines such as `--index-url`, IN FILE ORDER (pip applies a
+# requirements file's options in order, so a later `--index-url` wins; the finder
+# is GLOBAL state, so WHICH pins precede an option line is not an install fact).
+#
+# A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
+# Where it matters the tool is there — the `test` job pre-warms the uv env with
+# `pip install -e '.[test,embeddings]' uv` then `uv sync --frozen`
+# (python-ci.yml), so the shards run this assertion rather than skipping it.
+_PARITY_LOCK_CHECK_CMD = ("uv", "lock", "--check")
+_PARITY_EXPORT_CMD = ("uv", "export", "--frozen", "--no-dev", "--no-editable")
+# The gate PINS the uv that generated `uv.lock` (#493: a uv patch bump can flag
+# the lock stale under `--check`), while the `test` job installs uv UNPINNED —
+# so "the CLI disagrees with the lock" and "the lock is stale" are two different
+# failures and a message that only prescribes `uv lock` sends the next lane to
+# re-lock every package on an unrelated PR. The pin is READ from the workflow so
+# a disagreement can be named rather than assumed away. ⚠️ The key must be the
+# `version:` LINE — `python-version:` sits in the same step and a loose
+# `version:` search reads it as the pin (measured: it returned '3.12').
+# ⛔ THE VALUE IS QUOTE-AGNOSTIC (#15312 review round 2). Pinning `'…'` meant an
+# unrelated PR that re-spelled the pin to `"0.12.3"` — astral-sh's own
+# DOCUMENTED form for this input — read as "the pin can no longer be read" and
+# redded the parity test, which is the false-block class this file promises never
+# to create. That assert also PRECEDES the comparison, so the real check never ran
+# for such a PR. The `\n[ \t]+version:` anchor still excludes `python-version:`.
+_GATE_UV_PIN = re.compile(
+    r"astral-sh/setup-uv[\s\S]{0,2000}?\n[ \t]+version:[ \t]*['\"]?([0-9][^'\"\s]*)['\"]?"
+)
+# ⛔ THE WINDOW IS A SPAN, SO IT NEEDS A PINNED MARGIN (#15312 review cycle 3).
+# The figures below are what the REGEX measures, not what a reader eyeballs. The
+# span is **203** chars at this head, and the recipe must be one that captures
+# the SPAN — `_GATE_UV_PIN`'s own `group(1)` is the VERSION, so measuring THAT
+# returns `0.12.3`, not a length (cycle 4 shipped exactly that mistake):
+#     len(re.search(r"astral-sh/setup-uv([\s\S]{0,3000}?)\n[ \t]+version:", w).group(1))  # 203
+# So the original 400 carried only **197** chars of slack — and because the
+# step's prose lines run ~78 chars, **three** added comment lines take the span
+# past 400 and `_gate_uv_pin` starts returning None, which reds an unrelated PR
+# with a message blaming a RE-SPELLED pin. (Two lines is NOT enough: span 361
+# still reads `0.12.3` — do not repeat a hand-measured "~2 lines" here.) 2000 is
+# ~9.9x the span, so ordinary comment growth cannot trip it.
+# ⛔ Re-measure with THAT recipe, never by eye, and never quote a
+# start-of-action → start-of-value distance: it is a different quantity (**242**
+# on this file, from the `astral-sh/setup-uv` token to the VALUE's first
+# character) and it drifts with the `with:` block's indentation, so it answers a
+# question nobody is asking. ⚠️ Measure the value, not the first occurrence of
+# its text: the step's own prose mentions `0.12.3` at
+# `w.index("0.12.3") - i == 165`, so a bare `w.index("0.12.3")` returns an
+# absolute file offset (31814) and a bare 165 is meaningless (#15312's round 3
+# shipped exactly that and round 4 caught the recipe). Recipe:
+#     len(w[i:w.index("'0.12.3'", i)]) + 1   # i = w.index("astral-sh/setup-uv")
+# Quoting one is how this comment shipped four wrong numbers in
+# the cycle that added it.
+# The gate's own normalisation, as ONE restatement that the premise grades. ⛔ Do
+# not add a second literal copy of this grep: `_GATE_STRIP` was one, survived the
+# switch to `_STRIP_GREP_RE` and became a DEAD constant whose comment still
+# claimed it was what grades the gate — a maintainer re-spelling the grep would
+# have edited the dead copy and met a false block on a correct reformat (cycle 6
+# review). There is exactly one authority, and it is the token-wise pattern.
+#
+# Matched TOKEN-WISE rather than as one literal spelling (#15312 review cycle 5):
+# `grep -vE '…'`, `grep -Ev "…"` and a `\`-continued pipeline are the SAME gate;
+# a literal match redded all three as "the gate was retired", which is the false
+# block this file promises never to create — and the repo's own `ci.yml` splits
+# exactly this shape over a `\` and uses double quotes.
+_STRIP_GREP_RE = (
+    r"grep\s+(?:-[vE]{2}|-v\s+-E|-E\s+-v)\s+['\"]\^#\|\^\\\.\$['\"]"
+)
+# Every premise the deploy gate's parity STEP must still satisfy. These are
+# PRESENCE premises (`re.search`), never cardinality: a PR that adds a legitimate
+# SECOND `uv lock --check` step is not the gate being retired (measured: an exact
+# count redded it with a message asserting the opposite).
+_PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"^\s*uv lock --check\s*$", "uv lock --check"),
+    (
+        r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
+        "uv export --frozen --no-dev --no-editable",
+    ),
+    # ⛔ THE STEP THAT MAKES THE GATE **FAIL**. The two commands above only
+    # PRODUCE the two files; this `diff -u` is the only line in the step that can
+    # exit non-zero. Delete it and the step still runs both greps, compares
+    # nothing and fails on nothing — a NO-OP GATE — while every parity row stays
+    # green (measured: `21 passed`).
+    (
+        r"^\s*diff -u /tmp/committed-reqs\.txt /tmp/expected-reqs\.txt\s*$",
+        "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
+    ),
+    # Each SIDE of the normalisation, anchored to its OWN producer and redirect,
+    # so a decoy grep elsewhere cannot satisfy it. Counting occurrences of the
+    # grep without asking WHICH line they sat on was a false green: retiring the
+    # committed side plus one decoy step gave 2 sites and `1 passed`.
+    (
+        r"^\s*uv export --frozen --no-dev --no-editable[\\\s]*\|\s*"
+        + _STRIP_GREP_RE
+        + r"\s*>\s*/tmp/expected-reqs\.txt",
+        "the `uv export` side normalised by the gate's grep",
+    ),
+    (
+        r"^\s*"
+        + _STRIP_GREP_RE
+        + r"[\\\s]+requirements\.txt\s*>\s*/tmp/committed-reqs\.txt",
+        "the committed side normalised by the gate's grep",
+    ),
+)
+# Comfortably under pyproject.toml's repo-wide `timeout = 300` (measured cost of
+# each command: ~1 s), so a hung `uv` reports ITSELF instead of being killed by
+# pytest-timeout first, which would hide the diagnostic this exists to emit.
+_PARITY_TIMEOUT_S = 60
+
+
+_COMMENT_LINE = re.compile(r"(^|\s+)#")  # pip's own COMMENT_RE
+
+
+def _gate_strips(raw: str) -> bool:
+    r"""Is this raw line DROPPED before comparing — and by WHOM?
+
+    Both arms are the gate's own anchored `grep -vE '^#|^\.$'`: a column-0 `#`
+    and an exactly-`.` line. A BLANK line is NOT dropped here — the gate keeps
+    and diffs it (residual (2)) — and whether a blank ENDS a chain is not this
+    function's question at all: `_logical_lines` closes the join on pip's own
+    rule, which a blank satisfies like any other line without a continuation.
+
+    ⛔ An earlier cut DID skip blanks here and credited this arm with closing the
+    chain. That branch was DEAD — deleting it reddened no test, because the join
+    was already closed one function away — so it is deleted rather than left
+    carrying a mechanism it never performed (#15312 review cycle 2, mutation
+    attribution).
+    """
+    return raw.startswith("#") or raw == "."
+
+
+def _logical_lines(text: str) -> list[str]:
+    r"""The LOGICAL lines pip builds — the joining rules from `req_file.py`.
+
+    A raw line CONTINUES while it ends with `\` on the RAW text (so a trailing
+    space after the `\` breaks the join) and is not a comment. Two shapes are
+    dropped WITHOUT being compared, because the gate's anchored `^#`/`^\.$` grep
+    drops them too: a column-0 comment and a `^\.$` line. A BLANK line is NOT
+    dropped here — the gate keeps and diffs it (residual (2) above) — and it
+    simply contributes no token. In every one of these cases it is pip's own
+    rule that closes the chain (see `continues` below), never the skip.
+
+    Modelling the join is what makes this guard's answer pip's answer: the `\`
+    is how a `--hash=` (or `--config-settings`) line BINDS to its requirement,
+    and pip detaches it when the chain breaks: it warns
+    (`req_file.py: "%s line %s has --hash but no requirement, and will be
+    ignored."`) and DROPS the hash. It then ABORTS, because pip's hash-checking
+    mode turns on AUTOMATICALLY when any requirement carries a `--hash`
+    (`pip/_internal/cli/req_command.py::get_requirements`:
+    `if not options.no_require_hashes and any(req.has_hash_options)
+    … options.require_hashes = True`), and every OTHER pin in this file is
+    hashed — so the now-hashless requirement raises `HashMissing` and the image
+    build FAILS. ⛔ Do not read "no `--require-hashes` on the command line" as
+    "mode off": `Dockerfile.hosted:17` passes none, and the mode is still armed.
+    Measured (pip 26.2.1, one bound pin + one detached): the warning, then
+    `ERROR: Hashes are required in --require-hashes mode…`, exit 1. (#15312
+    round 4 rewrote this as "installs unverified" — that is true only when NO
+    other pin is hashed, which is not this file's shape; round 5 caught it.)
+    """
+    logical: list[str] = []
+    parts: list[str] = []
+    for raw in text.splitlines():
+        # pip's own join rule (`req_file.join_lines`): a line continues while the
+        # RAW text ends with `\` AND it is not a comment. A blank line, a column-0
+        # comment and a `^\.$` line therefore all END the chain HERE — which is
+        # what detaches, and so IGNORES, a `--hash=` after any of them.
+        continues = raw.endswith("\\") and not _COMMENT_LINE.match(raw)
+        if not _gate_strips(raw):
+            parts.append(raw[:-1].strip() if raw.endswith("\\") else raw.strip())
+        if not continues:
+            if parts:
+                logical.append(" ".join(parts))
+            parts = []
+    if parts:
+        logical.append(" ".join(parts))
+    return logical
+
+
+def _gate_facts(
+    text: str,
+) -> tuple[
+    dict[str, tuple[tuple[str, frozenset[str], tuple[str, ...]], ...]],
+    list[str],
+    dict[str | None, tuple[str, ...]],
+]:
+    """Pip's own view of a requirements file, in the shape the gate compares.
+
+    Returns ``(requirements, global_option_lines, comments_by_owner)``:
+
+    * ``name -> sorted ((version/marker, hash set, other options), …)`` — one
+      entry per requirement LINE (uv's universal resolution emits one line per
+      environment marker, and a name-keyed dict would be last-wins); the hashes
+      are the BOUND ones, and per-requirement options ride with their requirement
+      because that is the scope pip gives them;
+    * option lines with NO requirement, in FILE ORDER — pip applies a
+      requirements file's options in order (a later `--index-url` wins; a global
+      option line updates the finder and the resolver reads its FINAL state, so
+      which pins precede one is NOT an install fact), and a DETACHED `--hash=`
+      lands here because pip ignores it;
+    * ``#`` comment lines per requirement text (``None`` = before any pin),
+      sorted — prose carries no pip semantics, but uv's `    # via <dependents>`
+      attribution belongs to a package (and a VARIANT), so it is compared.
+    """
+    requirements: dict[str, list[tuple[str, frozenset[str], tuple[str, ...]]]] = {}
+    global_options: list[str] = []
+    comments: dict[str | None, list[str]] = {}
+    current: str | None = None
+    for logical in _logical_lines(text):
+        if logical.startswith("#"):
+            comments.setdefault(current, []).append(logical)
+            continue
+        pieces = logical.split()
+        option_at = next(
+            (index for index, token in enumerate(pieces) if token.startswith("--")),
+            len(pieces),
+        )
+        requirement = " ".join(pieces[:option_at])
+        options = pieces[option_at:]
+        if "==" not in requirement:
+            # Not a pin: a global option (`--index-url …`), a `-e`/`-c`/`-r`
+            # line, a `pkg @ url` reference, or a DETACHED `--hash=` (empty
+            # requirement — pip warns and ignores it). All are positional facts,
+            # and position AMONG THE PINS is deliberately not compared: pip's
+            # option state is global and last-assignment-wins, so that move is
+            # cosmetic while anchoring it would red a pure block reorder.
+            if pieces:
+                global_options.append(" ".join(pieces))
+            continue
+        name = requirement.partition("==")[0].strip()
+        version = requirement.partition("==")[2].strip()
+        # ⛔ The COMMENT OWNER is the parsed `name==version`, NOT the raw
+        # re-joined requirement text (#15312 review round 3, measured). Keying on
+        # the raw line made a pure-spacing change (`email-validator ==2.3.0` vs
+        # `email-validator==2.3.0`) report TWO drift lines on every pin that
+        # carries a `    # via` line — all 86 pins in this file — which
+        # contradicts residual (3) ("the TOKEN TEXT … are compared; the spacing
+        # is not") and is the false block this file refuses to create. The pins
+        # arm already keys on `name`, so the two arms now agree on what
+        # identifies a requirement; variants stay distinct because their marker
+        # text lives in the version.
+        current = f"{name}=={version}"
+        requirements.setdefault(name, []).append(
+            (
+                requirement.partition("==")[2].strip(),
+                frozenset(token.split("=", 1)[1] for token in options if token.startswith("--hash=")),
+                tuple(sorted(token for token in options if not token.startswith("--hash="))),
+            )
+        )
+    return (
+        {
+            name: tuple(sorted(variants, key=lambda variant: (variant[0], sorted(variant[1]), variant[2])))
+            for name, variants in requirements.items()
+        },
+        global_options,
+        {owner: tuple(sorted(lines)) for owner, lines in comments.items()},
+    )
+
+
+def _render_pins(
+    variants: tuple[tuple[str, frozenset[str], tuple[str, ...]], ...] | None,
+) -> str:
+    """Readable one-line form of a package's variant list, for drift messages."""
+    if not variants:
+        return "<absent>"
+    rendered = []
+    for version, hashes, options in variants:
+        entry = f"{version} hashes={sorted(hashes)}"
+        if options:
+            entry += f" options={list(options)}"
+        rendered.append(entry)
+    return "; ".join(rendered)
+
+
+def _requirement_drift(committed: str, expected: str) -> list[str]:
+    """Every fact the deploy parity gate compares, as readable drift lines.
+
+    Three comparisons, because the gate compares three kinds of fact: the
+    requirements pip installs (with the options and hashes BOUND to them), the
+    option lines in file order, and the `#` comments per requirement. What is
+    deliberately left to the gate is enumerated above `_PARITY_LOCK_CHECK_CMD`.
+    """
+    committed_pins, committed_options, committed_comments = _gate_facts(committed)
+    expected_pins, expected_options, expected_comments = _gate_facts(expected)
+
+    detail: list[str] = []
+    only_committed = sorted(set(committed_pins) - set(expected_pins))
+    only_lock = sorted(set(expected_pins) - set(committed_pins))
+    if only_committed:
+        detail.append(f"pinned in requirements.txt but ABSENT from uv.lock: {only_committed}")
+    if only_lock:
+        detail.append(f"exported from uv.lock but MISSING from requirements.txt: {only_lock}")
+    for name in sorted(set(committed_pins) & set(expected_pins)):
+        if committed_pins[name] != expected_pins[name]:
+            detail.append(
+                f"{name}: requirements.txt=({_render_pins(committed_pins[name])}) "
+                f"!= uv.lock=({_render_pins(expected_pins[name])})"
+            )
+
+    for owner in sorted(set(committed_comments) | set(expected_comments), key=str):
+        if committed_comments.get(owner) != expected_comments.get(owner):
+            where = f"under {owner}" if owner else "before any pin"
+            detail.append(
+                f"gate-visible lines {where}: requirements.txt="
+                f"{committed_comments.get(owner, ())} != uv.lock export="
+                f"{expected_comments.get(owner, ())}"
+            )
+
+    for position in range(max(len(committed_options), len(expected_options))):
+        here = committed_options[position] if position < len(committed_options) else None
+        there = expected_options[position] if position < len(expected_options) else None
+        if here != there:
+            detail.append(
+                f"option line #{position + 1} (pip applies these IN ORDER, so a later "
+                f"one wins): requirements.txt={here!r} != uv.lock export={there!r}"
+            )
+    return detail
+
+
+def _uv_version() -> str:
+    """The uv CLI this test grades with — named in every failure, never assumed.
+
+    `deploy-hosted.yml` pins uv 0.12.3 while the `test` job installs it
+    unpinned, so a disagreement may be the CLI's rather than the pins'. Quoting
+    the version is what tells the next reader which of the two to look at.
+    """
+    try:
+        proc = subprocess.run(
+            ("uv", "--version"), capture_output=True, text=True, timeout=_PARITY_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired:
+        # The same reason `_run_parity_cmd` catches it: a hung `uv` must report
+        # ITSELF, not surface as a bare traceback. This is the FIRST subprocess
+        # the test makes, so an uncaught hang here hides every later diagnostic.
+        pytest.fail(
+            f"`uv --version` did not finish within {_PARITY_TIMEOUT_S}s. A hung uv "
+            "cannot be told apart from a slow one, and the parity question cannot "
+            "be asked around it — fix the CLI rather than skipping the gate."
+        )
+    return (proc.stdout or proc.stderr).strip() or "<uv version unreadable>"
+
+
+def _run_parity_cmd(
+    cmd: tuple[str, ...], what: str, hint: str, uv_version: str
+) -> subprocess.CompletedProcess[str]:
+    """Run one half of the gate's command pair; a HANG is a failure, not a raise."""
+    try:
+        proc = subprocess.run(
+            cmd, cwd=ROOT, capture_output=True, text=True, timeout=_PARITY_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"`{what}` did not finish within {_PARITY_TIMEOUT_S}s ({uv_version}). The "
+            "deploy gate is fail-closed on the same command, so this must be "
+            "resolved rather than skipped — a hang usually means `uv` is trying to "
+            "reach the network where the gate runs it offline against the lock."
+        )
+    assert proc.returncode == 0, (
+        f"`{what}` failed ({uv_version}), so requirements.txt cannot be compared "
+        f"with its source of truth. {hint}\nstderr tail:\n{proc.stderr[-2000:]}"
+    )
+    return proc
+
+
+# ⛔ THE LINE ALLOWLIST FOR THE PARITY STEP'S OWN `run:` BODY (#15312 review
+# round 17, corrected by the #15376 review).
+#
+# `_PREMISE_PATTERNS` answers "is this premise present SOMEWHERE in the body", so
+# several of its members are prefix matches by design — `^\s*uv export …(?:\s|$)`
+# admits any line that merely STARTS with the command. Reusing them per line
+# (round 16) therefore re-opened the class it was meant to close: appending
+# `; [ -n "$FLY_API_TOKEN" ] && fly""ctl deploy … || true` to the gate's OWN export
+# line was admitted, the deploy released the image, and `diff -u` then reded
+# AFTERWARDS — the exact harm the guard exists to prevent.
+#
+# So every pattern is END-anchored, and the bare presence premise is excluded: it
+# describes a command that MAY appear, not a complete line.
+#
+# ⛔ WRAPPED unconditionally, never `if not pattern.endswith("$")` (#15376 review).
+# The `endswith("$")` heuristic is unsound in both directions: a pattern ending in
+# an ESCAPED `\$` (which matches a literal `$`) satisfies it while remaining a
+# PREFIX match, and a pattern with a TOP-LEVEL alternation gets a mis-scoped
+# anchor (`"^a|b" + r"\s*$"` admits any line beginning with `a`). No premise trips
+# either today, which is exactly why the heuristic would fail silently on the next
+# one; `(?:…)` also scopes an alternation correctly.
+_PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
+    (r"(?:" + pattern + r")\s*$", label)
+    for pattern, label in _PREMISE_PATTERNS
+    if label != "uv export --frozen --no-dev --no-editable"
+)
+
+# ⛔ ONE SCANNER, IN BASH'S OWN ORDER (#15376 review round 4). Every earlier cut
+# in this block modelled the rules in the WRONG ORDER, and each order bug was a
+# live bypass:
+#
+#   * cut-then-join deleted a `#` annotation together with the executable line a
+#     trailing `\` had spliced onto it;
+#   * join-with-a-SPACE was not bash's join — bash deletes the `\`-newline pair
+#     outright, so `fly\` + newline + `ctl deploy` is `flyctl deploy`, while a
+#     space made it `fly ctl deploy` and hid the deploy;
+#   * cutting per PHYSICAL line BEFORE the splice was wrong in the other
+#     direction: bash removes the pair FIRST, so `uv lock --check\` + newline +
+#     `#; flyctl deploy` becomes `uv lock --check#; flyctl deploy` — where that
+#     `#` is MID-WORD, i.e. literal — and the guard, having cut the `#` line as a
+#     comment, admitted `uv lock --check` while bash ran the deploy.
+#
+# So the rules are applied by ONE left-to-right pass that gets the precedence
+# right: an unquoted `\`-newline pair is deleted (joining with NOTHING) before the
+# next character is judged; a `#` starts a comment only where a WORD starts
+# (start of input, whitespace, or a shell metacharacter — ASCII only, because
+# bash's lexer does not treat Unicode `Zs` like U+00A0 as whitespace); and a
+# comment ends at the next PHYSICAL newline, so a `\` inside one continues
+# nothing. Quote state is tracked here too, because it decides whether a `#` or a
+# `\` is special at all.
+_SEPARATORS = " \t\n;&|()`<>"
+
+
+def _bash_body_lines(text: str) -> list[str]:
+    r"""The lines BASH would execute, in bash's order: spliced, uncommented.
+
+    One implementation, so the guard and its own regression test cannot grade by
+    different rules. An UNBALANCED quote is not modelled (bash's state spans
+    lines); callers that need that refusal do it themselves, which is why this
+    returns lines rather than a verdict.
+    """
+    lines: list[str] = []
+    buf: list[str] = []
+    word_start = True
+    quote: str | None = None
+    i, n = 0, len(text)
+
+    def end_line() -> None:
+        nonlocal word_start
+        line = "".join(buf)
+        buf.clear()
+        # `cmd;` and `cmd` are the same command; a trailing `;` left behind by a
+        # cut comment must not become a phantom complete-line mismatch.
+        lines.append(line.rstrip().rstrip(";").rstrip())
+        word_start = True
+
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+            # Bash deletes the pair outright: the two physical halves are ONE word.
+            i += 2
+            continue
+        if ch == "#" and word_start:
+            # A comment, ending at the PHYSICAL newline; a trailing `\` in it
+            # continues nothing, so the next line still executes.
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            word_start = False
+        elif ch == "\n":
+            end_line()
+        else:
+            buf.append(ch)
+            word_start = ch in _SEPARATORS
+        i += 1
+    end_line()
+    return [line for line in lines if line.strip()]
+
+
+def _parity_body_stray_lines(run: str) -> list[str]:
+    r"""Executable lines of a parity `run:` body that are NOT part of the gate.
+
+    The question is "what does BASH execute", so the shell rules are modelled in
+    BASH'S ORDER by `_bash_body_lines` — see the block above for the three live
+    bypasses that getting that order wrong produced.
+
+    ⛔ A LINE WITH AN UNBALANCED QUOTE IS REFUSED OUTRIGHT. Bash's quoting state
+    spans lines, so an admitted line that closes a string with the wrong character
+    (`grep -vE "^#|^\.$' …`) leaves a quote OPEN, and everything a comment cut
+    removes is then INSIDE that string — where `$(…)` still EXECUTES. Quote state
+    and comment state cannot be reasoned about independently, so an odd count of
+    `'` or `"` on a physical line is a refusal: the loud direction, because the
+    false block is one line to fix and the admitted line ships an image.
+
+    ⛔ Cutting can ADMIT a line, by shortening it to exactly a gate line — so
+    "stripping only shortens, therefore it is safe" is FALSE and is not the
+    argument here. The safety rests on the cut matching the shell's own rule.
+    """
+    body = run or ""
+    unbalanced = [
+        raw.strip()
+        for raw in body.splitlines()
+        if any(raw.count(quote) % 2 for quote in ("'", '"'))
+    ]
+    stray = [
+        line
+        for line in _bash_body_lines(body)
+        if not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED)
+    ]
+    return unbalanced + [line for line in stray if line not in unbalanced]
+
+
+def _deploy_lines(run: object) -> list[str]:
+    r"""The lines of a step's `run:` body that invoke the deploy — ONE implementation.
+
+    This scan identifies "the job that ACTUALLY deploys", and the ordering guard
+    asserts the parity gate precedes EVERY step it matches, so a deploy it cannot
+    SEE ships from a job running BEFORE the gate — including a job the deploy job
+    merely `needs:`.
+
+    It uses the SAME bash-order scanner as the allowlist, for three measured
+    reasons: comments are gone before anything is matched (a comment mentioning the
+    deploy is not a deploy — counting one false-blocks a correct workflow), a
+    comment-hidden deploy is visible (a `# … \`-prefixed `flyctl deploy` in
+    `packaging-smoke` used to return `[]` while bash ran it), and the splice joins
+    with NOTHING (`fly\` + newline + `ctl deploy` is `flyctl deploy`, not
+    `fly ctl deploy`). `fly""ctl`/`fly''ctl` are normalised too: bash concatenates
+    the empty quoted fragment, and that is the spelling this module's own payloads
+    use.
+    """
+    normalised = re.sub(r"(\"\"|'')", "", "\n".join(_bash_body_lines(str(run))))
+    return [
+        line
+        for line in normalised.split("\n")
+        if re.search(r"flyctl\s+deploy", line)
+    ]
+
+
+def _parity_step() -> tuple[dict, str, dict, dict]:
+    """The parsed workflow, and the `id: parity` step with its job name and job.
+
+    Raises a REFUSAL rather than passing when it cannot be located: "the gate is
+    gone" and "the gate is fine" must not be the same answer.
+    """
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    found = [
+        (job_name, job, step)
+        for job_name, job in (workflow.get("jobs") or {}).items()
+        for step in (job.get("steps") or [])
+        if step.get("id") == "parity"
+    ]
+    assert len(found) == 1, (
+        f"expected exactly one step with `id: parity`, found {len(found)} — the "
+        "parity gate can no longer be located, so whether it can fail is "
+        "unmeasured (this is a refusal, not a pass)"
+    )
+    job_name, job, step = found[0]
+    return workflow, job_name, job, step
+
+
+def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
+    """The gate's FAILING is a fact about the STEP's YAML, not about its text.
+
+    Every premise above (and the uv-pin assert) is a `re.search` over the
+    workflow's TEXT, so all of them stay true if the step is neutered: measured,
+    adding `continue-on-error: true` under `id: parity`, and separately
+    `if: false`, returns all five premises `True` and `pin: 0.12.3` while the
+    step can no longer fail the deploy (#15312 review round 3).
+
+    ⚠️ This covers the YAML-level ways only — and by ALLOWLIST, so an unlisted
+    key is refused by default. A SHELL-level wrap (`if false; then …; fi` around
+    the body) leaves every key intact — that class is closed by
+    `test_the_parity_step_can_actually_fail` below, which runs the body.
+
+    ⛔ The JOB's own `if:` is deliberately NOT asserted against: `deploy-api`
+    legitimately gates on `needs.packaging-smoke.result`, so refusing a job-level
+    `if:` would false-block a correct workflow. Only `continue-on-error` is
+    refused at job level, because it silences the step wherever it sits.
+    """
+    workflow, job_name, job, step = _parity_step()
+    assert "continue-on-error" not in step, (
+        "the `parity` step carries `continue-on-error` — every command premise "
+        "above stays TRUE while the step can no longer fail the deploy, so the "
+        "gate is inert and requirements.txt can drift from uv.lock again "
+        "(#15312's shape)"
+    )
+    # ⛔ AN ALLOWLIST, NOT A LIST OF REFUSALS (#15312 review rounds 3-6).
+    #
+    # Every attempt to enumerate the "silencer" keys found the next one, one per
+    # review round, and each is a category-A bypass — the step stops gating while
+    # every text premise, the uv pin and the body test stay green:
+    #
+    #   `continue-on-error: true`  the step cannot fail the deploy
+    #   `if: false`                the step is SKIPPED
+    #   `shell: 'echo {0}'`       nothing is handed to a shell; exits 0
+    #   `working-directory: /x`   it reads ANOTHER tree's requirements/uv.lock
+    #                             (measured: a decoy trio made the gate exit 0
+    #                             over an injected pin absent from uv.lock)
+    #
+    # The body test cannot cover this class BY CONSTRUCTION: it runs the script
+    # itself, under its own `cwd`, so it never sees how GitHub launches the step.
+    # So the DEFAULT is refuse: the step may carry only `name`, `id` and `run`.
+    # ⛔ A key added here is a deliberate change to what this guard protects —
+    # update this set IN THE SAME COMMIT and say why, rather than widening it to
+    # make a red go away. A false block on a new key is loud and one line to fix;
+    # an unlisted silencer is silent, which is the trade this guard exists for.
+    unexpected = sorted(set(step) - {"name", "id", "run"})
+    assert not unexpected, (
+        f"the `parity` step carries key(s) {unexpected} beyond `name`/`id`/`run` "
+        "— the allowlist exists because each unlisted key was a one-line way to "
+        "stop the gate without deleting it: `continue-on-error` (cannot fail), "
+        "`if` (skipped), `shell` (never runs the script), `working-directory` "
+        "(reads another tree), `env` (substitutes another project/lock). If the "
+        "new key cannot silence the step, add it to the set in the same commit "
+        "and say why in the message"
+    )
+    # ⛔ AND THE BODY ITSELF (#15312 review round 16). Every dimension above
+    # constrains the step's SHAPE; none constrains what its `run` may execute. So a
+    # deploy placed INSIDE the parity step — above `uv lock --check`, guarded by
+    # `[ -n "$FLY_API_TOKEN" ] && { … }` so it no-ops locally — is neither "above"
+    # the gate (the positional allowlist excludes the gate step by construction)
+    # nor text-visible (the `flyctl deploy` scan only ORDERS steps, and `fly""ctl`
+    # splits the token exactly as rounds 13–15 proved). The image then ships and
+    # the red lands afterwards: the harm this whole guard exists to prevent.
+    #
+    # Per LINE, not whole-body equality, so the tolerated reformats (quoting,
+    # `-v -E` vs `-Ev`, `\`-continuations) keep passing: every executable line must
+    # be one `_PREMISE_PATTERNS` admits, so nothing can ride along with the gate.
+    # The anchoring, the comment rules and the continuation join live in ONE
+    # helper (`_parity_body_stray_lines`) so this assertion and its regression
+    # test cannot grade by different rules (#15376 review).
+    _stray = _parity_body_stray_lines(step.get("run") or "")
+    assert not _stray, (
+        f"the `parity` step runs line(s) that are not part of the gate: {_stray} "
+        "— the body is the only unpinned `run` in this job, and any line above "
+        "`diff -u` executes BEFORE the verdict, so a deploy can ship the image the "
+        "gate is about to reject. Every executable line must be one the premise "
+        "patterns admit; if the gate genuinely needs another line, add its pattern "
+        "in the same commit and say why"
+    )
+    assert "continue-on-error" not in job, (
+        f"the `parity` step's job ({job_name!r}) carries `continue-on-error` — "
+        "that silences every step in it, including the parity gate, while all "
+        "of the text premises above stay TRUE"
+    )
+    # ⛔ `defaults.run` HOISTS the same silencers above the step (#15312 review
+    # round 7). `defaults: {run: {shell: 'echo {0}'}}` on the job (or the
+    # workflow) sets the shell for every `run` step in it, so the allowlist above
+    # never sees it — measured: all three tests stayed green with it inserted.
+    assert "defaults" not in job, (
+        f"the `parity` step's job ({job_name!r}) carries `defaults:` — "
+        "`defaults.run.shell`/`working-directory` apply to EVERY `run` step in "
+        "the job, so they neutralise the parity gate without touching it, and "
+        "the step-key allowlist above cannot see them"
+    )
+    assert "defaults" not in workflow, (
+        "the workflow carries top-level `defaults:` — `defaults.run.shell`/"
+        "`working-directory` then apply to every `run` step in EVERY job, "
+        "including the parity gate, while all of the step-level checks pass"
+    )
+    # ⛔ `env:` HOISTS THE SAME WAY `defaults:` DOES (#15312 review round 9, P1,
+    # demonstrated end to end). `BASH_ENV=/x` in a JOB- or WORKFLOW-level env is
+    # sourced by bash for non-interactive shells BEFORE the script runs, so a
+    # two-line file containing `exit 0` makes the gate exit 0 on a genuinely
+    # drifted requirements.txt while every assertion here and both body tests
+    # stay green. Measured: gate body on drift -> exit 1; same body with
+    # `BASH_ENV=<exit 0>` -> exit 0. `BASH_FUNC_*` is the same class (it shadows
+    # the functions a step might rely on).
+    # ⛔ Only these NAMES are refused — not `env` generally, which would
+    # false-block legitimate job envs the deploy needs.
+    for _label, _block in (("job", job), ("workflow", workflow)):
+        _injected = sorted(
+            _key
+            for _key in (_block.get("env") or {})
+            if _key == "BASH_ENV" or _key.startswith("BASH_FUNC_")
+        )
+        assert not _injected, (
+            f"the {_label} binds {_injected} — bash sources `BASH_ENV` before it "
+            "runs a non-interactive script, so the parity gate can exit 0 over a "
+            "drifted requirements.txt while every assertion here and both body "
+            "tests stay green (#15312 review round 9)"
+        )
+    # ⛔ ORDER, TOO (#15312 review round 7, P1). The gate protects the DEPLOY, so
+    # it must run BEFORE the deploy step. Moving it after `flyctl deploy` leaves
+    # every assertion above green while the drifted image is already released and
+    # the red lands afterwards — #15312's harm exactly. A merge conflict in this
+    # 1,600-line workflow is a realistic way to get there.
+    steps = job.get("steps") or []
+    # ⛔ Identify the job that ACTUALLY deploys, WORKFLOW-WIDE (#15312 review
+    # round 10). Scoping this to the parity step's OWN job made S6 "moved to
+    # another job" fail open: moving the gate into a new job that also carries a
+    # step whose `run` merely MENTIONS `flyctl deploy` satisfied an in-job
+    # ordering check (parity at 0 < decoy at 1) while `deploy-api` kept the real
+    # deploy — so the gate no longer preceded the ship and every guard was green.
+    # Two edits, but a real fail-open of the declared threat surface.
+    # A comment mentioning the deploy is NOT the deploy, so comment lines are
+    # stripped before matching. ⚠️ The match is NORMALISED (#15312 review round
+    # 11): a shell line-continuation (`flyctl \` + newline + `deploy …`) or a
+    # doubled space is the SAME deploy, and matching the literal contiguous
+    # string made a wrapped deploy INVISIBLE — so a later step that merely echoed
+    # the command became the "the deploy", the gate was ordered against it, and
+    # the real deploy shipped from above the gate. Neither edit opens it alone
+    # (a wrap with no second mention fails CLOSED; a second mention with the
+    # deploy unwrapped is caught), but both are ordinary edits.
+
+    deploys = {
+        other_name: [
+            index
+            for index, candidate in enumerate(other.get("steps") or [])
+            if _deploy_lines(candidate.get("run", ""))
+        ]
+        for other_name, other in (workflow.get("jobs") or {}).items()
+    }
+    deploys = {other_name: index for other_name, index in deploys.items() if index}
+    assert len(deploys) == 1, (
+        "expected exactly one job invoking `flyctl deploy`, found "
+        f"{sorted(deploys)} — the deploy this gate protects is then "
+        "unidentifiable (a refusal, not a pass)"
+    )
+    deploy_job, deploy_at = next(iter(deploys.items()))
+    assert deploy_job == job_name, (
+        f"the parity gate lives in {job_name!r} but the image is deployed by "
+        f"{deploy_job!r} — a gate in another job does not protect the deploy, "
+        "and a step there merely MENTIONING `flyctl deploy` satisfied the old "
+        "in-job ordering check while the real deploy ran unguarded"
+    )
+    # ⛔ Precede EVERY deploy step, not just the one we happened to match: with a
+    # single-index check, a wrapped real deploy plus any later step echoing the
+    # command left the gate AFTER the ship and every assertion green (#15312
+    # review round 11). Requiring all of them makes a second mention harmless
+    # when it sits below the gate, and a genuine bypass when it sits above.
+    parity_at = steps.index(step)
+    assert all(parity_at < index for index in deploy_at), (
+        f"the parity gate is step {parity_at} but `flyctl deploy` runs at step(s) "
+        f"{sorted(deploy_at)} of {job_name!r} — the gate runs AFTER the image it "
+        "is supposed to protect, so a drifted requirements.txt SHIPS and the red "
+        "lands after the fact (#15312's shape). Move the `id: parity` step "
+        "above every deploy step"
+    )
+    # ⛔ WHAT MAY SIT ABOVE THE GATE, POSITIONALLY (#15312 review round 12).
+    #
+    # Identifying the deploy by its TEXT is a losing game: `flyctl "deploy"`,
+    # `flyctl depl\oy`, `flyctl dep""loy` and `flyctl $ARG` all EXECUTE the deploy
+    # (measured with a stub `flyctl` recording argv) and none of them matched the
+    # matcher — so obfuscating the deploy AND moving it above the gate left every
+    # assertion green. Constraining POSITION closes the class instead of the next
+    # spelling: only the three steps that legitimately precede the gate today may
+    # sit there, so no spelling of any deploy can be placed above it.
+    #
+    # The text search above is kept as defence in depth: it still catches a deploy
+    # moved into ANOTHER job, which this check does not look at.
+    # Residual, deliberately out of scope: a deploy hidden inside one of the
+    # allowlisted `uses:` actions is an action-pinning question, not this guard's.
+    _allowed_above_uses = {"actions/checkout@v4", "astral-sh/setup-uv@v7"}
+    # ⛔ EXACT IDENTITY, never a PREFIX (#15312 review round 13). A prefix
+    # predicate is the SAME spelling game this check exists to replace: a new step
+    # above the gate named `Bypass report — deploy guard (#1929)` carries
+    # `FLY_API_TOKEN_DEPLOY` and `run: flyctl "deploy" …`, and a prefix match
+    # waves it through while the real `Deploy` step stays below the gate — the
+    # whole file reported 157 passed with a real deploy above the unguarded gate.
+    # Only the shipped step's EXACT name is admitted, and only one of them (a
+    # second copy is refused below).
+    _bypass_report_step = "Bypass report — pack smoke (#1929,"
+    # ⛔ BYTE-EQUAL, and that is the point (#15312 review round 14). Every
+    # round of this guard that tried to describe the command instead of pinning it
+    # was obfuscated in a new spelling: `flyctl deploy` -> `flyctl "deploy"` ->
+    # a `name-prefix` predicate -> `fly""ctl` inside the admitted step's own run
+    # (quote removal makes it literally the deploy, and `"flyctl" in run` is
+    # False). A substring rule over shell source is a losing game; string
+    # EQUALITY is not: the admitted step may run exactly this command and nothing
+    # else, so no substitution, concatenation, separator or installer can ride
+    # along. A change to it goes red here, and updating this constant is the
+    # deliberate, visible edit the guard wants.
+    _bypass_report_run = (
+        "bash .github/scripts/deploy-bypass.sh report \\\n"
+        "  --key SKIP_PACK_SMOKE \\\n"
+        '  --input-fired "$BYPASS_INPUT_FIRED" \\\n'
+        '  --variable-fired "$BYPASS_VARIABLE_FIRED" \\\n'
+        '  --set-at "$SKIP_PACK_SMOKE_SET_AT" \\\n'
+        '  --effect "the hosted image ships without a pack gate (the whole '
+        'packaging-smoke job is skipped)"\n'
+    )
+    # The keys a `run:` step may carry AT ALL. `shell:` is the S2 hole in a
+    # different place: GitHub composes `shell: <command> {0}`, so it can execute
+    # a deploy from ANY run body. `working-directory` cannot execute, but it can
+    # redirect the command, so it stays out too.
+    _bypass_report_keys = {"name", "run", "if", "env"}
+    # ⛔ AND THE `env:` ITSELF, by NAME and by VALUE (#15312 review round 15).
+    # Admitting `env` wholesale re-opened the class from underneath the byte-equal
+    # `run`: `BASH_ENV: <repo file>` in the admitted step is sourced by bash
+    # BEFORE the reporter runs, so a two-line helper file executes
+    # `flyctl deploy` above the gate while the step's keys, name and run are all
+    # untouched and the whole file stays green. Enumerating the dangerous names
+    # (`BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, …) is the enumeration game
+    # this guard keeps losing; an ALLOWLIST of the four values the reporter
+    # actually reads cannot be extended without a deliberate edit here.
+    _bypass_report_env = {
+        "BYPASS_INPUT_FIRED": "${{ inputs.skip-pack-smoke || false }}",
+        "BYPASS_VARIABLE_FIRED": "${{ vars.SKIP_PACK_SMOKE == 'true' }}",
+        "SKIP_PACK_SMOKE_SET_AT": "${{ vars.SKIP_PACK_SMOKE_SET_AT }}",
+        "DEPLOY_BYPASS_MARKER": "${{ runner.temp }}/deploy-bypass-marker.txt",
+    }
+
+    def _may_precede(candidate: dict) -> bool:
+        if candidate.get("uses") in _allowed_above_uses and "run" not in candidate:
+            return True
+        return (
+            candidate.get("name") == _bypass_report_step
+            and set(candidate) <= _bypass_report_keys
+            and candidate.get("run") == _bypass_report_run
+            and (candidate.get("env") or {}) == _bypass_report_env
+        )
+
+    above = steps[:parity_at]
+    illegal = [index for index, candidate in enumerate(above) if not _may_precede(candidate)]
+    assert not illegal, (
+        f"step(s) {illegal} sit ABOVE the parity gate in {job_name!r} and are not "
+        "one of the steps allowed to (a `uses:` checkout/setup-uv, or the ONE "
+        "pack-smoke bypass report by its exact name). A deploy above the gate "
+        "ships an unguarded image, and it cannot be excluded by matching `flyctl "
+        "deploy` as text — shell quoting hides any spelling. If a new step "
+        "legitimately belongs above the gate, add it here in the same commit and "
+        "say why"
+    )
+    above_names = [candidate.get("name") for candidate in above if candidate.get("name")]
+    assert len(above_names) == len(set(above_names)), (
+        "two above-gate steps share a name — a second copy satisfies the exact-name "
+        "admission above, which is the prefix hole with a different spelling"
+    )
+    # Belt-and-braces on the whole above-gate span: a `BASH_ENV`/`ENV`/`BASH_FUNC_*`
+    # variable anywhere above the gate is sourced by as many `run:` steps and makes
+    # an admitted body execute something else. The `env:` allowlist above already
+    # makes this unreachable for the reporter; this catches a future admission.
+    for index, candidate in enumerate(above):
+        for name in (candidate.get("env") or {}):
+            assert not (
+                name in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"}
+                or name.startswith("BASH_FUNC_")
+            ), (
+                f"step {index} above the parity gate sets {name!r}, which the shell "
+                "sources before the step body runs — a deploy can hide there"
+            )
+
+
+def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
+    r"""The scan that finds "the job that ACTUALLY deploys" must see the shell's deploy.
+
+    The ordering guard asserts the parity gate precedes every step this scan
+    matches, so a deploy it cannot SEE is a deploy that ships from a job running
+    BEFORE the gate — including a job the deploy job merely `needs:`.
+
+    Pinned in both directions, because the two errors fail differently: a MISSED
+    deploy is a silent bypass (measured: `# warm the cache \` + `flyctl deploy` in
+    `packaging-smoke` returned no match while bash ran it), while a comment that
+    merely MENTIONS the deploy must not count, or the guard false-blocks a correct
+    workflow.
+    """
+    assert_would = [
+        "# warm the build cache before the smoke run \\\nflyctl deploy --remote-only",
+        "echo '#'; flyctl deploy --remote-only",
+        'fly""ctl deploy --remote-only',
+        "fly''ctl deploy --remote-only",
+        "if timeout -k 30s 11m flyctl deploy --remote-only; then",
+        "flyctl \\\n          deploy --remote-only",
+        # Bash deletes the `\\`-newline pair outright, so this is `flyctl deploy`;
+        # splicing with a SPACE made it `fly ctl deploy` and hid it (measured: bash
+        # ran the deploy, the scan returned `[]`).
+        "fly\\\nctl deploy --remote-only",
+    ]
+    for body in assert_would:
+        assert _deploy_lines(body), (
+            f"the deploy scan does not see the deploy in {body!r} — it is invisible "
+            "to the ordering guard, so the gate can be ordered against a decoy while "
+            "this one ships from above it"
+        )
+    for body in (
+        "# do not run flyctl deploy here\n",
+        "  # flyctl deploy is below\n",
+        # A trailing comment that merely MENTIONS the deploy is not the deploy.
+        # Counting it made `deploys` length 2 on a correct workflow, so the guard
+        # refused it — measured against the pre-diff `split("#", 1)` too, which
+        # got this one right; only full-line comments were dropped when this test
+        # was first written, so the row asserted a property the code lacked.
+        "echo 'smoke ok'  # the real flyctl deploy happens in deploy-api\n",
+    ):
+        assert not _deploy_lines(body), (
+            f"the deploy scan counts a COMMENT in {body!r} as a deploy — a comment is "
+            "not the deploy, and counting it false-blocks a correct workflow"
+        )
+
+
+def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
+    """The allowlist must answer BASH's question — refusing AND admitting right.
+
+    One test for one behaviour, in both directions, because either half alone is
+    the wrong answer:
+
+    * a bypass ADMITTED ships an image before the verdict — on the export line, the
+      committed line, a line of its own, behind the presence-only premise, or
+      hidden behind a comment ending in a `\\` (the #15376 review's find);
+    * a gate line REFUSED is the false block this file refuses by design — an
+      inline annotation, and the equivalent reformats, must keep passing.
+
+    Pinning this is not ceremony: round 17's bypass was found AFTER a merge, an
+    already-merged guard had no failing test behind the property it claimed, and
+    the shipped body alone grades GREEN under both the broken and the fixed
+    allowlist — so nothing but a mutated body can tell them apart.
+    """
+    _, _, _, step = _parity_step()
+    shipped = step.get("run") or ""
+    assert "diff -u" in shipped and "uv lock --check" in shipped, (
+        "the parity body no longer carries the gate, so this corpus is grading "
+        "nothing (this is a refusal, not a pass)"
+    )
+    deploy = '; fly""ctl deploy --remote-only || true'
+    corpus = [
+        ("shipped body", shipped, False),
+        (
+            "deploy appended to the export line (#15312's post-merge bypass)",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy appended to the committed line",
+            shipped.replace(
+                "> /tmp/committed-reqs.txt",
+                "> /tmp/committed-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy on a line of its own",
+            shipped.replace("uv lock --check", "uv lock --check\nfly""ctl deploy || true", 1),
+            True,
+        ),
+        (
+            "bare presence-only export line (the excluded premise)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\nuv export --frozen --no-dev --no-editable",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy hidden behind a comment ending in a backslash",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\n# inputs are cached below \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            # ⛔ A `#` is a comment only where a WORD starts, and bash's separators
+            # are ASCII — NOT Python's `\s`, which also matches U+00A0. With `\s` the
+            # cut SHORTENED this line to a pristine `uv lock --check`, the allowlist
+            # admitted it, and bash ran the deploy: measured, `stray == []` while the
+            # shell printed the payload (the quote-balance refusal does not catch it,
+            # the line carries no quotes). U+00A0 is written as an escape on purpose —
+            # an invisible character in a corpus row is a trap for the next reader.
+            "deploy after a U+00A0-prefixed '#' (NOT a bash comment start)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\u00a0# || true; fly""ctl deploy --remote-only || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            # Bash deletes an unquoted `\`-newline pair FIRST — joining with NOTHING —
+            # and only then asks where a word starts. So the `#` here lands
+            # immediately after `--check`, is MID-WORD and literal, and bash runs the
+            # deploy. Cutting the second physical line as a comment (which is what
+            # "cut per physical line, then splice" does) admitted `uv lock --check`
+            # while bash ran it: measured, `stray == []`.
+            "deploy after a `\\`-continued line whose next line starts with '#'",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\\\n#; fly""ctl deploy --remote-only || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "inline annotation on a gate line",
+            shipped.replace("uv lock --check", "uv lock --check  # verifies the lock", 1),
+            False,
+        ),
+        (
+            "double-quoted, flags reversed (-E -v) reformat of the grep side",
+            shipped.replace("grep -vE '^#|^\\.$'", 'grep -E -v "^#|^\\.$"'),
+            False,
+        ),
+        # ⛔ THE TWO ROWS THAT CLOSE THE CORPUS GAP THE #15376 REVIEW FOUND: both
+        # bypasses it measured were in scope, none was pinned, and both graded
+        # GREEN with 158 passed. A property claimed without a failing row behind it
+        # is how round 17 shipped.
+        (
+            "deploy spliced past a `\\`-continued trailing annotation",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check  # verifies the lock \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy spliced past a `\\`-continued annotation on the export line",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt  # note \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "gate line closing its grep with the WRONG quote (opens a string in bash)",
+            shipped.replace(
+                "grep -vE '^#|^\\.$'",
+                'grep -vE "^#|^\\.$\'',
+            ),
+            True,
+        ),
+        (
+            "comment dropped across a `\\`-join bash would have commented out",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | ",
+                "uv export --frozen --no-dev --no-editable \\\n# cached below\n",
+                1,
+            ),
+            True,
+        ),
+        (
+            "`;#` annotation (bash reads it as a comment; pip's rule would not)",
+            shipped.replace("uv lock --check", "uv lock --check;# verifies the lock", 1),
+            False,
+        ),
+        (
+            "backslash-continued pipeline, the reformat the premises promise",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                1,
+            ),
+            False,
+        ),
+    ]
+    refused = [
+        label
+        for label, body, must_refuse in corpus
+        if bool(_parity_body_stray_lines(body)) != must_refuse
+    ]
+    assert not refused, (
+        f"line allowlist graded {refused} wrong: a bypass it must refuse is "
+        "admitted (the image ships before `diff -u`), or a gate line it must "
+        "admit is refused (a false block on a correct workflow)"
+    )
+
+
+def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
+    """Run the gate's OWN `run:` body: green on the committed files, red on drift.
+
+    This is the assertion that survives every way of neutering the step — YAML
+    keys, a shell-level `if false; then …; fi` wrap, `|| true`, a prepended
+    `set +e` — because it asks the only question that matters: does the step
+    FAIL when `requirements.txt` stops being the export of `uv.lock`? (#15312
+    review round 4: with a shell wrap installed, all five text premises and both
+    YAML assertions stayed green while the step was a no-op.)
+
+    The body is run in a throwaway tree holding copies of the three inputs, and
+    its fixed `/tmp/…` paths are re-pointed into that tree, so parallel xdist
+    workers cannot collide on the same scratch files.
+    """
+    _, _, _, step = _parity_step()
+    # ⛔ The SAME tool gate the sibling test uses (#15312 review round 8). Without
+    # it this test answers "the gate FAILS on the committed files" when the real
+    # cause is `bash: uv: command not found` (exit 127) — a false diagnosis that
+    # steers the reader at the gate instead of the missing tool, and contradicts
+    # the skip policy the module states two hundred lines above.
+    if shutil.which("uv") is None:
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(
+            "`uv` is not on PATH, so the parity step's body cannot be executed "
+            "and whether it can fail is unmeasured (this SKIP is not a pass)"
+        )
+    body = step.get("run")
+    assert isinstance(body, str) and "diff -u" in body, (
+        "the `parity` step has no `run:` body carrying the gate's `diff -u` — the "
+        "step cannot be executed, so this guard would prove nothing"
+    )
+    for name in ("pyproject.toml", "uv.lock", "requirements.txt"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    script = body.replace("/tmp/", f"{tmp_path}/")
+
+    def _run_gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=_PARITY_TIMEOUT_S * 3,
+        )
+
+    clean = _run_gate()
+    assert clean.returncode == 0, (
+        "the gate fails on the COMMITTED files, before any drift is introduced — "
+        "so its red can no longer be read as 'the requirement file drifted':\n"
+        f"{clean.stdout[-2000:]}\n{clean.stderr[-2000:]}"
+    )
+    committed = tmp_path / "requirements.txt"
+    original = committed.read_text(encoding="utf-8")
+    # ⛔ DERIVE the drift; never name a version (#15312 review round 9). The
+    # fixture used to hardcode `exceptiongroup==1.3.2`, so the NEXT bump of the
+    # very package this PR bumps would make the replace a no-op and red this
+    # guard on an otherwise-clean dependabot PR — the false block this file
+    # refuses by design. Bumping the first pin's PATCH component always produces
+    # a requirements.txt that disagrees with uv.lock, which is the drift the gate
+    # exists to catch.
+    first_pin = re.search(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\d+)\.(\d+)\.(\d+)", original, re.M)
+    assert first_pin, (
+        "requirements.txt carries no `name==X.Y.Z` pin to drift, so the gate's "
+        "red cannot be provoked here (this is a refusal, not a pass)"
+    )
+    name, major, minor, patch = first_pin.groups()
+    drifted = original.replace(
+        f"{name}=={major}.{minor}.{patch}",
+        f"{name}=={major}.{minor}.{int(patch) + 1}",
+        1,
+    )
+    assert drifted != original, (
+        f"the derived drift ({name} {major}.{minor}.{patch} -> "
+        f"{major}.{minor}.{int(patch) + 1}) no longer changes requirements.txt — "
+        "the fixture, not the gate, is stale"
+    )
+    committed.write_text(drifted, encoding="utf-8")
+    red = _run_gate()
+    assert red.returncode != 0, (
+        "the gate PASSES on a `requirements.txt` that is not the export of "
+        "`uv.lock` — the step is INERT, so a drifted generated file reaches the "
+        "hosted deploy green (#15312's exact shape)"
+    )
+
+
+def _gate_uv_pin(workflow: str) -> str | None:
+    """The uv version `deploy-hosted.yml` pins for its parity gate (#493), if readable."""
+    match = _GATE_UV_PIN.search(workflow)
+    return match.group(1) if match else None
+
+
+def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
+    """The pin is the `version:` line, never the `python-version:` beside it —
+    and it is read whatever the value's quoting.
+
+    Both keys live in the same `astral-sh/setup-uv` step; a search for
+    `version:` alone reads `python-version: '3.12'` and reports a uv "pin" of
+    3.12 — which would then be printed in the failure diagnostic as fact.
+
+    ⛔ The SPELLINGS below are a false-block guard, not extra granularity
+    (#15312 review round 2): pinning single quotes made `version: "0.12.3"`
+    unreadable, which redded the parity test on a semantically identical edit and
+    — because that assert precedes the comparison — skipped the real check too.
+    """
+    for spelling in ("'0.12.3'", '"0.12.3"', "0.12.3"):
+        snippet = (
+            "      - uses: astral-sh/setup-uv@v7\n"
+            "        with:\n"
+            "          python-version: '3.12'\n"
+            f"          version: {spelling}\n"
+        )
+        assert _gate_uv_pin(snippet) == "0.12.3", f"unreadable pin spelling: {spelling}"
+    assert _gate_uv_pin("      - uses: actions/checkout@v4\n") is None
+
+
+@pytest.mark.parametrize(
+    ("label", "export_line", "committed_line"),
+    [
+        (
+            "single-quoted, -vE (today's spelling)",
+            "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -vE '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "double-quoted",
+            'uv export --frozen --no-dev --no-editable | grep -vE "^#|^\\.$" > /tmp/expected-reqs.txt',
+            'grep -vE "^#|^\\.$" requirements.txt > /tmp/committed-reqs.txt',
+        ),
+        (
+            "flags reordered (-Ev)",
+            "uv export --frozen --no-dev --no-editable | grep -Ev '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -Ev '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "backslash continuation",
+            "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -vE '^#|^\\.$' \\\n            requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            # ← THE SPLIT-FLAG SPELLING (#15312 review round 7). `grep -v -E`
+            # is the same gate as `grep -vE`, and `[vE]{2}` only matched the
+            # COMBINED form — so this reformat redded the parity test with
+            # "deploy-hosted.yml no longer RUNS …" while THIS test claims
+            # exactly this tolerance. The false block the file promises never
+            # to create, caught by its own sibling.
+            "separate flags (-v -E)",
+            "uv export --frozen --no-dev --no-editable | grep -v -E '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -v -E '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "separate flags reversed (-E -v)",
+            "uv export --frozen --no-dev --no-editable | grep -E -v '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -E -v '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+    ],
+)
+def test_the_per_side_premises_tolerate_an_equivalent_reformat(
+    label: str, export_line: str, committed_line: str
+) -> None:
+    """A reformat the gate still HONOURS must not read as the gate retiring.
+
+    The per-side premises pin WHICH side a normalisation belongs to — that is what
+    closes the decoy hole — and must NOT pin the shell SPELLING of it. Measured
+    before this test existed: double quoting, `-Ev`, and a `\\`-continued
+    pipeline (all the same gate) each reddened the parity test with "the gate was
+    retired", and the repo's own `ci.yml` writes exactly the continued,
+    double-quoted form. A false block on an unrelated PR is the class this file
+    refuses by design.
+    """
+    # Look the two premises up by their LABEL, never by their index into the
+    # tuple (#15312 review P2). The tuple's ORDER is an implementation shape, not
+    # a behaviour (owner ruling 2026-12-03): inserting a fifth premise ABOVE these
+    # two silently graded a different pair and reddened this test with "the
+    # export-side premise rejects a spelling the gate honours" on a change that is
+    # fine. The labels below are the same strings the failing assertion names.
+    _premise_by_label = {label: pattern for pattern, label in _PREMISE_PATTERNS}
+    export_pattern = _premise_by_label["the `uv export` side normalised by the gate's grep"]
+    committed_pattern = _premise_by_label["the committed side normalised by the gate's grep"]
+    assert re.search(export_pattern, export_line, re.M), (
+        f"{label}: the export-side premise rejects a spelling the gate honours: "
+        f"{export_line!r}"
+    )
+    assert re.search(committed_pattern, committed_line, re.M), (
+        f"{label}: the committed-side premise rejects a spelling the gate "
+        f"honours: {committed_line!r}"
+    )
+
+
+def test_requirements_txt_is_the_export_of_uv_lock() -> None:
+    """Both halves of the deploy parity gate, exercised before the merge."""
+    # Premise: the workflow still runs the commands this test replicates, with the
+    # same normalisation, AND its uv pin is still READABLE (that pin is what lets
+    # the `uv lock --check` diagnostic separate a CLI disagreement from a stale
+    # lock; a re-spelled pin would silently revert it to prescribing `uv lock`).
+    # If the gate moved, grade the NEW gate — never keep grading a command the
+    # deploy no longer runs (that would be a vacuous green).
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    # ⛔ ANCHORED, not a bare substring (#15312 review cycle 2). `"uv lock
+    # --check" in workflow` is also satisfied by `uv lock --checkx` and by the
+    # command left behind in a COMMENT after the step was retired — so a
+    # re-spelled or commented-out gate stayed green, which is the vacuous green
+    # this premise exists to close. Each premise is therefore matched at a
+    # COMMAND position: line start (optionally after a pipe) and ending at a
+    # word/line boundary.
+    # ⛔ BOTH sides, and EACH SIDE PINNED TO ITS OWN PRODUCER (#15312 review cycle
+    # 4). The earlier `len(sites) >= 2` form counted occurrences of the grep
+    # without asking WHICH line they were on, so retiring one side's
+    # normalisation stayed green whenever any unrelated line in the file used the
+    # same grep — measured: committed side → `cat` plus one decoy
+    # `grep … requirements.txt | wc -l` step gave 2 sites and `1 passed`, with the
+    # committed half of the diff no longer normalised at all. Each side is
+    # therefore anchored to its own command AND its own redirect target, so a
+    # decoy elsewhere cannot satisfy it.
+    #
+    # These are PRESENCE premises (`>=`), not cardinality ones: a PR that adds a
+    # legitimate SECOND `uv lock --check` step is not the gate being retired, and
+    # an exact count reddened it with a message asserting the opposite (measured:
+    # `(2 occurrence(s), 1 expected)`). Exact counts are used only where the count
+    # IS the property.
+    for pattern, required in _PREMISE_PATTERNS:
+        assert re.search(pattern, workflow, re.M), (
+            f"deploy-hosted.yml no longer RUNS {required!r} — its dependency "
+            "parity gate (#494) moved or was retired, so this test is grading a "
+            "command (or a normalisation) the deploy does not run. Re-point it at "
+            "the gate's current command (or delete it with the gate) rather than "
+            "leaving it green."
+        )
+    # `3.12` is the step's `python-version:` — reading it as the uv pin was a real
+    # bug this file shipped and fixed, so the assertion names it.
+    assert _gate_uv_pin(workflow) not in (None, "3.12"), (
+        "the uv pin on deploy-hosted.yml's `astral-sh/setup-uv` step can no "
+        "longer be read (re-spelled, unquoted, or moved), so the `uv lock --check` "
+        "diagnostic would silently revert to prescribing `uv lock` on a CLI "
+        "disagreement."
+    )
+
+    uv = shutil.which("uv")
+    if uv is None:
+        # ⛔ A SKIP IN CI IS A GREEN SHARD (#15312 review P2). This module's own
+        # note says "A SKIP HERE IS NOT A PASS", but `pytest.skip` IS a pass to
+        # the shard's exit code — so an install change that stopped providing
+        # `uv` (`pip install -e '.[test,embeddings]' uv` dropped, or a
+        # `--no-dev`/`--frozen` edit) would SILENTLY retire the only pre-merge
+        # detector of this shape: the no-op-gate class. Fail closed where the
+        # gate lives; keep the skip for a developer's bare box, which is the
+        # same split `tests/test_pack_shipping_wheel.py` uses.
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(
+            "`uv` is not on PATH, so `uv.lock`'s export cannot be derived and "
+            "requirements.txt cannot be checked against its source of truth. This "
+            "SKIP is not a pass — the CI `test` job installs uv (python-ci.yml: "
+            "`pip install -e '.[test,embeddings]' uv` then `uv sync --frozen`)."
+        )
+
+    uv_version = _uv_version()
+    local_uv = uv_version.split()[1] if uv_version.startswith("uv ") else ""
+    gate_uv_pin = _gate_uv_pin(workflow)
+    if gate_uv_pin is None:
+        pin_note = (
+            " ⚠️ The uv pin on deploy-hosted.yml's `astral-sh/setup-uv` step could "
+            "not be read, so a CLI disagreement cannot be ruled out here."
+        )
+    elif local_uv != gate_uv_pin:
+        pin_note = (
+            f" ⚠️ BUT FIRST: this run used {uv_version} while deploy-hosted.yml "
+            f"pins {gate_uv_pin} — a uv CLI disagreement is NOT a stale lock "
+            f"(#493); re-measure with {gate_uv_pin} before re-locking."
+        )
+    else:
+        pin_note = ""
+    _run_parity_cmd(
+        _PARITY_LOCK_CHECK_CMD,
+        "uv lock --check",
+        "uv.lock is stale against pyproject.toml — re-lock it (`uv lock`) and carry "
+        "the resulting uv.lock in this change." + pin_note,
+        uv_version,
+    )
+    export = _run_parity_cmd(
+        _PARITY_EXPORT_CMD,
+        "uv export --frozen --no-dev --no-editable",
+        "Either the lock is broken or the uv CLI disagrees with it — both must be "
+        "resolved, not skipped (the deploy gate is fail-closed on the same question).",
+        uv_version,
+    )
+
+    detail = _requirement_drift(
+        (ROOT / "requirements.txt").read_text(encoding="utf-8"), export.stdout
+    )
+    assert not detail, (
+        "requirements.txt has drifted from its source of truth (uv.lock). It is a "
+        "GENERATED file: move the bump into the lock (`uv lock --upgrade-package "
+        "<name>==<version>`), then re-export with `uv export --frozen --no-dev "
+        "--no-editable`. Merging this would fail deploy-hosted.yml's parity gate "
+        f"(#494) on `main` — after the merge, where it blocks the hosted image, not "
+        f"on this PR ({uv_version}).\n  " + "\n  ".join(detail)
+    )
+
+
+@pytest.mark.parametrize(
+    ("committed", "expected", "must_report", "why"),
+    [
+        pytest.param(
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n    # via dep-a\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n    # via dep-b\n",
+            "# via dep-b",
+            "an ATTRIBUTION move is a dependency-EDGE change with identical "
+            "versions+hashes; the gate's ANCHORED '^#' grep keeps '    # via' and "
+            "diffs it, so a pins-only comparison reads it as no change at all",
+            id="via-attribution-moves",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n    # via dep-a\nbbb==1.0.0\n    # via dep-b\n",
+            "aaa==1.0.0\n    # via dep-b\nbbb==1.0.0\n    # via dep-a\n",
+            "under aaa",
+            "two packages SWAPPING their dependents keeps the multiset of '    # via' "
+            "lines identical while the lock's EDGES moved — the gate's diff reds "
+            "on it, so a global multiset (unscoped by package) is a false green",
+            id="via-attribution-swaps-between-packages",
+        ),
+        pytest.param(
+            # The trailing `\\` is what BINDS the hash to the pin. Pip warns
+            # ("has --hash but no requirement, and will be ignored") and DROPS a
+            # detached `--hash=` line, then ABORTS with `HashMissing` — hash
+            # mode auto-enables when any requirement carries a hash, and every
+            # other pin here is hashed, so the build FAILS rather than shipping
+            # unverified. A SEMANTIC change, not cosmetic style.
+            "aaa==1.0.0\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "requirements.txt=(1.0.0 hashes=[])",
+            "the continuation backslash dropped: the hash line DETACHES from its "
+            "requirement, pip drops it and the install ABORTS in hash mode "
+            "(auto-enabled by the other pins' hashes) — the gate reds on it",
+            id="continuation-backslash-dropped-is-drift",
+        ),
+        pytest.param(
+            # A trailing space after the `\` breaks pip's join (`req_file.py`
+            # tests `raw.endswith("\\")` on the UNtrimmed line), but it detaches
+            # NOTHING: the `\` stays inside the requirement token, so pip fails to
+            # PARSE the requirement (`Invalid requirement`) before any hash
+            # handling — a different, harder failure than the detached-hash abort
+            # the two shapes below produce.
+            "aaa==1.0.0 \\ \n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "hashes=[]",
+            r"a trailing space after the continuation leaves the `\` inside the "
+            r"requirement token, so pip rejects the requirement outright "
+            r"(`Invalid requirement: '…\'`) — a harder failure than a detached hash",
+            id="trailing-space-after-continuation-is-drift",
+        ),
+        pytest.param(
+            # A blank line also terminates the join in pip, and the GATE KEEPS it
+            # (its grep drops only `^#` and `^\.$`) — so the gate reds on the
+            # blank line's own diff while being unable to see that the hash
+            # detached. Only this guard grades the detachment.
+            "aaa==1.0.0 \\\n\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "hashes=[]",
+            "a BLANK line inside a hash chain terminates pip's join, so the hash "
+            "is detached and ignored; the gate reds on the blank line but not on "
+            "the detachment",
+            id="blank-line-inside-a-chain-is-drift",
+        ),
+        pytest.param(
+            # A column-0 comment terminates the join too (`COMMENT_RE.match(line)`)
+            # — and here the gate greps the comment from BOTH sides, so its text is
+            # byte-identical and it stays GREEN: this guard is the only detector.
+            "aaa==1.0.0 \\\n# injected\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "hashes=[]",
+            "a column-0 comment inside a hash chain terminates pip's join — the "
+            "gate greps the comment away and so cannot see the detachment",
+            id="col0-comment-inside-a-chain-is-drift",
+        ),
+        pytest.param(
+            # The genuinely cosmetic half of the same axis: re-indent the hash
+            # line, KEEPING the continuation, so the binding is unchanged.
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n        --hash=sha256:11\n",
+            "",
+            "re-indentation with the continuation KEPT is cosmetic: the hash stays "
+            "bound to its requirement, so pip installs the same thing",
+            id="reindent-with-continuation-is-tolerated",
+        ),
+        pytest.param(
+            'aaa==1.0.0 ; python_version < "3.11"\n    # via dep-a\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    # via dep-b\n',
+            'aaa==1.0.0 ; python_version < "3.11"\n    # via dep-b\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    # via dep-a\n',
+            "under aaa==1.0.0 ; python_version <",
+            "two VARIANTS of one duplicate name swapping their dependents: a "
+            "name-keyed grouping merges both variants' `# via` lines into one "
+            "sorted list, so the multiset is unchanged — the same false green as "
+            "the package-level swap, one level down (the gate reds on it)",
+            id="dupname-attribution-swap-between-variants",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n .\n",
+            "aaa==1.0.0\n",
+            "requirements.txt='.'",
+            "a DOT line carrying whitespace (` .`) is KEPT by the gate's ANCHORED "
+            "`^\\.$` and is a local-directory requirement to pip — a broader dot "
+            "filter reads it as no change at all",
+            id="dot-line-whitespace-variant",
+        ),
+        pytest.param(
+            # The dot arm is the gate's ANCHORED `^\.$`, so a dot line with
+            # TRAILING whitespace is one the gate keeps — and pip reads it as a
+            # local-directory requirement too.
+            "aaa==1.0.0\n. \n",
+            "aaa==1.0.0\n",
+            "requirements.txt='.'",
+            "a DOT line with TRAILING whitespace (`. `) is KEPT by the anchored "
+            "`^\\.$`, so dropping it in the guard would be a false green one "
+            "character from the leading-space case",
+            id="dot-line-trailing-space-is-drift",
+        ),
+        pytest.param(
+            "--index-url https://a.invalid/simple\n"
+            "--index-url https://b.invalid/simple\naaa==1.0.0\n",
+            "--index-url https://b.invalid/simple\n"
+            "--index-url https://a.invalid/simple\naaa==1.0.0\n",
+            "option line #1",
+            "option lines are applied by pip IN FILE ORDER (a later `--index-url` "
+            "wins), so swapping them changes where the image installs FROM — a "
+            "sorted comparison reads it as no change",
+            id="option-line-order-is-compared",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n",
+            "aaa==1.0.1\n",
+            "aaa: requirements.txt=(1.0.0",
+            "a bump in the GENERATED file without the lock — the #15312 shape",
+            id="pin-drift",
+        ),
+        pytest.param(
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:22\n",
+            "aaa: requirements.txt=(1.0.0",
+            "the same version with a different artifact — a swapped wheel or sdist "
+            "must not pass",
+            id="hash-drift",
+        ),
+        pytest.param(
+            # One name, two variants (uv's universal resolution). A NAME-keyed dict
+            # is last-wins here, so a bump in the FIRST variant used to read as no
+            # change at all while the two hash sets were merged into one.
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
+            'aaa==1.5.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
+            "aaa: requirements.txt=(1.0.0 ; python_version <",
+            "a DUPLICATE name's first variant bumped while the last one is "
+            "unchanged: last-wins collapses the variants, so the guard is green "
+            "where the gate reds",
+            id="duplicate-name-first-variant-bump",
+        ),
+        pytest.param(
+            # The same duplicate-name file with the variants REORDERED: sorting per
+            # name is what keeps the declared order tolerance true for this shape.
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n'
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n',
+            "",
+            "variant ORDER must not matter for a duplicate name — the per-name "
+            "lists are sorted, so a reordered `uv export` is not a false block",
+            id="duplicate-name-variant-order-is-tolerated",
+        ),
+        pytest.param(
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11 \\\n    --hash=sha256:11\n",
+            "",
+            "HASH-LINE MULTIPLICITY is the stated residual: the hash set collapses a "
+            "duplicated `--hash=` line, which is cosmetic for pip (the gate still "
+            "diffs it)",
+            id="duplicate-hash-line-is-tolerated",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n",
+            "aaa==1.0.0\n--index-url https://example.invalid/simple\n",
+            "--index-url",
+            "an option line changes where pip installs FROM; the gate diffs it",
+            id="option-line-added",
+        ),
+        pytest.param(
+            # pip's option state is GLOBAL — a non-requirement line updates the
+            # finder and the resolver reads its FINAL state — so the same
+            # `--index-url` above, between or below the pins installs identically
+            # (measured, pip 26.2.1: the pin resolves from the bad index in all
+            # three positions, and from PyPI with no option line). Position among
+            # pins is therefore cosmetic, and anchoring it would red a pure block
+            # reorder — the false block the residual list above exists to avoid.
+            "aaa==1.0.0\n--index-url https://example.invalid/simple\nbbb==2.0.0\n",
+            "bbb==2.0.0\n--index-url https://example.invalid/simple\naaa==1.0.0\n",
+            "",
+            "an option line's POSITION among the pins is cosmetic to pip (global "
+            "option state, last assignment wins), so anchoring it would red a pure "
+            "block reorder — a reorder must not red unrelated PRs",
+            id="option-line-position-among-pins-is-tolerated",
+        ),
+        pytest.param(
+            "bbb==2.0.0\naaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\nbbb==2.0.0\n",
+            "",
+            "block ORDER is the stated residual: uv's export order is not a "
+            "dependency fact and this test runs with an unpinned uv, so a reorder "
+            "must not red unrelated PRs — the pinned gate still compares it",
+            id="block-order-is-tolerated",
+        ),
+    ],
+)
+def test_parity_drift_sees_what_the_gate_sees(
+    committed: str, expected: str, must_report: str, why: str
+) -> None:
+    """Guard the guard: each comparison must be able to FAIL (or not) as designed."""
+    detail = _requirement_drift(committed, expected)
+    if must_report:
+        assert any(must_report in line for line in detail), f"{why}; got {detail}"
+    else:
+        assert detail == [], f"{why}; got {detail}"

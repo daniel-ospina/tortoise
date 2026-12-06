@@ -1693,6 +1693,8 @@ REFUSAL_CODES: dict[str, int] = {
     "tools/vector_parity_13906.py": 4,
     "tools/graphevent_home.py": 2,
     "tools/fly_secret_declaration_report.py": 2,
+    "tools/projection_eviction_shadow.py": 2,
+    "tools/record_tenant_count.py": 2,
 }
 
 #: Why THAT code is the right one for THAT file — quoted in the failure message, so
@@ -1827,6 +1829,19 @@ REFUSAL_WHY: dict[str, str] = {
         "#14396's branch carries this guard with the `SystemExit(<message>)` "
         "shape (status 1, i.e. DRIFT; that PR is still open, so nothing is on "
         "`main` yet) — corrected here rather than re-added"
+    ),
+    "tools/projection_eviction_shadow.py": (
+        "its own documented contract is `0 measured · 2 usage or refusal · 3 could "
+        "not measure`, and 1 is not one of the three — so the historical "
+        "`SystemExit(<message>)` shape would exit 1, a status this tool documents "
+        "nowhere and a wrapper could only guess at. A pre-3.12 interpreter IS a "
+        "refusal, so the guard takes 2"
+    ),
+    "tools/record_tenant_count.py": (
+        "1 is `EXIT_ERROR` — literally 'the record could not be read — a connect or "
+        "posture refusal, a statement error or timeout' — which an old interpreter "
+        "is not, and which a caller gating on the exit would read as a reading about "
+        "a record nothing read; 2 is `EXIT_USAGE`, so the guard takes 2"
     ),
 }
 

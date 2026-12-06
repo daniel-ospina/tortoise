@@ -307,6 +307,88 @@ def test_a_different_socket_bound_never_shares_a_connection(monkeypatch, fake_cl
     assert short is not long
 
 
+def test_the_read_only_consumer_leaves_the_bounds_it_is_handed_untouched():
+    """#10893 — the key consumer must not STRIP the dict the client then spreads.
+
+    ⛔ THIS IS THE ONE THING A STATIC SCAN CANNOT PROVE, so it is measured rather
+    than asserted by shape. `shared_server_client` hands the SAME dict to
+    `_shared_server_client_key(...)` and then spreads it into the constructor, so
+    a consumer that popped `socket_timeout` instead of copying would leave the
+    client unbounded — a `recv()` that parks forever on a stalled server
+    (#3065) — while every structural guard stayed green. Review cycle 9 measured
+    exactly that on a mutated copy of the real module.
+
+    The bound is therefore graded BEHAVIOURALLY on the REAL function: the
+    argument must come back carrying every key it went in with.
+    """
+    from tortoise.projection import (
+        _DB_SOCKET_TIMEOUT_DEFAULT,
+        _bounded_server_socket_kwargs,
+        _shared_server_client_key,
+    )
+
+    bounds = _bounded_server_socket_kwargs()
+    before = dict(bounds)
+    assert bounds.get("socket_timeout") == _DB_SOCKET_TIMEOUT_DEFAULT, (
+        "precondition: the resolver produces a bounded read, else this arm proves nothing")
+
+    # ⛔ GRADE EVERY CREDENTIAL AXIS, NOT ONE ARGUMENT SHAPE (review cycle 10,
+    # MEASURED): calling only with `username=None, password=None, ssl=False` let a
+    # consumer that strips the bound ONLY on the credentialed path pass — the mutant
+    # gated its `pop` on `password` and this arm stayed green while the client received
+    # `{}`. So the grid is exercised, and the bound is asserted after EVERY call.
+    for _ssl in (False, True):
+        for _user, _pw in ((None, None), ("u", "p"), (None, "p")):
+            _bounds = dict(before)
+            _shared_server_client_key("h", 6379, _user, _pw, _ssl, _bounds)
+            assert _bounds == before, (
+                f"`_shared_server_client_key` MUTATED the dict on the credentialed "
+                f"path (ssl={_ssl}, username={_user!r}, password={'set' if _pw else None}) "
+                "— the client spreads this SAME dict, so the connection would carry no "
+                "read bound (#3065: an unbounded recv() parks forever)")
+
+    assert bounds == before, (
+        "`_shared_server_client_key` MUTATED the dict it was handed — the client is "
+        "constructed from the same dict, so anything popped here is a bound the "
+        "connection does not carry (#3065: an unbounded recv() parks forever)")
+    assert "socket_timeout" in bounds, (
+        "the read bound specifically must survive the key computation")
+
+
+def test_the_key_and_the_client_come_from_ONE_bounds_read(monkeypatch, fake_clients):
+    """⛔ ONE RESOLUTION, or the cache key describes a client nobody got.
+
+    `_shared_server_client_key`'s docstring states the invariant: the key and
+    the constructor are derived from ONE `_bounded_server_socket_kwargs()` read,
+    because two reads can straddle an env change and key an entry on bounds the
+    client does not carry — a caller asking for the 10 s bound is then served a
+    120 s client, which is exactly the #2969 property the key exists to enforce.
+
+    A cut of this fix resolved the bounds twice (once for the key, once inline
+    at the construction site) to satisfy a static scan's text match, so this arm
+    grades the BEHAVIOUR the docstring promises rather than the scan's spelling.
+    The resolver is made to alternate between two values per call: a second read
+    is therefore observable as (a) a call count above one, and (b) a client
+    built with the value the key did not use.
+    """
+    calls = []
+
+    def alternating():
+        calls.append(len(calls))
+        return {"socket_timeout": 10 if len(calls) == 1 else 120}
+
+    monkeypatch.setattr(proj_mod, "_bounded_server_socket_kwargs", alternating)
+    client = proj_mod.shared_server_client("graph.example", 6379, ssl=True)
+
+    assert len(calls) == 1, (
+        f"the socket bounds were resolved {len(calls)} times for ONE client; the "
+        "cache key may describe bounds the client does not carry")
+    assert client.kwargs["socket_timeout"] == 10, (
+        "the client was built with the SECOND read's bounds while the key was "
+        "computed from the first — two reads straddled, which is the "
+        "invariant `_shared_server_client_key` records")
+
+
 def test_the_retry_policy_does_not_split_the_key(monkeypatch):
     """Regression pin: the key must not embed a live object's ADDRESS.
 
@@ -499,3 +581,124 @@ def test_reset_closes_what_it_forgets(fake_clients):
     assert client.closed is True, "reset must disconnect what it forgets"
     assert proj_mod.shared_server_client("graph.example", 6379,
                                          ssl=False) is not client
+
+
+def test_a_forked_child_gets_its_own_lock_and_no_inherited_clients(fake_clients):
+    """⛔ FORK SAFETY: a child must not inherit a HELD lock or the parent's pool.
+
+    `fork()` copies the address space but not the threads, so a `threading.Lock`
+    held by another thread at fork time stays HELD in the child with nobody to
+    release it — the child's first host-lane projection would block forever. The
+    cached clients are the mirror hazard: they are the parent's pooled sockets,
+    and the child must neither reuse them nor close them.
+
+    The hook's BODY is exercised directly here, and this arm earns its place for
+    the one thing a real fork cannot assert from the parent: that the parent's
+    client was NOT closed. (`after_in_child` is exactly what CPython invokes in
+    the child, so calling it here runs the same code path on the same state.)
+    The arm below this one grades the REGISTRATION, which needs a real fork.
+    """
+    parent_client = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    parent_lock = proj_mod._SHARED_SERVER_LOCK
+    # Hold the lock while the child would fork — the exact state that deadlocks
+    # a child whose hook does nothing.
+    parent_lock.acquire()
+    try:
+        proj_mod._reinit_shared_server_state_after_fork()
+        assert proj_mod._SHARED_SERVER_LOCK is not parent_lock, (
+            "the child kept the parent's lock object; a lock held at fork time "
+            "stays held forever in the child")
+        assert proj_mod._SHARED_SERVER_CLIENTS == {}, (
+            "the child inherited the parent's cached clients — those are the "
+            "PARENT's pooled sockets")
+        # A child must acquire its own lock immediately (no deadlock) ...
+        assert proj_mod._SHARED_SERVER_LOCK.acquire(timeout=1.0), (
+            "the child's lock is already held — this is the fork deadlock")
+        proj_mod._SHARED_SERVER_LOCK.release()
+        # ... and must NOT have closed the parent's client on the way.
+        assert parent_client.closed is False, (
+            "the child closed the parent's pooled client; closing belongs to "
+            "the process that built it")
+    finally:
+        parent_lock.release()
+
+
+def test_a_REAL_fork_gives_the_child_a_usable_lock(fake_clients):
+    """⛔ THE WIRING, GRADED BY ACTUALLY FORKING — nothing weaker works.
+
+    Two earlier cuts of this arm were false PASSes, both measured by a reviewer:
+    `callable(hook)` is true with the registration deleted, and a
+    `_FORK_HOOK_REGISTERED` flag is set by its OWN statement inside the same
+    `if`, so deleting only the `os.register_at_fork(...)` line leaves the flag
+    True. Neither can observe a fork, and CPython exposes no reader for the
+    registered hooks — so the arm FORKS.
+
+    The lock is held across the fork, which is the state that deadlocks a child
+    whose hook is missing. The child acquires it with a timeout and reports via
+    its exit code; a missing registration makes it time out and exit non-zero.
+    `os._exit` in the child is deliberate: no pytest teardown, no double-report.
+    """
+    import os
+
+    if not hasattr(os, "fork"):                 # pragma: no cover - platform
+        pytest.skip("no fork on this platform")
+
+    proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    # Hold the lock across the fork — the exact state the hook exists to fix.
+    proj_mod._SHARED_SERVER_LOCK.acquire()
+    try:
+        pid = os.fork()
+        if pid == 0:                             # CHILD
+            try:
+                ok = proj_mod._SHARED_SERVER_LOCK.acquire(timeout=5.0)
+                if ok:
+                    proj_mod._SHARED_SERVER_LOCK.release()
+                os._exit(0 if ok else 1)
+            except BaseException:                # pragma: no cover - fatal in child
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
+    finally:
+        proj_mod._SHARED_SERVER_LOCK.release()
+
+    assert code == 0, (
+        f"the forked child could not acquire the lock (exit {code}) — the "
+        "`after_in_child` hook is NOT REGISTERED, so the child inherited the "
+        "parent's HELD lock with no thread left to release it, and its first "
+        "host-lane projection would block forever")
+
+    # The map must be emptied in the child, and the parent's client left ALONE.
+    # A second fork reports those two facts the same way.
+    pid = os.fork()
+    if pid == 0:                                 # CHILD
+        try:
+            empty = proj_mod._SHARED_SERVER_CLIENTS == {}
+            os._exit(0 if empty else 1)
+        except BaseException:                    # pragma: no cover
+            os._exit(2)
+    _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    assert code == 0, (
+        "the forked child still holds the PARENT's cached clients — those are "
+        "the parent's pooled sockets and the child must not reuse them")
+
+
+def test_the_fork_hook_is_importable_and_owned_by_this_module():
+    """A rename would silently drop the import-time registration.
+
+    ⛔ THIS ARM DOES NOT GRADE REGISTRATION, and its name no longer says it does.
+    `callable(hook)` is true with the registration removed, which is precisely
+    why the arm above must really fork; this one only catches a rename (the hook
+    is bound by name at import time) and a hook that is not this module's own.
+    """
+    import os
+
+    if not hasattr(os, "register_at_fork"):
+        pytest.skip("no fork on this platform")
+    assert callable(proj_mod._reinit_shared_server_state_after_fork), (
+        "the after_in_child hook is not importable — it is registered at import "
+        "time, so a rename here silently drops the registration")
+    assert proj_mod._reinit_shared_server_state_after_fork.__module__ == (
+        proj_mod.__name__), (
+        "the hook is not the module's own function — registration would be a "
+        "no-op for this module's state")

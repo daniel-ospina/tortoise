@@ -1400,15 +1400,33 @@ class TestS3:
         assert all(v is None for k, v in sdk.seen.items() if k != "point"), \
             sdk.seen
 
-    def test_point_leg_asks_for_exactly_limit_no_over_fetch(self, monkeypatch):
-        """#4509: the fix REMOVED the caller-side over-fetch — every leg asks
-        for exactly ``limit`` now that the callee filters before its own cut.
-        This is the fingerprint guard for the deleted ``_PRIOR_OVERFETCH``.
+    def test_point_leg_asks_for_exactly_its_declared_window(self, monkeypatch):
+        """#4509: the fix REMOVED the caller-side over-fetch — no leg asks for
+        more than the window it DECLARES.
 
-        FALSIFIER — value: the ``limit`` the point leg passes. A revert that
-        reintroduced a wider window (``limit + _PRIOR_OVERFETCH``) makes the
-        ``== 3`` assertion fail; reachable because the mock records the exact
-        window on every leg."""
+        FALSIFIER — value: the ``limit`` each leg passes. A revert that
+        reintroduced a hidden wider window (``limit + _PRIOR_OVERFETCH``) makes
+        the per-leg assertion fail; reachable because the mock records the exact
+        window on every leg.
+
+        ⛔ #14691 made the point leg's DECLARED window its own constant
+        (``_POINT_PRIOR_WINDOW``), because "is this CLAIM already here" is a
+        near-duplicate SENTENCE search and a 3-row window returned the true
+        prior in 3 of 30 measured cases (40 rows: 19 of 30). That is a declared
+        leg window, not the deleted over-fetch: the entity/event legs still ask
+        for the caller's ``limit``, and the point leg asks for exactly the
+        constant. The NAME says "declared window" for that reason — asking for
+        40 is no longer "exactly limit".
+
+        SCOPE — what this pins and what it does NOT: the RELATION is pinned (the
+        point leg's window IS ``_POINT_PRIOR_WINDOW``, the other legs' is the
+        caller's ``limit``); the VALUE is pinned separately by the tripwire
+        below, so a silent change of the shipped number is a deliberate act that
+        must edit both.
+        """
+        # Tripwire: the shipped number is a product decision, so moving it must
+        # be a visible edit to this line, not a side effect of a refactor.
+        assert v2._POINT_PRIOR_WINDOW == 40
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1424,7 +1442,12 @@ class TestS3:
         sdk = MockSDK()
         v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
         assert sdk.asked, "no queries ran"
-        assert {win for _t, win, _s in sdk.asked} == {3}, sdk.asked
+        by_leg: dict[str, set[int]] = {}
+        for leg, win, _s in sdk.asked:
+            by_leg.setdefault(leg, set()).add(win)
+        assert by_leg.get("point") == {v2._POINT_PRIOR_WINDOW}, sdk.asked
+        for leg in ("object", "event"):
+            assert by_leg.get(leg) in (None, {3}), sdk.asked
         assert sdk.asked and all(
             (s == "s1") if t == "point" else (s is None)
             for t, _win, s in sdk.asked), sdk.asked
@@ -1457,8 +1480,70 @@ class TestS3:
         assert v2._fts_rows(sdk, "object", "q", limit=3) == []
 
     def test_turn_echo_drop_never_exceeds_the_limit(self, monkeypatch):
-        """The prior set is never wider than ``limit`` — the callee truncates
-        to the requested window and the extractor does not add rows."""
+        """NO SINGLE QUERY's contribution exceeds the leg's DECLARED window — the
+        callee truncates to the requested window and the extractor adds no rows.
+
+        ⛔ The bound is PER QUERY, not on the union, and the difference is the
+        whole safety case of #14691: ``search_graph`` returns
+        ``list(results["points"].values())`` — the UNION of every query — and
+        ``classify_consolidation`` reads exactly that. Saying "the prior set is
+        never wider than the window" would be false for the union and would let a
+        later lane believe the classifier is capped at 40 rows when it is not.
+
+        ⛔ #14691: the point leg declares ``_POINT_PRIOR_WINDOW`` (#4509's own
+        deferred lever). The bound this pins is unchanged in kind — the extractor
+        still adds nothing of its own.
+
+        FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
+        MORE rows than the window (``2 × _POINT_PRIOR_WINDOW``, so the fixture is
+        never a CEILING on the constant), and gives each query DISTINCT ids, so
+        the union cannot collapse onto one window. Each query must contribute
+        exactly the window and no more; a caller-side over-fetch, or an
+        implementation that kept every row the SDK returned, yields ``2 ×`` the
+        window per query and fails.
+        """
+        monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
+
+        class MockSDK:
+            def __init__(self) -> None:
+                self.point_queries = 0
+
+            def _tortoise_fts_query(self, query, *, entity_type, limit=3,
+                                   include_terminal=False,
+                                   exclude_turn_echo_session=None, **_ignored):
+                if entity_type != "point":
+                    return []
+                self.point_queries += 1
+                # ⛔ NO ``rows[:limit]`` here: the callee's own truncation must
+                # not mask the extractor's — and the offer scales with the
+                # window, so the fixture is never a CEILING on the constant.
+                # Ids are DISTINCT per query so the union is a real union.
+                return [{"id": f"pt_{self.point_queries}_{i}",
+                         "content": f"claim {i}", "point_kind": "statement"}
+                        for i in range(v2._POINT_PRIOR_WINDOW * 2)]
+
+        sdk = MockSDK()
+        res = v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
+        assert sdk.point_queries >= 1, "no point query ran"
+        # Per query the cut is the declared window; the UNION is that × the
+        # queries that ran — unbounded, which is what the classifier reads.
+        assert len(res["points"]) == v2._POINT_PRIOR_WINDOW * sdk.point_queries
+
+    def test_point_render_is_round_robin_across_the_queries(self, monkeypatch):
+        """#14691 round 3 — the S4 prompt's points section is a SHARE of every
+        point query, not the first query's fill.
+
+        FALSIFIER — value: which row ids appear in ``_render_search_results``'s
+        EXISTING POINTS block. The union is query-major and each query now offers
+        a 40-row window, so a prefix slice (``points[:40]``) renders only the
+        first query's rows; the round-robin renders rows from both.
+
+        Non-vacuity for the SEARCH side too: ``point_query_groups`` is the
+        metadata the render walks, and it did not exist before this fix, so a
+        revert makes the key absent rather than silently wrong. The union itself
+        is asserted to stay query-major — the classifier reads that list, and
+        reordering it to serve the render would move fold decisions.
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1467,21 +1552,83 @@ class TestS3:
                                    exclude_turn_echo_session=None, **_ignored):
                 if entity_type != "point":
                     return []
-                rows = [{"id": f"pt_{i}", "content": f"claim {i}",
-                         "point_kind": "statement"} for i in range(8)]
-                return rows[:limit]  # the real callee truncates to the request
+                tag = "a" if "alpha" in query else "b"
+                return [{"id": f"{tag}_{i}", "content": f"{tag} claim {i}",
+                         "point_kind": "statement"} for i in range(limit)]
 
-        res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        assert len(res["points"]) == 3
+        embed = {"entities": [], "events": [], "points": [
+            {"content": "alpha claim", "pointKind": "statement"},
+            {"content": "beta claim", "pointKind": "statement"},
+        ]}
+        res = v2.search_graph(MockSDK(), embed, ".", session_id="s1")
+        assert [len(g) for g in res["point_query_groups"]] == [
+            v2._POINT_PRIOR_WINDOW, v2._POINT_PRIOR_WINDOW], res["point_query_groups"]
+        # the union is UNCHANGED: still query-major, so no fold decision moves.
+        assert [p["id"] for p in res["points"][:2]] == ["a_0", "a_1"]
+        rendered = v2._render_search_results(res)
+        assert "- a_0 |" in rendered and "- b_0 |" in rendered, rendered
+        assert rendered.count("- a_") == 20, rendered.count("- a_")
+        assert rendered.count("- b_") == 20, rendered.count("- b_")
 
-    def test_single_slot_window_still_surfaces_the_prior(self, monkeypatch):
-        """``limit=1``: with the exclusion applied BEFORE the cut, the single
-        slot goes to the real prior, not to the echo ranked above it.
+    def test_render_shows_rows_that_are_in_no_group(self):
+        """#14691 round 3 — the render never refuses to show rows it HAS.
 
-        FALSIFIER — value: whether the lone slot is ``s1_t0`` or ``pt_real``.
-        Because the mock records the argument and filters before ``[:limit]``,
-        dropping the kwarg leaves the echo in the slot and the assertion fails.
-        Reachable: the fixture's echo ranks first."""
+        ``_round_robin_points`` walks ``point_query_groups``, so a row that is in
+        ``points`` but in no group, or in an EMPTY group list, would be dropped by
+        the walk. That is reachable: ``_render_search_results`` is reached from
+        ``render_s4_prompt``, whose ``search`` is caller-supplied, not only from
+        ``search_graph``'s two-together construction. The remainder sweep is what
+        makes the docstring true for every shape.
+
+        FALSIFIER — value: whether the ungrouped ids appear in the rendered text.
+        Delete the sweep and both assertions fail; nothing else in the suite covers
+        it, because the no-metadata fallback returns before the walk and the
+        full-round-robin case has no ungrouped rows.
+        """
+        points = [{"id": f"p{i}", "content": f"claim {i}", "kind": "statement"}
+                  for i in range(4)]
+        # a PARTIAL grouping: p2/p3 are in no group at all
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [["p0", "p1"], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # an EMPTY group list is not "no metadata": the walk finds nothing and
+        # the sweep must still show every row
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [[], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # and a grouped row must not be repeated by the sweep
+        assert rendered.count("- p0 |") == 1, rendered
+
+    def test_render_without_group_metadata_keeps_its_prefix(self):
+        """A caller-built search dict (a tool call, a test, an older shape) has
+        no ``point_query_groups``; the render must still show its rows rather
+        than refusing everything it was given."""
+        search = {"mode": "graph", "degraded": False, "reason": None,
+                  "entities": [], "events": [],
+                  "points": [{"id": f"p{i}", "content": f"claim {i}"}
+                             for i in range(45)]}
+        rendered = v2._render_search_results(search)
+        assert "- p0 |" in rendered and "- p39 |" in rendered
+        assert "- p40 |" not in rendered
+
+    def test_echo_ranked_above_the_prior_is_dropped_before_the_window(
+            self, monkeypatch):
+        """The echo exclusion applies BEFORE the cut, so the real prior survives
+        the point leg's window.
+
+        FALSIFIER — value: whether ``s1_t0`` (the echo, ranked first) is still in
+        the returned priors. Dropping the ``exclude_turn_echo_session`` kwarg
+        leaves it in and the assertion fails.
+
+        ⛔ #14691: ``limit=1`` no longer reaches the point leg — it reads
+        ``_POINT_PRIOR_WINDOW`` (40), so this pins the exclusion ORDER, not a
+        single-slot window (there is no single slot any more; the older title
+        outlived the mechanism it described).
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         from tortoise.retrieval import is_turn_echo_row
