@@ -263,6 +263,13 @@ def main() -> int:
 
     # ── 2) operators minted between fixture Points ────────────────────────
     for oid, touched in sorted(operators.items()):
+        # ⛔ THE DRY-RUN GATE COMES FIRST (#15446 review, round 5 P0). A merge dropped
+        # this line while adopting the guard below, so `--population …` with no
+        # `--apply` issued REAL MCP deletes for every gathered operator — and in a dry
+        # run the fixture Points are still attached, so the guard passed trivially.
+        if not args.apply:
+            report["operators"].append({"id": oid, "touched": sorted(set(touched))})
+            continue
         # ⛔ AN OPERATOR IS DELETABLE ONLY WHEN EVERY END IS A FIXTURE POINT.
         # The gather walks ONE hop from each fixture Point, so it reaches every
         # operator adjacent to a fixture Point — including one that entity resolution
@@ -278,6 +285,19 @@ def main() -> int:
         except Exception as e:
             report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
                                              "error": f"{type(e).__name__}: {e}"})
+            continue
+        # ⛔ THE GUARD MUST BE ABLE TO REPORT ITS OWN FAILURE (#15446 review, round 5
+        # P1). `explore_connections` is served through `_safe`, so a failed read arrives
+        # as a PAYLOAD (`{"error": …}`), not an exception — the `except` above never
+        # fires — and `entityProfile` returns `{"entity": {}, "connected": {all
+        # empty}}` when the walk finds nothing or a branch failure was swallowed. Either
+        # way `foreign` is empty and the operator would be deleted on a read that could
+        # not confirm it. An empty entity is therefore `unverified`, never deletable.
+        if not conn.get("entity"):
+            report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
+                                             "unverified": True,
+                                             "reason": "read returned no entity (gone, or a "
+                                                       "degraded read) — NOT deleted"})
             continue
         foreign = set()
         # ⛔ EVERY bucket the server returned, not a hardcoded subset: an operator whose

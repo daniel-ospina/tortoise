@@ -241,7 +241,9 @@ now **keeps** the operator and is named in the report under `operators_kept`. Th
 were retired before this guard existed — each is named in `retirement.json` by id with the server's
 own `deleted` receipt, and none of the 8 ids resolves on a re-read. (The committed report's operator
 rows carry `{id, deleted, result}`; `touched` — the fixture Points each was gathered from — is
-emitted only by the DRY RUN, so this file does not claim the report names it.)
+emitted by the DRY RUN's plan rows and by `operators_kept`, so this file does not claim the report
+names it. ⛔ The dry run writes NOTHING: it emits no session `DELETE`, no operator delete and no
+stub delete — a merge once dropped that gate for operators, and the dry-run tests now cover it.)
 
 ⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
 (both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
