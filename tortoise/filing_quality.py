@@ -98,8 +98,11 @@ NO_OPERATOR_MIN_POINTS = 5
 SPARSE_MIN_POINTS = 20
 
 #: ``(operators + objects + subjects) / points`` below which a populated graph
-#: is called ``sparse``.  A BAND, chosen between the measured extremes of the
-#: two 2026-12-04 namespaces (~0.00 and ~0.11 structure nodes per claim).
+#: is called ``sparse``.  A BAND set BELOW the sparser of the two measured
+#: 2026-12-04 namespaces (``team_{org}``: 1,746 structure nodes over 14,423
+#: claims = 0.121; canonical ``org_{org}``: 10,128 over 14,916 = 0.679), so a
+#: populated graph must sit well under the worst measured namespace before it
+#: is called sparse — the band is advisory, not a measured constant.
 SPARSE_STRUCTURE_PER_POINT = 0.02
 
 #: The closed verdict set.  Adding a member is a vocabulary change — readers

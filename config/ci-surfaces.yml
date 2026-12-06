@@ -195,7 +195,8 @@ version: 1
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
 # `origin/main` the forward set difference is TWO pool members ADDED and NO `durations` key —
-# `tests/test_15138_filing_quality.py` (the filing-quality measurement the capture path now runs)
+# `tests/test_15138_filing_quality.py` (the property suite of the filing-quality
+# measurement the capture path now runs, `tortoise/filing_quality.py`)
 # and `tests/test_15138_retirement_gates.py`, both on `core`, neither carrying a `durations` row
 # of its own, so each packs at the header's `DEFAULT_FAST_WEIGHT` and that flat value is NOT a
 # reading; the reverse direction is `[]` — nothing is retired and no existing weight is re-cut.

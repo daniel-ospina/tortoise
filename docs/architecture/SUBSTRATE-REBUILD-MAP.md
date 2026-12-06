@@ -323,30 +323,33 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4676`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`, one line each in a file this population already
+`tortoise/sdk.py:38743` and `_file_human_approval`'s `:38785`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4568` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
 `:Document` retirement prose is at `:4676` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
 `#15348` (`9b4e18787d153`, +12/−4); re-derived BY CONTENT at each move rather than by
-adding a constant); `sdk.py:38132` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
+adding a constant); `sdk.py:38243` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38274`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;
-`:38631` is the `:Source` line immediately above it) and `:38674` in `_file_human_approval`
-(opening `:38652`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+`:Document` docstring lines are `:38743` in `record_decision` (opening `:38723`;
+`:38742` is the `:Source` line immediately above it) and `:38785` in `_file_human_approval`
+(opening `:38763`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
 insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` in this tree — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
-`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31593` here — `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31704` here — a further `+111` at `#15245`, on top of `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36210` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:36321` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.
 ⛔ AND RE-DERIVED ONCE MORE at `#15144`, whose `sdk.py` insert moved every address in this paragraph:
 the `+80`/`+34`/`+26` history above is why no constant was carried to it either — each figure was
-grepped and re-anchored on the line carrying its fragment at that head. And this eighth move's
+grepped and re-anchored on the line carrying its fragment at that head. Then `#15245`'s `+111 / −0`
+`sdk.py` change (hunks at `:11650`, `:19859`, `:19932`, `:20747`) moved every address in this
+paragraph again by exactly that much; re-derived BY CONTENT once more at `928ba823dd84`, fragment by
+fragment, rather than by adding the offset. And this eighth move's
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
