@@ -837,8 +837,9 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     tree it merged as**, so it is measured on both sides rather than assumed:
     `git show 9c42c8ded470` (`fix(14592): … the list, by-id and MCP doors
     published a hybrid :Source's denied payload`) adds exactly that echo in
-    `_layer_payload` and `entity_reads`, and it survives only on the
-    `wip/cy-14593` branch ("not for merge") — the reconciled squash that landed
+    `_layer_payload` and `entity_reads`, and it survives only on unmerged
+    #14621 refs (the `wip/cy-14593` branch, "not for merge", and its snapshot/
+    backup refs) — the reconciled squash that landed
     (`bbef0b8840d7`) carries none of it, and `git log -S"_kind_prop" origin/main
     -- tortoise/hosted_api.py tortoise/entity_reads.py` is EMPTY. So this arm
     pins the state of MAIN, and a resurrected `wip/cy-14593` SHOULD red it: that

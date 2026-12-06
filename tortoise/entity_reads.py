@@ -87,8 +87,9 @@ from typing import Any
 #: undeclared on the way out (its WARNING tells the reader to ``rebuild_all``).
 #: Re-attaching it would resurrect a retired field on a hybrid at every door at
 #: once. #14659 was filed as an MCP-vs-REST divergence on this field and measured
-#: as NO divergence on main (the echo it cites lived only on #14621's review
-#: branch, ``wip/cy-14593``, and never landed); the parity pin lives in
+#: as NO divergence on main (the echo it cites survives only on unmerged #14621
+#: refs — the review branch ``wip/cy-14593`` and its snapshot/backup refs — and
+#: never landed); the parity pin lives in
 #: ``tests/test_14592_read_parity.py``.
 LAYER_KIND_PROP: dict[str, str] = {
     "Object": "objectKind",
