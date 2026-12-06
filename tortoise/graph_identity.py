@@ -266,7 +266,19 @@ def namespace_for(org_id: str, graph_id: str | None, declared: Any = None, *,
     silently ignoring it: a row declaring `namespace = 'g_…'` is the defect
     `#15138` measured, and a resolver that quietly replaced it with a derived
     name would hide it while the data stayed in the unmetered graph.
+
+    ⛔ **The tenant id is shape-checked ONCE, before EITHER arm** (#15138 review,
+    P2). `per_graph_namespace` and `accepts_as_namespace` have always run
+    `assert_org_id`, but the `graph_id is None` arm reached `org_namespace` — which
+    delegates to `sdk.canonical_org_graph_name` and interpolates WITHOUT a check —
+    so `namespace_for('bad id!!', None)` composed `org_bad id!!` while
+    `namespace_for('bad id!!', 'g_…')` raised. An id carrying a space, a quote or a
+    newline breaks the Cypher pattern the ACL writes and a line-oriented backup
+    object key, so the two arms must not disagree about whether an id was checked.
+    Fail-closed, and no legitimate id is rejected: the charset is the one
+    `acl_graph_users` already enforces at its own boundary.
     """
+    assert_org_id(org_id)
     if is_graph_id_shaped(declared):
         raise GraphIdentityError(
             f"{where}: the declared namespace for {org_id}/{graph_id} is the graph "
