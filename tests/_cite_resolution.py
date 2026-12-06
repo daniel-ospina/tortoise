@@ -84,11 +84,10 @@ def locate_hint(source_lines, anchor: str, kind: str = "line",
     cited number is the one the passage means, and it is named first. The other
     candidates are printed too — an anchor that matches two lines is a weak anchor
     and the reader has to see that, not have it averaged away — but the list is CAPPED
-    (#13033 review P3): `rows` uses `("exact", ")")` and `_BUNDLE_RULES` uses
-    `("exact", "}")` as an end spec, and those match 465 and 102 lines in `sdk.py`,
-    so an uncapped list produced a 1 KB "nearest of 465 candidates" wall on exactly the
-    structural closers where the advice is vacuous. The count is always stated; only the
-    enumeration is bounded, and the truncation says so.
+    (#13033 review P3): `rows` uses `("exact", ")")` as an end spec and a bare `)` matches
+    465 lines in `sdk.py`, so an uncapped list produced a 1 KB "nearest of 465 candidates"
+    wall on exactly the structural closers where the advice is vacuous. The count is
+    always stated; only the enumeration is bounded, and the truncation says so.
     """
     found = anchor_lines(source_lines, anchor, kind)
     if not found:

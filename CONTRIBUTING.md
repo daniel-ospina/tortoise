@@ -398,7 +398,16 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > changes only its own explanatory prose, never its resolver — and
 > still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
 > `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
-> needs is still legal and still gated. (2) *"a design's own
+> needs is still legal and still gated. ⚠️ STATUS 2026-12-06 (recorded, not a ruling): those two
+> files' `file:line` pins were DELETED by the `main`-red fix — they were the reds
+> (`test_the_bundles_cites_resolve_where_the_bundle_says_they_do`,
+> `test_the_readmes_line_citations_resolve_to_the_symbols_they_name`,
+> `test_the_probes_line_citations_resolve_too`, and
+> `test_a_stale_cite_in_the_readme_or_probe_names_the_resolved_line`), each red because a number in
+> a document had drifted from the tree. The carve-out's PERMISSION is unchanged (an address pin a
+> customer-facing artefact needs is still legal and still gated) and `tests/_cite_resolution.py` is
+> still KEPT; what changed is that it currently has NO caller. Whether the repo keeps a
+> consumer-less resolver is the owner's call, not this note's. (2) *"a design's own
 > table stays internally consistent"* — a document's own arithmetic is not behaviour either, so
 > a pin that recomputes a report's stated totals from its own rows was NOT kept: it reds when the
 > prose moves and never when the product misbehaves. ⛔ The carve-out's remaining example — *"a
