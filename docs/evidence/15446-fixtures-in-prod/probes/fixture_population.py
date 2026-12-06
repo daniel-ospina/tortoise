@@ -147,8 +147,14 @@ def _rpc(name: str, arguments: dict, key: str):
         headers={"Authorization": f"Bearer {key}",
                  "Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        raw = r.read().decode()
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = r.read().decode()
+    except OSError as e:
+        # The documented contract is 0 (clean) or 2 (could not read) — never a
+        # traceback with the shell's generic 1 (#15446 review, round 9 P2).
+        print(f"fixture_population: MCP {name} transport failure: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
     payload = json.loads(raw.split("data: ", 1)[1]) if raw.startswith("event: ") else json.loads(raw)
     if "error" in payload:
         print(f"fixture_population: MCP {name} -> {payload['error']}", file=sys.stderr)
@@ -313,10 +319,26 @@ def main() -> int:
         for pid in pids:
             try:
                 ent = _rpc("tortoise_get_point", {"id": pid}, key) or {}
-                rows.append({"id": pid, "resolves": bool(ent.get("id"))})
+                row = {"id": pid, "resolves": bool(ent.get("id"))}
+                if not row["resolves"]:
+                    # ⛔ A NON-ANSWER IS NOT AN ABSENCE. `tortoise_get_point` is served
+                    # through `_safe`, so a failed read arrives as the PAYLOAD
+                    # `{"error": ...}`; an armed cache answers `{"residency":
+                    # "not-hot"}`, which `mcp_server.py` states is "never an empty
+                    # answer (#7952)". Both carry no `id`, so both used to be written
+                    # as `resolves: false` and counted into `resolving` — letting this
+                    # leg report `34 named / 0 resolve`, the very reading README §4
+                    # cites as the Points-retirement proof, from 34 reads that did not
+                    # answer (#15446 review, round 9 P2).
+                    row["empty_entity"] = True
+                    row["empty_kind"] = ("error" if ent.get("error")
+                                         else "not-hot" if ent.get("residency")
+                                         else "absent")
+                rows.append(row)
             except SystemExit as e:
                 rows.append({"id": pid, "resolves": None, "error": str(e)})
-        unreadable = sum(1 for r in rows if r.get("resolves") is None)
+        unreadable = sum(1 for r in rows
+                         if r.get("resolves") is None or r.get("empty_kind") not in (None, "absent"))
         # ⛔ THE RECHECK STATES ITS OWN SHORTFALL. `pids` is derived from
         # `per_id[*].points` only, so a row WITHOUT that key drops its ids with nothing
         # to notice: the committed pair already shows 37 extracted points against 34
@@ -428,6 +450,9 @@ def main() -> int:
                                                        (conn.get("connected") or {}).items()}})
         except SystemExit as e:
             residual_cache_reads.append({"id": sid, "cache_resolves": None, "error": str(e)})
+        except Exception as e:  # a transport failure is "could not read", i.e. exit 2
+            residual_cache_reads.append({"id": sid, "cache_resolves": None,
+                                         "error": f"{type(e).__name__}: {e}"})
 
 
     # ── the RETIREMENT's own claims, re-read ──────────────────────────────
@@ -517,6 +542,10 @@ def main() -> int:
     control_broken = ((bool(args.verify_retirement) and not control_session_resolved)
                       or (bool(ids_from) and not control_point_resolved))
     points_unreadable = bool(points_recheck and points_recheck["unreadable"])
+    # ⛔ The residual walk is the ONLY measurement behind README §4's "a `:Session`
+    # node with this id is still in the graph", so a row that could not answer must
+    # not read as clean (#15446 review, round 9 P2).
+    residual_unreadable = any(r.get("cache_resolves") is None for r in residual_cache_reads)
 
     text = json.dumps(census, indent=1, sort_keys=False)
     if args.out:
@@ -535,7 +564,7 @@ def main() -> int:
     # An `unreadable` id is a door that did not answer, never a zero: it must not
     # be able to exit 0 and read as a clean census (#7952).
     return 0 if (g_["read_ok"] and not r_["unreadable_in_record"] and not control_broken
-                 and not points_unreadable) else 2
+                 and not points_unreadable and not residual_unreadable) else 2
 
 
 if __name__ == "__main__":

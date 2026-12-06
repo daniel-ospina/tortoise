@@ -140,10 +140,13 @@ BEFORE  key from ambient env: present
                               ^ authenticated: the write endpoint accepted the credential
 ```
 
-**Residual, stated rather than papered over.** The same secret is still reachable two ways, and
-both are deliberate: `TORTOISE_MCP_API_KEY` is required by the hosted MCP surface the fleet
-mandates, and `~/.tortoise/credentials.json` is the CLI/capture store. A process that
-*deliberately* reads either can still write to the live graph. Removing that would break the
+**Residual, stated rather than papered over.** On this box the secret is reachable **one** way —
+the environment, under two names (`TORTOISE_API_KEY` legacy alias at `~/keys.env:42`, and
+`TORTOISE_MCP_API_KEY`), the first of which is required by the hosted MCP surface the fleet
+mandates. `~/.tortoise/credentials.json` and `./.tortoise` are **both absent** here (measured), so
+the CLI/capture store is a *documented second leg of the credential ladder*, not a live path on
+this machine — the row above says so, and this paragraph must not contradict it. A process that
+*deliberately* reads the env can still write to the live graph. Removing that would break the
 product's own dogfood capture and memory writes. **Full isolation needs a destination, not
 another credential check**: experiments should target a non-production graph (the tenant already
 holds `live-v5` / `acl-verify-20261027`; `live-v4` is the canonical one per `#15138` §9), which is
