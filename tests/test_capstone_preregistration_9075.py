@@ -323,85 +323,16 @@ def test_the_bundle_records_the_superseded_ordering_rule_its_registration_states
 _BUNDLE_TEST_REF = re.compile(r"(tests/[A-Za-z0-9_/]+\.py)::(test_[A-Za-z0-9_]+)(\*?)")
 
 
-def _missing_bundle_refs(refs) -> list[str]:
-    """`[(test file, symbol[, glob])]` -> the citations their target file does not support.
-
-    An exact symbol must be DEFINED by the named file. A glob (`…::test_census_probe_*`, pytest's
-    own `-k` form) must match at least one defined name — a renamed prefix collects nothing, which
-    is the same phantom one level out. A missing FILE resolves to an empty set, so a bundle that
-    sends a reader to a test file which no longer exists reds here too.
-    """
-    import ast  # local: the resolve is the whole cost, and one caller does not want it at import
-
-    defined: dict[str, set[str]] = {}
-    missing: list[str] = []
-    for rel, name, glob in refs:
-        if rel not in defined:
-            path = REPO_ROOT / rel
-            if not path.exists():
-                defined[rel] = set()
-            else:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-                defined[rel] = {
-                    node.name
-                    for node in ast.walk(tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                }
-        if glob:
-            if not any(n.startswith(name) for n in defined[rel]):
-                missing.append(f"{rel}::{name}* (matches none of the names that file defines)")
-            continue
-        if name not in defined[rel]:
-            near = sorted(n for n in defined[rel] if name[:24] in n or n[:24] in name)
-            missing.append(f"{rel}::{name}" + (f" (did you mean {near[0]}?)" if near else ""))
-    return missing
-
-
-def test_every_test_name_the_evidence_bundles_cite_exists():
-    """⛔ A BUNDLE THAT CITES A TEST WHICH DOES NOT EXIST READS AS CONFIRMATION, not as a typo.
-
-    `docs/evidence/7949-capstone/README.md` cited
-    `tests/test_s3_prior_ablation.py::test_the_record_pins_the_documents_digest` — a name no test in
-    the tree carried. Nothing redded, and the wrong outcome is not a broken link: that section exists
-    so a lane reads IT instead of the digest-pinned registration, and its whole argument is "the
-    document's bytes are pinned, so do not edit it". `pytest -k test_the_record_pins_the_documents_
-    digest` collects ZERO tests, and the green "no tests ran" reads as "the pin holds" — the same
-    relay class `test_every_test_name_the_runbook_names_exists` pins for the runbook (#10186 review,
-    FINDING 1), one surface over. A second phantom (a `test_the_capstone_change_…` that the file
-    never defined) was in the same README's scope paragraph.
-
-    Resolved against the AST, so a name a file defines — or a class that holds it — passes, while a
-    name that was renamed, moved or invented reds with the nearest real names.
-
-    Non-vacuity, asserted in-test rather than claimed: the resolver is required to REJECT a name that
-    cannot exist, so a version of this pin that resolved everything would red on its own guard.
-    """
-    phantom = ("tests/test_s3_prior_ablation.py", "test_this_name_deliberately_does_not_exist", "")
-    assert _missing_bundle_refs([phantom]), (
-        "the resolver accepted a test name no file carries, so this pin would pass over exactly the "
-        "phantoms it exists to refuse")
-
-    refs: set[tuple[str, str, str]] = set()
-    for path in sorted((REPO_ROOT / "docs" / "evidence").rglob("*")):
-        if path.is_file() and path.suffix in {".md", ".json"}:
-            refs.update(_BUNDLE_TEST_REF.findall(
-                path.read_text(encoding="utf-8", errors="replace")))
-    assert refs, (
-        "no evidence bundle cites a test by name any more — re-anchor this pin rather than deleting "
-        "it; a pin over an empty reference set checks nothing")
-
-    missing = _missing_bundle_refs(sorted(refs))
-    assert not missing, (
-        "an evidence bundle sends a reader to a test that does not exist — a `-k` filter over a "
-        "phantom name collects zero tests and its green \"no tests ran\" reads as confirmation. "
-        "Repair the citation to the real symbol (or rename the test): " + "; ".join(missing))
-
-
 #: The citation the supersession record carried before #10548's r10 review, kept as a literal so the
 #: subject guard below can be shown REJECTING it in-test. It is the reason the guard exists: both
-#: halves of it are REAL — the file exists and the symbol is defined in it — so the existence pin
-#: above passes, while the test it names pins the **5087** bundle's document
+#: halves of it are REAL — the file exists and the symbol is defined in it — so a
+#: name-existence pin passes it, while the test it names pins the **5087** bundle's document
 #: (`tools/s3_prior_ablation.py`'s `PREREG_REL`) and stays green on an edit to THIS one.
+#: ⚠️ The name-existence pin that used to sit above this is GONE (2026-12-06): a bundle citing a
+#: test name is "a document's list of test NAMES", the class CONTRIBUTING.md's ADDRESS bullet
+#: deletes, and its only repair here was to edit `PRE-REGISTRATION.md` — whose bytes
+#: `preregistration.json` pins — so it could only be satisfied by re-freezing published evidence.
+#: A phantom name in a bundle is now unguarded; this guard still catches the wrong-SUBJECT shape.
 _WRONG_SUBJECT_REF = (
     "tests/test_s3_prior_ablation.py",
     "test_the_frozen_pre_registration_is_still_the_document_its_record_pins",

@@ -984,8 +984,8 @@ An earlier revision of it cited
 — a real name in a real file, which pins the **5087** document (`tools/s3_prior_ablation.py`'s
 `PREREG_REL`) and therefore stays GREEN on an edited 7949 registration. That is worse than citing
 nothing: it turns "unchecked" into "checked and green" for exactly the lane this paragraph is
-warning. `test_every_test_name_the_evidence_bundles_cite_exists` resolves a citation's *existence*
-and structurally cannot see its *subject*, so this one is held by
+warning. The (now deleted, 2026-12-06) `test_every_test_name_the_evidence_bundles_cite_exists`
+resolved a citation's *existence* and structurally could not see its *subject*, so this one is held by
 `tests/test_capstone_preregistration_9075.py::test_the_supersession_record_cites_the_pin_that_guards_this_bundles_bytes`
 instead — and reproduce it by hand by appending a byte to `PRE-REGISTRATION.md` and running the cited
 test (it must FAIL) before changing this line.

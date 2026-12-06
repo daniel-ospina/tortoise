@@ -1,6 +1,16 @@
 """ONE resolver for `file.py:LINE` citation pins — the drift is NAMED, not re-derived.
 
-⛔ THE PROBLEM THIS EXISTS FOR. An absolute line number is **derived data stored as
+⛔⛔ STATUS 2026-12-06 — NOTHING CALLS THIS MODULE ANY MORE. Every importer was deleted with
+the address pins it served: `tests/test_7949_capstone_measure.py` (the bundle sweep) and
+`tests/test_7949_capstone_verdict_check.py` (the README/probe cite rules). It is KEPT, not
+deleted, only because `CONTRIBUTING.md`'s `OVERRIDES:` address-pin carve-out keeps it — so
+read the rest of this docstring as the REASON the carve-out exists, not as a description of
+live machinery, and do not read any number in it as current (a number typed into prose goes
+stale on the next insertion; that is the defect this module names). WIRING IT BACK IS A
+DECISION, not a cleanup: an address pin a customer-facing artefact needs is still legal, and
+a consumer-less resolver is the owner's call recorded in `CONTRIBUTING.md`.
+
+⛔ THE PROBLEM THIS EXISTED FOR. An absolute line number is **derived data stored as
 a literal**, so every commit above it invalidates it:
 
     #10226 deleted 1,759 lines from tortoise/sdk.py  -> every cite below it drifted
@@ -25,9 +35,10 @@ fold, which is why it is green):
     "core:occurrence"))…'. The thing it names '"stats": _capture_stats_with_step_witness'
     is at sdk.py:19485 — re-point the cite to that line (do not delete it).
 
-So a drift stays RED (the doc's number is still checked, exactly as before: the
-assertion is NOT weakened to "the file exists") and the repair becomes mechanical:
-copy the line the message names. The next lane does not read `sdk.py` at all.
+So, while a pin existed, a drift stayed RED (the doc's number was still checked: the
+assertion was NOT weakened to "the file exists") and the repair became mechanical:
+copy the line the message names. That is the behaviour the surviving address pins in the
+two capstone test files would get from this module if anyone wired it back to them.
 
 ⚠️ THE LIMIT, stated so no reader over-reads this. A doc that stores a number can
 still go stale; making it structurally impossible is the SYMBOL form, which the repo
