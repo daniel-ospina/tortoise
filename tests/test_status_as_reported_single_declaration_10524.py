@@ -170,7 +170,7 @@ def test_an_absent_Object_status_still_reads_live(label):
 #
 # Non-vacuity, against the pre-fix text (the section leg reds on it):
 #   * pre-fix it named `§4.3`; §4 prints no Point idiom, so `in_section` reds.
-#   * the LINE leg is deleted (#15187's class): it pinned `ONTOLOGY.md:NNNN`, and
+#   * the LINE leg is deleted (#15330's class): it pinned `ONTOLOGY.md:NNNN`, and
 #     the doc growing is enough to red it with no product change — the section
 #     arm below grades the same consumer claim without an ordinal.
 
