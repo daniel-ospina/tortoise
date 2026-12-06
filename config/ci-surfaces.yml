@@ -191,8 +191,8 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `eee7e9b530518` (the tree this
-# branch has MERGED, so the reading is forward-only by construction), THIS head's POOL delta is ONE
+# `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `f999d92e721a` (the tip this
+# branch has now MERGED, so the reading is forward-only by construction), THIS head's POOL delta is ONE
 # member ADDED and none retired — `tests/test_15147_participation_predicate.py`, this lane's own
 # suite, dual `core`+`sdk` (TWO registrations, ONE pool member), carrying its own `durations` row — while no OTHER `durations` key moves (measured:
 # the forward set, the reverse set and the value-diff set are
@@ -355,19 +355,23 @@ version: 1
 # ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because these readings are
 # both true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier
 # base this resolution was taken against, whose data region below `fast_shards:` is NOT the one
-# carried here (that is `eee7e9b530518`'s — `main`'s, the tip this branch merged; `#15330`
-# (`bd08ba21199e5`) retired `tests/test_docs_citation_refs.py` and its `durations` row between them) — the forward difference is SEVEN members on this tree
-# (`test_15147_participation_predicate.py`, `test_15251_security_baseline.py`,
-# `test_15316_migration_targets_declared.py`, `test_audit_doc_pins.py`, `test_http_fixture_seam.py`,
-# `test_install_cpu_torch_constraint_15284.py`, `test_pip_constraints_gate.py`) and the backward
-# direction is THREE (`test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py`,
+# carried here (that is `f999d92e721a`'s — `main`'s, the tip this branch merged, two folds on from
+# the `eee7e9b530518` this clause was first cut against: between that reading and this one `#15330`
+# (`bd08ba21199e5`) retired `tests/test_docs_citation_refs.py` and its `durations` row, and `#15355`
+# pruned ELEVEN document-shape pins) — the forward difference is FIVE members on this tree
+# (`test_15147_participation_predicate.py`, `test_15316_migration_targets_declared.py`,
+# `test_http_fixture_seam.py`, `test_install_cpu_torch_constraint_15284.py`,
+# `test_pip_constraints_gate.py`) and the backward
+# direction is FOURTEEN (those eleven document-shape pins plus `test_8920_harness_pointer.py`,
+# `test_13634_9063_pointer_resolves.py` and
 # `test_docs_citation_refs.py`). ⛔ AN EARLIER CUT READ `[]` IN BOTH DIRECTIONS AT THAT BASE; that
 # was the reading of the tree the resolution was taken on, and it is not this head's.
 # Against `adab217981017`, the `origin/main` tip this lane started from, the same measurement is
-# NINE forward (those seven plus `test_14919_rest_ingest.py` (`#15164`) and
-# `test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR sat)
-# and the same THREE backward — every one of those two extra members had already reached `main` by
-# `189d8831`, which is why it names seven and not nine. The base alone does not identify a reading;
+# NINE forward — those five plus the four `189d8831`'s region already carried
+# (`test_10893_last_used_not_in_the_path.py`, `test_14919_rest_ingest.py` (`#15164`),
+# `test_15144_filing_discipline.py` (`#15144`) and `test_15170_record_tenant_count.py`, all `main`'s
+# landings while this PR sat) — and the same FOURTEEN backward, which is why the older base names
+# five and not nine. The base alone does not identify a reading;
 # the head does, so a base-bound sentence that does not name its head is a fact about the past
 # stated as one about now. Neither reading is carried: each names its base, and neither is a
 # blanket word about a ref that advances under it.
@@ -383,19 +387,21 @@ version: 1
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
 # it (or any `main` row) as this PR's delta credits a move this PR did not make. The four suite
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
-# (`#14916`), so none of them is this change's — this change's ELEVEN RETIREMENTS are the
-# document-shape pins, stated once in the head-delta clause above.
+# (`#14916`), so none of them is this change's — the ELEVEN RETIREMENTS are `main`'s record (the
+# document-shape pins `#15355` pruned out of the pool before this fold), and THIS head retires
+# NOTHING: the pool-delta clause above measures `rev = []`.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried — so the figures are the ones the head-delta clause above
-# states, measured here rather than restated from the other tree — and the ONE row it adds is what
-# re-packs the bins, which is the +0.7 s the slowest band moves (`795.2` -> `795.9`); no seconds
-# figure is quoted for the row itself, because `_row_claims` reads the row and not its weight — and the
-# tree with the verb rather than carried, which is why
-# they read `eight at 793.9 / four at 794.0` here against `origin/main`'s `eight at 795.1 /
-# four at 795.2` — each measured with the verb rather than one of them restated from the other, and
-# the -1.2 s on the worst shard between them is this delta's eleven retirements (`14.4 s / 12`
-# bins), the one row `main` added sitting in BOTH pools — and the
+# states, measured here rather than restated from either parent — and the ONE row it adds is what
+# re-packs the bins; no seconds figure is quoted for the row itself, because `_row_claims` reads the
+# row and not its weight.
+# Read with the verb on the three trees, the top bands are `ten at 794.7 / two at 794.6` here,
+# `eight at 793.9 / four at 794.0` on the fold's tip `main` (`f999d92e72`), and `ten at 795.9 / two
+# at 795.8` on this branch before the fold (`fa5572b481`) — so the -1.2 s between `main`'s two
+# readings is `#15355`'s eleven retirements, NOT this delta's (this delta retires nothing), and the
+# +0.8 s this ONE row puts back on a top band is the greedy packer re-cutting the bins, the one row
+# `main` added sitting in BOTH pools and so re-packing nothing — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ EVERY ROW IN THE DATA REGION BELOW
