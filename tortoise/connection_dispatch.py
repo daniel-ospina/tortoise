@@ -2044,8 +2044,20 @@ def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[s
     Returns ``(fired, cues)``. ``fired`` is true only when the two statements are
     one statement with a refutation on exactly one side: each side's negation cues
     are removed and the REMAINDERS MUST BE EQUAL (:func:`_localised_refutation`,
-    :data:`NEGATION_CUES`). *"the battery is replaceable"* / *"the battery is not
-    replaceable"* leaves ``{}`` on both sides ⇒ ``True``.
+    :data:`NEGATION_CUES`) — *"the battery is replaceable"* / *"the battery is not
+    replaceable"* reduces to the SAME remainder on both sides (``{'battery',
+    'replaceable'}``) ⇒ ``True``. ⛔ The test is remainder EQUALITY, never emptiness;
+    an empty remainder is refused outright below.
+
+    ⛔ What this is NOT, measured twice by review (``#15452``): **not** the seam's
+    `answer` comparison. :func:`question_scope` compares `tokens − subject_vocab −
+    ANSWER_FILLER`, because a scope already knows the two sides share a subject; this
+    takes raw STATEMENTS and has no subject vocabulary, so it is STRICTER. Measured
+    divergence: *"Renewal is replaceable"* / *"The Acme renewal is not replaceable"*
+    is ``contradiction`` inside a scope and ``False`` here. That is a known recall
+    gap (with contractions, one of two named in
+    `docs/evidence/15452-write-door-nand/README.md`) — it is not "the same rule"
+    and must not be described as such.
 
     ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
     The write door carried its OWN, second contradiction rule — a substring test
@@ -2054,7 +2066,7 @@ def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[s
     differing on the presence of "not" was announced as a ``NAND``. Measured on
     the ``#14924`` audit population (94 counted operators, both runs): **52 were
     labelled ``NAND``, 49 of them spurious**, including 9 of the 10 ``T-mitigation``
-    rows and every row of ``T-portfolio-reuse``. The two rules had to be ONE rule,
+    rows and 4 of the 5 ``T-portfolio-reuse`` rows. The two rules had to be ONE rule,
     on the shipped decider, or the next contract change lands in whichever copy its
     author happened to read — the ``#14910`` integrate-not-append defect.
 
@@ -2070,9 +2082,17 @@ def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[s
     """
     seq_a = _content_tokens(text_a)
     seq_b = _content_tokens(text_b)
+    cue_a = _refutation_cues_in(seq_a)
+    cue_b = _refutation_cues_in(seq_b)
+    # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
+    # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
+    # fires — announcing a NAND between two statements that say nothing. The seam's
+    # own callers cannot reach it (a scope needs two content-bearing assertions);
+    # this function is public and takes caller/graph text, so it refuses here.
+    if not ((frozenset(seq_a) | frozenset(seq_b)) - cue_a - cue_b):
+        return False, frozenset()
     fired, cues = _localised_refutation(
-        frozenset(seq_a), frozenset(seq_b),
-        _refutation_cues_in(seq_a), _refutation_cues_in(seq_b))
+        frozenset(seq_a), frozenset(seq_b), cue_a, cue_b)
     return fired, cues
 
 

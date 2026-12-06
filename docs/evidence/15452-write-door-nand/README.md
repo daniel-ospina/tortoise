@@ -34,7 +34,7 @@ describe a different population. Both legs below ran on a namespace of their own
 
 **Before** (`HEAD~1`, i.e. the tree the issue was filed against):
 
-```
+```text
 namespace=before-…  rows_scanned=4
 PROBE responds with contradicts = [{"candidate": "1a24c59ac26-…", "score": 2,
   "matched_input": "written",
@@ -48,10 +48,10 @@ STATED OPPOSITION contradicts = [{"candidate": "…", "score": 3,
 
 **After** (this tree):
 
-```
+```text
 namespace=after-…  rows_scanned=4
 PROBE responds with contradicts = []
-PROBE supports = [["IMPL", "2 shared term(s) with 'written'; a shared-term candidate only — no relation is asserted by either side"], …]
+PROBE supports = [["IMPL", "2 shared term(s) with 'written'; a shared-term candidate — IMPL is the default link to consider, neither side asserts it"], …]
 STATED OPPOSITION contradicts = [{"candidate": "…", "score": 3,
   "reason": "3 shared term(s) with 'written'; one side refutes the other with the SAME remaining claim",
   "relation": "NAND"}]
@@ -65,8 +65,18 @@ mechanism, the reason string and the `relation: "NAND"` are the same.
 
 The audit population is `docs/evidence/14911-nand-audit/nand-classification.json`
 (94 counted NAND operators, `source=dispatch`, both runs, carrying the audit's
-own class per row). Each row's `(a, b)` was fed to `TortoiseSDK._connection_report`
-with `b` as the stored row, and counted when the door announced `relation: NAND`:
+own class per row). `replay_rate.py` feeds each row's `(a, b)` to
+`TortoiseSDK._connection_report` with `b` as the stored row, and counts the rows
+the door announces as `relation: NAND`:
+
+```bash
+uv run python docs/evidence/15452-write-door-nand/replay_rate.py
+# and, from a checkout of the tree BEFORE this change:
+#   git worktree add --detach /tmp/t15452-before HEAD~1
+#   cd /tmp/t15452-before && uv run python \
+#       /home/cmux/tortoise/.worktrees/15452-nand/docs/evidence/15452-write-door-nand/replay_rate.py \
+#       --repo /tmp/t15452-before
+```
 
 | class | before | after |
 |---|---|---|
@@ -79,14 +89,34 @@ Per tier, before → after: `T-mitigation` 9/10 → 0/10, `T-cross-document` 9/1
 `T-same-name-different-parent` 4/6 → 0/6, `T-nand` 8/20 → 0/20, `T-easy` 2/3 → 0/3,
 `T-cross-sentence` 3/6 → 0/6, `T-enrich` 3/9 → 0/9, `T-evidence-ordering` 0/1 → 0/1.
 
-⛔ **The `0/4` on class (a) is not a recall regression this change invents.** #14924
-§0(b) replayed the same 94 rows through `main`'s triage arm
-(`question_scope` → `triage_pairs`) and got `held` for **all 94**, including all 20
-`T-nand` rows — the deterministic band has recall 0 on the corpus's own declared
-contradictions, and the model rung that would decide them is landed **off**
-(`TORTOISE_S3_DISPATCH_JEV`). The write door now applies the **same** rule as the
-shipped seam instead of a second, lexical one; the recall gap is the seam's,
-recorded at `#14924`, not this change's to close.
+⛔ **The `0/4` on class (a) IS a loss this change makes for THIS arm, and it is
+deliberate.** The three class-(a) announcements the door used to make came from
+the marker XOR being removed — i.e. from the rule the owner's ruling outlaws — so
+removing them is the ruling's cost, not an accident. For the SHIPPED SEAM the same
+silence is pre-existing rather than introduced: `#14924` §0(b) replayed these same
+94 rows through `main`'s triage arm (`question_scope` → `triage_pairs`) and got
+`held` for **all 94**, including all 20 `T-nand` rows, because the model rung that
+would decide them is landed **off** (`TORTOISE_S3_DISPATCH_JEV`).
+
+⛔ And the door's rule is **not the seam's predicate** — do not read the two rates
+as parity. The seam compares `answer` sets (`tokens − subject_vocab −
+ANSWER_FILLER`), because a scope already knows both sides share a subject; the door
+has no subject vocabulary and compares the FULL statements, so it is stricter.
+Measured divergence: *"Renewal is replaceable"* / *"The Acme renewal is not
+replaceable"* is `contradiction` inside a scope and `False` at the door. Two named
+recall gaps follow from that strictness, both **left open rather than papered over**:
+
+- a contest stated with extra content on one side (`…causes deadline slips in
+  checkout` / `…does not cause deadline slips`) does not localise;
+- contractions never localise, because `_TOKEN_RE` keeps the apostrophe so `can't`
+  is the token `can't` and never the cue `cant`: `stated_opposition("the battery
+  can't be replaced", "the battery can be replaced")` is `(False, frozenset())` — a
+  case the removed marker list DID catch (it carried `n't`). Fixing it means
+  changing the shared cue set, which the seam's owner measures with the `#14911`
+  eval instrument — not a drive-by in a NAND fix.
+
+Recall for a contradiction stated with DIFFERENT vocabulary is the model leg's, and
+it is landed off. That gap is recorded at `#14924`, and nothing here closes it.
 
 The audit's classifier has no class `(d)` (`constraint_derived`) populated in this
 artifact, so nothing here says anything about constraint-derived incompatibility —
