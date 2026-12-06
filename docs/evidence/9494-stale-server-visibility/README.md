@@ -90,11 +90,11 @@ Tortoise MCP: OK: … — ⚠️ SERVER CODE IS STALE: this server is serving th
 graph it imported at start and 2 file(s) changed on disk since (tortoise.sdk,
 tortoise.search_engine); restart it so it serves the repo's current code
 
-$ tortoise mcp-status           # OK line, stamp could not be read
-Tortoise MCP: OK: … — server code NOT measured (`tortoise_health` was refused or
-failed (ToolError); a key without `graphs:write` cannot read it — re-run with one,
-or call `tortoise_health` yourself), so this green says the endpoint answers, not
-that it serves the repo's code
+$ tortoise mcp-status           # OK line, stamp could not be read (scope refusal)
+Tortoise MCP: OK: … — server code NOT measured (`tortoise_health` was refused: Key
+lacks a graph data scope (graphs:read) for tool tortoise_health. — the stamp needs a
+key carrying a graph data scope (`graphs:read` is enough); re-run with one), so this
+green says the endpoint answers, not that it serves the repo's code
 ```
 
 **Cost of the per-reply stamp, measured on this tree:** `check()` = **0.55 ms**

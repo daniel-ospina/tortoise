@@ -1143,3 +1143,70 @@ def test_the_stamp_does_not_rebuild_or_re_serialize_the_payload(served_tool):
     assert _server_code_of(stamped) is not None
     # and the untampered value still round-trips
     assert stamped.structured_content == {"id": "pt_1", "note": "hi"}
+
+
+def test_a_refusal_that_is_not_about_scope_does_not_get_the_scope_remedy(_probe_client):
+    """⛔ A FIXABLE THIRD PART THAT CANNOT FIX THIS IS WORSE THAN NONE (#10183).
+
+    The dominant refusal in the state `mcp-status` is run to diagnose is NOT an
+    authz one: the server's own wait bound (`mcp_auth._TRANSPORT_WAIT_BOUND_S`, 10 s)
+    fires BEFORE this call's 20 s bound, so a wedged server answers with the
+    wait-bound refusal. Appending "provision `graphs:read`" to it sends the operator
+    to over-provision for a wedged process — the same defect as round 1's "the
+    server predates the measurement", one cause over (review finding, round 2).
+    """
+    from tortoise import mcp_auth, mcp_selfcheck
+
+    _probe_client(_FakeClient(refuse_with=mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.server_code is None
+    reason = verdict.server_code_reason
+    assert mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE.strip()[:40] in reason, (
+        "the server's own message must survive: " + reason)
+    assert "graphs:read" not in reason, (
+        "a scope remedy cannot fix a wedged server: " + reason)
+    assert "NOT measured" in verdict.line()
+
+
+def test_the_timeout_sentence_is_reachable_at_all(_probe_client):
+    """The bound's own message must be reachable (review finding, round 2).
+
+    fastmcp raises `MCPError | Request 'tools/call' timed out` on the client
+    timeout — NOT `TimeoutError` — so a separate `except TimeoutError` arm is
+    unreachable and the sentence that exists to say "the server may be wedged"
+    never printed. Detected by text here so both shapes reach it.
+    """
+    from tortoise import mcp_selfcheck
+
+    class _MCPErrorLike(Exception):
+        pass
+
+    _probe_client(_FakeClient(
+        raise_on_call=_MCPErrorLike("Request 'tools/call' timed out")))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.server_code is None
+    assert "did not answer within" in verdict.server_code_reason
+    assert "wedged" in verdict.server_code_reason
+    assert "NOT measured" in verdict.line()
+
+
+def test_the_named_stamp_channel_wins_over_a_lookalike_top_level_field():
+    """`server_code` is the stamp's ADDRESS; the whole payload is only a candidate.
+
+    If the health payload ever grows its own top-level `stale` (graph data has a
+    live staleness concept), the heuristic must not win over the stamp — it would
+    print a plain green over `server_code.stale: true`.
+    """
+    from tortoise import mcp_selfcheck
+
+    payload = {"stale": False,  # a hypothetical graph-data field
+               "server_code": {"stale": True, "changed_count": 1,
+                               "changed": [{"module": "tortoise.sdk"}], "hint": "restart"}}
+
+    stamp = mcp_selfcheck._stamp_from_payload(payload)
+
+    assert stamp is payload["server_code"], stamp

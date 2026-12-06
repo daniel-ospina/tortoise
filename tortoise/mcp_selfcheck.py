@@ -1539,8 +1539,8 @@ class Verdict:
     #: is fresh by construction and can never notice that the SERVER is old.
     server_code: dict | None = None
     #: Why `server_code` is `None`, in the fixable form the AX rule requires
-    #: (#10183) — e.g. a key that lacks the `graphs:write` scope the health tool
-    #: needs. Empty when the stamp was measured.
+    #: (#10183) — e.g. a key carrying no graph data scope (`graphs:read` is enough:
+    #: `tortoise_health` is `risk="read"`). Empty when the stamp was measured.
     server_code_reason: str = ""
 
     @property
@@ -4209,7 +4209,15 @@ def _stamp_from_payload(payload: object) -> dict | None:
     """
     if not isinstance(payload, dict):
         return None
-    for candidate in (payload, payload.get("server_code")):
+    # ⛔ THE NAMED CHANNEL FIRST. `server_code` is the stamp's address; the whole
+    # payload is only a CANDIDATE because a caller may hand the stamp itself. The
+    # order matters the day the health payload grows its own top-level `stale` (graph
+    # data has a live staleness concept — `graph_overview(section="stale")`): the
+    # heuristic would then win over the stamp and a plain green could be printed
+    # over `server_code.stale: true` (review finding, round 2; inert today —
+    # `monitoring.metrics()` has no top-level `stale` — and fixed rather than left
+    # as a trap for whoever adds one).
+    for candidate in (payload.get("server_code"), payload):
         if isinstance(candidate, dict) and "stale" in candidate:
             return candidate
     inner = payload.get("result")
@@ -4218,6 +4226,23 @@ def _stamp_from_payload(payload: object) -> dict | None:
         if isinstance(inner_stamp, dict) and "stale" in inner_stamp:
             return inner_stamp
     return None
+
+
+def _authz_scope_leads() -> tuple[str, ...]:
+    """The refusal leads that mean "this key lacks a graph data scope".
+
+    Taken from `mcp_auth` rather than re-spelled, so the classifier cannot drift
+    from the producer of the message. Lazy import + a defensive fallback: this
+    module is imported by the CLI on boxes where the graph stack is absent, and a
+    status command must not become unimportable because of a diagnostic nicety.
+    """
+    try:
+        from tortoise import mcp_auth
+        return (mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD,
+                mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD)
+    except Exception:
+        return ("Key lacks a graph data scope (graphs:read) for tool ",
+                "Key lacks graphs:write scope for tool ")
 
 
 def _refusal_text(result) -> str:
@@ -4252,20 +4277,44 @@ async def _server_code_from(client) -> dict | str | None:
         result = await client.call_tool(_SERVER_CODE_TOOL, {},
                                         timeout=_SERVER_CODE_TIMEOUT_S,
                                         raise_on_error=False)
-    except TimeoutError:
-        return (f"`{_SERVER_CODE_TOOL}` did not answer within "
-                f"{_SERVER_CODE_TIMEOUT_S:.0f}s")
     except Exception as exc:
+        # ⛔ THE TIMEOUT ARRIVES AS `MCPError`, NOT AS `TimeoutError` — measured
+        # against a real client with `timeout=0.15` on a sleeping tool: fastmcp
+        # raises `MCPError | Request 'tools/call' timed out`, and `isinstance(e,
+        # TimeoutError)` is False. A separate `except TimeoutError` arm was
+        # therefore UNREACHABLE (review finding, round 2), so the branch that was
+        # supposed to print the bound's own sentence never printed it. The bound
+        # still fires; only its message was lost. Detected by TEXT here so both
+        # the SDK's shape and a bare asyncio timeout reach the same sentence.
+        detail = _first_line(exc)
+        if isinstance(exc, TimeoutError) or "timed out" in detail.lower():
+            return (f"`{_SERVER_CODE_TOOL}` did not answer within "
+                    f"{_SERVER_CODE_TIMEOUT_S:.0f}s ({detail}) — the server may be "
+                    f"wedged; restart it, then re-run `tortoise mcp-status`")
         return (f"`{_SERVER_CODE_TOOL}` could not be called "
-                f"({type(exc).__name__}: {_first_line(exc)}) — re-run once the "
-                f"transport is healthy, or call `{_SERVER_CODE_TOOL}` yourself")
+                f"({type(exc).__name__}: {detail}) — re-run once the transport is "
+                f"healthy, or call `{_SERVER_CODE_TOOL}` yourself")
     # ⛔ A REFUSAL IS A RESULT, NOT AN EXCEPTION. Cheap enough to check first, and
     # the order is the point: reading the stamp before this branch is what turned
     # "the key lacks a graph scope" into "the server predates the measurement".
+    #
+    # ⛔ AND THE SCOPE REMEDY IS ONLY FOR A SCOPE REFUSAL. Round 1 fixed one
+    # universal false explanation ("the server predates the measurement"); appending
+    # the scope clause to EVERY refusal is the same defect one cause over — a wedged
+    # server answers with the wait-bound refusal (`_TRANSPORT_WAIT_BOUND_S = 10s`,
+    # i.e. BEFORE this call's 20 s bound), and telling an operator to provision
+    # `graphs:read` for a wedged server is an actionable and wrong third part
+    # (#10183). The leads come from the producer; anything else quotes the server's
+    # own message, which for the wait-bound case already carries its retry guidance.
     if getattr(result, "is_error", False):
-        return (f"`{_SERVER_CODE_TOOL}` was refused: {_refusal_text(result)} — the "
-                f"stamp needs a key carrying a graph data scope "
-                f"(`{_SERVER_CODE_SCOPE}` is enough); re-run with one")
+        text = _refusal_text(result)
+        if text.startswith(_authz_scope_leads()):
+            return (f"`{_SERVER_CODE_TOOL}` was refused: {text} — the stamp needs a "
+                    f"key carrying a graph data scope "
+                    f"(`{_SERVER_CODE_SCOPE}` is enough); re-run with one")
+        return (f"`{_SERVER_CODE_TOOL}` was refused: {text} — the stamp was not "
+                f"read; `{_SERVER_CODE_TOOL}` answers it directly once the server "
+                f"can serve calls")
     meta = getattr(result, "meta", None) or {}
     tortoise_meta = meta.get("tortoise") if isinstance(meta, dict) else None
     if isinstance(tortoise_meta, dict):
