@@ -53,7 +53,7 @@ def _pin_scratch_env(monkeypatch, root):
     box that had followed `AGENTS.md`'s `export` also got a live `tortoise signup` spent from pytest
     (measured). A list repeated four times is a list that drifts; this one cannot.
     """
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+    for name in (*scratch_tenant.AMBIENT_NAMES,):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(scratch_tenant.STORE_ENV, raising=False)
     monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: root)
@@ -136,6 +136,58 @@ def test_run_puts_the_disposable_credential_in_force(clean_env, monkeypatch):
     assert payload["mcp_key"] == "tt_scratch_key", payload
     assert payload["mcp_url"] == "https://scratch.example.test/mcp/", payload
 
+
+
+def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatch):
+    """The credential names are not the only door to a REAL graph (`#15429`'s review).
+
+    `TORTOISE_DB_URI` / `TORTOISE_DB_PATH` / `TORTOISE_RECORD_SCRATCH_DSN` name where an SDK
+    constructor points, so a child that builds one directly would write the AMBIENT graph while the
+    `run` banner said "ambient credential names removed" — the same
+    production-write-credential-ambient failure one door over. Both halves are asserted, because the
+    scrub must not be so wide that a lane cannot deliberately address the local graph.
+    """
+    _store(clean_env / ".tortoise", org_id="org-throwaway")
+    for name in scratch_tenant.AMBIENT_GRAPH_NAMES:
+        monkeypatch.setenv(name, "ambient-must-not-reach-the-child")
+    probe = clean_env / "probe.json"
+    child = (
+        "import json, os\n"
+        f"open({str(probe)!r}, 'w').write(json.dumps({{\n"
+        "    n: os.environ.get(n) for n in ("
+        "         'TORTOISE_DB_URI', 'TORTOISE_DB_PATH',"
+        "         'TORTOISE_RECORD_SCRATCH_DSN')}))\n"
+    )
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
+    assert set(json.loads(probe.read_text()).values()) == {None}, probe.read_text()
+
+    # …and a lane that WANTS the local graph states it, which is the point of the scrub.
+    explicit = clean_env / "explicit.json"
+    child = (
+        "import json, os\n"
+        f"open({str(explicit)!r}, 'w').write(json.dumps(os.environ.get('TORTOISE_DB_URI')))\n"
+    )
+    assert scratch_tenant.main(
+        ["run", "--", "env", "TORTOISE_DB_URI=bolt://:pw@localhost:6379/local",
+         sys.executable, "-c", child]) == 0
+    assert json.loads(explicit.read_text()) == "bolt://:pw@localhost:6379/local"
+
+
+def test_an_unwritable_temp_directory_is_a_refusal_not_a_traceback(clean_env, monkeypatch, capsys):
+    """`mkdtemp` sits BEFORE the mint's `try:`, and `main()` catches only `Refused`.
+
+    A full or unwritable `TMPDIR` therefore escaped as a raw traceback — the class this file closes
+    for `read_store` (`RecursionError`), `_unlink_store` (`OSError`) and a NUL-bearing key
+    (`ValueError`). Nothing has been minted when this fails, so the refusal must KEEP nothing.
+    """
+    def explode(*_args, **_kwargs):
+        raise PermissionError("TMPDIR is not writable or full (ENOSPC)")
+
+    monkeypatch.setattr(scratch_tenant.tempfile, "mkdtemp", explode)
+    assert scratch_tenant.main(["init"]) == 1, "an OSError from mkdtemp escaped main()"
+    captured = capsys.readouterr()
+    assert "TMPDIR" in captured.err and "ENOSPC" in captured.err, captured.err
+    assert "Traceback" not in captured.err, captured.err
 
 
 def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monkeypatch, capsys):

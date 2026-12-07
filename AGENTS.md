@@ -738,6 +738,7 @@ it was always the production one.
 **The sanctioned destination — use it instead:**
 
 ```bash
+export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"        # FIRST — one mint per BOX, not per checkout
 uv run python tools/scratch_tenant.py init            # once per BOX (see the budget below)
 uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
 uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
@@ -758,7 +759,13 @@ the key in the **project-local `./.tortoise`**, which is gitignored. `run` execu
 `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
 the *disposable* key in their place, because `resolve_connection` reads the environment first: one
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
-elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+elsewhere. ⛔ **The graph destinations are removed for the same reason** — `TORTOISE_DB_URI`,
+`TORTOISE_DB_PATH` and `TORTOISE_RECORD_SCRATCH_DSN` are scrubbed too, because the credential names
+are not the only door to a real graph: an experiment that constructs a `TortoiseSDK()` directly would
+write whatever graph the ambient DSN named, which is the same *production-credential-ambient* failure
+one door over. A lane that genuinely wants the local graph passes it explicitly
+(`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice rather than an
+inheritance. `run` also refuses a store that is not a disposable target (same key or team as an ambient
 credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
 store `tortoise init --api-key` writes, which has no recovery token.
 

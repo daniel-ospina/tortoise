@@ -129,6 +129,18 @@ DEFAULT_API_URL = "https://api.premiselabs.co"
 AMBIENT_KEY_NAMES: tuple[str, ...] = tuple(_CLIENT_KEY_NAMES)
 AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 
+#: ⛔ The credential names are not the only door to a REAL graph. `#15429`'s review measured that a
+#: child of `run` still inherited `TORTOISE_DB_URI`, `TORTOISE_DB_PATH` and
+#: `TORTOISE_RECORD_SCRATCH_DSN` — so an experiment that constructs a `TortoiseSDK()` directly wrote
+#: whatever graph the ambient DSN named, which is the "production write credential, ambient" failure
+#: one door over from the one this tool exists to close. Removed for the same reason as the keys; a
+#: lane that genuinely wants the local graph states it explicitly (`run -- env TORTOISE_DB_URI=… …`),
+#: which makes the destination a stated choice instead of an inheritance.
+AMBIENT_GRAPH_NAMES = ("TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN")
+
+#: Every name `run`/`init` removes from a child — one tuple, so the scrub sites cannot drift apart.
+AMBIENT_NAMES: tuple[str, ...] = (*AMBIENT_KEY_NAMES, *AMBIENT_URL_NAMES, *AMBIENT_GRAPH_NAMES)
+
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
 
@@ -426,9 +438,18 @@ def _mint(argv: list[str], *, target: Path) -> int:
     # interruptible, and an interrupt there would have to decide the keep/delete verdict while holding
     # the only copy of a fresh token.
     ambient = ambient_identity() or {}
-    env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
-    tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
+    env = {k: v for k, v in os.environ.items() if k not in AMBIENT_NAMES}
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
+    except OSError as exc:
+        # ⛔ The `Refused` contract is "a refusal the operator can act on — never a traceback", and
+        # this call sits BEFORE the `try:` that keeps a mint, so an unwritable/full TMPDIR escaped
+        # `main()`'s handler entirely (measured: `ESCAPED main(): PermissionError`). Nothing has been
+        # minted at this point, so there is no state to keep and a plain refusal is the whole story.
+        raise Refused(
+            f"could not create an isolated HOME under {tempfile.gettempdir()}: {exc} — "
+            "the mint needs a writable temporary directory (TMPDIR)"
+        ) from exc
     keep = False
     # Set only on the deliberate same-team refusal, so the cleanup warning below can name what it is
     # actually leaving behind: a PRODUCTION credential, not a disposable one.
@@ -972,8 +993,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         command = command[1:]
     if not command:
         raise Refused("nothing to run — usage: `run -- <command> [args…]`")
-    env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
+    env = {k: v for k, v in os.environ.items() if k not in AMBIENT_NAMES}
     # The DISPOSABLE credential is passed in the environment — deliberately. It is not ambient in the
     # sense this issue is about (a production credential every process inherits); it is the target the
     # lane just asked for, and passing it is what keeps the guarantee TRUE for a child that `cd`s
@@ -993,12 +1013,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     env["TORTOISE_MCP_URL"] = f"{base}/mcp/"
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) at {base} with the ambient "
-          f"credential names removed: {' '.join(command)}", file=sys.stderr)
+          f"credential, endpoint and graph-destination names removed: {' '.join(command)}",
+          file=sys.stderr)
     # ⛔ A NUL in any exported value makes `subprocess.run` raise `ValueError` ("embedded null
     # byte"), which is neither `OSError` nor `Refused` — so it escaped `main()` as a raw traceback.
     # A NUL-bearing key cannot be a credential the product resolves, so refuse it by name, and widen
     # the handler below for the same class.
-    for name in (*AMBIENT_KEY_NAMES, "TORTOISE_API_URL", "TORTOISE_MCP_URL"):
+    for name in (*AMBIENT_NAMES,):
         if "\0" in str(env.get(name) or ""):
             raise Refused(
                 f"the store at {_store_target()} supplies a value for {name} containing a NUL "
