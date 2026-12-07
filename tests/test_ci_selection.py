@@ -27035,7 +27035,7 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 
 
-def test_the_surface_audit_separates_the_lane_from_drift():
+def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
     # The lane file is unregistered ON PURPOSE — that is what the lane means.
     # Listing it under "files in NO surface" reads as drift, and the obvious
     # fix for that reading is to re-register the file into a surface, which
@@ -27045,11 +27045,38 @@ def test_the_surface_audit_separates_the_lane_from_drift():
     # first version of the render fix read `report["manifest"]` — a key the
     # report does not carry — so it silently evaluated to an empty list and
     # the note never appeared. A fix that cannot fail is not a fix.
-    r = surface_audit(load_manifest())
+    #
+    # ⛔ A FIXTURE TREE, NOT `tests/` ITSELF (#14948 / #14775). This row used to
+    # call `surface_audit(load_manifest())` with the REAL manifest and the REAL
+    # tests tree, so every run AST-scanned the whole population the audit walks
+    # (`tests_dir.rglob("test_*.py")` minus `tests/e2e/` = 1,553 files at
+    # `b3d19b63e4`; not the 1,694 that the whole `*.py` tree holds, which is the
+    # count an earlier draft of this comment quoted — corrected by review P2).
+    # Measured cost: 50.18 s call + 4.21 s setup here (16-core, quiet) and 363 s
+    # on the box that reported #14775 — against this item's own 300 s budget on
+    # that box, i.e. a permanent false red on whichever lane ran it. The cost was
+    # recomputed on every unrelated landing too — the audit walks the tree, so a
+    # new test file anywhere raised it. The two CLAIMS are about classification,
+    # not about the size of the tree, so they ride the same synthetic repo the
+    # rest of this family uses (`_audit_repo`) with the REAL manifest: the lane
+    # file is classified into the lane and never into drift, and the renderer
+    # names the lane.
+    repo = _audit_repo(tmp_path, {
+        f"tests/{THE_EXPENSIVE_EVAL}": "import os\n",
+        "tests/test_unregistered.py": "import os\n",
+    })
+    m = load_manifest()
+    assert THE_EXPENSIVE_EVAL in on_demand_files(m), (
+        "setup: the REAL manifest must lane the file, or the arm below is vacuous")
+    r = surface_audit(m, repo=repo, tests_dir=repo / "tests")
     assert THE_EXPENSIVE_EVAL not in r["no_surface"], (
         "a lane file is not drift — it is classified, into a lane")
     assert THE_EXPENSIVE_EVAL in r["on_demand"], (
         "the report must carry the lane, or the renderer cannot show it")
+    # Non-vacuity: an unregistered file with no lane IS drift in the same report.
+    assert "test_unregistered.py" in r["no_surface"], (
+        "control: the same fixture must report an unlaned, unregistered file as "
+        "drift — if this passes, `no_surface` is empty for everything")
     rendered = render_surface_audit(r)
     assert "in the on_demand lane" in rendered, (
         "the rendered audit must name the lane; the fix that read a missing key "
