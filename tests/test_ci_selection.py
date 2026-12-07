@@ -23398,8 +23398,10 @@ def _sibling_write_targets(text: str) -> list[str]:
     with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
     followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
     long option (`--outp=`) — git 2.43.0 REFUSES that spelling for every read-only subcommand this
-    arm grades (`fatal: unrecognized argument`, because `--output` is handled outside
-    `parse_options`), so the arm's lack of abbreviation support is a HEDGE here, not a measured hole
+    arm grades, though not with one message: `log`/`show` print `fatal: unrecognized argument`
+    (rc 128) while `diff` prints its `usage:` block (rc 129), because `--output` is a diff option
+    handled outside `parse_options`, so no abbreviation is expanded at all. Either way the arm's
+    lack of abbreviation support is a HEDGE here, not a measured hole
     — and any program that writes
     the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
     sibling arms' disclosed residual as a whole.
