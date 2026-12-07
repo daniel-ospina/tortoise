@@ -272,7 +272,8 @@ def test_a_claim_attached_to_the_resolved_entity_reaches_the_verdict(
     assert retired not in ids, (
         "a superseded claim is not a contradiction target — the leg reads the "
         "canonical terminal predicate, not 'any attached row'")
-    assert search["structural_prior"] == {"entities": 1, "rows": 2, "error": None}
+    assert search["structural_prior"] == {"entities": 1, "rows": 2, "error": None,
+                                         "ran": True}
 
     # The payoff, at the product grain: the classifier now REACHES the changed
     # value through the traversed prior and names the id it supersedes. A
@@ -485,7 +486,8 @@ def test_a_partial_traversal_says_partial_not_did_not_run():
                            "failed": {}},
         "query_results": {"ran": ["object:Acme", "point:Acme"], "failed": []},
         "structural_prior": {"entities": 2, "rows": 1,
-                             "error": "RuntimeError: subject label timeout"},
+                             "error": "RuntimeError: subject label timeout",
+                             "ran": True},
     }
     rendered = v2._render_search_results(partial)
     assert "did not COMPLETE" in rendered, (
@@ -797,3 +799,45 @@ def test_the_leg_is_bounded_per_run(monkeypatch, live_backend, graph):
     assert len(found) == cap, (
         f"the per-run cap must retain exactly {cap} traversed rows, kept "
         f"{len(found)} of {len(seeded)} seeded")
+# ── 10. a STARVED run says partial, not "did not run" ──────────────────────
+
+
+def test_a_starved_run_with_zero_rows_says_partial_not_did_not_run(
+        monkeypatch, live_backend, graph):
+    """`rows: 0` is not the discriminator for "did the traversal run".
+
+    The pass/fail split in the S4 note keyed on `rows`, so a run where the entity
+    legs DID traverse and answered, but the enrichment read failed and nothing
+    survived, rendered "the ATTACHMENT TRAVERSAL did not run" directly beside
+    `entities: 1` — the note contradicting the report it prints (measured, #15470
+    review). `ran` is the signal; this arm covers the `rows: 0` half of the split,
+    which the `rows > 0` arm above cannot.
+
+    FALSIFIER — value: the wording in the rendered prompt for a run whose report is
+    `{entities: 1, rows: 0, error: <enrichment>, ran: True}`.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    # A text-leg candidate that is attached to NOTHING: the enrichment read runs
+    # (so its failure is reachable) but no attachment is ever traversed.
+    orphan = graph.claim("An unrelated claim about the weather.")
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": orphan, "content": "An unrelated claim about the weather.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(_EnrichBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}], "points": [{"content": "weather"}]}, "")
+
+    report = search["structural_prior"]
+    assert report["rows"] == 0 and report["entities"] >= 1, (
+        f"this arm needs a run with seeds and zero surviving rows; got {report!r}")
+    assert report["ran"] is True, (
+        "the leg answered a label, so `ran` must be True even with zero rows — "
+        f"got {report!r}")
+    rendered = v2._render_search_results(search)
+    assert "did not COMPLETE" in rendered, (
+        "a run that traversed but kept nothing is PARTIAL, not absent:\n" + rendered)
+    assert "ATTACHMENT TRAVERSAL did not run" not in rendered, (
+        "the absolute wording contradicts `entities >= 1` in the same report:\n"
+        + rendered)

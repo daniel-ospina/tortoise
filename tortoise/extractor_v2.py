@@ -3212,7 +3212,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     because they land in the same list.
     """
     report: dict = {"entities": sum(len(v) for v in seeds.values()),
-                    "rows": 0, "error": None}
+                    "rows": 0, "error": None, "ran": False}
     if enrich_error:
         # The point-side seeds were never read, so a missing attachment below is NOT
         # evidence of absence. Reported as PARTIAL (rows may still be > 0 through the
@@ -3270,6 +3270,15 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             "WITH e, p ORDER BY coalesce(p.createdAt, '') DESC, p.id "
             "WITH e, collect(p)[0..$fetch] AS pts "
             "UNWIND pts AS p "
+            # ⛔ NO terminal `ORDER BY` here, and that is deliberate: the ranking is
+            # taken from each row's OWN `(created_at, id)` key in Python. Ordering at
+            # this `RETURN` would also have to survive an AGGREGATION
+            # (`collect(DISTINCT e.name)`), and FalkorDB 6.0.1 does not carry `ORDER BY`
+            # through `collect` — measured twice on this branch, first as a slice that
+            # returned an arbitrary subset and then as a row order that reached the
+            # caller in hash order. So the two `ORDER BY`s above and the `$fetch` slice
+            # are a COST bound; correctness comes from the sort on the row's own key in
+            # `_structural_prior_rows`, so "capped" and "ranked" cannot disagree.
             "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, "
             "collect(DISTINCT e.name), collect(DISTINCT e.id)"
         )
@@ -3302,6 +3311,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                         "fetch":
                             _STRUCTURAL_PRIOR_PER_ENTITY
                             * _STRUCTURAL_ECHO_OVERFETCH}).result_set
+            # A query ANSWERED: the traversal executed, which `rows: 0` alone cannot
+            # say once a PARTIAL failure exists. Set per answered label, not before the
+            # loop: an unreachable graph raises here for every label, so nothing was
+            # traversed and the render must still say "did not run" (the arm that pins
+            # that wording uses a projection whose read raises). Between the two, a run
+            # that answered one label and failed another is PARTIAL and says so.
+            report["ran"] = True
             # ⛔ The shading is INSIDE the `try` on purpose: an `IndexError` on a
             # short row, or a result set that raises while iterating, would
             # otherwise escape this leg and abort the capture — the docstring's
@@ -3695,12 +3711,20 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # measured absence, which §4.4 I1 makes
                                        # license a CREATE.
          "points": [{id, content, kind}],
-         "structural_prior": {entities: int, rows: int, error: str|None},
+         "structural_prior": {entities: int, rows: int, error: str|None,
+                              ran: bool},
                                        # #15456: the traversal leg's own record.
                                        # `rows` are ALREADY inside `points`
                                        # (they are added to the same union the
                                        # classifier reads); this only says how
-                                       # the leg went. `error` set + `rows: 0`
+                                       # the leg went. `ran` is the ONE "did it
+                                       # execute" signal: `rows: 0` alone cannot
+                                       # separate "traversed, nothing attached"
+                                       # from "stopped before the query" once a
+                                       # PARTIAL failure exists (a failed
+                                       # enrichment read leaves zero point-side
+                                       # seeds while the entity legs still
+                                       # traversed). `error` set + `ran: False`
                                        # means the traversal did not run — the
                                        # graph is NOT proven attachment-free.
          "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
@@ -3747,7 +3771,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
              "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
              "query_results": {"ran": [], "failed": []},
-             "structural_prior": {"entities": 0, "rows": 0, "error": None}}
+             "structural_prior": {"entities": 0, "rows": 0, "error": None,
+                                  "ran": False}}
     if not _is_searchable_backend(mode, sdk):
         store = ("FalkorDBLite (embedded)"
                  if _sdk_backend_is_embedded(sdk) else repr(mode))
@@ -4249,13 +4274,15 @@ def _render_search_results(search: dict) -> str:
     _structural = search.get("structural_prior") or {}
     if _structural.get("error"):
         # ⛔ TWO shapes, because the leg has two failure modes and the absolute
-        # wording was wrong for one of them: a per-LABEL failure sets `error` and
-        # CONTINUES, so the other label's rows are real and are rendered in this
-        # same prompt. Telling the reviewer "did not run" directly above rows the
-        # leg did return is a claim the prompt itself falsifies. `rows == 0` is
-        # the documented "did not run" signal; `rows > 0` is PARTIAL, and it says
-        # the rows are real — the same split `failure_policy.lookup_note` draws.
-        if _structural.get("rows"):
+        # wording was wrong for one of them: a per-LABEL or enrichment failure sets
+        # `error` and CONTINUES, so rows that WERE traversed are real and are
+        # rendered in this same prompt. Telling the reviewer "did not run" directly
+        # above rows the leg did return is a claim the prompt itself falsifies.
+        # ⛔ `ran` — NOT `rows` — is the discriminator: a failed enrichment read can
+        # leave `rows: 0` on a run that DID traverse the entity-leg seeds, and keying
+        # the split on `rows` asserted "the ATTACHMENT TRAVERSAL did not run" beside
+        # `entities: 1` (measured, #15470 review).
+        if _structural.get("ran"):
             _sp_what = (
                 "the ATTACHMENT TRAVERSAL did not COMPLETE — "
                 f"{_structural['error']}; the prior rows below ARE real, but "
@@ -7799,8 +7826,17 @@ _STRUCTURAL_PRIOR_PER_ENTITY = 8
 #: turn Points evict every genuine attached prior (#15456 review P2, measured).
 #: The final per-entity cut is re-applied in Python, after the drop, in the same
 #: newest-first order — this constant only sets the over-fetch headroom, so it
-#: trades one bounded read for the drop not being starved. Bounded, never
-#: unbounded: `8 x 8 = 64` candidates per resolved entity per label.
+#: trades one bounded read for the drop not being starved.
+#:
+#: ⛔ The bound is PER ENTITY PER LABEL (`8 x 8 = 64`), and that is NOT the run's
+#: fetches: the slice is cut in the GRAPH, so `seeds x 64 x labels` rows cross the
+#: socket before the Python-side cut discards all but `_STRUCTURAL_PRIOR_PER_ENTITY`
+#: per entity. `seeds` is every pre-fold entity row PLUS every attached id of every
+#: candidate point (whose own window is `_POINT_PRIOR_WINDOW` per query), so on a
+#: capture whose point leg fills its windows this is a real transfer, not 64 rows —
+#: `_STRUCTURAL_PRIOR_MAX_SEEDS` below is what caps it. Stated rather than derived
+#: from the constant, because "bounded" here is a bound on what the leg CONTRIBUTES
+#: (`_STRUCTURAL_PRIOR_MAX_ROWS`), not on what it reads.
 _STRUCTURAL_ECHO_OVERFETCH = 8
 #: Hard ceiling on rows the structural leg contributes to ONE capture's prior set
 #: — the set ``classify_consolidation`` scans per candidate claim, so it is a
