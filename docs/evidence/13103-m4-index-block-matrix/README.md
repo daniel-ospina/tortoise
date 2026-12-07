@@ -51,14 +51,16 @@ the same way is not measured in that record"* — and hands that leg to M4.
 
 `docs/evidence/12766-fulltext-restore/` settled the fulltext leg: it **does** block, 0.405 s
 restore / 358.9 ms bystander at 20 000 nodes. That record is the prior work and this one extends it
-rather than re-deriving it. **It also states, twice, what it could not do**, and both gaps are what
-this matrix exists to close:
+rather than re-deriving it. **It also states what it could not do**, and those gaps are what
+this matrix exists to close — ⛔ the first two rows are #12766's own words, the third is **this
+record's observation** (that record never claims to have measured a both-index arm), so the column
+header says which is which rather than counting them:
 
-| gap, in #12766's own words | why it matters | what this record does |
+| gap (quoted from #12766, or observed here) | why it matters | what this record does |
 |---|---|---|
 | *"the vector comparison row is itself **cross-engine and cross-payload** (42201 / 9.66 MB at 20 000; 60001 / 43.19 MB at 90 000), which is why it is used for direction only"* | the one number §7's feasibility worry rests on has **never** been compared to fulltext on a common engine and payload | all four arms here run on **one engine (42006)** and **one payload**, so the ratio is a ratio |
 | its bystander *"does not measure **other graphs** specifically"* (its §10) | the stake is a **cross-tenant** stall, and a `PING` measures serving-ness, not another tenant's query | the bystander issues a **real Cypher query against a different graph** |
-| no arm carrying **both** indexes | nobody has measured whether the kept fulltext cost adds to the removed vector cost or is dominated by it | arm **D** |
+| ⚠️ **observed here, not stated there:** no arm carrying **both** indexes | nobody has measured whether the kept fulltext cost adds to the removed vector cost or is dominated by it | arm **D** |
 
 ## 2. The payload — and why these seconds are not #12766's seconds
 

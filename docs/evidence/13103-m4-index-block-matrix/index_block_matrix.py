@@ -12,7 +12,7 @@ and hands that leg to M4.
 indexes on DIFFERENT engines and payloads and says so — the figure is a direction, not a
 multiplier, and this record measures **5.45x** like-for-like (see 1. below). Quoting the
 ~7x as a finding here would repeat the over-read this harness exists to correct. That
-record names two things it could **not** do, and this harness exists for exactly those:
+record names what it could **not** do, and this harness exists for exactly those gaps:
 
 1. **Its vector comparison row is cross-engine and cross-payload.** #7846 measured the
    vector index on graph module **42201 over a 9.66 MB payload**; #12766 measured fulltext
@@ -21,7 +21,9 @@ record names two things it could **not** do, and this harness exists for exactly
    arms run on **one engine and one payload**, so a ratio is a ratio.
 2. **It never measured an arm carrying BOTH indexes** — the brief's variant D, and the
    arm that decides whether the kept fulltext cost *adds to* the removed vector cost or is
-   *dominated by* it. Nothing anywhere has measured it.
+   *dominated by* it. ⚠️ This one is **not** #12766's own gap: that record never claims to
+   have measured it, and nothing anywhere has, which is why it is the first item here that
+   this harness had to invent rather than inherit.
 3. **Its bystander does not measure *another tenant's query*.** #12766 §10 states the
    residual itself: its single ``PING`` poller *"does not measure other graphs
    specifically"*. A ``PING`` measures serving-ness; the brief's question is whether a
@@ -374,12 +376,16 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
                 f"before the block began, so this is a reading gap, not a 'no block' measurement"
             )
     if not bystander.ping_samples or not bystander.query_samples:
-        # ⛔ A vacuous reading is a REFUSAL. `worst` returns 0.0 for an empty sample set,
-        # which would report "no block" — the opposite of what an empty set means.
+        # ⛔ A vacuous reading is a REFUSAL. `_stats` returns `worst: None` on an empty sample set,
+        # and `_fmt` renders that as `—` — so an empty set is not read as "no block", it is read as
+        # NOTHING, in every block column, while the arm exits 0. (The `0.0` form of this hazard lives
+        # in #12766's `Bystander.worst_ms` (`max(...) if latencies else 0.0`), not here; citing that
+        # mechanism in this file was a copy inheritance.) A `—` on the cell the verdict rests on,
+        # with a green exit, is the vacuous pass this arm exists to refuse.
         h._invalid_harness(
             f"the bystander took no successful samples in arm {arm!r} "
-            f"({bystander.failures} failed) — an empty set would read as 0.0 ms, "
-            f"i.e. as no block"
+            f"({bystander.failures} failed) — every block column would render `—` and the arm would "
+            f"exit 0 with no reading at all, which is not a 'no block' result"
         )
 
     result["nodes_after"] = h.node_count(client, graph)
