@@ -349,7 +349,7 @@ _BASH_LONG_OPTIONS_SILENT = frozenset({"dump-po-strings", "dump-strings", "help"
 #: ⛔ SOME SHORT OPTIONS TAKE AN ARGUMENT (#15284 review round 21): `bash -o pipefail -c '<cmd>'` and
 #: `bash -euo pipefail -c '<cmd>'` RUN the command, and `-eo pipefail` IS a runner spelling: a step
 #: declaring `shell: bash` runs `bash --noprofile --norc -eo pipefail {0}` (`ai-review-gate.yml:913-914`,
-#: `post-merge-validation.yml:461-462`); only a step with NO `shell:` key gets `bash -e {0}`
+#: `.github/actions/install-cpu-torch/action.yml:81`); only a step with NO `shell:` key gets `bash -e {0}`
 #: (`deploy-pages.yml:900-903`). `o` and `O` are
 #: the argument-taking ones, and WITHOUT a following argument bash rejects them outright
 #: (`bash -o -c 'echo RAN'` → `-c: invalid option name`), so the grammar's captured argument decides.
