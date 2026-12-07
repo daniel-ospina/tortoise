@@ -266,14 +266,11 @@ version: 1
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
-# includes" either. A bin DOES move at this delta: this delta's one added member (a registration
-# carrying NO `durations` row, so it packs at the flat `DEFAULT_FAST_WEIGHT`) re-packs the pool from the
-# `6/6 at 795.3 / 795.4` `origin/main` carries to `10/2 at 795.5 / 795.6` here (attributed above by
-# deleting its registration row),
-# includes" either. A bin DOES move at this delta: this delta's one added member (and the one
-# `durations` key that comes with it) re-packs the pool from the
-# `10/2 at 795.2 / 795.1` `origin/main` emitted before `#15434` registered the file to the split the graded clause above states (attributed above by
-# deleting its three lines),
+# includes" either. A bin DOES move at this delta: this delta's ONE added member (a registration
+# carrying NO `durations` row, so it packs at the flat `DEFAULT_FAST_WEIGHT`) re-packs the pool from
+# `origin/main`'s own split at THIS head to the graded split above — attributed above by deleting its
+# registration row, and re-measured on this tree rather than carried: no `795.x` figure is claimed here,
+# because both parents' figures were read on heads whose weights the 2026-12-07 sweep has since re-cut,
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the graded clause states here. ⛔ THIS
@@ -412,9 +409,10 @@ version: 1
 # difference against `origin/main` is `[]`.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
-# tree with the verb rather than carried, which is why
-# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `six at 795.3 /
-# six at 795.4` — each measured with the verb rather than one of them restated from the other — and the
+# tree with the verb rather than carried, which is why the graded clause above states this tree's own
+# split — measured with the verb on both trees rather than one of them restated from the other. NO
+# `795.x` FIGURE IS QUOTED HERE, on either side, for the reason the block gives above: those readings
+# belong to heads whose weights the 2026-12-07 sweep has since re-cut. The
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -427,23 +425,9 @@ version: 1
 # BOTH sides, so it is not this delta's — and NOTHING moves in `durations` here (measured: the
 # keys-only-head, keys-only-main and VALUE-diff sets are all `[]`), nothing is
 # retired, no existing weight is re-cut and no `main`
-# they read the split the graded clause above states here against `origin/main`'s `ten at 795.2 /
-# two at 795.1` AS IT EMITTED BEFORE `#15434` (that landing registered the file on `api`+`core`, so
-# `origin/main` emits a different split now; each figure is measured with the verb on its own tree,
-# never restated from the other) — and the
-# `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
-# chain is `#15198`'s
-# landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S PLUS THIS DELTA'S TIMING SWEEP (23 added `durations` keys and 1,116
-# re-cut values, no registration): the ONE `core` registration
-# (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row,
-# added later by `#15163` (no figure is quoted here: the sweeps re-cut it) (`4926b9f369f51`) — the row is on
-# BOTH sides, so it is not this delta's — what moves in `durations` here is the sweep's (stated
-# above), nothing is
-# retired and no `main`
-# row's note is rewritten. The case count this row used to stale
-# (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
-# landings named below before this head was cut, which is why nothing here needs to touch it.
+# ⛔ THE CASE COUNT THAT ROW USED TO STALE (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'`
+# -> 52) was repaired on `main` by the landings named below before this head was cut, which is why
+# nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
 # `core` registrations that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
 # off 27 m — the headroom ratio was 2.05 there against this head's own (measured with
@@ -493,9 +477,6 @@ version: 1
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
 # it is measured as ONE added member (carrying NO `durations` row, so its weight is the flat
 # `DEFAULT_FAST_WEIGHT`) with an EMPTY reverse. (The "three added
-# pools here, and at THIS head that delta is `[]` in both directions — stated once, in the
-# supersession note above — while the base-era spelling of it lives once in the head-delta paragraph,
-# in the past tense. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -806,10 +787,11 @@ version: 1
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
 # CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` at
-# THIS head, which emits `6/6 at 795.3 / 795.4` (measured on both trees), and the `8/4 at
-# THIS head as it emitted BEFORE `#15434` (`10/2 at 795.2 / 795.1`, measured on both trees then), and the `8/4 at
+# THIS head, re-derived with the verb on both trees rather than carried (no figure is restated here —
+# the graded clause above carries this tree's, and `main`'s is its own block's), and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
-# pointed at the old figure. With
+# pointed at the old figure — and so did a cut that quoted it as something `origin/main` emits at
+# THIS head, which the verb refutes. With
 # `4d1cf139c849c` re-packing the bins between the first
 # two without re-emitting this block at all, the same defect one landing on — and
 # this delta then takes it to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
@@ -830,7 +812,7 @@ version: 1
 # `eight at 793.9 /
 # four at 794.0`, `0fd000dc01810` (also a PAST tip — this branch's merge base) emitted
 # `eight at 794.3 / four at 794.2`, `origin/main` `b0c304f4a9` emits `eight at 794.4 / four at
-# 794.5`, and this head
+# 794.5`, and this head emits
 # the split the graded clause above states — each of these
 # re-derived on its own tree, none restated here.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
