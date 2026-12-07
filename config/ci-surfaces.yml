@@ -1686,9 +1686,9 @@ surfaces:
   #     `dream.py`, `ranking.py`) and `eval` (lost=2: `cross_lens.py`,
   #     `embeddings.py`) — the 12 modules that resolve to one of these and to
   #     nothing else. The detector population is DERIVED from `rglob("*.py")`
-  #     over all of `tortoise/`, so a new §17.1 opener in any of them reds
-  #     `test_the_detector_population_is_pinned_by_content` on a PR that would
-  #     otherwise never run it — the silent-drop class, closed here.
+  #     over all of `tortoise/`, so this suite's narrowing pin
+  #     (`..._stays_wider_than_the_projection_inventory`) runs on any of them —
+  #     a new §17.1 opener is a WIDENING and is green by design (see #9121).
   # `tortoise/projection/__init__.py` needs no arm: it is in SHARED_MODULES
   # (full matrix).
   - test_9121_onboarding_residual_pins.py
@@ -11789,10 +11789,10 @@ surfaces:
   # #9121 residual: same population argument as the census above — this suite's
   # detector population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`,
   # and `tortoise/dream.py` / `ranking.py` / `analyze.py` select `ep`, REPLACING
-  # the `core` fallback (#2938). A new §17.1 opener in one of them reds
-  # `test_the_detector_population_is_pinned_by_content` on a PR that would
-  # otherwise never run it (the #1349/#2938 silent-drop class; full rationale in
-  # the `api` entry above).
+  # the `core` fallback (#2938), so this suite runs on a PR that would otherwise
+  # never run it (the #1349/#2938 silent-drop class; full rationale in the
+  # `api` entry above). A new §17.1 opener there is a WIDENING: green by design
+  # (`..._stays_wider_than_the_projection_inventory`, #9121).
   - test_9121_onboarding_residual_pins.py
   onboarding:
   - test_own_site_fragment_targets.py  # the OTHER half of the dual registration above: every tree
@@ -12796,11 +12796,11 @@ surfaces:
   # population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`, and
   # `tortoise/reader.py` / `retrieval.py` / `models.py` / `ids.py` / `crypto.py` /
   # `ask_lane.py` / `schemas.py` select `sdk`, REPLACING the `core` fallback
-  # (#2938) — the seven modules `sdk`-only. A new
-  # §17.1 opener in one of them reds
-  # `test_the_detector_population_is_pinned_by_content` on a PR that would
-  # otherwise never run it (the #1349/#2938 silent-drop class; full rationale in
-  # the `api` entry above).
+  # (#2938) — the seven modules `sdk`-only, so this suite runs on a PR that would
+  # otherwise never run it
+  # (the #1349/#2938 silent-drop class; full rationale in the `api` entry above).
+  # A new §17.1 opener there is a WIDENING: green by design
+  # (`..._stays_wider_than_the_projection_inventory`, #9121).
   - test_9121_onboarding_residual_pins.py
   # #9157 (§17.1): the eager-init CREATE found its declared route. Same
   # multi-surface argument as #9121 above — the routes it pins live in
@@ -12946,9 +12946,9 @@ surfaces:
   # #9121 residual: same population argument as the two siblings above — the
   # detector population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`,
   # and `tortoise/cross_lens.py` / `embeddings.py` select `eval`, REPLACING the
-  # `core` fallback — so a new §17.1 opener landing there would red
-  # `test_the_detector_population_is_pinned_by_content` on a PR that never runs
-  # it (full rationale in the `api` entry above).
+  # `core` fallback, so this suite runs on a PR that never runs it otherwise
+  # (full rationale in the `api` entry above). A new §17.1 opener there is a
+  # WIDENING: green by design (`..._stays_wider_than_the_projection_inventory`).
   - test_9121_onboarding_residual_pins.py
   - test_7951_enforce_atomic_write.py
   - test_7951_create_point_outbox.py

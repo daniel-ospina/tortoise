@@ -1233,6 +1233,55 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=NO_LIVE_VECTOR,  # its only assignment is the return list it builds
         ),
     ),
+    # ── The three READS whose discovery match is `#15429`'s own PROSE ────────────────────────────
+    # `#15429` added `_drop_vector_props` and, in explaining it, spelled the session indexer's
+    # clause (`set_embedding_clause("e")`) in that helper's docstring, in `search_knowledge`'s
+    # docstring, and in a `#` comment inside `_search_sessions`. `_EMBED_WRITE` reads the function's
+    # RAW SOURCE, so all three READ paths enter discovery as `unresolved_write` writers and owe a
+    # declaration (measured: they were the only three names
+    # `test_every_writer_the_instrument_finds_outside_the_gate_is_declared` refused).
+    # ⛔ The prose is NOT reworded: the instrument's over-inclusiveness is DELIBERATE and recorded
+    # (`_int_is_float_exact`, `_prewipe_synthetic_write_scope` above are the same class), so the
+    # `#15429` regression is declared here rather than having its evidence edited out of a
+    # docstring.
+    (
+        "tortoise.sdk::_drop_vector_props",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_drop_vector_props` — the WIRE-shape projection `#15429` added: it "
+            "REMOVES the vector property family from a served row "
+            "(`{k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}`) and stores nothing. "
+            "The instrument's only match is its DOCSTRING, which names "
+            "`set_embedding_clause(\"e\")` while explaining that `:Event` rows carry vectors "
+            "because `session_indexer` stamps them; `_EMBED_WRITE` reads raw SOURCE, so prose "
+            "reproducing the builder matches",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # docstring-only match; the only body text is the REMOVAL filter
+        ),
+    ),
+    (
+        "tortoise.sdk::search_knowledge",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::search_knowledge` — the READ funnel: its rows are projected through "
+            "`_drop_vector_props` before they are served. The instrument's only match is DOCSTRING "
+            "prose naming `set_embedding_clause(\"e\")` for the same reason its helper's does "
+            "(`#15429`); the body issues no store",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # docstring-only match
+        ),
+    ),
+    (
+        "tortoise.sdk::_search_sessions",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_search_sessions` — a session READ that returns its rows through "
+            "`_drop_vector_props`. The instrument's only match is a whole-line `#` COMMENT quoting "
+            "the same builder (`#15429`); no statement in the body stores a vector",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # COMMENT-only match
+        ),
+    ),
 )
 
 #: The register, frozen. `module::symbol` → :class:`WriterClass`; the same key the instrument uses.
