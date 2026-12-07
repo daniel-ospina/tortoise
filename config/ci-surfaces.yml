@@ -192,7 +192,8 @@ version: 1
 # own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_mcp_surface_eval.py']`, reverse `[]`),
 # so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
-# and is re-attributed here — beside THIS delta's own ONE added member,
+# and is re-attributed here — beside the ONE added member THIS delta carried on the base it was
+# measured against (at this head that delta is `[]`, per the supersession note above),
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
 # which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
 # and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
@@ -220,10 +221,10 @@ version: 1
 # `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
 # registration this lane once added is `main`'s now (`#15198`,
 # `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
-# on `durations` this delta ADDED ONE key of its own on that base while no existing key changed value
-# (measured then: the keys-only-head set was `['test_mcp_surface_eval.py']` while the keys-only-main and
-# VALUE-diff sets were both `[]`; at THIS head no key is added by registration at all and the VALUE-diff
-# set is 1,116, which is the sweep, not a registration).
+# on `durations` this delta ADDED ONE key of its own on that base (measured then: the keys-only-head set
+# was `['test_mcp_surface_eval.py']` while the keys-only-main and VALUE-diff sets were both `[]`; at
+# THIS head no key arrives by registration at all, and the 1,116 differing values across the 1,526
+# shared keys are the 2026-12-07 sweep re-cutting weights — a sweep is not a registration).
 # ⛔ THE SET DIFFERENCE AT THAT BASE WAS ONE ADDED member and ONE added `durations` key (the
 # reverse empty; at this head it is `[]` both ways, see the supersession note above), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
@@ -237,8 +238,9 @@ version: 1
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
 # while the `10/2 at 795.2 / 795.1` was **`origin/main` from the fold's OWN landing `e5b1fda84d`
-# (`#15173`) through `d222000e4b` (`#15439`)** — fifteen landings — so it is neither the fold's base
-# (`b0c304f4a9`, which emits `8/4`) nor a reading of any later tree: an earlier cut swept both figures into one attribution, which
+# (`#15173`) until `#15434` registered the file at `571700e90e`** — twenty-two landings, the
+# manifest byte-identical across the last seven of them — so it is neither the fold's base
+# (`b0c304f4a9`, which emits `8/4`) nor this head's reading: an earlier cut swept both figures into one attribution, which
 # is wrong for the second, and the same cut had typed that `10/2` as this DELTA's, which is wrong
 # the other way. ⛔ NO `793.x` / `794.x` / `795.x` ANCHOR IN THIS PASSAGE IS CURRENT: the 2026-12-07
 # sweep re-cut ~1,500 `durations` values at once, so it moved every one of them (and `origin/main`
@@ -312,10 +314,10 @@ version: 1
 # cannot move.
 #
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
-# delta over `origin/main` is the ONE added member the head-delta clause above names
-# (`set(fast_pool(head)) - set(fast_pool(main))` returns exactly that one), and the reverse
-# direction is `[]`. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
+# LANE'S. Measured on the base this delta was cut against rather than inherited, from the SET
+# DIFFERENCE: the pool delta over `origin/main` WAS the ONE added member the head-delta clause above
+# names (`set(fast_pool(head)) - set(fast_pool(main))` returned exactly that one), and the reverse
+# direction was `[]` — at THIS head both are `[]` (the supersession note above states it once). (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
 # `tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is `main`'s
 # too.) The three `core` rows an earlier cut
@@ -325,8 +327,9 @@ version: 1
 # no registration left for this lane to add. That the required `manifest-integrity` was red through a
 # missing classification rather than a code failure is still the class #11978 records, and it is why
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
-# and the pool delta over `origin/main` at this head is THIS LANE'S ONE ADDED member, with the
-# reverse EMPTY — `#15081`'s
+# and the pool delta over `origin/main` WAS this lane's ONE added member with an empty reverse ON THE
+# BASE IT WAS MEASURED AGAINST (both directions are `[]` at this head — see the supersession note
+# above, which is where that reading is stated) — `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
@@ -452,8 +455,9 @@ version: 1
 # from the single `core` registration that fold added (the pool is a SET, so a registration is one
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
-# pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as ONE added member (plus the one `durations` key it carries) with an EMPTY reverse. (The "three added
+# pools here, and at THIS head that delta is `[]` in both directions — stated once, in the
+# supersession note above — while the base-era spelling of it lives once in the head-delta paragraph,
+# in the past tense. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -698,9 +702,9 @@ version: 1
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
-# with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
-# head-delta paragraph above — ⛔ measured on this tree: the FORWARD direction is the ONE added
-# member this delta brings and the reverse is `[]`; the ELEVEN `#14924` retirements are
+# with an EMPTY reverse difference; ⛔ that is the base-era reading, and at THIS head the same set
+# difference is `[]` in both directions (stated once, in the supersession note above — not restated
+# here); the ELEVEN `#14924` retirements are
 # `main`'s `#15355` landing, so they move no set difference here (`#15198`, `ea5ba926f28a`, had
 # already landed that row on `main`). It is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
@@ -823,13 +827,16 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and every shared
 # `durations` key held the same VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the ONE added member its own head-delta
-# clause names above, beside the ONE `durations` key it carries, so NEITHER `surfaces` NOR
-# `durations` is equal to `main`'s here (measured: the forward set is that one file, the reverse
-# `[]`, and the `durations` value-diff `[]` with those two keys-only sets differing);
+# tree's delta is `[]` in both pool directions with 23 added `durations` keys and 1,116 re-cut
+# values, so NEITHER `surfaces` NOR
+# `durations` ON THAT BASE differed only by this delta's own row (measured at the base it was cut
+# against: the
+# forward set was that one file, the reverse `[]`, and the `durations` value-diff then held no entry
+# with those two keys-only sets differing; at THIS head both pool directions are `[]` and the
+# value-diff set is 1,116);
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
-# value for value. ⛔ `tier1` IS EQUAL HERE (99 on both sides) — the paragraph that stood in this
+# value for value. ⛔ `tier1` MATCHES on both sides (99 each) — the paragraph that stood in this
 # seat was `main`'S RECORD OF THE `#15355` LANDING, which RETIRED EIGHT of its rows: the eight
 # deleted files `main` grades in that lane
 # (`test_10000_cache_projection_cite_pin`, `test_10191_record_move_doc_pin`,
