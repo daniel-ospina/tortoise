@@ -838,6 +838,40 @@ def test_a_failed_post_pass_enrichment_is_reported_and_no_set_is_faked(
         f"measured absence the run does not have; row {row!r}")
 
 
+def test_both_enrichment_failures_are_reported_not_just_one(
+        monkeypatch, live_backend, graph):
+    """The report's `error` is COMPOSED, so neither failure may evict the other.
+
+    The two reads that feed this leg are the point-SEED enrichment (search_graph's
+    own) and the leg's post-pass. When BOTH fail, `report["error"]` has to name both:
+    a compose written as `report["error"] = report["error"] or _rows_msg` keeps the
+    first and silently drops the second, and an assignment keeps the second and loses
+    the one that says the point-side seeds were never read. Each message is the only
+    evidence for a different unmeasured set, so evicting either is a measured absence.
+
+    FALSIFIER — value: with a point-side candidate seeded (so the seed read fires) and
+    every enrichment read failing, both messages must be present.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    attached = graph.claim("Acme debugs daily.", attached_to=acme)
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": attached, "content": "Acme debugs daily.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(_EnrichBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "Acme debugs daily."}]}, "")
+
+    error = search["structural_prior"]["error"] or ""
+    assert "point-seed enrichment did not run" in error, (
+        f"the point-seed read's message must survive the compose; got {error!r}")
+    assert "prior enrichment did not run" in error, (
+        "the leg's own post-pass failure must NOT be evicted by the point-seed one — "
+        f"`error or _rows_msg` loses it silently; got {error!r}")
+
+
 # ── 8b. the per-ENTITY budget is charged per entity, not per label ──────────
 
 
@@ -1016,7 +1050,7 @@ def test_the_leg_is_bounded_per_run(monkeypatch, live_backend, graph):
     # ⛔ AND IT MUST SAY IT CUT. `rows: 60` reads identically whether 60 were retained
     # or 100 were and 40 were dropped — the same doctrine the SEED cap follows
     # (`seeds_capped`, review P2). Measured: the flag was absent on a truncated run.
-    assert search["structural_prior"].get("rows_capped") is True, (
+    assert search["structural_prior"]["rows_capped"] is True, (
         "a run whose row cap truncated the retained set must report `rows_capped`, "
         f"or `rows` reads as complete coverage; got {search['structural_prior']!r}")
 

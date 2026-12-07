@@ -3234,7 +3234,9 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     the per-label cap), ``rows``, ``error``, ``ran``, and — because a bound that
     narrows coverage must not read as a measurement of the whole set (review P2,
     measured: 70 seeds offered, 60 traversed, report said 70) — ``seeds_capped``
-    (whether the cap narrowed the seeds handed in). Two lanes hit the same
+    and ``rows_capped`` (whether the SEED cap or the RUN cap narrowed the set). Both
+    are PRESENT AND BOOLEAN on every path, early returns included: a documented
+    member has to be indexable where it does not fire. Two lanes hit the same
     inversion and both halves are kept: the COUNT is what was read, and the FLAG
     is what says a wider set existed.
 
@@ -3263,7 +3265,8 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                     "seeds_capped": any(
                         len(seeds.get(label) or []) > len(bound)
                         for label, bound in _bound.items()),
-                    "rows": 0, "error": None, "ran": False}
+                    "rows": 0, "rows_capped": False,
+                    "error": None, "ran": False}
     if enrich_error:
         # The point-side seeds were never read, so a missing attachment below is NOT
         # evidence of absence. Reported as PARTIAL (rows may still be > 0 through the
@@ -3492,10 +3495,11 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         for _row in rows:
             _row.setdefault("about_entities", [])
     report["rows"] = len(rows)
+    # ⛔ PRESENT AND BOOLEAN ON EVERY PATH, like `seeds_capped`: initialised `False` in
+    # the literal above and flipped here, because a key that exists only on a truncated
+    # run makes `report["rows_capped"]` a KeyError on the ordinary one — a documented
+    # member of the shape has to be indexable where it does not fire.
     if len(all_retained) > len(rows):
-        # The run cap narrowed the set. Reported on the same doctrine the seed cap
-        # follows: `rows: 60` reads identically whether 60 were retained or 200 were
-        # and 140 were cut.
         report["rows_capped"] = True
     return {"rows": rows, "report": report}
 
@@ -7988,11 +7992,16 @@ _STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
 #: declared §5 Subject kind. A leg reading one of them misses half the graph's
 #: attachments, and which half depends on the entity's KIND — so the omission
 #: would look like "that claim was never attached".
-#: ⛔ NOT a census of attachment edges: ``_VALID_ABOUT_EDGE_PREDICATES`` carries six
-#: (``aboutAction``/``aboutEvent``/``aboutPoint``/``aboutDocument`` too) and production
-#: writes ``(Event)-[:aboutPoint]->(Point)``. Those are out of scope HERE because this
-#: leg seeds ``:Object`` and ``:Subject`` only, and of the six only these two reach
-#: either label.
+#: ⛔ NOT a census of attachment edges — and the counts are two DIFFERENT facts, so
+#: name neither loosely: ``capture_fold._FOLD_ATTACHMENT_RELS`` is the SEVEN the fold
+#: can mint (``aboutObject``/``aboutSubject``/``aboutEvent``/``aboutSource``/
+#: ``aboutAction``/``aboutDocument``/``aboutPoint``), while
+#: ``projection.edges._VALID_ABOUT_EDGE_PREDICATES`` is the FIVE that constant admits
+#: (the same set without ``aboutSource``, and ``aboutAction`` IS a member of neither the
+#: five-only reading nor this leg's scope). Those edges are out of scope HERE because
+#: this leg seeds ``:Object`` and ``:Subject`` nodes only, and of the seven none of the
+#: other five reaches either label — production writes ``(Event)-[:aboutPoint]->(Point)``
+#: and ``(Point)-[:aboutSource]->(Source)``, which are different node pairs.
 _STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
                             ("Subject", "aboutSubject"))
 
