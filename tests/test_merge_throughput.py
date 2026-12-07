@@ -3912,14 +3912,14 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     required = ["docs", "secrets (gitleaks)", ctx]
 
     # The real shape on a main push: reports, skips, and is excluded with its reason.
-    assert run_check("main-gate", json=_gate(live_main + [_gcheck(ctx, "skipped")], required),
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "skipped")], required),
                      strict=True) == 0
     # Control: an UNLISTED skipped context is still the misconfigured-check case → 2.
     assert run_check("main-gate",
-                     json=_gate(live_main + [_gcheck("mystery", "skipped")],
-                                required[:2] + ["mystery"]), strict=True) == 2
+                     json=_gate([*live_main, _gcheck("mystery", "skipped")],
+                                [*required[:2], "mystery"]), strict=True) == 2
     # Control: the exclusion is for `skipped` only — a RED is still a RED.
-    assert run_check("main-gate", json=_gate(live_main + [_gcheck(ctx, "failure")], required),
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "failure")], required),
                      strict=True) == 1
     # Control: a set of ONLY the excluded name observes no success → 2 (non-vacuity intact).
     assert run_check("main-gate", json=_gate([_gcheck(ctx, "skipped")], [ctx]), strict=True) == 2
