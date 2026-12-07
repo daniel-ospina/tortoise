@@ -2149,17 +2149,17 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4949`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4978`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4841` is the `# prop named "error"` comment, the prose is at `:4949`
+    re-measured: `mcp_server.py:4870` is the `# prop named "error"` comment, the prose is at `:4978`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
     (`9b4e18787d153`, +12/−4), and then `+239` from `main`'s landings between this branch's last
     fold base `1d3d4413` and the folded `origin/main` — `git diff --numstat 1d3d4413 origin/main --
     tortoise/mcp_server.py` prints `278 42`, and the SIX hunks of it that sit above both anchors
     net exactly `+239` (its other three hunks are below them and net `−3`), while this branch's own
-    `9 0` insert sits at `:10582`/`:10698`, BELOW them, so it moves them 0; re-derived BY CONTENT
+    `9 0` insert sits at `:10611`/`:10727`, BELOW them, so it moves them 0; re-derived BY CONTENT
     rather than by adding a constant);
     the two `:Document` docstring lines are `:38686` / `:38728` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this

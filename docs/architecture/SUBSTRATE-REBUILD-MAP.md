@@ -321,20 +321,20 @@ map had to go) — measured at this head as `tortoise/live.py:1506` and `:1516`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4949`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4978`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
 `tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4841` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4870` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4949` (both moved `+1` at `#15311`'s landing,
+`:Document` retirement prose is at `:4978` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
 `#15348` (`9b4e18787d153`, +12/−4), and then `+239` from `main`'s landings between this branch's
 last fold base (`1d3d4413`) and the folded `origin/main`, whose
 `git diff --numstat 1d3d4413 origin/main -- tortoise/mcp_server.py` prints as `278 42`; its SIX
 hunks above both anchors net exactly `+239` (the other three sit below them and net `−3`, so the
 commit's own net is `+236`, NOT the offset). ⛔ This branch's OWN `tortoise/mcp_server.py` insert is `9 0`
-(hunks at `:10582` and `:10698`) and sits BELOW both anchors, so it moves them 0 — measured, and
+(hunks at `:10611` and `:10727`) and sits BELOW both anchors, so it moves them 0 — measured, and
 stated because an earlier revision of this sentence credited a `+34` to it, which was neither its
 size nor its direction; re-derived BY CONTENT at
 each move rather than by adding a constant); `sdk.py:38186` is a
