@@ -225,21 +225,26 @@ version: 1
 # groups the graded emission clause above states — measured here, not read off another tree. ⛔ THE RE-PACK IS
 # ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
 # registrations and its one `durations` key) and re-packing reproduces the
-# ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
-# the same two at 795.1 s, measured on both trees), so the move to
-# split the graded emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# `ten at 942.5 / two at 942.4` split on THIS map (measured: `a`-`i` and `l` at 942.5 s, `j`/`k` at
+# 942.4 s, the same 32 m watchdog on every one of them), so the move to the split the graded
+# emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
-# an earlier cut swept both figures into one attribution, which is wrong for the second, and
-# the same cut had typed that `10/2` as this DELTA's, which is wrong the other way.
+# while the `10/2 at 795.2 / 795.1` was **`origin/main` at the revision that fold cut its base
+# against**, not the fold's own tree: an earlier cut swept both figures into one attribution, which
+# is wrong for the second, and the same cut had typed that `10/2` as this DELTA's, which is wrong
+# the other way. ⛔ NO `793.x` / `794.x` / `795.x` ANCHOR IN THIS PASSAGE IS CURRENT: the 2026-12-07
+# sweep re-cut ~1,500 `durations` values at once, so it moved every one of them (and `origin/main`
+# emits a different split now than the one the fold cut against) — each is bound to the revision it
+# was read at, and the CURRENT reading of either tree is the verb's.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
 # `794.8 / 794.7` is `#15164`'s, where `#15144` left it is stated above, and `main`'s `#15355`
 # landing then took it to `793.9 / 794.0` (recorded below as `main`'s own history).
-# The worst shard sits on the same watchdog
-# the graded emission clause above states, either way.
+# The worst shard sits on the watchdog the
+# graded emission clause above states HERE — the pre-sweep trees this passage records sat lower, so
+# no cross-tree sameness is claimed.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
@@ -250,7 +255,7 @@ version: 1
 # deleting its three lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
-# `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the graded clause states. ⛔ THIS
+# `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the graded clause states here. ⛔ THIS
 # CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph above, because a second statement of the same span is the splice this block polices.
@@ -394,7 +399,7 @@ version: 1
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
 # `core` registrations that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
-# off 27 m — the headroom ratio was 2.05 there against 2.04 here (measured with
+# off 27 m — the headroom ratio was 2.05 there against this head's own (measured with
 # `--emit-push-matrix` on all three trees).
 # ⛔ NEITHER PARENT'S SPELLING HAS TO BE RECONCILED HERE (the sentence above is a fresh
 # re-derivation on THIS tree, not a carried figure), and the SPAN is stated ONCE — above, in the
@@ -467,7 +472,7 @@ version: 1
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
 # same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE is
 # identical across the recent spellings while the HEADROOM is not: `2.05` for the 791.x/792.0
-# readings and `2.04` here (the graded ratio stated above is the derivation), and coarser on the older, slower-pool era —
+# readings and this head's own here (the graded ratio stated above is the derivation), and coarser on the older, slower-pool era —
 # so the pairing is stated, never assumed from the rounded minute.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
@@ -1024,6 +1029,9 @@ version: 1
 # row from a default: #14409's `tests/test_14371_offline_embed_json.py` carries an explicit `2.0`
 # `durations` row, #14471's `tests/test_13526_quota_refusal_figures.py` now carries one too (the
 # 2026-12-07 sweep ADDED it — no figure quoted: a weight beside a sweep-rewritten row re-stales), and `tests/test_00_request_budget.py` carries NO row — no pool.
+# ⛔ THAT PATH IS THE FULL ONE ON PURPOSE: the file lives at `tests/e2e/hosted/`, and a bare
+# `tests/test_00_request_budget.py` resolves to nothing (measured: `git ls-files | grep request_budget`
+# returns only the `e2e/hosted` path), so a reader checking the citation would find no file.
 # ⛔ THE REST OF THAT SENTENCE HAS SINCE BEEN MEASURED, which is why no weight is quoted for the
 # files it named. A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the
 # reading the sampled run produced the first time it measures that file, so #14434's
@@ -16217,7 +16225,7 @@ durations:
   test_cursor_mcp_exit_evidence.py: 2.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.8
   test_d3_session_identity.py: 3.2  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 5.4
   test_dashboard_unknown_address.py: 0.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.2
-  test_demo_session_read_exclusion_8290.py: 13.3  # #11576: it WAS declared at 14.0s — ~1.4x the measured body, so a cold leg pays interpreter start and the 1.34 MiB `config/ci-surfaces.yml` parse two of its census pins make — and the 2026-11-16 census replaced that declaration with 12.3, and the 2026-11-23 census re-based it, and this sweep re-based it again, to the value beside this row — still above the body, so the same cold-leg reasoning holds. ⛔ Absent this row the file packs at the flat 2.0s `DEFAULT_FAST_WEIGHT`, understating it by more than an order of magnitude. ⛔ NO FIGURE IS QUOTED FOR EITHER READING: this note used to say `17.1` and `~8.6x`, which was true at the 2026-11-23 head and false one sweep later, and a figure beside a row the sweep rewrites re-stales with no human decision. At S=12 this map packs the worst shard to a 27 m watchdog (arm-2 SUM 58.64 m x 1.5 = 87.96 m against the 90 m cap, as emitted at the 2026-11-30 sweep head; the same map read 29 m / 60.64 m / 90.96 m at S=11 — **0.96 m OVER** the cap, which is why #14899 raised the shard count rather than the cap); ⛔ At S=11 this map emits a 29 m worst-shard watchdog (worst `est_seconds` 860.5 → arm-2 SUM 60.64 m, x 1.5 = 90.96 m, i.e. **0.96 m OVER** the 90 m cap, not clearing it), at S=10 a 32 m one (946.6 → 63.64 m, 95.46 m, **5.46 m OVER**) and at S=9 a 36 m one (1051.8 → 67.64 m, 101.46 m, **11.46 m OVER**) — re-derived from `tools/ci_selection.py --emit-push-matrix` on THIS map, not carried from the S=11/S=10/S=9 figures an earlier cut of this row quoted (28 m / 59.64 m / "0.5 m of headroom" were the 2026-11-23 sweep's, and the sign was the deciding one: S=11 does not clear the cap on this map). They are a SNAPSHOT of that emission at this head rather than a hand-derived figure: re-derive them with the verb, and update them when it moves. Refresh from the first post-merge junit artifact — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 32.5
+  test_demo_session_read_exclusion_8290.py: 13.3  # #11576: it WAS declared at 14.0s — ~1.4x the measured body, so a cold leg pays interpreter start and the 1.34 MiB `config/ci-surfaces.yml` parse two of its census pins make — and the 2026-11-16 census replaced that declaration with 12.3, and the 2026-11-23 census re-based it, and this sweep re-based it again, to the value beside this row — still above the body, so the same cold-leg reasoning holds. ⛔ Absent this row the file packs at the flat 2.0s `DEFAULT_FAST_WEIGHT`, understating it by more than an order of magnitude. ⛔ NO FIGURE IS QUOTED FOR EITHER READING: this note used to say `17.1` and `~8.6x`, which was true at the 2026-11-23 head and false one sweep later, and a figure beside a row the sweep rewrites re-stales with no human decision. At S=12 — the shipped split — this map packs the worst shard to a 32 m watchdog (arm-2 SUM 58.64 m x 1.5 = 87.96 m against the 90 m cap, 2.04 m of headroom, emitted at the 2026-12-07 sweep head); ⛔ At S=11 these weights emit a 35 m worst-shard watchdog (worst `est_seconds` 1032.2 → arm-2 SUM 61.64 m, x 1.5 = 92.46 m, i.e. **2.46 m OVER** the cap, not clearing it), at S=10 a 38 m one (1135.4 → 64.64 m, 96.96 m, **6.96 m OVER**) and at S=9 a 43 m one (1261.6 → 69.64 m, 104.46 m, **14.46 m OVER**) — re-derived from `tools/ci_selection.py --emit-push-matrix` on THIS map, not carried: the 27 m / 58.64 m / 87.96 m trio an earlier cut quoted at S=12 belongs to the 2026-11-30 map, and its 29 / 32 / 36 m are the S=11/S=10/S=9 readings of THAT map, not this one's. They are a SNAPSHOT of that emission at this head rather than a hand-derived figure: re-derive them with the verb, and update them when it moves. Refresh from the first post-merge junit artifact — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 32.5
   test_dream_noop_3139.py: 11.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 7.2
   test_durability_posture.py: 12.9  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 13.1
   test_embed_metering.py: 2.8  # #4488: no source leg of the sweep collected it — refresh from CI junit — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 2.7

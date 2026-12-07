@@ -399,7 +399,7 @@ class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
 ~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (10 + 27 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
+`60 − (5 + 32 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
 2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
 `13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
 the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
