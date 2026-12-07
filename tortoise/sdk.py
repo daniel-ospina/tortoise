@@ -13830,14 +13830,19 @@ _ROW_VECTOR_PROPS = (
 
 
 def _drop_vector_props(row: dict) -> dict:
-    """#15429: the WIRE shape of a Point row — no stored vector reaches a caller.
+    """#15429: the WIRE shape of a served row — no stored vector reaches a caller.
 
-    A Point row is ``properties(n)``: the internal storage shape. Shipping it
+    A row here is ``properties(n)``: the internal storage shape. Shipping it
     verbatim made every search reply carry the stored vectors, which is (a) a
     large useless token cost on EVERY search, and (b) an unnecessary disclosure —
     an embedding is a derived representation of the stored text, and the caller
     asked for text. It is also what made #15429's wrong-answer page unreadable
     rather than merely wrong: ~5 vectors in a page the caller never asked for.
+
+    ⛔ NOT Point-only. ``:Event`` rows carry the vector family too
+    (``session_indexer`` writes ``set_embedding_clause("e")``), so
+    ``search_knowledge(mode="sessions")`` needs this for the same reason the
+    Point containers do — the helper is keyed on the PROPERTY, not the label.
 
     Returns the row unchanged when it carries no vector property (the common
     case), rather than copying every row of every page.
@@ -31609,7 +31614,10 @@ class TortoiseSDK:
         cost on every reply and a disclosure of a derived representation of the
         stored text, which is also the field that made a wrong-answer page
         unreadable. `list_knowledge` (claim AND diary), both row-serving search
-        arms, the deprecated ``tortoise_paginated_query`` tool (which calls
+        arms, ``mode="sessions"`` (BOTH its arms — an ``:Event`` row is
+        ``properties(e)`` too, and ``session_indexer`` writes
+        ``set_embedding_clause("e")`` on it), the deprecated
+        ``tortoise_paginated_query`` tool (which calls
         ``_paginated_query`` directly) and the deprecated tag alias all share
         :func:`_drop_vector_props` — so a caller of any of them sees the same
         narrower row than before, which is the point. ⚠️ NOT every read in this SDK
@@ -31740,7 +31748,7 @@ class TortoiseSDK:
                 f"keyword (`status=\"live\"`), never as `filters=`; "
                 f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
-                f"`include_retracted=` -> `full_text`/`tag`; `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
+                f"`include_retracted=` -> `full_text`/`tag`/`hybrid`; `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`/`entry_points`; `offset=` -> "
                 f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."
                 + (f" The filter key(s) this arm cannot apply: "
                    f"{', '.join(unapplied_filters)}." if unapplied_filters else ""))
@@ -60951,7 +60959,10 @@ class TortoiseSDK:
             out = [props for _, props in ranked[offset:offset + limit]]
             # #7983: the candidate pool opted out; the page handed back is a read.
             _ledger_record("Event", out)
-            return out
+            # #15429: an Event row is `properties(e)` too, and `session_indexer`
+            # writes `set_embedding_clause("e")` on it — so the vector family
+            # leaves HERE the same way it left every Point container.
+            return [_drop_vector_props(r) for r in out]
 
         # ── Legacy keyword fallback (no FTS/vector contribution) ──
         # Preserves the pre-#244 CONTAINS surface (name + keywords) plus the
@@ -61003,7 +61014,8 @@ class TortoiseSDK:
         # Fetch a bit extra for scoring headroom, but honor the caller's limit.
         out = [dict(r[0]) for r in rows[:limit]]
         _ledger_record("Event", out)  # #7983: a served page, not a pool
-        return out
+        # #15429: same leak, other branch — see the semantic arm above.
+        return [_drop_vector_props(r) for r in out]
 
     def _get_events(self, eventKind: str | None = None, limit: int = 20) -> list[dict]:
         """Get recent Events, optionally filtered by eventKind."""
