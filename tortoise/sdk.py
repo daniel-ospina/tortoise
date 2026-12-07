@@ -60863,6 +60863,15 @@ class TortoiseSDK:
                 "scan cannot compare it")
             return report
         excluded = {i for i in (exclude_ids or []) if i}
+        # ⛔ ONE TOKENISATION PER WRITTEN TEXT, NOT ONE PER ROW (#15452 review).
+        # `stated_opposition` tokenises both sides of every pair it is asked about;
+        # inside a ≤400-row loop the SAME written text was re-tokenised once per row.
+        # Measured on the #14924 population at its own row lengths: 1.26 ms per write
+        # uncached vs 0.51 ms cached (2.5x), i.e. the new decision was on course to
+        # cost more than the 12.3-13.3 ms scan `_nudge_candidates`' docstring publishes
+        # from #13436, on a path whose whole contract is a measured cost. The cache is
+        # per call, so it cannot grow across writes.
+        written_seqs: dict[str, tuple[list[str], frozenset[str]]] = {}
         try:
             rows = self._get_proj().g.query(
                 "MATCH (n:Point) WHERE NOT n.id IN $ex "
@@ -60908,7 +60917,8 @@ class TortoiseSDK:
                 row["relation"] = "mitigate"
                 row["reason"] += "; this Point is an operator (a mitigation anchor)"
                 supports.append(row)
-            elif stated_opposition(written[best_key], row_claim)[0]:
+            elif stated_opposition(written[best_key], row_claim,
+                                   _seq_cache=written_seqs)[0]:
                 # ⛔ A shared term is the CANDIDATE filter; the DECISION is whether
                 # the two statements assert incompatibility, and it is taken by the
                 # one shipped decider (`stated_opposition` — `#14924`'s localised
@@ -60929,12 +60939,22 @@ class TortoiseSDK:
                 # `stated_opposition` is "the rule cannot decide", never "they agree".
                 row["relation"] = "IMPL"
                 row["reason"] += (
-                    "; a shared-term candidate only — no relation is asserted by "
-                    "either side")
+                    "; a shared-term candidate — IMPL is the default link to "
+                    "consider, neither side asserts it")
                 supports.append(row)
-        for bucket in (supports, contradicts):
-            bucket.sort(key=lambda r: (-r["score"], r["candidate"]))
-        report["stored"]["supports"] = supports[:limit]
+        # ⛔ A MITIGATION ANCHOR IS NOT INTERCHANGEABLE WITH A CANDIDATE (#15452
+        # review, verified). Both are `supports` rows, but only an anchor names an
+        # OPERATOR the caller can mitigate; a candidate asserts no relation at all.
+        # One shared `[:limit]` window let higher-overlap candidates evict the
+        # anchor — measured: with three overlapping non-marker rows present, the
+        # `mitigate` row dropped out of the reply entirely, and `_nudges_from` could
+        # no longer pass it on.
+        anchors = sorted((r for r in supports if r["relation"] == "mitigate"),
+                         key=lambda r: (-r["score"], r["candidate"]))
+        candidates = sorted((r for r in supports if r["relation"] != "mitigate"),
+                            key=lambda r: (-r["score"], r["candidate"]))
+        contradicts.sort(key=lambda r: (-r["score"], r["candidate"]))
+        report["stored"]["supports"] = (anchors + candidates)[:limit]
         report["stored"]["contradicts"] = contradicts[:limit]
         return report
 
@@ -60967,7 +60987,14 @@ class TortoiseSDK:
                     "suggested_relation": row["relation"],
                     "reason": row["reason"],
                 })
-        out.sort(key=lambda r: r["candidate"])
+        # ⛔ A MITIGATION ANCHOR SORTS FIRST (#15452 review, verified). Sorting on
+        # the candidate id alone re-decided the truncation by uuid, so the anchor
+        # ordering `_connection_report` now takes the trouble to preserve was thrown
+        # away one function later: measured, an anchor with the HIGHEST overlap still
+        # left `nudges` whenever `limit` rows sorted before its id. The anchor is the
+        # only row that names an operator the caller can mitigate through.
+        out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
+                                r["candidate"]))
         return out[:limit]
 
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
