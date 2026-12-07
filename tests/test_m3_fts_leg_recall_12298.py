@@ -1507,9 +1507,8 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # justification to be REPLACED rather than merely extended (its "closing would close the
     # parent's" sentence was measured false) — a net **+62** above all three rows
     # (measured: `git diff --numstat origin/main -- tortoise/projection/__init__.py` -> `74 12`,
-    # and `wc -l` 24451 -> 24513), so they currently read `21647`/`22090`/`22532`.
-    # `21292`/`21735`/`22177` are
-    # `21647`/`22090`/`22532` here. Re-derived per row on the live file with `grep -nF`,
+    # and `wc -l` 24451 -> 24513), so they read at that hop as `21647`/`22090`/`22532`.
+    # Re-derived per row on the live file with `grep -nF`,
     # never by adding 293 to a previous number — the SYMBOLS are unchanged, only the
     # lines. ⛔ These three moved AGAIN by `+47` when `#15496` (the `#15195` choice-set
     # engine) inserted into `projection/__init__.py`: `21647` -> `21694`, `22090` ->

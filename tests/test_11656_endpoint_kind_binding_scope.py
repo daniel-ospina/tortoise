@@ -318,10 +318,14 @@ def _ast_declares(path: Path, symbol: str) -> bool:
 class TestTheInventoryTheScopeCites:
     """§1 of the scope: the counts that decide which doors must be gated.
 
-    ⛔ The COUNTS are deliberately no longer restated here: they move with every pack declaration
-    (#15195's charged-set decision moved them again), and a remembered figure is what reddened
-    `main`. What is graded is the SHAPE of the inventory — the routing, the mechanism set and the
-    kind/axis map — while the aggregate figures live in the census artifact
+    ⛔ No TOTAL is restated here: an aggregate figure moves with every pack declaration
+    (#15195's charged-set decision moved it again), and a remembered one is what reddened
+    `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
+    kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
+    involved (that identity IS the shape, so `test_the_repeated_predicates_are_addresses_contains_targets`
+    and `test_the_declarations_a_naive_binding_test_would_disable_are_fourteen` are shape assertions,
+    not remembered totals) — while the aggregate figures
+    live in the census artifact
     (`docs/evidence/11083/pack-relation-census.json`, held to a live re-derivation by
     `tests/test_pack_logic_census_11083.py::test_h1_committed_artifact_equals_a_live_rederivation`).
     """

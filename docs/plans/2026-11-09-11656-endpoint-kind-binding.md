@@ -163,7 +163,7 @@ the declared relation.
 |---|---|
 | **D1** | **Refuse** where the pair is declared **and both endpoint kinds are known**. **Never refuse** on an unknown / `unclassified` kind. **Severity declared by the pack; the policy applied by the graph.** |
 | **D2** | A declared parent kind **accepts its declared subclasses** — closure over the declared kind, both spelling forms admitted, `equivalentTo` included. |
-| **D3** | A declaration's binding scope is **the vocabulary it names**, not the predicate name. ⛔ **This DEPARTS from the ruling as recorded on the issue** ("the declaring pack's vocabulary") and is **reopened there, pending one line from the owner**: [#11656 comment 6754927533](https://github.com/daniel-ospina/tortoise/issues/11656#issuecomment-6754927533). Read it before implementing — the two readings differ in outcome (§5.2: the pack-scoped reading leaves **11 of the 38** declarations permanently `unbound`). |
+| **D3** | A declaration's binding scope is **the vocabulary it names**, not the predicate name. ⛔ **This DEPARTS from the ruling as recorded on the issue** ("the declaring pack's vocabulary") and is **reopened there, pending one line from the owner**: [#11656 comment 6754927533](https://github.com/daniel-ospina/tortoise/issues/11656#issuecomment-6754927533). Read it before implementing — the two readings differ in outcome (§5.2: the pack-scoped reading leaves **14 of the 40** declarations permanently `unbound`). |
 | **D5** | The **prevention half lives in this issue**. |
 
 ### 2.1 D1's precedence, stated — the contradiction in revision 1
@@ -297,7 +297,7 @@ reading is *"a Subject or any subtype"* (W3C SHACL UCR, verbatim).
 hierarchy (§6) reaches the expansion table"*): `expand_kind('Subject')` now returns **12** kinds — the six
 bare (`Subject`, `legalPerson`, `naturalPerson`, `organization`, `role`, `team`) plus their six `core:`
 spellings. A layer-valued declaration therefore **binds**: `toKind: Subject` admits any `Subject` subtype,
-so the three such rows (§5.2: `assignedTo` twice, `holds`) resolve on the kind axis instead of being held
+so the four such rows (§5.2: `assignedTo` twice, `holds`, `ownedBy`) resolve on the kind axis instead of being held
 `unbound`. The `unbound` verdict for the layer case, and the false-refusal risk that hung off it (R5), are
 gone; **pin 12 now asserts the landed behaviour**, so a regression of the §6 leg reds instead of silently
 turning every layer-valued declaration `unbound` again.
@@ -368,7 +368,7 @@ undeclared.
 | 7 | a pack **not installed** on the graph cannot authorise its relations | a graph-wide catalog leak (D3) |
 | 8 | **no** `enforcement.relations` entry → `mismatch` **BLOCKS** (the kind-pair default) | the D1 ruling being unreachable (the §2.1 defect) |
 | 9 | an explicit `{predicate: warn}` → warns and writes; `{predicate: block}` → refuses | the override being unreachable |
-| 10 | **each of the 8 cross-universe declarations binds** — `portfolio:marks`, `dev:implements`, … (§5.2) | 22 % of declarations silently disabled |
+| 10 | **each of the 14 cross-universe declarations binds** — `portfolio:marks`, `dev:implements`, … (§5.2) | 35 % of declarations silently disabled |
 | 11 | `addresses` between two non-declared kind pairs → `unbound`, **not** `mismatch` | the predicate-name-global error (six pairs) |
 | 12 | a layer-valued declaration (`toKind: Subject`) **binds** — `expand_kind('Subject')` carries the §6 subtypes (§5.3) | a regression of the §6 leg silently turning every layer-valued declaration `unbound` again |
 | 13 | **mutation**: deleting the binding test reds ≥1 pin | the guard asserted by prose |
