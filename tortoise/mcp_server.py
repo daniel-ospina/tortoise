@@ -7884,6 +7884,10 @@ _OVERVIEW_SECTIONS = (
     # advertised door onto that read would also give one SDK method two different
     # defaults — the container's shared `limit=50` against the door's `limit=2`.
     "validate_domain", "audit", "dream_health",
+    # #15195 — the choice-set landscape. A READ section only: the write door is
+    # `tortoise_choices`, because a write and an orientation read answer
+    # different questions (#4282's one-door-per-question rule).
+    "choices",
 )
 # ⛔ This tuple is the approved container's set (`TortoiseSDK.GRAPH_OVERVIEW_SECTIONS`)
 # PLUS `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` below, and NOTHING else. It was an
@@ -8076,7 +8080,11 @@ def _overview_summary(rows: Any, group_field: str, out_field: str,
 def _overview_section(section: str, entity_id: str | None,
                       days: int, limit: int,
                       domain: str | None = None,
-                      point_kinds: list[str] | None = None) -> Any:
+                      point_kinds: list[str] | None = None,
+                      read: str | None = None,
+                      source: str | None = None,
+                      set: str | None = None,
+                      decision: str | None = None) -> Any:
     """Dispatch one overview section to its original tool body."""
     if section == "taxonomy":
         return tortoise_taxonomy()
@@ -8120,6 +8128,14 @@ def _overview_section(section: str, entity_id: str | None,
         # member excluded from tenant HTTP (`http_policy=False`), and the guard
         # that refuses it there lives in the handler, not in the registry.
         return tortoise_dream_health()
+    if section == "choices":
+        # #15195. `read` DEFAULTS to `browse` — an omitted selector must not fail
+        # the call, because "show me the choices" IS the orientation question
+        # (AX: the intent is legible and only the selector is missing).
+        return _safe(
+            _get_org_sdk().graph_overview,
+            section="choices", read=read or "browse", source=source,
+            set_id=set, decision=decision)
     return _SafeError(
         {"error": f"overview: unknown section {section!r}. "
                   f"Valid sections: {', '.join(_OVERVIEW_SECTIONS)}"})
@@ -8190,7 +8206,11 @@ def tortoise_overview(section: str | None = None,
                       days: int = 30,
                       limit: int = 50,
                       domain: str | None = None,
-                      point_kinds: list[str] | None = None) -> Any:
+                      point_kinds: list[str] | None = None,
+                      read: str | None = None,
+                      source: str | None = None,
+                      set: str | None = None,
+                      decision: str | None = None) -> Any:
     """Graph orientation in one call — consolidates the list_*/status/health/
     taxonomy/structure zoo (epic #888 W3, PR #912).
 
@@ -8229,7 +8249,9 @@ def tortoise_overview(section: str | None = None,
                 # requires an argument, or is deliberately not part of the
                 # default summary — see `_OVERVIEW_SUMMARY_SKIP`.
                 continue
-            result = _overview_section(sec, entity_id, days, limit)
+            result = _overview_section(sec, entity_id, days, limit,
+                                       read=read, source=source, set=set,
+                                       decision=decision)
             if isinstance(result, _SafeError):
                 # #11153: a section that was REFUSED is remembered, not buried.
                 # Folding it into `combined[sec]` puts the failure one level down
@@ -8277,6 +8299,8 @@ def tortoise_overview(section: str | None = None,
         return _SafeError({"error": f"overview: section must be a string, got "
                                     f"{type(section).__name__}"})
     result = _overview_section(section.strip().lower(), entity_id, days, limit,
+                               read=read, source=source, set=set,
+                               decision=decision,
                                domain=domain, point_kinds=point_kinds)
     # #10085: a ROW section (a list) needs the structured payload its own alias
     # ships; see `_row_section_envelope`. Deliberately written as `return
@@ -8294,7 +8318,11 @@ def tortoise_graph_overview(section: str | None = None,
                             days: int = 30,
                             limit: int = 50,
                             domain: str | None = None,
-                            point_kinds: list[str] | None = None) -> Any:
+                            point_kinds: list[str] | None = None,
+                            read: str | None = None,
+                            source: str | None = None,
+                            set: str | None = None,
+                            decision: str | None = None) -> Any:
     """What is in this memory graph and how it is shaped (#4282 row 6).
 
     The approved container name for the orientation family. `section` selects the
@@ -8324,7 +8352,8 @@ def tortoise_graph_overview(section: str | None = None,
     """
     return tortoise_overview(section=section, entity_id=entity_id, days=days,
                              limit=limit, domain=domain,
-                             point_kinds=point_kinds)
+                             point_kinds=point_kinds, read=read, source=source,
+                             set=set, decision=decision)
 
 
 # ── #11609 Phase 2 — the READ/QUERY containers (#4282) ────────────────────────

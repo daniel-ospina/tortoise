@@ -260,7 +260,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 74184192ecc03d46dec872af7a811ab7d63d5b12
+cut_at_commit: 59bb687d9490bf310d4beaad56c3cc43323ea3c0
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -863,17 +863,17 @@ response_fields:
     Not flag-gated
 - response: tortoise_search
   field: superseded_by
-  emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor — the successor as the
-    WRITE DOOR stored it, which for a non-Point family is its NAME verbatim (§4.2/§4.3: `_supersede_entity`
-    takes an id and stores `str(name).strip()`), never an id and never a block. The OBJECT arm has served this
-    since its status projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier, i.e.
-    the reason the field is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought
-    the sibling `status` key to the same rows (`live`, or the stored word — a key Points have carried since
-    `#1353` D8 and Objects since `#1350`, read as `live` rather than `""` since `#10524`), so a replaced
-    Subject is labelled as well as ordered. THIS SPELLING never appears on a Point, whose carrier is the
-    `superseded_by` block the two rows above describe. #14853'
-  unchanged_when_off: 'NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
-    carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.'
+  emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor — the successor as the WRITE
+    DOOR stored it, which for a non-Point family is its NAME verbatim (§4.2/§4.3: `_supersede_entity` takes an id
+    and stores `str(name).strip()`), never an id and never a block. The OBJECT arm has served this since its status
+    projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier, i.e. the reason the field
+    is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought the sibling `status`
+    key to the same rows (`live`, or the stored word — a key Points have carried since `#1353` D8 and Objects since
+    `#1350`, read as `live` rather than `""` since `#10524`), so a replaced Subject is labelled as well as ordered.
+    THIS SPELLING never appears on a Point, whose carrier is the `superseded_by` block the two rows above describe.
+    #14853'
+  unchanged_when_off: NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
+    carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.
 - response: tortoise_recall
   field: recall_ranking.draft
   emitted_when: 'the row is a Point with status `draft` — present only when true (the #1353 D8 / #2294 additive
@@ -965,36 +965,34 @@ response_fields:
 - response: tortoise_create_entity
   field: advisories
   emitted_when: 'a write this door cannot source is flagged — {advisories: [...]}, advisory-only (never a block,
-    never a refusal, never a change to what was stored). MEMBERS ARE NOT UNIFORM: every member carries
-    `code`, `node_id`, `message` and `advisory`; the two provenance codes below add `entity_type` and — where a
-    performable shape exists — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read
-    `entity_type`/`remedy` off a provenance code rather than assuming them. `no_source`
-    fires for EVERY type — `document`, `subject`, `object` and `event` — because the gap it reports is real on all of
-    them: a node nothing can walk up to its source cannot be served as evidence. The REMEDY is not the same shape on
-    all four, and the payload says which door can honour it rather than advertising a shape that closes nothing:
-    `document`/`object`/`event` take the inline `source={''url'': …}`, which this door wires; a `:Subject` has NO source
-    predicate at all (`references` is Source -> Event | Object | Source, ONTOLOGY §3.4), so a subject write''s `remedy`
-    is a `references_chain` through an `:Event` (`(Source)-[:references]->(:Event)` with
-    `(Subject)-[:performs]->(:Event)`), and its message splits with it. A shape that is wired somewhere but NOT
-    by this type carries `scope={type: point}` — the `extractedFrom` alternative on `object`/`event`, which would
-    swap this note for `extracted_from_inert` and leave the gap where it was. The inline `source=` is NOT one of
-    those: this door wires it for `document`/`object`/`event` (§3.4 `references`), and for a `:Subject` no shape
-    works at all, which is why that type''s remedy is the Event chain. The `optional` quote/span keys are NOT
-    offered on an entity door, because no entity stores a span.
-    `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type is not one this door
-    wires, and its `remedy` is per-type and `kind`-tagged like `no_source`''s: `inline_source` for
-    `object`/`event` (the performable shape is the inline `source=`, not the declared ref) and `references_chain`
-    for a `:Subject`, where the inline shape mints nothing either. Two codes
-    from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names is
-    declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a `:Subject`/`:Object`
-    with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization'' at type=''object''
-    lands as a :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared only on another
-    AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names the door that writes
-    the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing authority is the
-    classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so a kind only those
-    know (`agent`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped id, so
-    when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and the message
-    names both ids instead of claiming nothing was lost (#2489: no repair path)'
+    never a refusal, never a change to what was stored). MEMBERS ARE NOT UNIFORM: every member carries `code`, `node_id`,
+    `message` and `advisory`; the two provenance codes below add `entity_type` and — where a performable shape exists
+    — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read `entity_type`/`remedy` off a
+    provenance code rather than assuming them. `no_source` fires for EVERY type — `document`, `subject`, `object`
+    and `event` — because the gap it reports is real on all of them: a node nothing can walk up to its source cannot
+    be served as evidence. The REMEDY is not the same shape on all four, and the payload says which door can honour
+    it rather than advertising a shape that closes nothing: `document`/`object`/`event` take the inline `source={''url'':
+    …}`, which this door wires; a `:Subject` has NO source predicate at all (`references` is Source -> Event | Object
+    | Source, ONTOLOGY §3.4), so a subject write''s `remedy` is a `references_chain` through an `:Event` (`(Source)-[:references]->(:Event)`
+    with `(Subject)-[:performs]->(:Event)`), and its message splits with it. A shape that is wired somewhere but
+    NOT by this type carries `scope={type: point}` — the `extractedFrom` alternative on `object`/`event`, which
+    would swap this note for `extracted_from_inert` and leave the gap where it was. The inline `source=` is NOT
+    one of those: this door wires it for `document`/`object`/`event` (§3.4 `references`), and for a `:Subject` no
+    shape works at all, which is why that type''s remedy is the Event chain. The `optional` quote/span keys are
+    NOT offered on an entity door, because no entity stores a span. `extracted_from_inert` fires on ANY type when
+    an extractedFrom WAS declared but the type is not one this door wires, and its `remedy` is per-type and `kind`-tagged
+    like `no_source`''s: `inline_source` for `object`/`event` (the performable shape is the inline `source=`, not
+    the declared ref) and `references_chain` for a `:Subject`, where the inline shape mints nothing either. Two
+    codes from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names
+    is declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a
+    `:Subject`/`:Object` with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization''
+    at type=''object'' lands as a :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared
+    only on another AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names
+    the door that writes the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing
+    authority is the classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so
+    a kind only those know (`agent`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
+    id, so when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and
+    the message names both ids instead of claiming nothing was lost (#2489: no repair path)'
   unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
     stays byte-identical
 - response: tortoise_create_entity
@@ -2128,8 +2126,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_graph_overview
-  served_from: tortoise/mcp_server.py:6b67a2ffcd2ea45c
-  served_attributes: 03bd1202c5a73326
+  served_from: tortoise/mcp_server.py:cfa504bd715d16d5
+  served_attributes: bc7aea0e6f44f0bf
   family: reasoning
   family_rank: 3
   served: http
@@ -2607,7 +2605,7 @@ rows:
   job: Public SDK method TortoiseSDK.adjust_relationship.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2653,7 +2651,7 @@ rows:
   job: Public SDK method TortoiseSDK.check_confidence.
   dependency: 'reached by 1 registered tool(s): tortoise_check_confidence'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2700,7 +2698,7 @@ rows:
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, eval-harness, other-tooling,
     tenant-rest'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
@@ -2723,7 +2721,7 @@ rows:
   job: Public SDK method TortoiseSDK.create_entity.
   dependency: 'reached by 1 registered tool(s): tortoise_create_entity'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2792,7 +2790,7 @@ rows:
   job: Public SDK method TortoiseSDK.delete_knowledge.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2838,7 +2836,7 @@ rows:
   job: Public SDK method TortoiseSDK.explore_connections.
   dependency: 'reached by 1 registered tool(s): tortoise_explore_connections'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2930,7 +2928,7 @@ rows:
   job: Public SDK method TortoiseSDK.graph_overview.
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, mcp-handler, other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, mcp-handler, other-tooling'
   recommended_family: null
@@ -2976,7 +2974,7 @@ rows:
   job: Public SDK method TortoiseSDK.link_entities.
   dependency: 'reached by 1 registered tool(s): tortoise_link_entities'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3206,7 +3204,7 @@ rows:
   job: Public SDK method TortoiseSDK.refresh_confidence.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -3344,7 +3342,7 @@ rows:
   job: Public SDK method TortoiseSDK.search_knowledge.
   dependency: 'reached by 1 registered tool(s): tortoise_search_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3367,7 +3365,7 @@ rows:
   job: Public SDK method TortoiseSDK.supersede_knowledge.
   dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_supersede (retired), tortoise_supersede_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s) and 1 retired name(s)
   recommended_family: null
@@ -3391,7 +3389,7 @@ rows:
   dependency: 'reached by 0 registered tool(s) and 3 retired name(s): tortoise_update (retired), tortoise_update_entity
     (retired), tortoise_update_point (retired)'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 0 registered tool(s) and 3 retired name(s)
   recommended_family: null

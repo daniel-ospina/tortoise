@@ -1131,7 +1131,7 @@ def set_write(sdk, **kwargs) -> dict:
         return _set_write(sdk, **kwargs)
 
 
-def _set_write(sdk, *, operation: str, word: str | None = None,
+def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
               set_id: str | None = None) -> dict:
