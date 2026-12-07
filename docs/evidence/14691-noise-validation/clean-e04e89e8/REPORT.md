@@ -27,7 +27,10 @@ graph or a record the product uses.
 **Model:** `deepseek-v4-flash` (the extraction default), one run per side.
 **Completeness:** **12 of 12 captures landed** — `passes[*].documents[*].ok` is `true` and
 `result.status` is `"ok"` on every row, 0 `WriteNotLandedError`, 0 retries, 0 truncated. Every count below has
-its own denominator; none is a lower bound.
+its own denominator; none is a lower bound. ⛔ **"Clean" in this bundle means exactly that and nothing else** —
+all twelve captures landed; it is **not** the graph audit's `clean` flag, which is `false` on all five
+committed receipts (including this one), and a reader who checks `audit.summary.clean` will find `false` there
+without the run being incomplete.
 **Cost:** 46 LLM calls, **329,093 prompt + 46,071 completion tokens** (375,164 total), **$0.0325**, and
 `calls_without_cost` is **0 on all 46 calls** — the product priced its own extraction on this run (the
 `31a320e392` run recorded `cost_usd: 0.0` on all 47). ≈71× token amplification over the 5.3k-char corpus.
@@ -194,7 +197,7 @@ either pass's `relation_write`.
 
 ⛔ **Read this as a NAME finding, not as invention.** At T5's 0.6 naming band both rows clear it (0.75 and
 0.667); at T1's 0.80 restatement band — the band `RULE_T3` borrows — they do not. ⚠️ **A recurrence, and the
-three runs do not share one shape** — those three being the two earlier **clean** runs §8's table names
+three runs do not share one shape** — those three being the two earlier **fresh-graph** runs §8's table names
 (`31a320e392`, `c70009dbbb`) and this one, which is the population the counts below are over:
 `chilled-goods operation` (**0.667**, doc-02) is below the 0.8 band in **all three** of them — the one row they
 share. The rows joining it in the earlier runs score lower still:
@@ -275,11 +278,11 @@ equal `held_entities` on every row;
 | `31a320e392` (bundle root) | 8 | 14 | 11 | 8 | 20 |
 | `remeasure-0187bd5791/before` | 13 | 17 | 17 | 11 | 35 |
 | `remeasure-0187bd5791/after` | 15 | 23 | 17 | 16 | 46 |
-| `c70009dbbb` (clean) | 9 | 16 | 11 | 10 | 39 |
+| `c70009dbbb` (clean — 12/12 landed) | 9 | 16 | 11 | 10 | 39 |
 | **`e04e89e8` (this run)** | **14** | **21** | **18** | **14** | **44** |
 
 So the mechanism is **not new at this head** — it is present in **every** committed run. This run is larger than
-the two earlier **clean** runs (`31a320e392`, `c70009dbbb`) but it is **not the largest of the five**:
+the two earlier **fresh-graph** runs (`31a320e392`, `c70009dbbb`) but it is **not the largest of the five**:
 `remeasure-0187bd5791/after` is above it on four of the five columns (15 vetoes · 23 held-entity warnings ·
 16 `held_entities` · 46 refs stripped). It is a
 **contributor** to T1's Point growth (a restatement that cannot attach still becomes a new Point) and to T3's
@@ -301,8 +304,13 @@ effect on the five tests.
 
 ## 9. Door findings and gaps (recorded, never worked around)
 
-- **D1 — no supported door carries an edge's direction.** Unchanged; not needed for these five (T5 grades
-  endpoints, the predicate axis is D6).
+- **D1 — CLOSED at this head (it was open at the bundle root).** An edge's direction **is** readable through a
+  supported door: `explore_connections` / the walk's `connected` rows carry `_from`/`_to` — *"the traversed
+  edge's two endpoint ids, in the edge's own order"* (`tortoise/navigation.py`, `#14852`) — and
+  `readback.json` carries both on all **150** connected rows. ⛔ **This run's D1 must not be inherited from the
+  root bundle:** `#14852` is an ancestor of the measured head `e04e89e8` and is **not** an ancestor of the
+  bundle root's `31a320e392`, which is why D1 was true there and is false here. Not needed for these five
+  anyway (T5 grades endpoints; the predicate axis is D6).
 - **D2 — the typed full scan does not enumerate Events** (`coverage.unresolved.event = 25` of 25). T1's Event
   counts therefore come from the graph's own taxonomy, and no Event can be an orphan under T3's population.
 - **D3 — the bare kind still zeroes.** Unchanged from the earlier bundles.
