@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-m4-idx-1796664020-p503564-97c74eac",
+  "_sha": "a73de35b384ed9221465590ad5fbe98188a9e2ac",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/m4-idx.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/m4-fulltext-index-restore"
+    },
+    {
+      "kind": "sha",
+      "value": "357efaf6b00891c25cc82909b150e6447c895fcf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/m4-idx"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2618,
+  "ended_at": 1796666638,
+  "exit_code": 0,
+  "heartbeat_at": 1796666638,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-m4-idx-1796664020-p503564-97c74eac",
+  "lease_until": 1796703238,
+  "pid": 503564,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796664020,
+  "state": "DONE",
+  "tag": "m4-idx",
+  "worktree": "/home/cmux/tortoise/.worktrees/m4-idx"
+}
