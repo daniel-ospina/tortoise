@@ -23188,6 +23188,11 @@ _REQUIRED_BUNDLES = frozenset({"docs/evidence/7949-capstone", "docs/evidence/508
 #: a shell whose `python3` is a stub.
 _HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
 
+#: The only flags the required step may pass. `--no-git` and `--allow-atomic-disclosure` are the
+#: two that turn a half OFF, and both would keep the check green (`ordering NOT checked`,
+#: `ordering measured against: (this contribution — ... no base is consulted)`).
+_GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
+
 
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
@@ -23220,7 +23225,7 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
     costs a visible binary write in review.
 
-    Non-vacuity is measured, not claimed: 37 mutations were run against this test (all five
+    Non-vacuity is measured, not claimed: 40 mutations were run against this test (all five
     operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
     aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
@@ -23230,7 +23235,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     by `repository:` or pinned by `ref:`, the gate's job dropped from the aggregate's `needs:`, a
     second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
     `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
-    leaves the hosted classes on either job) — every one RED, and four
+    leaves the hosted classes on either job, and the two flags that switch a half OFF
+    (`--no-git`, `--allow-atomic-disclosure`)) — every one RED, and four
     LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle) all
     GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
     """
@@ -23274,6 +23280,19 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
         f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
         f"vs {re.findall(r'--dir\s+(\S+)', run)}")
+
+    # ⛔ THE ARGV IS AN ALLOW-LIST, because two of the tool's flags switch a HALF OFF and both read
+    # as benign CI hygiene: `--no-git` skips the commit-ordering check ("ordering NOT checked
+    # (UNVERIFIED)") and `--allow-atomic-disclosure` arms a rule whose own help text says the
+    # reopen is "requested on #10463 and not granted, so nothing in CI passes it". Either one in
+    # this command makes the required check green over an ordering that never ran — the exact
+    # state #9075 review r6 P1 closed. Adding a legitimate flag is a one-token edit here, which is
+    # the price of an argv that cannot silently lose its subject; `--json` is allowed for the
+    # report shape the CLI already ships.
+    flags = set(re.findall(r"--[a-z-]+", bare))
+    assert flags <= _GATE_FLAGS, (
+        "the required step may pass only these flags — `--no-git` and `--allow-atomic-disclosure` "
+        f"each switch the ordering half OFF while the check stays green: {sorted(flags - _GATE_FLAGS)}")
     assert gate_step.get("if") in _ALWAYS_FORMS, (
         f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
     assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
