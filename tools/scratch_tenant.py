@@ -126,6 +126,17 @@ class Refused(Exception):
     """A refusal the operator can act on — never a traceback."""
 
 
+class PlantFailed(Refused):
+    """The mint succeeded but the credential could not be WRITTEN to the checkout.
+
+    Deliberately distinct from `Refused`: this is the one failure that strands a tenant. The isolated
+    HOME holds the only copy of its `signup_token` and the mint budget is 2 teams/IP/24h, so `_mint`
+    keeps that directory and names it. A same-team `Refused` is a DECISION, not a loss — there is
+    nothing to recover, and its credential is the box's own production one, which must not be left in
+    a temp directory for anyone to pick up.
+    """
+
+
 def _repo_root() -> Path:
     """The CHECKOUT, not the cwd — one scratch store per checkout.
 
@@ -252,7 +263,7 @@ def _mint(argv: list[str]) -> int:
         # — so the directory is KEPT and named.
         try:
             return _plant(minted)
-        except BaseException as exc:
+        except PlantFailed as exc:
             print(f"⚠️  the tenant was minted but NOT planted ({exc}).\n"
                   f"   Its only credential and recovery token are in "
                   f"{tmp / ISOLATED_STORE} — move that file, do not re-mint.", file=sys.stderr)
@@ -298,7 +309,7 @@ def _plant(minted: dict) -> int:
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.",
                                        suffix=".tmp")
     except OSError as exc:
-        raise Refused(f"could not create a credential file beside {target}: {exc}") from exc
+        raise PlantFailed(f"could not create a credential file beside {target}: {exc}") from exc
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w") as handle:
@@ -306,7 +317,7 @@ def _plant(minted: dict) -> int:
         os.replace(tmp, target)
     except OSError as exc:
         tmp.unlink(missing_ok=True)
-        raise Refused(f"could not write the credential to {target}: {exc}") from exc
+        raise PlantFailed(f"could not write the credential to {target}: {exc}") from exc
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
