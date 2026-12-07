@@ -23266,18 +23266,19 @@ def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
     if tok in _VALUELESS_GIT_OPTS:
         return _git_subcommand_candidates(toks[1:], depth + 1)
     # ⛔ AN ATTACHED VALUE IS SELF-CONTAINED, AND TREATING IT AS UNKNOWN-ARITY REFUSES LEGITIMATE
-    # STEPS: the comment on `_VALUED_GIT_OPTS` already claims every other `-…` token is "an ATTACHED
-    # value (`-C.`, `-cgc.auto=0`, `--git-dir=.git`)", and the both-ways expansion below did the
-    # opposite for exactly those spellings — it read the NEXT token as the subcommand, so the
-    # read-only `git --git-dir="$PWD/.git" rev-parse HEAD` reddened as `['PWD/.git']` and
-    # `git -C. rev-parse HEAD` as `['HEAD']` (measured, review pass 19). Four spellings, all
-    # legitimate, all refused. An attached value consumes nothing after it.
+    # STEPS. Expanding these BOTH ways (the unknown-arity rule below) made the verb's own ARGUMENT a
+    # candidate subcommand, so a read-only invocation was REFUSED and the message named a positional
+    # as an illegal git verb: `git --git-dir=.git rev-parse HEAD` reddened as `['HEAD']`,
+    # `git --git-dir="$PWD/.git" rev-parse HEAD` as `['PWD/.git']`, `git -C. rev-parse HEAD` as
+    # `['HEAD']` (measured, review passes 19-20 — four legitimate spellings, all refused).
+    # TWO branches, because the splice and the plain form are different tokens:
+    #   * `--git-dir=` ENDS IN `=`: the break-set stripped the quote off `--git-dir="$PWD/.git"`,
+    #     leaving the NAME and its VALUE as two tokens, so the value is `toks[1]` and is consumed.
+    #   * otherwise the token carries its value (`-C.`, `-cgc.auto=0`, `--git-dir=.git`,
+    #     `--attr-source=HEAD`): it consumes NOTHING after it.
     if tok.endswith("="):
-        # `--git-dir=` + a value the break-set spliced off into its own token.
         return _git_subcommand_candidates(toks[2:], depth + 1)
-    if "=" in tok and tok.split("=", 1)[0] in _VALUED_GIT_OPTS:
-        return _git_subcommand_candidates(toks[1:], depth + 1)
-    if len(tok) > 2 and tok[:2] in ("-C", "-c"):
+    if "=" in tok or any(tok.startswith(opt) and tok != opt for opt in _VALUED_GIT_OPTS):
         return _git_subcommand_candidates(toks[1:], depth + 1)
     return (_git_subcommand_candidates(toks[1:], depth + 1)
             | _git_subcommand_candidates(toks[2:], depth + 1))
