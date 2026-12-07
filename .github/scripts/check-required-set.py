@@ -258,8 +258,9 @@ REQUIRED_SET: dict[str, tuple[str, str]] = {
         "well as the merge; removing it silently restores #5433. This entry recorded "
         "the PRE-#6272 world (#6169 was opened 2026-09-28, #6272 landed 2026-09-30) and "
         "was the one thing making the guard's own measurement fail: the guard asserted "
-        "the config did not name it, and the config did. Live protection lists SEVEN "
-        "contexts and this is the seventh (#6144)",
+        "the config did not name it, and the config did. Live protection listed SEVEN "
+        "contexts when #6144 added this entry; it is NINE since #15291 promoted the two "
+        "security checks — this stays one of them",
     ),
     "secrets (gitleaks)": (
         "queue",

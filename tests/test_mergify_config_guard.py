@@ -2287,9 +2287,14 @@ def test_the_queue_config_still_satisfies_every_protection_clause() -> None:
 
     `queue_conditions ∪ merge_conditions` == the live required set, each name in
     exactly ONE list. Breaking it deadlocks every PR in the repository, so it is
-    pinned here as well as in `test_required_set_sync.py`. The priority rule is
-    not part of the gate digest and names no check, so the union is unchanged by
-    this change — which is the fact the assertion records.
+    pinned here as well as in `test_required_set_sync.py`.
+
+    ⚠️ `LIVE_REQUIRED` is a CONTRACT PIN, not a shape-pin: it must move WITH the
+    required set, in the same change that moves branch protection. The sentence
+    this docstring used to carry — "the union is unchanged by this change" — was
+    true only of the batch-gate's priority rule (`-label=superseded-by-fold`),
+    which names no check; #15291 grew the union 7 -> 9, so read that claim as
+    scoped to THAT change and never as a licence to leave this constant alone.
     """
     doc = mcg._load_mergify(ROOT)
     per_list: dict[str, set[str]] = {"queue": set(), "merge": set()}
