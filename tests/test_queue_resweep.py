@@ -225,6 +225,20 @@ class TestConfig(unittest.TestCase):
         kind, name, _negated = mcg._split_check("check-success=docs ")
         self.assertEqual((kind, name), ("check-success", "docs "))
 
+    def test_a_leading_padded_condition_still_parses(self):
+        """A padded LEFT edge must not turn into a refusal (#15480 review cycle 8).
+
+        The padding fix moved the kind match onto the raw condition, which also stopped
+        accepting a quoted `" check-success=docs"` — and a reader that RAISES refuses to
+        queue EVERY PR, a failure this PR has already measured once. The kind is therefore
+        read from the left-stripped raw while the NAME still comes from the unstripped
+        partition. Non-vacuity: reverting that `lstrip()` leaves this test the only red in
+        the file (measured), so the refusal cannot be reinstated silently.
+        """
+        leading = FIXTURE_CONFIG.replace(
+            "      - check-success=docs", '      - " check-success=docs"')
+        self.assertIn("docs", qr.parse_config(leading).required_checks)
+
     def test_reads_the_gate(self):
         c = cfg()
         self.assertEqual(c.queue_name, "main")

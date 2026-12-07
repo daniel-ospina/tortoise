@@ -229,8 +229,12 @@ def parse_config(text: str) -> QueueConfig:
         #    condition the rest of the system treats as unmet, the permissive-direction
         #    disagreement this block exists to forbid (review cycle 7; cycle 6 fixed
         #    only the leading-padding half). `partition("=")` is the guards' own
-        #    division, so all three now name a check identically, padding included. A
-        #    well-formed file carries no padding and nothing legitimate leans on it.
+        #    division, so all three name a check identically FOR A CONDITION ALL THREE
+        #    READ — i.e. one that starts with `check-success=` at column 0. A
+        #    leading-padded condition is NOT in that set (`_split_check` does not see it
+        #    as a check condition at all), which is the one place this reader is the
+        #    LOOSEST of the three; see the kind note below.
+        #    A well-formed file carries no padding and nothing legitimate leans on it.
         #
         # ⚠️ RESIDUE, stated rather than claimed away: on the OTHER legal spelling
         # `check-success = docs` (Mergify allows whitespace around the operator, as the
