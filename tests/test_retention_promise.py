@@ -175,6 +175,12 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     "website/apps/dashboard/src/graphs.test.js": "derives its expectation from TRASH_GRACE_DAYS (graphs.js)",
     "website/apps/dashboard/src/graphsBackupColumnTripwire.test.js": "'retained' in a backup-list assertion — not a window",
     "docs/scoping-432-subscriptions-claim-lifecycle.md": "event-store (30-day) retention — a different axis, not a deletion promise",
+    # #15446: an EVIDENCE record of a fixture. The matched text is the quoted
+    # CONTRADICTION the fixture was built to carry ("Datadog retention 15 vs 30
+    # days"), i.e. measurement data about a hand-built test population — it states
+    # no window the product promises, and cannot link the canonical doc for a
+    # reason the doc has nothing to say about.
+    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — quotes a fixture's fabricated contradiction text, not a product window",
     "supabase/migrations/20260906000001_graphs_deleted_at.sql": "additive schema-history migration comment",
     # #7435: the docs-lint baseline snapshot. Machine-generated data — every
     # "claim" it appears to make is a linter finding's quoted context, copied
