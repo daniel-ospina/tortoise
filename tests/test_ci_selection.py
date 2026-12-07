@@ -23211,11 +23211,15 @@ _GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
 
 #: The only `ref:` values the gate job's checkout may name, whitespace-stripped (see below). The
 #: DEFAULT checkout already lands on the commit under test, so every entry here is just an explicit
-#: way of saying that — the PR's own head branch, the sha, or the merge ref. A BASE-side ref is
+#: way of saying that — the PR's own head branch, the sha, the merge ref, the branch NAME (which
+#: on a `push` event IS the commit under test), or the merge ref spelled out. A BASE-side ref is
 #: refused on purpose: checking out the base measures the base's pre-registration against the base's
 #: own evidence logs, which agree by construction, so the PR's log edit is never evaluated and the
 #: required check goes green. ⛔ The rule was `"github." in ref`, and `github.base_ref` satisfied it
 #: (measured).
+#: ⛔ THIS IS AN ENUMERATED ALLOW-LIST, NOT "every legitimate spelling": a head-side form that is not
+#: listed reds, and the message says so rather than accusing it of being a base-side ref. Widening
+#: it is a one-line edit; going back to a `"github." in ref` DENY-list re-opens the base-side hole.
 #: ⛔ Whitespace is not part of any expression here, so every comparison is made on the
 #: whitespace-stripped form: `${{github.sha}}` is the same edit as the spaced spelling, and a
 #: reformat must never red — that is the treadmill this file exists to retire (measured: the
@@ -23224,8 +23228,11 @@ _GATE_CHECKOUT_REFS = frozenset({
     "${{github.head_ref}}",
     "${{github.sha}}",
     "${{github.ref}}",
+    "${{github.ref_name}}",
     "${{github.event.pull_request.head.sha}}",
     "${{github.event.pull_request.head.ref}}",
+    "${{github.event.pull_request.merge_commit_sha}}",
+    "refs/pull/${{github.event.number}}/merge",
 })
 
 
@@ -23405,7 +23412,17 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
         f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
         f"measures the wrong epoch: {base_args} in {run!r}")
-    dirs = set(re.findall(r"--dir[=\s]+(\S+)", run))
+    # ⛔ AND THE FLAG NAME MAY ITSELF BE QUOTED, which bash strips before argparse sees it —
+    # `"--base-ref" "origin/main"` matches no extraction above, so a duplicate hid there and read
+    # GREEN (measured; the third spelling of the same bypass). Count the occurrences on the
+    # quote-stripped command, where the flag name cannot hide behind quoting.
+    assert re.sub(r"[\"']", "", bare).count("--base-ref") == 1, (
+        "the gate must pass `--base-ref` ONCE — a quoted spelling of the flag name is still the "
+        f"same argument to argparse, which keeps the last: {run!r}")
+    # …and `--dir` is normalised the same way the value arm is: a QUOTED or trailing-slash bundle
+    # path is the same bundle, and reding it with "you DELETED a bundle" was a false block with a
+    # wrong diagnosis (measured).
+    dirs = {d.strip("\"'").rstrip("/") for d in re.findall(r"--dir[=\s]+(\S+)", run)}
     assert dirs >= _REQUIRED_BUNDLES, (
         "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
         f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
@@ -23508,11 +23525,18 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # ref, re-shallow the clone, or overwrite the tool. The retired digest refused these by
         # grading every step's whole definition; grading the MUTATIONS keeps that refusal without
         # pinning labels, so a timeout bump or a step rename stays free.
+        # ⛔ EVERY GIT GLOBAL OPTION IS TOLERATED, not just `-C`. `git -C . fetch --depth=1` and
+        # `git -c gc.auto=0 restore --source=origin/main …` both escaped the `-C`-only form
+        # (measured GREEN) — and a depth-1 fetch on a complete clone DOES set
+        # `rev-parse --is-shallow-repository` to true, which the tool folds into
+        # `ordering = UNPROVABLE` at exit 0. Adjacency between `git` and the subcommand is what
+        # made that possible, so the options run is consumed explicitly.
+        git_prefix = r"\bgit(?:\s+(?:-[cC]\s+\S+|--[a-z-]+(?:=\S+)?))*\s+"
         mutated = sorted(
             verb for verb in _WORKTREE_MUTATING_GIT
-            if re.search(rf"\bgit\s+(?:-C\s+\S+\s+)?{re.escape(verb)}\b", sibling_run)
+            if re.search(rf"{git_prefix}{re.escape(verb)}\b", sibling_run)
         )
-        if re.search(r"\bgit\s+fetch\b[^\n]*--depth", sibling_run):
+        if re.search(rf"{git_prefix}fetch\b[^\n]*--depth", sibling_run):
             mutated.append("fetch --depth")
         assert not mutated, (
             f"`{gate_job_id}` step {step.get('name')!r} MUTATES the tree the gate evaluates "
