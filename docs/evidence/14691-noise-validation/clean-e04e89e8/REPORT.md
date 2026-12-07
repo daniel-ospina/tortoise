@@ -356,9 +356,12 @@ effect on the five tests.
 
 1. **Anything attributable to a commit.** One run per side, and the same six documents produce
    `Point 134 / 125 / 140 / 150 / 162` on a *first* ingestion across the five committed samples. Extraction
-   variance is large, T4 flips on a single mint, and T5 flips on a single sampled row. **No difference in this
-   report is attributed to `#15452`/`#15453`, the consolidation, or any other change** — the run measures the
-   head, it does not compare heads.
+   variance is large, T4 flips on a single mint, and T5 flips on a single sampled row. **No difference in the five
+   tests' numbers is attributed to `#15452`/`#15453`, the consolidation, or any other change** — the run
+   measures the head, it does not compare heads. ⚠️ One statement in this record *does* compare two bundles and
+   name a cause: **D10** (§9), where the direction payload's presence here and absence at the bundle root is
+   settled by **git ancestry** (`#14852` is an ancestor of `e04e89e8`, not of `31a320e392`), not by measurement —
+   it is the existence of a payload field, it moves no verdict, and it is not a claim about extraction quality.
 2. **That T5's 0-invented result generalises.** 25 rows, one graph, one run.
 3. **Behaviour or cost on a production-sized graph.** This graph holds 299 Points at the end.
 4. **The point-leg budget alternative.** `queries_run` hits the ceiling (15) in all 12 captures; budgeting the
