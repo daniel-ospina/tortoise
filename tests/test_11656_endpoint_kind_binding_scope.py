@@ -98,8 +98,10 @@ def _call_window(source: str, marker: str) -> str:
     """The text of the FIRST call that opens at `marker`, up to its matching `)`.
 
     Exists so a source-shape pin can assert a property of ONE call instead of a whole function: `link_entities`
-    is 270 lines carrying `label=label` at three sites, and `ingest` is 955 lines carrying it at four, so a
-    function-wide `in` check stays green when the argument passed at the door is deleted.
+    carries `label=label` at three sites and `TortoiseSDK._ingest` at four, so a function-wide `in` check
+    stays green when the argument passed at the door is deleted. ⛔ The LINE COUNTS are not restated: they
+    were 270/955 when this sentence was written and have grown since (nothing here is bound to a number); a
+    remembered figure of this shape is pure rot.
     """
     start = source.index(marker)
     open_paren = start + len(marker) - 1
@@ -655,9 +657,9 @@ class TestTheThirdDoorExists:
         with a DECLARED predicate from two surfaces — not from one internal primitive.
 
         ⛔ **Every `label=label` assertion below is scoped to the `create_direct_edge(...)` CALL, not to the
-        whole function.** `link_entities` is 270 lines with `label=label` at three sites and `ingest` is 955
-        lines with it at four; a function-wide `in` check stays green when the pass-through at the door is
-        deleted, which is the exact removal this pin exists to catch (review P2-4).
+        whole function.** `link_entities` carries `label=label` at three sites and `TortoiseSDK._ingest` at
+        four; a function-wide `in` check stays green when the pass-through at the door is deleted, which is
+        the exact removal this pin exists to catch (review P2-4). Lengths are deliberately not restated.
         """
         from tortoise.sdk import TortoiseSDK
 
@@ -665,7 +667,8 @@ class TestTheThirdDoorExists:
         assert 'upper in ("IMPL", "NAND") and operator is not True' in linking
         assert "label=label" in _call_window(linking, "self._create_direct_edge("), (
             "`link_entities` no longer passes the caller's `label` into `create_direct_edge` — the door would "
-            "then be reachable with no declared predicate, and §1.1's 33-of-35 direct-shape count is void"
+            "then be reachable with no declared predicate, and §1.1's direct-shape count would have to be "
+            "re-derived"
         )
 
         ingest = inspect.getsource(TortoiseSDK._ingest)
