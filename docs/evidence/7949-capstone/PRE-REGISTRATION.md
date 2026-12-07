@@ -410,7 +410,7 @@ environments are recorded in the evidence log:
   They do not share a default and the CONTROL must not pretend they do: `:1217` (`_vet_enabled`) and
   `:1154` (`_classify_later_enabled`) treat unset as off, but `:1228` (`_value_gate_enabled`) routes
   to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
-  (`is_truthy("1" if raw is None else raw)`), and `:15605` ORs the result into `vet_enabled` — so
+  (`is_truthy("1" if raw is None else raw)`), and `:15654` ORs the result into `vet_enabled` — so
   leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
   treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
   `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
@@ -1078,7 +1078,7 @@ steps:
     - step: S2.3
       condition: >-
         the S2 map left at least one candidate's kind missing or `unclassified`, so
-        `_collect_classify_items` (tortoise/extractor_v2.py:13573, `def _collect_classify_items`) had an item to hand the classifier;
+        `_collect_classify_items` (tortoise/extractor_v2.py:13622, `def _collect_classify_items`) had an item to hand the classifier;
         when the map types every candidate the pass has no work and neither classify pass runs
       idle_evidence: >-
         the run's own classify surface reads enabled=true with empty s2/union, the receipt's
@@ -1207,7 +1207,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | 90 of 90 m2 baseline | `tests/eval/write_path/baselines/m2.json` at this `fixtures_hash` |
 | 53/37, 7/8, 5/9, 21/8 split counts | the per-session sums above, partitioned by §2.1 |
 | 9 of 15 shape coverage (60%) | §1.3, `is_positively_bare_definite_description` |
-| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:13573-13595` (`_collect_classify_items`, the collector's item set), `:16061` and `:16214` (the two `if items:` gates, one per classify pass) |
+| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:13622-13644` (`_collect_classify_items`, the collector's item set), `:16110` and `:16263` (the two `if items:` gates, one per classify pass) |
 | 148 / 433 (0.34180), 148 / 383 (0.38642) | `capstone-measured-e0fc940b.log`'s `E3 census` block: `e3 label=Point nodes=338 anchored=141`, `Object 50/0`, `Event 45/7`, no `Document` written (§10.1) |
 | 141/150 (0.940000), 159 turn rows, 29 operator Points | the same census block's `point composition` line — reported, NOT adopted as E3's denominator (§10.1) |
 | 5/25 (20%) vs 13/25 (52%) recovered; 0.4800 raw absolute on n=25 | §10 @ `ecc7bc8ca` (run 1 losses 80.0%/48.0%) and `capstone-measured-e0fc940b.log`'s E5 row (§10.2) |
@@ -2170,9 +2170,9 @@ the condition; the gate reads the declaration below instead of asserting eight.
 
 ### 11.1 The finding, and what it is not
 
-`_collect_classify_items` (`tortoise/extractor_v2.py:13573-13595`) collects only candidates whose kind
+`_collect_classify_items` (`tortoise/extractor_v2.py:13622-13644`) collects only candidates whose kind
 is **missing or the `unclassified` sentinel**. Both classify passes are gated on that list being
-non-empty — `if items:` at `:16061` (the S2 pass) and `:16214` (the post-S4 pass). So S2.3 has work **iff the S2 map left
+non-empty — `if items:` at `:16110` (the S2 pass) and `:16263` (the post-S4 pass). So S2.3 has work **iff the S2 map left
 something untyped** — and that is a property of the candidate set, not of the pipeline's health. A
 corpus whose map assigns a concrete kind to every candidate legitimately idles the pass.
 
@@ -2216,7 +2216,7 @@ evidence or its evidence issue.
    run log, so making a step conditional is a reviewed edit to a hash-pinned artefact rather than a
    lane's local choice. A log whose declaration the frozen record does not confirm is **refused**.
 
-**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16074`, `classify(S2) failed` / `:16225`, `classify(union) failed`) leaves
+**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16123`, `classify(S2) failed` / `:16274`, `classify(union) failed`) leaves
 the *same* empty `s2`/`union` block as an idle pass — `#9823` measured that. Accepting a bare empty
 block would therefore hand a **crashed** classify pass the same verdict as a pass with nothing to do,
 which is the fail-open shape a gate may not have. The failure is visible: the extractor appends
@@ -3768,12 +3768,12 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   old `:6049-6050`, now two blank lines. Re-derivation caught it; that row is corrected in this
   same commit.) Measured per cite against this tree — the CARRIERS a re-deriver re-checks, not an
   exhaustive pair list (§10.47 is this document's exhaustive form):
-  `:11524`→`:11712` (the v2 write gate's statement repair), `:15292`→`:15480` (the entry point),
-  `:15417`→`:15605` (the vet flag), `:15874`→`:16062` (the classify call) and `:15875`→`:16063` (the
-  `_apply_classify_kinds` apply of the result — the GATE is `:16058`), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
-  `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
-  `:16001`→`:16189` and `:16002`→`:16190` (the union VET gate and the `_run_vet_pass` call it wraps),
-  and `A4-PER-LAYER.md`'s two cites into the same file — `:11712` (the kind check) and `:12002` (the
+  `:11524`→`:11725` (the v2 write gate's statement repair), `:15292`→`:15529` (the entry point),
+  `:15417`→`:15654` (the vet flag), `:15874`→`:16111` (the classify call) and `:15875`→`:16112` (the
+  `_apply_classify_kinds` apply of the result — the GATE is `:16107`), `:16706`→`:16949` and `:16716`→`:16959` (the two result blocks),
+  `:19194`→`:19449` (the S2 call), `:19247`→`:19502` and `:19248`→`:19503` (the two VET step cites),
+  `:16001`→`:16238` and `:16002`→`:16239` (the union VET gate and the `_run_vet_pass` call it wraps),
+  and `A4-PER-LAYER.md`'s two cites into the same file — `:11725` (the kind check) and `:12026` (the
   `"pointKind": pkind` persist) — the one live carrier §10.48 lists that this sweep had left
   un-re-derived,
   and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes), plus the two
@@ -3789,7 +3789,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   flags are "all absent" because "their default is OFF", citing `extractor_v2.py:88-89`. Both halves
   were wrong: `:88-89` is module-docstring prose (not a default site), and `TORTOISE_VALUE_GATE`'s
   shipped default is **ON** since `#10996` — `value_gate.py`'s `resolve_enabled` is
-  `is_truthy("1" if raw is None else raw)` with `None ⇒ ON`, and `extractor_v2.py:15605` ORs it into
+  `is_truthy("1" if raw is None else raw)` with `None ⇒ ON`, and `extractor_v2.py:15654` ORs it into
   `vet_enabled`. So the CONTROL as written would have **ARMED the S2.2 VET pass** and been the
   treatment, not the control. Corrected in place (a description of the arm, not a §3.1 machine-parsed
   criterion cell, so striking through would only break the reader) to: `TORTOISE_VET` and

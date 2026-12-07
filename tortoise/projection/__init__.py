@@ -8675,6 +8675,28 @@ _APPLY_WARN_ONLY_TYPES: frozenset[str] = frozenset({
     "DirectEdgeCreated",
 })
 
+#: #15195 — the CHOICE-SET journal records
+#: (`docs/architecture/CHOICE-SETS.md` §6.4), and the ONE reason they need a real
+#: fold rather than a slot in `_NO_PROJECTION_FOLD`.
+#:
+#: Membership is `(source)-[:hasMember]->(member)` PLUS a journal row per write.
+#: The EDGES come back from the `DirectEdgeCreated` replay and the pair operators
+#: from `OperatorAdded`, so a rebuild restores the carrier and the belief — while
+#: the rows that say WHICH set a membership belongs to, and whether it is still
+#: live, would vanish: the `:GraphEvent` store is the one store a rebuild does NOT
+#: replay (it wipes every node). Every set would then read empty, permanently.
+#: And the alternative — listing them as recognized-not-folded — does not work
+#: either: `_emit_event` writes the JSONL half for any type that carries an id, so
+#: the records ARE in the journal, and the fail-closed `else` arm would refuse the
+#: whole `rebuild` / `recover_from_log` run (R8, #3585) — a lost graph could not be
+#: recovered at all. So each record is re-appended to the `:GraphEvent` store at
+#: its own journal position, which is the store's own rebuild path.
+_SET_JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
+    "SetCreated",
+    "MemberAdded",
+    "MemberRetired",
+})
+
 # ``_apply_one`` is the POINT-ONLY in-memory fold (a ``{id: point}`` dict), so
 # every recognized non-point record is a no-op there as well: the non-point
 # entities and the flat edge descriptor have no representation in that index.
@@ -8692,6 +8714,15 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     "ObjectSuperseded",
     "DocumentCreated",
     "SourceCreated",
+    # #15195: the three choice-set journal kinds are REAL folds in both graph
+    # engines (`_fold_set_journal`), but their target is a `:GraphEvent` row — a
+    # set has no representation in this `{id: point}` index at all — so without
+    # these entries every replayed set write logged the `unrecognized event
+    # type` warning, on exactly `DirectEdgeCreated`'s / `EdgeMessageChanged`'s
+    # terms.
+    "SetCreated",
+    "MemberAdded",
+    "MemberRetired",
     # #5024 (T6): the `:Source` version transition. Same reason as
     # `SourceCreated` above — a real fold in `apply`/`rebuild_all`, but a
     # `:Source` node has no representation in this `{id: point}` index.
@@ -14150,6 +14181,15 @@ class FalkorProjection(
                 "%r is folded by rebuild_all's deferred pass only — this "
                 "apply-based engine skipped it (rebuild-parity gap)", t)
             _skip()
+        elif t in _SET_JOURNAL_EVENT_TYPES:
+            # #15195: the choice-set journal. Folded by RE-APPENDING the record
+            # to the `:GraphEvent` store — the store a rebuild wipes and does not
+            # replay — so a rebuilt graph answers `browse`, `competitors` and the
+            # rest from the same fold it answered from before. See
+            # `_SET_JOURNAL_EVENT_TYPES` for why neither a no-op nor the
+            # fail-closed arm is an option.
+            self._fold_set_journal(ev)
+            _skip()
         else:
             # P2-1 (#3299): a record type outside the recognized vocabulary
             # must not be dropped silently. #3585 (R8): non-folded and NOT
@@ -17348,6 +17388,13 @@ class FalkorProjection(
                 # this branch with it. The warning below is reserved for a
                 # type outside this vocabulary — see FalkorProjection.apply.
                 pass
+            elif t in _SET_JOURNAL_EVENT_TYPES:
+                # #15195: the choice-set journal — re-appended to the
+                # `:GraphEvent` store, the one store this wipe destroys and the
+                # journal has to put back. Same fold as `apply()`'s arm (both
+                # call `_fold_set_journal`), so the two engines cannot rebuild
+                # different sets from one journal.
+                self._fold_set_journal(ev)
             else:
                 # P2-1 (#3299): a record type outside the recognized
                 # vocabulary must not be dropped silently. #3585 (R8):

@@ -44,13 +44,15 @@ CHEAP_FIVE = [c for c in SIX if c != "python-ci-gate"]
 # agreement clause exists for. #5433 added `ai-review-gate` here and to the queue's entry
 # conditions in the same change; the two are one decision, which is why the record and
 # `.mergify.yml` cannot be landed apart.
-LIVE_SEVEN = [
+LIVE_REQUIRED = [
     "ai-review-gate",
+    "dependencies (dependency-review)",
     "docs",
     "legal-e2e",
     "license-surface",
     "pricing-artifact",
     "python-ci-gate",
+    "secrets (gitleaks)",
     "test-isolation",
 ]
 
@@ -230,14 +232,14 @@ def test_real_tree_record_matches_head_digest() -> None:
     record = mcg._load_record(ROOT)
     assert record is not None, f"{mcg.RECORD_REL} must exist"
     assert record["gate_digest"] == mcg.gate_digest(ROOT)
-    assert sorted(record["required_contexts"]) == sorted(LIVE_SEVEN)
+    assert sorted(record["required_contexts"]) == sorted(LIVE_REQUIRED)
 
 
 def test_real_tree_i1_live_read_was_recorded() -> None:
     """I1's record is provenance: it must name the live required set and its source sha."""
     record = mcg._load_record(ROOT)
     assert record is not None
-    assert sorted(record.get("live_observed_contexts") or []) == sorted(LIVE_SEVEN)
+    assert sorted(record.get("live_observed_contexts") or []) == sorted(LIVE_REQUIRED)
     assert record.get("live_result") == "SATISFIED"
 
 
@@ -2285,9 +2287,14 @@ def test_the_queue_config_still_satisfies_every_protection_clause() -> None:
 
     `queue_conditions ∪ merge_conditions` == the live required set, each name in
     exactly ONE list. Breaking it deadlocks every PR in the repository, so it is
-    pinned here as well as in `test_required_set_sync.py`. The priority rule is
-    not part of the gate digest and names no check, so the union is unchanged by
-    this change — which is the fact the assertion records.
+    pinned here as well as in `test_required_set_sync.py`.
+
+    ⚠️ `LIVE_REQUIRED` is a CONTRACT PIN, not a shape-pin: it must move WITH the
+    required set, in the same change that moves branch protection. The sentence
+    this docstring used to carry — "the union is unchanged by this change" — was
+    true only of the batch-gate's priority rule (`-label=superseded-by-fold`),
+    which names no check; #15291 grew the union 7 -> 9, so read that claim as
+    scoped to THAT change and never as a licence to leave this constant alone.
     """
     doc = mcg._load_mergify(ROOT)
     per_list: dict[str, set[str]] = {"queue": set(), "merge": set()}
@@ -2295,6 +2302,6 @@ def test_the_queue_config_still_satisfies_every_protection_clause() -> None:
         for key, bucket in (("queue_conditions", "queue"), ("merge_conditions", "merge")):
             per_list[bucket].update(mcg._success_names(rule.get(key) or []))
     union = per_list["queue"] | per_list["merge"]
-    assert union == set(LIVE_SEVEN), sorted(union)
+    assert union == set(LIVE_REQUIRED), sorted(union)
     assert not (per_list["queue"] & per_list["merge"]), (
         "a required check named in BOTH lists violates the file's own contract")

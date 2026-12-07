@@ -14455,7 +14455,7 @@ def test_no_required_check_names_a_fast_leg():
     # (#9984 kept it that way on purpose — the two checkouts, this repo and the pinned
     # agent-infra holding the shared predicate, live in the SEPARATE
     # `ci-introduced-failure` job, because a `uses:`/`with:`/`env:` step added to this
-    # aggregate would widen the shim defence the capstone pin enforces). So the pin
+    # aggregate would widen the shim defence THIS test's one-step assertion enforces). So the pin
     # names the property that matters — exactly one step, and exactly one reader of
     # the join — instead of a positional index. (A previous revision of this comment
     # claimed the two checkouts sat ahead of the rollup in THIS job; they never did,
@@ -14719,7 +14719,7 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     The env is asserted through `_effective_step_env` (job + step, merged per
     step) and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
-    job scope is barred by the capstone pin; the emitter set is DISCOVERED from
+    job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
     silently miss the lever either.
     """
@@ -14995,57 +14995,37 @@ def test_a_warning_names_an_unusable_declaration(capsys):
 def test_the_changes_job_carries_no_job_scope_env():
     """#10186 review ISSUE 1 (blocking): the lever may NOT live at JOB scope.
 
-    `changes` also owns the capstone pre-registration gate step, and
-    `tests/test_capstone_preregistration_9075.py` refuses ANY `env:` key in a
-    scope above that step — `_SAFE_JOB_ENV` is empty for every job — because a
-    key there can hook the gate's interpreter or shell (`BASH_ENV`, a
+    `changes` also owns the capstone pre-registration gate step, and ANY `env:` key in a
+    scope above that step can hook the gate's interpreter or shell (`BASH_ENV`, a
     `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so `python3` exits 0
     with the real check never running. A job-scope lever therefore reds a
-    required FAST shard: measured at head `3eaf43fda`, that pin reported 44
-    failures (`ci_ordering_half_violations` returned one violation, and the
-    unmutated-workflow assertion runs once per silencing-idiom parametrization).
+    required FAST shard: measured at head `3eaf43fda`, the pin that then read this
+    rule reported 44 failures.
 
-    So the rule is DERIVED from the pin instead of restated: whatever
-    `_SAFE_JOB_ENV` permits for `changes` is the entire allowance, and the lever
-    is carried by each emitter STEP's own `env:` instead. A future pin edit that
-    permits a key here loosens this test automatically, which is the point —
-    one rule, two readers.
+    The allowance is EMPTY — the lever is carried by each emitter STEP's own `env:`
+    instead. It used to be imported from the capstone pin's `_SAFE_JOB_ENV`; that
+    `env:` allow-list was deleted with the rest of the CI-shape pin, so the empty
+    allowance is now stated here, at its only reader.
 
     Non-vacuous: at `3eaf43fda` the job carried
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
     ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
-    and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
-    the comment ending "… and job scope is now forbidden by
-    `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
-    both advertised
+    sends an operator here by name, and it advertised
     `test_the_changes_job_carries_no_job_scope_env` while the function carried a
     longer, unrelated name — so `pytest -k test_the_changes_job_carries_no_job_scope_env`
     collected ZERO tests and its green "no tests ran" read as confirmation
-    (#10186 review, FINDING 1). Renamed to the name the documents already
-    advertise; `test_every_test_name_the_runbook_names_exists` in
+    (#10186 review, FINDING 1). Renamed to the name the document already
+    advertises; `test_every_test_name_the_runbook_names_exists` in
     `tests/test_ci_runner_x64_install.py` now keeps the two in sync.
-
-    ⛔ THE CAPSTONE RELAY IS CITED BY SYMBOL, NOT BY `path:line`, AND THE REASON IS MEASURED. The
-    number was re-derived seven times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because
-    that file is the one this branch edits, and the eighth falsification came from the very commit
-    that added the paragraph arguing against re-deriving numbers: it inserted 56 lines above the
-    sentence and left this cite pointing at an unrelated `#:` line, so
-    `test_the_relays_a_sibling_test_file_makes_land_on_what_they_name` redded. A bare number here
-    is asserted by nothing between edits, so it goes stale silently; the sentence below does not.
-    The pin anchors this relay on that sentence (must match exactly once in the target) instead of
-    on a line index.
     """
-    from tests.test_capstone_preregistration_9075 import _SAFE_JOB_ENV
-
     wf = _load_python_ci()
     job = wf["jobs"]["changes"]
-    allowed = set(_SAFE_JOB_ENV.get("changes", frozenset()))
-    extra = sorted(set(job.get("env") or {}) - allowed)
+    extra = sorted(set(job.get("env") or {}))
     assert not extra, (
-        "the `changes` job must not carry `env:` keys above the capstone gate "
-        f"step (#10186); only {sorted(allowed)} are permitted, found {extra}")
+        "the `changes` job must carry no job-scope `env:` at all above the capstone "
+        f"gate step (#10186); found {extra}")
     emitters = [s for s in job["steps"]
                 if "--emit-push-matrix" in str(s.get("run") or "")
                 or "--split" in str(s.get("run") or "")]
@@ -15055,8 +15035,8 @@ def test_the_changes_job_carries_no_job_scope_env():
             not in str((s.get("env") or {}).get("CI_SHARD_ROUTING", ""))]
     assert not bare, (
         "each matrix emitter must carry `CI_SHARD_ROUTING` in its OWN `env:` "
-        "(step scope) — inheriting it from the job is what reds the capstone "
-        f"gate pin (#10186): {bare}")
+        "(step scope) — inheriting it from the job is what the `extra` assertion above "
+        f"refuses (#10186): {bare}")
 
 
 def test_carve_out_mirrors_test_no_redirect_stems():
@@ -22357,6 +22337,957 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         assert "no leg row named it" in out, out
 
 
+#: The only `if:` forms that do not drop enforcement.
+_ALWAYS_FORMS = (None, "always()", "${{ always() }}")
+
+#: A `run:` body's shell is `bash -e {0}` unless `shell:` says otherwise, so these characters MAKE
+#: THE EXIT CODE something other than the command's: `||`/`&&`/`;` chain it, `|` hands the status
+#: to the last stage (there is no `pipefail`), and `&` backgrounds it so the step exits 0. They are
+#: refused by the `_special` CHARACTER rule below, which is what "one command" means — a property
+#: of the shape, so a legitimate argument change never re-cuts it. (`_SHELL_OPERATORS` used to hold
+#: the same five as a second, dedicated assertion; every member is built from a character in that
+#: set, so once the character rule passed the operator arm was provably unreachable and was deleted
+#: rather than kept as the appearance of coverage — review pass 10.)
+
+#: `env:` keys that hook the interpreter or the shell BEFORE the command runs. At the two jobs'
+#: own scope the rule is stronger and simpler — no `env:` at all — so this set governs only the
+#: WORKFLOW scope, where an allow-list is deliberate rather than a treadmill: enumeration fails
+#: OPEN on the next key, and `BASH_FUNC_<name>%%=() { exit 0; }` is a live bash hook whose name
+#: no deny-list of bare keys can hold without matching a PREFIX. A new key here is a security
+#: edit, not a routine one.
+_SAFE_WORKFLOW_ENV = frozenset(
+    {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
+)
+
+#: Writes that reach every LATER step in the job: `GITHUB_ENV` sets variables for the rest of the
+#: job, `GITHUB_PATH` prepends to `PATH`. Either one, written by a SIBLING step, puts a hook in
+#: front of the gate without the gate step itself changing.
+#:
+#: ⛔ GRADE THE NAME, NOT THE SPELLING. A substring test over `"$GITHUB_ENV"` is defeated by the
+#: BRACED form (`${GITHUB_ENV}`), which is not a substring of it — measured on this very class in
+#: `tests/test_website_static.py`, where one added `${GITHUB_ENV}` writer left all ten pins green.
+#: The bare name matches `$X`, `${X}` and `"$X"` alike.
+_ENV_AND_PATH_SINKS = ("GITHUB_ENV", "GITHUB_PATH")
+
+#: The ONLY git subcommands a sibling step of the gate's job may run. ⛔ AN ENUMERATION, and
+#: deliberately so — on this side the enum fails CLOSED (an unknown subcommand reds), which is the
+#: opposite direction from `_SAFE_WORKFLOW_ENV`'s deny-list trap. The deny-list that used to sit
+#: here named `checkout` and missed its own modern synonym: `git switch`, `git merge`, `git
+#: read-tree`, `git archive … | tar -x`, `git pull`, `git rebase` and `git cherry-pick` all
+#: restored or replaced the tree the gate evaluates and every one read GREEN (measured). The gate
+#: measures whatever tree the earlier steps leave, so a sibling that restores the evidence corpus
+#: from another ref makes the required check green over evidence this commit never carried — the
+#: class the retired digest caught, and `git fetch` is in the same class (a depth-1 fetch on a
+#: complete clone sets `--is-shallow-repository`, which the tool folds into `ordering = UNPROVABLE`
+#: at exit 0). A sibling that rewrites the tool with `sed`/`python -c` remains the disclosed
+#: residual; this tuple is what a shell-level edit cannot walk past.
+_READ_ONLY_GIT = frozenset({
+    "rev-parse", "diff", "diff-tree", "log", "show", "ls-files", "ls-tree", "merge-base",
+    "describe", "cat-file", "status", "blame", "rev-list", "name-rev", "for-each-ref",
+})
+
+#: The only ACTIONS the gate's job may use. A `uses:` sibling is code the sink scan above cannot
+#: read: a composite action writes `$GITHUB_ENV`/`$GITHUB_PATH` from inside its own body (this
+#: repo's `.github/actions/postgres-provision/provision.sh` and `.github/actions/install-cpu-torch`
+#: both do exactly that) and a `docker://` step runs anything at all, so a `uses:` line is a hook in
+#: front of the gate that leaves its step shape clean. The job needs these two and no others.
+_ALLOWED_ACTION_USES = ("actions/checkout@", "actions/setup-python@")
+
+
+def _code_only(run: str) -> str:
+    """The step's `run:` with shell comments removed — a `#`-prefixed mention is not an invocation.
+
+    The decoy arm below counts how many steps mention the tool, and a sibling whose comment says
+    "see tools/capstone_preregistration_check.py" is not a second invocation: grading the prose
+    reds an ordinary comment (measured), which is the treadmill this file exists to retire. The
+    deleted pin's `_code()` helper held the same rule (`Pin CODE, not prose`, #9240).
+    """
+    return "\n".join(re.split(r"(?:^|\s)#", line, maxsplit=1)[0] for line in run.splitlines())
+
+#: git GLOBAL options that take a SEPARATE value token (`git -C . status`). Every other `-…` token is
+#: self-contained: `-p`, `-P`, `--paginate`, or an ATTACHED value (`-C.`, `-cgc.auto=0`,
+#: `--git-dir=.git`). Used only to skip the value when locating the SUBCOMMAND; see
+#: `_git_subcommands`.
+#: ⛔ THIS LIST IS NOT THE GUARD. A global option missing from it is exactly how `--attr-source`
+#: hid a write: `git --attr-source log rm -f docs/evidence/7949-capstone/capstone.log` skipped ONE
+#: token, read `log` as the subcommand, and the arm stayed GREEN while git deleted the log and the
+#: gate exited 0 (measured, review pass 17). So `_git_subcommands` treats every option NOT in
+#: `_VALUELESS_GIT_OPTS` as POSSIBLY taking a value and reads BOTH branches: an unlisted option can
+#: only ADD candidates, never hide one.
+_VALUED_GIT_OPTS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source",
+})
+
+#: Global options that are known to consume NO value token, so the substring after them is
+#: unambiguously the subcommand. Anything outside both sets is graded as possibly-valued (see
+#: above), which is the fail-closed direction.
+_VALUELESS_GIT_OPTS = frozenset({
+    "-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects",
+    "--no-optional-locks", "--no-lazy-fetch", "--no-advice", "--literal-pathspecs",
+    "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "-h", "--help",
+    "-v", "--version",
+})
+
+
+#: The candidate a locator that ran out of budget hands back. It is NOT a git subcommand and is
+#: deliberately NOT a member of `_READ_ONLY_GIT`, so hitting a bound REDS the arm ("cannot be
+#: parsed") instead of certifying the line.
+_UNPARSED_GIT = "<unparsed-git-invocation>"
+
+
+def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
+    """Every token that could be the SUBCOMMAND of a `git` invocation, given unknown option arity.
+
+    An option whose arity the guard does not know is expanded BOTH ways (it may or may not consume
+    the next token), so an unrecognised global option can only add candidates.
+
+    ⛔ THAT IS A FAIL-CLOSED HEDGE, NOT A MEASURED BYPASS, AND THE TWO ARE NOT THE SAME CLAIM. The
+    guard cannot know the arity of an option it does not list, so it grades both readings and can
+    therefore REFUSE a harmless invocation — measured on git 2.43.0: `git --exec-path log rm -f x`
+    prints the exec path and exits 0 (`log` is never read as a value and `rm` never runs), so
+    grading it as a write is an over-block the rule accepts in exchange for never missing a verb
+    behind an unknown option. This paragraph has carried TWO wrong examples and review caught both,
+    so the standard here is that a claim is measured: the earlier `--attr-source` example was FALSE
+    because that option is ENUMERATED in `_VALUED_GIT_OPTS` (that branch reds it), and
+    `--exec-path` is not a bypass either — it is the cheapest spelling that exercises the hedge.
+    The contract table has a row for each, labelled for what it actually pins.
+    """
+    if not toks:
+        return set()
+    # ⛔ PAST THIS POINT IS NOT A PERMISSION, IT IS A REFUSAL. The recursion bounds exist to stop an
+    # adversarial option run from exhausting the stack; a guard that answers `set()` at a bound
+    # would FAIL OPEN, and the paragraph above promises an unlisted option "can only ADD
+    # candidates, never hide one". So BOTH bounds return a token that can never be in
+    # `_READ_ONLY_GIT`, which reds the arm instead of clearing it. Measured on this file's own
+    # helper (review pass 19): `['rm','-f', *63 paths]` (65 tokens) came back `[]` under the old
+    # LENGTH cap, and `['-p']*k + ['restore']` came back 1, 1, 0 at k = 7, 8, 9 under the old DEPTH
+    # cap — so `git rm -f` with enough paths, or a write behind nine unknown global options, was
+    # certified GREEN while git executed it.
+    if depth > 8 or len(toks) > 64:
+        return {_UNPARSED_GIT}
+    tok = toks[0]
+    if not tok.startswith("-"):
+        return {tok}
+    if tok in _VALUED_GIT_OPTS:
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if tok in _VALUELESS_GIT_OPTS:
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    # ⛔ AN ATTACHED VALUE IS SELF-CONTAINED, AND TREATING IT AS UNKNOWN-ARITY REFUSES LEGITIMATE
+    # STEPS. Expanding these BOTH ways (the unknown-arity rule below) made the verb's own ARGUMENT a
+    # candidate subcommand, so a read-only invocation was REFUSED and the message named a positional
+    # as an illegal git verb: `git --git-dir=.git rev-parse HEAD` reddened as `['HEAD']`,
+    # `git --git-dir="$PWD/.git" rev-parse HEAD` as `['PWD/.git']`, `git -C. rev-parse HEAD` as
+    # `['HEAD']` (measured, review passes 19-20 — four legitimate spellings, all refused).
+    # TWO branches, because the splice and the plain form are different tokens:
+    #   * `--git-dir=` ENDS IN `=`: the break-set stripped the quote off `--git-dir="$PWD/.git"`,
+    #     leaving the NAME and its VALUE as two tokens, so the value is `toks[1]` and is consumed.
+    #   * otherwise the token carries its value (`-C.`, `-cgc.auto=0`, `--git-dir=.git`,
+    #     `--attr-source=HEAD`): it consumes NOTHING after it.
+    if tok.endswith("="):
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if "=" in tok or any(tok.startswith(opt) and tok != opt for opt in _VALUED_GIT_OPTS):
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    return (_git_subcommand_candidates(toks[1:], depth + 1)
+            | _git_subcommand_candidates(toks[2:], depth + 1))
+
+
+def _executable(text: str) -> str:
+    """The lines of `text` a shell would actually EXECUTE.
+
+    ⛔ WHOLE COMMENT LINES ONLY, and that is deliberate. Truncating at a mid-line `#` is what a
+    previous pass shipped, and it DELETES LIVE CODE after a quoted `#` (`echo "a # b"; git restore
+    …` became invisible to the decoy arm), so the narrower rule is the safe one: a line whose first
+    non-space character is `#` runs nothing at all, while an INLINE comment stays part of the text.
+    The cost is stated rather than hidden — a `run:` whose code merely mentions a graded word still
+    reds, and that is the over-block this helper does not fix.
+
+    ⛔ AND A BACKSLASH-NEWLINE IS JOINED FIRST, because a LINE CONTINUATION is not a line: grading
+    per line meant `git \\<newline>   restore --source=origin/main docs/evidence/` found no subcommand
+    at all and stayed GREEN, while the same test refuses `\` in the gate step for exactly the reason
+    a continuation matters (bash runs the joined command). Measured, review pass 19; it is inside
+    the declared claim (an ordinary spelling of the same program), not in the disclosed residual.
+    """
+    text = text.replace("\\\n", " ")
+    return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
+
+
+#: The characters bash uses to QUOTE or to WRAP a word, none of which can occur inside a program's
+#: own name. Replacing them with spaces before the line is split is what keeps the locator honest
+#: when the program is spelled `"git"`, `'git'`, `\git`, `(git …)`, `X=$(git …)` or `X=`git …``:
+#: a quote or a subshell is a SPELLING of the program, not a different program, so grading only the
+#: bare token left every one of those GREEN (measured by review pass 10 — six spellings of the very
+#: `git restore --source=origin/main docs/evidence/` this arm exists to refuse).
+_GIT_TOKEN_BREAKS = re.compile(r"""["'\\`$(){};&|<>,]""")
+
+
+def _git_subcommands(text: str) -> list[tuple[str, str]]:
+    """`(subcommand, remainder-of-that-line)` for every `git …` invocation in `text`.
+
+    ⛔ SPELLING-INDEPENDENT ON PURPOSE — THE SUBCOMMAND IS FOUND, NOT RECOGNISED BY A PATTERN.
+    An earlier form consumed only `-c`/`-C` and required whitespace between `git` and the verb, so
+    every OTHER global option escaped BOTH scans: `git -p restore --source=origin/main …`,
+    `git -P checkout -- docs/evidence/`, `git -C. reset --hard`, `git -cgc.auto=0 restore …` and
+    `git -p fetch --depth=1 origin main` were all measured GREEN while each is the same declared
+    bypass behind a different option. Enumerating option spellings is the same treadmill as
+    enumerating step labels, so the rule is positional: after `git`, skip `-…` tokens (and the
+    value token of an option that takes one), and the first token left IS the subcommand.
+
+    Read per LINE on purpose: `text.split()` would join two lines, so a `git` on one line and a
+    verb on the next would be graded as one invocation.
+    """
+    found = []
+    for line in text.splitlines():
+        # ⛔ MATCH THE PROGRAM'S TOKEN, NOT ITS TEXT, AND IDENTIFY IT BY ITS BASENAME. Two measured
+        # failures bracket the wrong answers here:
+        #   * `\bgit\b` matches inside `--git-dir` and inside the `.git/…` path of
+        #     `ls .git/hooks`, so the NEXT token (`.git`, `/hooks`) was read as a subcommand and a
+        #     step running no git at all was REFUSED with a message calling `.git` a verb;
+        #   * a TEXT lookbehind (`(?<![\w./-])git`) fixes that and hides the inverse — `/usr/bin/git
+        #     restore --source=origin/main docs/evidence/` and `./git switch --detach origin/main`
+        #     then match NOTHING, so the very allow-list this arm exists for is bypassed by a PATH
+        #     PREFIX, which is a spelling of the program, not a different program.
+        # So the token is split off the line and its BASENAME decides: `git`, `/usr/bin/git` and
+        # `./git` are the program, while `.git`, `.git/hooks`, `--git-dir` and `--git-dir=/…` are
+        # not (`rorigin`/`git-lfs` are not either, so a lookalike prefix does not arm this arm).
+        # ⛔ AND THE QUOTING IS STRIPPED BEFORE THE SPLIT (`_GIT_TOKEN_BREAKS`): the token rule
+        # above sees whatever bash hands the exec, which is `git` even when the text says
+        # `"git"`, `\git`, `(git …)` or `X=$(git …)`. Nothing else in the arm changes — this is
+        # the same positional rule, applied to the words bash would build.
+        #
+        # ⛔ THE RESIDUAL, STATED RATHER THAN IMPLIED: a sibling that rewrites the same bytes with a
+        # program this arm does not enumerate (`sed -i`, `python -c`, `cp -r` from a fresh clone)
+        # is NOT caught, and neither is a spelling that survives the break-set (`"g"it restore …`).
+        # That class is the disclosed residual of the sibling arms as a whole; the narrow claim is
+        # that the OBVIOUS route — run git itself — is refused in every ordinary spelling.
+        toks = _GIT_TOKEN_BREAKS.sub(" ", line).split()
+        for idx, tok in enumerate(toks):
+            if tok.rsplit("/", 1)[-1] != "git":
+                continue
+            # ⛔ AN OPTION'S ARITY IS NOT ENUMERATED EITHER. Unknown options are expanded BOTH
+            # ways (they may or may not consume the next token), so `--attr-source` — a git global
+            # option that takes a separate value and was missing from `_VALUED_GIT_OPTS` — can no
+            # longer hide a write: `git --attr-source log rm -f docs/evidence/…/capstone.log` read
+            # `log` as the subcommand and stayed GREEN while git deleted the log and the gate
+            # exited 0 (measured). Candidates are `{log, rm}` now, and `rm` reds.
+            for sub in sorted(_git_subcommand_candidates(toks[idx + 1:])):
+                found.append((sub, " ".join(toks[idx + 1:])))
+    return found
+
+#: …and the same prohibition as a REDIRECT: no step of the gate's job may write into the paths the
+#: gate reads. `$GITHUB_OUTPUT`/`$GITHUB_STEP_SUMMARY` are how a step legitimately reports, so they
+#: are not subjects; the tool's own file and the evidence corpus are.
+_SIBLING_WRITE_SUBJECTS = ("tools/capstone_preregistration_check.py", "docs/evidence/")
+
+
+def _sibling_write_targets(text: str) -> list[str]:
+    """The write-subject paths a sibling `run:` body writes into, for the spellings this arm grades.
+
+    ⛔ NOT "by ANY write spelling" — that was an over-claim, and an over-claiming guard is the
+    same false-PASS shape this PR exists to remove. What is graded: a REDIRECT (`>`, `>>`, `>|`,
+    with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
+    followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
+    long option (`--outp=`) — and the property that makes that harmless is MEASURED rather than
+    inferred from a message catalogue: on git 2.43.0, across every read-only subcommand this arm
+    grades, NO spelling of that abbreviation creates the file, while the full `--output` does. The
+    refusals differ per subcommand (`fatal: unrecognized argument`, a `usage:` block, `error: unknown
+    option`, and `rev-parse` — which owns no `--output` — echoes the token and exits 0 writing
+    nothing), so this paragraph states the property and not a census of diagnostics; `--output` is
+    handled outside `parse_options`, so no abbreviation is expanded at all. The arm's lack of
+    abbreviation support is therefore a HEDGE here, not a measured hole
+    — and any program that writes
+    the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
+    sibling arms' disclosed residual as a whole.
+
+    ⛔ A REDIRECT IS NOT THE ONLY WRITE. The first form shipped here graded `>`/`>>` only, so an
+    ALLOW-LISTED subcommand carried the write itself: `git diff --output=<path>` / `git log
+    --output=<path>` / `git show --output=<path>` write the named file with rc=0 and no `>` anywhere
+    in the text, so the arm read GREEN while an allowed subcommand overwrote the corpus the gate
+    measures (measured by review pass 19: `git diff --output=docs/evidence/.../capstone.log HEAD`
+    wrote 128 bytes and the guard passed). Both spellings of the switch are graded (`--output=<path>`
+    and `--output <path>` are the same argument to git), because a write is a write whichever side
+    of the `=` the path lands on. `>|` (bash's noclobber override) is the same redirect as `>` and
+    was green until review pass 24, which is why the operator is `>>?\\|?`.
+
+    Kept as a HELPER rather than inline so the contract has a reader that does not depend on
+    `python-ci.yml` containing the shape — an unexercised refinement is indistinguishable from its
+    absence (see `test_the_sibling_write_arm_grades_every_write_spelling`).
+    """
+    return sorted(
+        subject for subject in _SIBLING_WRITE_SUBJECTS
+        if re.search(rf"[0-9]?>>?\|?\s*[^\s|;&]*{re.escape(subject)}", text)
+        or re.search(rf"--output(?:=|\s+)[\"']?[^\s|;&\"']*{re.escape(subject)}", text)
+    )
+
+#: The bundles the required step must keep reading. ADDING one is free; DELETING one silently stops
+#: that bundle's ordering half from running anywhere WITH history (the in-test arm passes
+#: `--no-git`), so the required set is asserted as a subset, not as an equality.
+_REQUIRED_BUNDLES = frozenset({"docs/evidence/7949-capstone", "docs/evidence/5087-hypothesis"})
+
+#: The runner classes the two load-bearing jobs may use. Both are GitHub-hosted today: a
+#: self-hosted/pool label on the only required check is a context that can sit queued (#10911) or
+#: a shell whose `python3` is a stub.
+_HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
+
+#: The only flags the required step may pass. `--no-git` and `--allow-atomic-disclosure` are the
+#: two that turn a half OFF, and both would keep the check green (`ordering NOT checked`,
+#: `ordering measured against: (this contribution — ... no base is consulted)`).
+_GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
+
+#: The only `ref:` values the gate job's checkout may name, whitespace-stripped (see below). The
+#: DEFAULT checkout already lands on the commit under test, so every entry here is just an explicit
+#: way of saying that — the PR's own head branch, the sha, the merge ref, the branch NAME (which
+#: on a `push` event IS the commit under test), or the merge ref spelled out. A BASE-side ref is
+#: refused on purpose: checking out the base measures the base's pre-registration against the base's
+#: own evidence logs, which agree by construction, so the PR's log edit is never evaluated and the
+#: required check goes green. ⛔ The rule was `"github." in ref`, and `github.base_ref` satisfied it
+#: (measured).
+#: ⛔ THIS IS AN ENUMERATED ALLOW-LIST, NOT "every legitimate spelling": a head-side form that is not
+#: listed reds, and the message says so rather than accusing it of being a base-side ref. Widening
+#: it is a one-line edit; going back to a `"github." in ref` DENY-list re-opens the base-side hole.
+#: ⛔ Whitespace is not part of any expression here, so every comparison is made on the
+#: whitespace-stripped form: `${{github.sha}}` is the same edit as the spaced spelling, and a
+#: reformat must never red — that is the treadmill this file exists to retire (measured: the
+#: spaced-only set redded the stripped spelling).
+_GATE_CHECKOUT_REFS = frozenset({
+    "${{github.head_ref}}",
+    "${{github.sha}}",
+    "${{github.ref}}",
+    "${{github.ref_name}}",
+    "${{github.event.pull_request.head.sha}}",
+    "${{github.event.pull_request.head.ref}}",
+    "${{github.event.pull_request.merge_commit_sha}}",
+    "refs/pull/${{github.event.number}}/merge",
+})
+
+
+def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
+    """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
+
+    ⛔ THIS REPLACES A 1,026-LINE DIGEST PIN (#15489; measured by `git diff --numstat` at this
+    head, not hand-typed). Until 2026-12-06
+    `tests/test_capstone_preregistration_9075.py` compared a sha256 of every step's whole
+    DEFINITION against an allow-list, and so had to be hand re-cut on every legitimate workflow
+    edit: fourteen hand re-cuts (counted from the pin's own `#:` history at `origin/main`, not
+    typed from the list in this PR's body, which said eight), two of them only after the allow-list
+    had already left `main` red (`#10206`, `#15475`). Deleting it removed the treadmill — and, with it, the only guard on
+    the properties below, so they are restored HERE as properties: no digest, no literal step
+    list, and therefore no re-cut obligation when a timeout, a comment or a step's name changes.
+
+    The properties, and why each is a silent-green hole rather than tidiness:
+
+      * ONE command at FULL HISTORY, GIVEN ITS BASE. The ordering half compares the
+        pre-registration's add-commit against each evidence log's, measured against the branch the
+        PR merges INTO. A `|| true` / `; exit 0` / `| tee` / `&` tail makes CI read the shell's
+        exit code instead of the gate's; a `fetch-depth: 1` checkout makes the ancestor not exist,
+        so the step reports UNPROVABLE; dropping `--base-ref` silently falls back to `origin/main`
+        (`tools/capstone_preregistration_check.py::resolve_base_ref`), which answers a different
+        question on a PR against another branch.
+      * NO SILENCING KNOB above, on, or BESIDE it. `BASH_ENV` is sourced by the non-interactive
+        bash every `run:` uses; `$GITHUB_ENV`/`$GITHUB_PATH` written by a SIBLING step reach the
+        gate just the same; `if:` / `continue-on-error:` / `shell:` / `working-directory:` /
+        `container:` each let it report success without running — and `python-ci-gate` is the ONE
+        required check, so a silenced aggregate certifies a red leg.
+
+    Scope, stated honestly: a SIBLING STEP is the one class this guard can only partly reach. The
+    digest this replaces graded every step's whole definition, so it refused a sibling that rewrote
+    the tool or restored the `docs/evidence/` corpus from another ref. An ALLOW-LIST recovers the
+    cheap half of that: a sibling of the gate's job may run only the git subcommands in
+    `_READ_ONLY_GIT` (an unknown one reds, so `switch`, `merge`, `read-tree`, `archive`, `pull`,
+    `fetch` and the next synonym are refused without naming them), may use only
+    `actions/checkout`/`actions/setup-python` (a `uses:` sibling is code this guard cannot read —
+    a composite action writes `$GITHUB_ENV`/`$GITHUB_PATH` from inside its own body), may not
+    redirect into the tool's file or `docs/evidence/`, and may not write `$GITHUB_ENV`/
+    `$GITHUB_PATH`. What survives is a sibling that rewrites the subject with an arbitrary program
+    (`sed -i`, `python -c`, `cp -r` into the tool) — no property can see that without pinning the
+    step's bytes, which is the digest this file exists to retire. That residual is a deliberate
+    edit, visible in the PR's own workflow diff, and it is the same limit every test has against
+    deliberate silencing, including the digest this replaces (whose failure message told the reader
+    how to re-cut the allow-list, in the same diff).
+
+    Non-vacuity WAS measured, per review pass, with a THROWAWAY harness — it is not committed, and
+    nothing here claims it is: a `bash -e` subprocess of each mutated `run:` plus a `python3` shim
+    that records `sys.argv`, and a monkeypatch of the workflow loader so every mutation goes
+    through THIS test. Rebuild it from the classes below rather than trusting a number. Each class
+    was measured RED, not inferred from the code's shape (all five
+    operators, a shell `#` that truncates the argv, `$(…)`/`${…}`/`$VAR` and a backtick, a
+    backslash continuation,
+    `continue-on-error` on step and job, `if: false` on the
+    gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
+    aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
+    `changes|skipped|-` row), `shell:`, `env:` hooks at step/job/workflow scope including
+    a `BASH_FUNC_` key, `container:` at both scopes, `fetch-depth: 1`, a deleted `--base-ref`, a
+    sibling writer to `$GITHUB_ENV` AND to `${GITHUB_ENV}`/`${GITHUB_PATH}`, a checkout retargeted
+    by `repository:`, pinned by `ref:`, or pinned by the BASE-side ref (`github.base_ref`, which
+    checked the base out and measured it against itself), the gate's job dropped from the
+    aggregate's `needs:`, a
+    second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
+    `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
+    leaves the hosted classes on either job, and the two flags that switch a half OFF
+    (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
+    `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
+    the job). No total is quoted — the figure re-stales every round, and the CLASSES are what a
+    re-measurement has to keep covered. Every LEGITIMATE edit tried the same way is GREEN (timeout
+    bump, step rename, a new unrelated job, an added `--dir` bundle, `python3 -u`, the `--dir=VALUE`
+    spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
+    expression), so the guard carries no re-cut obligation for ordinary maintenance.
+
+    The shell-EXPANSION family was measured separately, and every route in it is refused by ONE
+    character rule rather than by a spelling list — a `#` at two positions, `$(printf --
+    '--no-git')`, a backtick, `${IFS}`, `$X`, `${X}`, BRACE expansion (`{-,-}-no-git`, which needs
+    no `$` and handed the tool `--no-git --no-git` with `run_order_claim = UNVERIFIED` and exit 0)
+    and pathname expansion (`-*`): all RED, and the legitimate edits above still GREEN.
+    """
+    wf = _load_python_ci()
+    jobs = wf["jobs"]
+
+    gates = [(jid, s) for jid, job in jobs.items()
+             for s in (job.get("steps") or [])
+             if "tools/capstone_preregistration_check.py" in _code_only(str(s.get("run") or ""))]
+    assert len(gates) == 1, (
+        "exactly ONE step may invoke the capstone ordering half — a second copy is a decoy, and "
+        f"then nothing says which one certifies: {[j for j, _ in gates]}")
+    gate_job_id, gate_step = gates[0]
+    gate_job = jobs[gate_job_id]
+    run = str(gate_step.get("run") or "")
+
+    assert "\n" not in run and "\\" not in run, (
+        "the capstone gate step must stay ONE command — a backslash continuation is a second "
+        f"command whose exit code CI reads instead of the gate's: {run!r}")
+    # ⛔ THE COMMAND IS `python3 <tool>` AND NOTHING ELSE FIRST. An `env LD_PRELOAD=… python3 …`
+    # prefix or an inline `VAR=` assignment is a hook the operator scan cannot see, and it reads as
+    # an environment tweak rather than a silencing edit. `-u` is the one interpreter flag allowed:
+    # it is unbuffered logging, and a false block with a message about `env` would misdiagnose it.
+    assert re.match(r"python3( -u)? tools/capstone_preregistration_check\.py ", run), (
+        "the step must invoke the tool directly — an `env`/`VAR=` prefix, or an interpreter flag "
+        f"other than `-u`, hooks how the check runs: {run[:80]!r}")
+    # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
+    # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
+    # anything. BUT GITHUB RENDERS THEM INTO THE ARGV, so the spans are not free text: stripping
+    # them before the operator/flag scan let `${{ format('{0}', '--no-git') }}` or
+    # `${{ '|| true' }}` through (both measured GREEN before this assertion). The ONLY span this
+    # command may carry is the base fallback.
+    spans = re.findall(r"\$\{\{.*?\}\}", run)
+    # ⛔ Grade the EXPRESSIONS, not their formatting: a whitespace-only reformat of the one
+    # legitimate span is not a silencing edit, so it must not red (measured: the exact-string form
+    # redded `${{github.base_ref||'main'}}`, which is the same edit). The comparison still refuses
+    # any OTHER span, which is the property.
+    normalised_spans = [re.sub(r"\s+", "", s) for s in spans]
+    assert normalised_spans == ["${{github.base_ref||'main'}}"], (
+        "the gate step may carry exactly ONE expression — the `--base-ref` fallback; any other "
+        f"`${{ … }}` renders into the argv unchecked: {spans}")
+    bare = re.sub(r"\$\{\{.*?\}\}", "", run)
+    # ⛔ `#` IS AN OPERATOR TOO, and leaving it out made this very rule a false PASS. Bash drops
+    # everything from an unquoted `#` at the start of a WORD to the end of the line, so
+    # `… --no-corpus # --dir docs/evidence/5087-hypothesis --base-ref …` EXECUTES four arguments
+    # while every assertion below still reads the dropped ones out of the raw text: measured
+    # (review pass 9), the gate ran `--dir docs/evidence/7949-capstone --no-corpus` and this test
+    # stayed GREEN — losing the 5087 bundle's ordering half AND `--base-ref` (which forces
+    # `resolve_base_ref`'s `origin/main` fallback, the wrong epoch on a PR against another
+    # branch). Grading the TEXT is what `#` defeats, so it is refused on the text.
+    assert not re.search(r"(?:^|\s)#", bare), (
+        "no shell comment may sit in the gate command — bash drops the rest of the line, so every "
+        "argument after the `#` is gone while this test still grades it: "
+        f"{run!r}")
+    # ⛔ AND NO EXPANSION OF ANY OTHER KIND EITHER — this is a CHARACTER rule, not a `$` rule.
+    # Every shell expansion can build an argv the text does not spell, and refusing them one
+    # spelling at a time is the enumeration trap this whole PR exists to retire. Measured on this
+    # very assertion, one pass apart:
+    #   * `$(printf -- '--no-git')` / `$X` / `${IFS}` / a backtick — RED only once `$` and the
+    #     backtick were refused (a `$`-only rule was GREEN on `$X`, which inserts `--no-git` the
+    #     moment any env var of that name holds it);
+    #   * `{-,-}-no-git` — GREENS a `$`-only rule and hands the tool `--no-git --no-git`: BRACE
+    #     expansion is textual and needs no `$`, and `store_true` accepts the duplicate, so the
+    #     real check ran with `run_order_claim = UNVERIFIED (--no-git)` and exited 0;
+    #   * `-*` — pathname expansion, GREEN the same way the moment a decoy `--no-git` file exists.
+    # So the rule is: the gate command is a LITERAL argv. The one `${{ … }}` expression it may
+    # carry is RENDERED BY GITHUB before bash sees anything and is stripped into `bare` above;
+    # what remains may hold no character bash treats specially. `=`, `-`, `.`, `/`, `:`, the
+    # quotes and the space stay legal (`--dir=VALUE` and the quoted base are both legitimate), and
+    # every refused character is one no `--dir`/flag/ref argument ever needs.
+    _special = sorted(set(bare) & set("$`{}*?[]()<>~!#;&|"))
+    assert not _special, (
+        "the gate command must be a LITERAL argv — no parameter/command substitution (`$`, "
+        "backtick), no brace expansion (`{`, `}`), no pathname expansion (`*`, `?`, `[`, `]`), no "
+        "process substitution or redirection (`(`, `)`, `<`, `>`), no tilde. Each can make bash "
+        "execute an argv this test never grades: measured `{-,-}-no-git` runs `--no-git "
+        "--no-git` and the tool then reports `run_order_claim = UNVERIFIED` and exits 0. The "
+        f"`${{{{ … }}}}` base fallback is GitHub-rendered and is stripped before this check: {_special} "
+        f"in {run!r}")
+    # (No separate operator assertion: `;`, `&` and `|` are members of the `_special` character
+    # set asserted immediately above, so a dedicated arm could never be the row that reds — it was
+    # unreachable dead weight, deleted rather than kept as the appearance of coverage (review
+    # pass 10). `||`, `&&` and `|` still red, on that character assertion, which names them.)
+    # ⛔ THE BASE IS GRADED BY VALUE, NOT BY TOKEN PRESENCE. `"--base-ref" in run` is satisfied by a
+    # SECOND occurrence appended after the real one, and argparse keeps the LAST — so
+    # `… --base-ref origin/main` would pin `origin/main` while the assertion still read green. The
+    # regex pins the one value that is correct: the PR's own base, with the fallback that makes a
+    # `push` event work (`github.base_ref` is empty there, and the bare form renders `origin/`,
+    # which resolves to nothing and exits 2 on every push to `main`).
+    # ⛔ BOTH SPELLINGS, OR THE "EXACTLY ONCE" RULE IS DEFEATED BY THE ROUTE IT NAMES.
+    # argparse accepts `--base-ref=VALUE` as well as `--base-ref VALUE`, and still keeps the LAST
+    # occurrence — so a space-only extraction read `… --base-ref "<the right value>"
+    # --base-ref=origin/main` as ONE argument (GREEN) while argparse resolved `origin/main`, the
+    # wrong epoch, on the required check. It also false-RED the single legitimate `=` spelling.
+    # Measured both ways; the digest pin this replaces caught the duplicate because it required the
+    # command verbatim, which is why the property form has to name both spellings. `--dir` is
+    # matched with its `=` form for the same reason (see the `--dir` arm below).
+    base_args = [re.sub(r"\s+", "", a)
+                 for a in re.findall(r"--base-ref(?:=|\s+)(\"[^\"]*\"|\S+)", run)]
+    assert base_args == ['"origin/${{github.base_ref||\'main\'}}"'], (
+        "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
+        f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
+        f"measures the wrong epoch: {base_args} in {run!r}")
+    # ⛔ AND THE FLAG NAME MAY ITSELF BE QUOTED, which bash strips before argparse sees it —
+    # `"--base-ref" "origin/main"` matches no extraction above, so a duplicate hid there and read
+    # GREEN (measured; the third spelling of the same bypass). Count the occurrences on the
+    # quote-stripped command, where the flag name cannot hide behind quoting.
+    assert re.sub(r"[\"']", "", bare).count("--base-ref") == 1, (
+        "the gate must pass `--base-ref` ONCE — a quoted spelling of the flag name is still the "
+        f"same argument to argparse, which keeps the last: {run!r}")
+    # …and `--dir` is normalised the same way the value arm is: a QUOTED or trailing-slash bundle
+    # path is the same bundle, and reding it with "you DELETED a bundle" was a false block with a
+    # wrong diagnosis (measured).
+    dirs = {d.strip("\"'").rstrip("/") for d in re.findall(r"--dir[=\s]+(\S+)", run)}
+    assert dirs >= _REQUIRED_BUNDLES, (
+        "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
+        f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
+        f"vs {sorted(dirs)}")
+
+    # ⛔ THE ARGV IS AN ALLOW-LIST, because two of the tool's flags switch a HALF OFF and both read
+    # as benign CI hygiene: `--no-git` skips the commit-ordering check ("ordering NOT checked
+    # (UNVERIFIED)") and `--allow-atomic-disclosure` arms a rule whose own help text says the
+    # reopen is "requested on #10463 and not granted, so nothing in CI passes it". Either one in
+    # this command makes the required check green over an ordering that never ran — the exact
+    # state #9075 review r6 P1 closed. Adding a legitimate flag is a one-token edit here, which is
+    # the price of an argv that cannot silently lose its subject; `--json` is allowed for the
+    # report shape the CLI already ships.
+    #
+    # ⛔ GRADE THE TOKENS, NOT THE `--` SPELLINGS. A `--[a-z-]+` regex cannot see a SHORT option,
+    # and this tool's parser is a default `argparse.ArgumentParser`, so `-h` is live: it prints
+    # help and exits 0 BEFORE `parse_args` returns, and the required check then reports success
+    # with the ordering half never run. Measured (review pass 12): one `-h` anywhere in this argv
+    # left every assertion here GREEN while the real tool exited 0 having never called `run()`.
+    # Splitting the command into the argv bash will actually pass (no expansion, operator, comment
+    # or backslash survives above, so the text IS the argv) also moves this from a spelling list to
+    # the property: EVERY token starting with `-` is a flag, whatever its length, and `--dir=x`
+    # counts as `--dir`.
+    # (No prefix assertion here. The `re.match(r"python3( -u)? tools/capstone_preregistration_check
+    # \.py ", run)` arm above already pins the first tokens, so a second arm could never be the row
+    # that reds — the same unreachable dead weight `_SHELL_OPERATORS` was deleted for (review pass
+    # 10). `argv` is still needed: the flag allow-list below grades its TAIL.)
+    argv = shlex.split(bare)
+    tool_argv = argv[2:] if argv[1] == "-u" else argv[1:]
+    rest = tool_argv[1:]
+    flags = {tok.split("=", 1)[0] for tok in rest if tok.startswith("-")}
+    assert flags <= _GATE_FLAGS, (
+        "the required step may pass only these flags — `--no-git` and `--allow-atomic-disclosure` "
+        "each switch the ordering half OFF while the check stays green, and a short option is not "
+        f"exempt: {sorted(flags - _GATE_FLAGS)}")
+    # Every token that is not a flag must be the VALUE of a preceding value-taking flag; a stray
+    # positional is an argument no allow-list above ever saw (and `--` would end option parsing).
+    value_flags = {"--dir", "--base-ref"}
+    positionals = [tok for tok in rest if not tok.startswith("-")]
+    bare_value_flags = sum(1 for tok in rest if tok in value_flags)
+    assert len(positionals) == bare_value_flags, (
+        "every non-flag token must be the VALUE of a bare `--dir`/`--base-ref` (the `=` spelling "
+        f"carries its value inline) — a stray positional is an argument nothing above graded: {rest}")
+    assert gate_step.get("if") in _ALWAYS_FORMS, (
+        f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
+    assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        "the gate step may carry NO silencing key (`env:`, `shell:`, `working-directory:`, "
+        f"`continue-on-error:`): {sorted(gate_step)}")
+
+    assert gate_job_id in (jobs["python-ci-gate"].get("needs") or []), (
+        f"the gate runs in `{gate_job_id}`, which `python-ci-gate` does not `needs:` — a job the "
+        "required check cannot block is a job whose red cannot stop a merge, however red the run "
+        f"is: needs={jobs['python-ci-gate'].get('needs')}")
+
+    checkouts = [s for s in (gate_job.get("steps") or [])
+                 # ⛔ CASE-INSENSITIVE: GitHub resolves `owner/repo` case-insensitively
+                 # (`actions/runner#3731`), so `Actions/Checkout@v4` IS `actions/checkout@v4` — a
+                 # SECOND, shallow checkout spelled that way was measured GREEN, because the
+                 # case-sensitive test never put it in `checkouts` and the full-depth `all(...)`
+                 # then graded only the canonical one. Matched by spelling, so the spelling is
+                 # normalised rather than the enumeration widened.
+                 if str(s.get("uses") or "").lower().startswith("actions/checkout")]
+    # ⛔ EVERY checkout in the job, not ONE of them. `actions/checkout` at the default depth is
+    # `git fetch --depth=1` into the SAME `$GITHUB_WORKSPACE`, so a SECOND, shallower checkout
+    # re-shallows a full one — and on a shallow clone the tool folds `HistoryUnavailable` into
+    # `ordering = UNPROVABLE` and exits 0. An existential `any(...)` was satisfied by the first
+    # checkout and missed exactly that.
+    assert checkouts and all(str((s.get("with") or {}).get("fetch-depth")) == "0"
+                             for s in checkouts), (
+        f"EVERY checkout in `{gate_job_id}` must be `fetch-depth: 0` — a later shallow one "
+        f"re-shallows the workspace and the ordering half then exits 0 as UNPROVABLE: "
+        f"{[s.get('with') for s in checkouts]}")
+    for s in checkouts:
+        with_ = s.get("with") or {}
+        assert not with_.get("repository"), (
+            f"`{gate_job_id}`'s checkout must not RETARGET the repo — `repository:` measures another "
+            f"tree's history and reports clean: {with_}")
+        ref = re.sub(r"\s+", "", str(with_.get("ref") or ""))
+        assert not ref or ref in _GATE_CHECKOUT_REFS, (
+            f"`{gate_job_id}`'s checkout may only name THIS commit's ancestry — the default "
+            f"checkout is already correct, and a base-side ref (`github.base_ref`) measures the "
+            f"base against itself: {with_}")
+
+    # The runner is the same knob `container:` is refused for (a runner whose `python3` is a stub
+    # exits 0 with the real check never running), plus the wedge one: a POOL
+    # label on the required aggregate is a context that can sit queued (#10911). Both jobs are
+    # GitHub-hosted today, and the allowance is those two labels — switching between them is free,
+    # leaving the hosted classes is the edit that needs a deliberate argument.
+    for jid in (gate_job_id, "python-ci-gate"):
+        assert jobs[jid].get("runs-on") in _HOSTED_RUNNERS, (
+            f"`{jid}` must stay on a GitHub-hosted runner — a self-hosted/pool label on the only "
+            f"required check is a context that can wedge, or a stub shell: {jobs[jid].get('runs-on')!r}")
+
+    assert not gate_job.get("continue-on-error"), (
+        f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
+        "`python-ci-gate`, which is the one required check")
+    for step in gate_job.get("steps") or []:
+        # ⛔ A STEP MAY NOT MOVE THE REFERENCE POINT ITS ARMS ARE RESOLVED AGAINST. Every path this
+        # guard grades is spelled relative to the REPO ROOT, but the runner resolves a step's
+        # relative paths against its `working-directory:` — so
+        #
+        #     working-directory: docs/evidence/7949-capstone
+        #     run: git log --output=capstone.log HEAD
+        #
+        # writes the corpus the gate measures while the text contains no subject path at all
+        # (measured, review pass 21: GREEN, and the write lands — `-rw-r--r-- capstone.log`). The
+        # same write spelled `./docs/evidence/…/capstone.log`, with the corpus named out, REDS, which
+        # is what makes this a RESOLUTION channel rather than another spelling: it is the same
+        # relationship `shell:` had to `run:`, one field over. Refused by KEY rather than by
+        # enumerating the paths it could reach, so the refusal cannot be walked past by a spelling.
+        #
+        # ⛔ AND THE INLINE FORM IS A STATED RESIDUAL, NOT A GAP IN THIS CLAIM. `cd …` inside `run:`
+        # moves the same reference point (measured, review pass 24: `cd docs/evidence/7949-capstone`
+        # + `git log --output=capstone.log HEAD` writes 6 bytes with rc=0 and every arm stays
+        # GREEN). It is deliberately NOT refused here: a `cd` is an ordinary shell builtin, so an
+        # arm for it would have to re-enter the spelling treadmill this PR exists to retire, and a
+        # sibling `run:` is a deliberate edit visible in the PR's own diff. The KEY is refused
+        # because a key is a declaration; a line of shell is a program. Do not read the sentence
+        # above as covering it.
+        assert "working-directory" not in step, (
+            f"`{gate_job_id}` step {step.get('name')!r} sets `working-directory:` — a sibling's "
+            "relative paths then resolve against THAT directory, so a write into the evidence corpus "
+            "the gate reads can be spelled as a bare filename and graded as nothing: "
+            f"{step.get('working-directory')!r}. The gate reads `--dir docs/evidence/…` relative "
+            "to the repo root; a step that needs another cwd is a decision, not a default")
+        step_text = _executable(str(step.get("run") or "")) + json.dumps(
+            {k: v for k, v in step.items() if k != "run"}, sort_keys=True)
+        sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in step_text)
+        assert not sinks, (
+            f"`{gate_job_id}` step {step.get('name')!r} writes {sinks} — that reaches every LATER "
+            "step, so a sibling can hook the gate's interpreter without touching the gate step")
+        sibling_run = str(step.get("run") or "")
+        uses = str(step.get("uses") or "")
+        if uses:
+            # ⛔ CASE-INSENSITIVE, because GitHub resolves `owner/repo` case-insensitively
+            # (`actions/runner#3731`) — `Actions/Checkout@v4` IS `actions/checkout@v4`. Matched by
+            # spelling, so normalise the spelling rather than widening the enumeration; a
+            # case-sensitive form false-BLOCKED an identical action (measured).
+            assert uses.lower().startswith(_ALLOWED_ACTION_USES), (
+                f"`{gate_job_id}` step {step.get('name')!r} uses {uses!r} — a `uses:` sibling is "
+                "code this guard cannot read: a composite action writes `$GITHUB_ENV`/"
+                "`$GITHUB_PATH` from inside its own body (so the sink scan above never sees it), "
+                "and a `docker://` step runs anything. Only the two actions the job needs are "
+                "allowed")
+        # ⛔ THE SUBJECT IS THE TREE, NOT THE GATE STEP'S TEXT. A sibling can leave the gate step's
+        # own shape clean and still decide what it MEASURES: restore `docs/evidence/` from another
+        # ref, re-shallow the clone, or overwrite the tool. The retired digest refused these by
+        # grading every step's whole definition; the ALLOW-LIST below keeps that refusal without
+        # pinning labels, so a timeout bump or a step rename stays free.
+        # ⛔ THE SUBCOMMAND IS FOUND POSITIONALLY, NOT BY A SPELLING PATTERN — see
+        # `_git_subcommands`. `git -p restore`, `git -C. fetch --depth=1` and `git -cgc.auto=0
+        # restore` all escaped a `-c`/`-C`-only prefix, and a regex alternation of option SPELLINGS
+        # (`-\w`, `--[a-z-]+`) escaped the attached-value forms (all measured GREEN) — the same
+        # treadmill as enumerating step labels, one level down. The allow-list below is what makes
+        # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
+        # unable to hide one.
+        # ⛔ `shell:` IS CODE, and it was the one channel the arms below did not read. The sink scan
+        # above already grades the WHOLE step (run + every non-`run` field), because a hook does not
+        # have to sit in `run:`. The git and write arms were fed `run:` alone, so
+        #
+        #     shell: git restore --source=origin/main docs/evidence/
+        #     run: echo ok
+        #
+        # was GREEN: the runner executes `shell:` as a command TEMPLATE (`{0}` is the script), so a
+        # sibling restored the evidence corpus the gate measures without a byte of `run:` changing
+        # (measured, review pass 20 — that step, and `bash -e {0} && /usr/bin/git checkout origin/main
+        # -- docs/evidence/`, were both certified by this test AND by the whole 515-test file; the
+        # retired digest pin DID refuse them, so this is coverage the deletion dropped and the
+        # properties did not restore). Only `run:` and `shell:` are graded, because those are the two
+        # fields GitHub EXECUTES — a step NAME or an `env:` VALUE is not a command, and grading them
+        # would be a false block.
+        sibling_code = _executable(
+            sibling_run + "\n" + str(step.get("shell") or ""))
+        subs = _git_subcommands(sibling_code)
+        mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
+        assert not mutated, (
+            f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not in this "
+            f"arm's read-only ALLOW-LIST ({mutated}): the list fails CLOSED, so an unlisted verb is "
+            "refused whether or not it writes — `git grep` and `git ls-remote` are in that set, and "
+            "that is deliberate. The verbs it must never allow are the ones that DO write: a "
+            "sibling can restore `docs/evidence/` from another ref, "
+            "`git switch`/`merge`/`read-tree` the tree, or `git fetch --depth=1` a complete clone "
+            "into a shallow one — and the ordering half then measures evidence this commit never "
+            f"carried. Allowed: {sorted(_READ_ONLY_GIT)}")
+        # ⛔ A REDIRECT IS NOT THE ONLY WRITE — see `_sibling_write_targets`, which grades both the
+        # redirect and an allow-listed subcommand's own `--output` switch.
+        targeted = _sibling_write_targets(sibling_code)
+        assert not targeted, (
+            f"`{gate_job_id}` step {step.get('name')!r} WRITES into {targeted} — by a shell "
+            "redirect or by an allow-listed subcommand's `--output` switch, the same false pass as "
+            "a `git restore`, one write instead of one subcommand")
+
+    assert not gate_job.get("defaults"), (
+        f"`{gate_job_id}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
+    assert not gate_job.get("container"), (
+        f"`{gate_job_id}` must not run in a `container:` (it replaces the image)")
+    assert not gate_job.get("env"), (
+        f"`{gate_job_id}` must carry no job-scope `env:` at all: any key there sits above the gate "
+        f"and can hook its interpreter or shell: {sorted(gate_job.get('env') or {})}")
+
+    aggregate = jobs["python-ci-gate"]
+    assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
+        "the required aggregate must stay ONE step (the `len(gate['steps']) == 1` arm lives in "
+        f"`test_no_required_check_names_a_fast_leg`): {[s.get('name') for s in aggregate.get('steps') or []]}")
+    step = aggregate["steps"][0]
+    assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        f"the aggregate step may carry NO silencing key: {sorted(step)}")
+    assert step.get("if") in _ALWAYS_FORMS, (
+        "the aggregate's ONE step must run unconditionally — a step-level `if: false` skips it and "
+        f"the job still concludes success: {step.get('if')!r}")
+    # (No `step["env"]` arm: the key allow-list two assertions up refuses the `env` KEY outright,
+    # so an arm about its VALUE could never be the row that reds — dead weight by the same rule.)
+    assert not aggregate.get("env"), (
+        "`python-ci-gate` must carry no job-scope `env:` either — the aggregate is the ONE required "
+        f"check, so a `BASH_ENV`/`PATH` key at ITS scope is the same false PASS: {sorted(aggregate.get('env') or {})}")
+    assert not aggregate.get("defaults") and not aggregate.get("container"), (
+        f"`python-ci-gate` must carry no `defaults.run.*` and no `container:`: {sorted(aggregate)}")
+
+    assert not wf.get("defaults") and not wf.get("container"), (
+        "the workflow must carry no `defaults.run.*` and no `container:` — both apply to the "
+        f"aggregate too: {sorted(k for k in ('defaults', 'container') if wf.get(k))}")
+    extra = sorted(set(wf.get("env") or {}) - _SAFE_WORKFLOW_ENV)
+    assert not extra, (
+        "a workflow-scope `env:` key reaches the gate step; the allowance is an ALLOW-list because "
+        f"a deny-list fails open on the next key: {extra}")
+
+
+def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
+    """The locator's own contract, table-driven — and the reason it is COMMITTED.
+
+    ⛔ WHY THIS EXISTS. Review passes 10-19 each hardened `_git_subcommands`,
+    `_git_subcommand_candidates` and `_executable` against one more spelling of the same bypass, and
+    every one of those refinements was INERT IN PRACTICE: the arm's only other caller grades the real
+    `python-ci.yml`, which contains no line where the difference shows, so reverting any single
+    refinement left the whole file green (measured, review pass 19 — four reverts, four
+    `1 passed`). An unexercised refinement is indistinguishable from its absence, so the next
+    cleanup that drops it re-opens a measured bypass silently.
+
+    The table pins the CONTRACT (a `run:` body -> the subcommands the arm must find), not the
+    workflow's lines, so a legitimate edit to `python-ci.yml` never re-cuts it. Adding a row is free;
+    deleting one is a decision about the guard's claim, which is the point.
+    """
+    subject = "--source=origin/main docs/evidence/"
+    bypass = {
+        f"git restore {subject}": {"restore"},
+        f"'git' restore {subject}": {"restore"},           # quoted program
+        f'"git" restore {subject}': {"restore"},
+        f"\\git restore {subject}": {"restore"},           # escaped program
+        f"(git restore {subject})": {"restore"},           # subshell
+        f"X=$(git restore {subject})": {"restore"},        # command substitution
+        f"X=`git restore {subject}`": {"restore"},         # backtick
+        f'bash -c "git restore {subject}"': {"restore"},  # nested interpreter
+        f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
+        f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
+        "git --attr-source log rm -f docs/evidence/x": {"rm"},  # ENUMERATED valued option (skip 2)
+        # ⛔ THIS IS THE BOTH-WAYS EXPANSION'S ONLY READER, and the revert it survives is NARROWER
+        # than it looks — the first version of this comment stated it backwards, and review pass 25
+        # measured that (a claim resting on a false measurement is the defect this file exists to
+        # retire). `--exec-path` is in NEITHER set, so the rule grades it BOTH ways; at this head
+        # candidates are {'log','rm'} -> {'rm'}.
+        #   * revert the union to skip-ONE (the code before `f5ddcec0`: `i += 1` for an unlisted
+        #     option) -> candidates {'log'} -> mutated set() -> THIS ROW REDS (measured);
+        #   * revert it to skip-TWO -> candidates {'rm'} -> the row still PASSES (measured).
+        # Both halves are one rule, so the row is the mechanism's reader either way; it is just not
+        # a witness for the skip-two half. The write is harmless on git 2.43.0 (`--exec-path`
+        # prints and exits 0): this row pins the MECHANISM, not a measured bypass.
+        "git --exec-path log rm -f docs/evidence/x": {"rm"},  # UNLISTED option — both-ways arity
+        # `_executable` grades WHOLE COMMENT LINES only, so a quoted `#` does not truncate the line
+        # and hide a command that follows it. A mid-line-truncation revert finds nothing here.
+        'echo "a # b"; git restore --source=origin/main docs/evidence/': {"restore"},
+        # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
+        # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
+        # write behind nine unknown global options — `git -p`×9 `restore docs/evidence/` was GREEN.
+        f"git {'-p ' * 9}restore {subject}": {_UNPARSED_GIT},
+        f"git rm -f {' '.join(f'f{i}.log' for i in range(63))}": {_UNPARSED_GIT},  # (LENGTH bound)
+        "git -C. rev-parse HEAD": set(),                    # attached value, READ-ONLY
+        'git --git-dir="$PWD/.git" rev-parse HEAD': set(),  # attached value, quoted, READ-ONLY
+        "git --git-dir .git rev-parse HEAD": set(),         # separated value, READ-ONLY
+        "ls .git/hooks": set(),                             # not a git invocation
+        "git-lfs install": set(),                           # a lookalike program
+    }
+    for body, expected in bypass.items():
+        found = {sub for sub, _rest in _git_subcommands(_executable(body))}
+        mutated = found - _READ_ONLY_GIT
+        assert mutated == expected, (
+            f"the sibling-git arm must grade {body!r} as {sorted(expected)}, got {sorted(mutated)} "
+            f"(all candidates: {sorted(found)})")
+
+
+def test_the_sibling_write_arm_grades_every_write_spelling():
+    """The write-subject arm's contract, table-driven, for the same reason the locator's is.
+
+    ⛔ WHY THIS EXISTS. The sibling arms must refuse a step that WRITES what the gate measures, and
+    the first form shipped here graded a shell REDIRECT only. That left the write available through
+    an ALLOW-LISTED git subcommand's own output switch — `git diff --output=docs/evidence/…` writes
+    the file with rc=0 and contains no `>` at all — so the arm certified a step that overwrote the
+    evidence corpus (measured, review pass 19: 128 bytes written, guard GREEN). The fix is worth
+    nothing if only the real `python-ci.yml` can exercise it: the workflow holds no `--output`,
+    so the refinement would be inert and the next cleanup could drop it silently.
+    """
+    corpus = "docs/evidence/7949-capstone/capstone.log"
+    contract = {
+        f"echo x > {corpus}": ["docs/evidence/"],            # plain redirect
+        f"git diff HEAD >> {corpus}": ["docs/evidence/"],    # append
+        f"echo x >| {corpus}": ["docs/evidence/"],           # noclobber override — same redirect
+        f"echo x 1>| {corpus}": ["docs/evidence/"],          # …with an explicit fd
+        f"git diff --output={corpus} HEAD": ["docs/evidence/"],        # attached switch
+        f"git diff --output {corpus} HEAD": ["docs/evidence/"],        # separated switch
+        f'git show --output="{corpus}" HEAD': ["docs/evidence/"],      # quoted value
+        "git show --output=tools/capstone_preregistration_check.py HEAD":
+            ["tools/capstone_preregistration_check.py"],
+        # …and the legitimate shapes stay free, or the arm is a false block:
+        "git diff --no-renames --name-only HEAD > /dev/null": [],
+        "git rev-parse --verify --quiet HEAD": [],
+    }
+    for body, expected in contract.items():
+        got = _sibling_write_targets(_executable(body))
+        assert got == expected, (
+            f"the sibling-write arm must grade {body!r} as {expected}, got {got}")
+
+
+def test_a_sibling_shell_field_is_graded_as_code(monkeypatch):
+    """⛔ `shell:` IS A COMMAND, NOT METADATA — grading `run:` alone certifies it unread.
+
+    The runner executes a step's `shell:` as a TEMPLATE around the script (`{0}`), so
+
+        shell: git restore --source=origin/main docs/evidence/
+        run: echo ok
+
+    restores the evidence corpus the gate measures with no byte of `run:` changed. Measured on this
+    file (review pass 20): that step, and `bash -e {0} && /usr/bin/git checkout origin/main --
+    docs/evidence/`, were certified by the sibling arms and by the whole 515-test file — while the
+    RETIRED digest pin refused them, so this is coverage the deletion dropped and the replacement
+    properties did not restore. The sink scan in the same loop already grades every non-`run` field,
+    which is what makes the asymmetry an oversight rather than a decision.
+
+    WHY IT IS COMMITTED, not just fixed: `python-ci.yml` contains no such `shell:`, so the arm's only
+    other caller can never exercise the refusal — an unexercised refinement is indistinguishable from
+    its absence (the lesson review pass 19 measured: four reverts, four `1 passed`). Hence the
+    in-memory mutation here: the workflow object is rebuilt per case and the loader is patched, so no
+    byte of the real file moves.
+    """
+    base_wf = _load_python_ci()
+    # `shell:` value -> must the guard REFUSE it? `bash` and `bash -e {0}` are the legitimate forms
+    # a step actually uses; everything else here is the declared class (git itself).
+    contract = {
+        "git restore --source=origin/main docs/evidence/": False,
+        "bash -e {0} && /usr/bin/git checkout origin/main -- docs/evidence/": False,
+        "bash": True,
+        "bash -e {0}": True,
+    }
+    for shell, legitimate in contract.items():
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(
+            1, {"name": "decoy", "run": "echo ok", "shell": shell})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_a_sibling_working_directory_cannot_move_the_gates_reference_point(monkeypatch):
+    """⛔ `working-directory:` RE-RESOLVES the very paths the sibling arms grade.
+
+    Those arms match the corpus by its text (`docs/evidence/`), which is spelled relative to the repo
+    root. A sibling step's relative paths resolve against its own `working-directory:` instead, so
+
+        working-directory: docs/evidence/7949-capstone
+        run: git log --output=capstone.log HEAD
+
+    writes the corpus the gate measures while the graded text contains no subject path — the run is
+    certified GREEN and the file lands (measured, review pass 21). It is not the disclosed residual:
+    the program is `git`, the subcommand is allow-listed, and the write spelling is the `--output`
+    switch this arm exists to grade. The refusal is by KEY, so no spelling can walk past it, and it
+    is committed here for the same reason the `shell:` fix is: `python-ci.yml` carries no
+    `working-directory`, so the arm's only other caller can never exercise it.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "git log --output=capstone.log HEAD"}, False),
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "echo x > capstone.log"}, False),
+        ({"working-directory": ".", "run": "echo ok"}, False),  # a cwd is a decision, not a default
+        ({"run": "echo ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_the_older_sibling_refinements_each_have_a_row(monkeypatch):
+    """The last three arms without a witness, each given one — the file's own standard.
+
+    ⛔ WHY THIS IS A FINDING AND NOT A NIT. `test_the_sibling_git_locator_...` and
+    `test_the_sibling_write_arm_...` were added because "an unexercised refinement is indistinguish-
+    able from its absence". Three refinements in the SAME arm predate them and had no row: the sink
+    scan's name-vs-`$`-spelling rule, the `uses:` allow-list, and `_code_only`'s comment rule.
+    Reverting any one of them left all five sibling tests green (measured, review pass 26), which is
+    exactly the inertness those tables exist to end. Each case below REDS the reverted rule.
+
+    In-memory only: the real `python-ci.yml` is deep-copied per case and the loader patched, so no
+    byte of the workflow moves.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        # (fields of an inserted sibling step, must the guard REFUSE it?)
+        # `${GITHUB_ENV}` — the BRACED sink spelling. Grading `"$" + name` finds neither this nor
+        # a bare mention; grading the NAME finds it, because the name is what the runner exposes.
+        ({"run": 'echo "FOO=1" >> "${GITHUB_ENV}"'}, False),
+        # A `uses:` outside the two-entry allow-list: its body writes the sinks invisibly.
+        ({"uses": "actions/cache@v4"}, False),
+        # …and a legitimate shape stays free, or the rows are false blocks. (`actions/checkout@`
+        # alone is NOT legitimate here: every checkout in the job must be full-depth, which is its own
+        # arm — the inserted clone below carries the depth, as the job's own does.)
+        ({"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}}, True),
+        ({"run": "echo ok"}, True),
+        # `_code_only`: a sibling whose run body is a COMMENT naming the tool is not a second
+        # invocation. Under a `return run` mutant this counts twice and the decoy arm refuses.
+        ({"run": "# see tools/capstone_preregistration_check.py\necho ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
 def test_required_gate_covers_the_long_legs():
     """#5219: the required check must OBSERVE every shard it certifies.
 
@@ -25293,7 +26224,7 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 
 
-def test_the_surface_audit_separates_the_lane_from_drift():
+def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
     # The lane file is unregistered ON PURPOSE — that is what the lane means.
     # Listing it under "files in NO surface" reads as drift, and the obvious
     # fix for that reading is to re-register the file into a surface, which
@@ -25303,11 +26234,38 @@ def test_the_surface_audit_separates_the_lane_from_drift():
     # first version of the render fix read `report["manifest"]` — a key the
     # report does not carry — so it silently evaluated to an empty list and
     # the note never appeared. A fix that cannot fail is not a fix.
-    r = surface_audit(load_manifest())
+    #
+    # ⛔ A FIXTURE TREE, NOT `tests/` ITSELF (#14948 / #14775). This row used to
+    # call `surface_audit(load_manifest())` with the REAL manifest and the REAL
+    # tests tree, so every run AST-scanned the whole population the audit walks
+    # (`tests_dir.rglob("test_*.py")` minus `tests/e2e/` = 1,553 files at
+    # `b3d19b63e4`; not the 1,694 that the whole `*.py` tree holds, which is the
+    # count an earlier draft of this comment quoted — corrected by review P2).
+    # Measured cost: 50.18 s call + 4.21 s setup here (16-core, quiet) and 363 s
+    # on the box that reported #14775 — against this item's own 300 s budget on
+    # that box, i.e. a permanent false red on whichever lane ran it. The cost was
+    # recomputed on every unrelated landing too — the audit walks the tree, so a
+    # new test file anywhere raised it. The two CLAIMS are about classification,
+    # not about the size of the tree, so they ride the same synthetic repo the
+    # rest of this family uses (`_audit_repo`) with the REAL manifest: the lane
+    # file is classified into the lane and never into drift, and the renderer
+    # names the lane.
+    repo = _audit_repo(tmp_path, {
+        f"tests/{THE_EXPENSIVE_EVAL}": "import os\n",
+        "tests/test_unregistered.py": "import os\n",
+    })
+    m = load_manifest()
+    assert THE_EXPENSIVE_EVAL in on_demand_files(m), (
+        "setup: the REAL manifest must lane the file, or the arm below is vacuous")
+    r = surface_audit(m, repo=repo, tests_dir=repo / "tests")
     assert THE_EXPENSIVE_EVAL not in r["no_surface"], (
         "a lane file is not drift — it is classified, into a lane")
     assert THE_EXPENSIVE_EVAL in r["on_demand"], (
         "the report must carry the lane, or the renderer cannot show it")
+    # Non-vacuity: an unregistered file with no lane IS drift in the same report.
+    assert "test_unregistered.py" in r["no_surface"], (
+        "control: the same fixture must report an unlaned, unregistered file as "
+        "drift — if this passes, `no_surface` is empty for everything")
     rendered = render_surface_audit(r)
     assert "in the on_demand lane" in rendered, (
         "the rendered audit must name the lane; the fix that read a missing key "
@@ -27247,7 +28205,11 @@ _CUT_CLAIM_FILES = (
     # source records, so none of them was graded — the same "a record nothing grades"
     # defect this pin exists for, one level up.
     "tests/test_ci_timing.py",
-    "tests/test_capstone_preregistration_9075.py",
+    # ⛔ `tests/test_capstone_preregistration_9075.py` was here (a docstring calling a restored
+    # arm a B7 casualty). The CI-shape pin that paragraph belonged to was DELETED 2026-12-06 as a
+    # re-cut treadmill, and with it the file's last CUT claim — so the entry goes too. The scan's
+    # scope is a list of RECORDS; a source whose last verdict is gone is not one, and leaving it
+    # here would ask the scan to grade silence.
 )
 
 

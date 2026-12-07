@@ -1404,8 +1404,14 @@ def test_a_fold_declared_only_by_its_line_is_measured(monkeypatch):
             return []
 
         def list_check_runs(self, repo, sha):
-            # `collect` reads the REPO's gate (6 required checks here), not the
-            # 2-check test config, so the fake must satisfy the real gate.
+            # `collect` reads the REPO's gate, not the 2-check test config, so the
+            # fake must satisfy the real ENTRY set — and WHICH copy that gate comes
+            # from depends on the environment: `origin/{base}:.mergify.yml` when it
+            # resolves (a full clone), the checkout's own file when it does not (CI's
+            # shallow checkout). So the list covers BOTH: main's six, plus the two
+            # `secrets (gitleaks)` / `dependencies (dependency-review)` contexts a
+            # branch promoting them reads from its own file. A fixture pinned to six
+            # passed locally and went red in CI for exactly this reason.
             return [
                 {
                     "id": i,
@@ -1422,6 +1428,8 @@ def test_a_fold_declared_only_by_its_line_is_measured(monkeypatch):
                         "license-surface",
                         "legal-e2e",
                         "ai-review-gate",
+                        "secrets (gitleaks)",
+                        "dependencies (dependency-review)",
                     ]
                 )
             ]
@@ -1635,7 +1643,10 @@ def test_collect_maps_the_head_branch_into_the_snapshot(monkeypatch):
                  "app": {"slug": "github-actions"}}
                 for i, n in enumerate(
                     ["pricing-artifact", "docs", "test-isolation", "license-surface",
-                     "legal-e2e", "ai-review-gate"]
+                     "legal-e2e", "ai-review-gate",
+                     # the two this branch promotes — read from the checkout's own
+                     # `.mergify.yml` where `origin/{base}` does not resolve (CI)
+                     "secrets (gitleaks)", "dependencies (dependency-review)"]
                 )
             ]
 
@@ -2461,7 +2472,8 @@ def test_a_true_merge_verdict_still_lands():
 def _live_gate_runs(*, review_red: bool) -> list[dict]:
     """Runs for the REAL gate: every check green except `ai-review-gate`."""
     names = ["pricing-artifact", "docs", "test-isolation", "license-surface",
-             "legal-e2e", "ai-review-gate"]
+             "legal-e2e", "ai-review-gate",
+             "secrets (gitleaks)", "dependencies (dependency-review)"]
     return [
         {
             "id": i,
