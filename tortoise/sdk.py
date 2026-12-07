@@ -5126,6 +5126,17 @@ _GRAPH_EVENT_TYPES = frozenset({
     "DedupeRejected",  # #784: content-dedup candidate rejected
     "ObjectSuperseded",  # #1350: Object status fold source (supersession)
     "PointInvalidated",  # #2488: invalidate_point — outdated flag + CORRECTS (no status)
+    # #15195 — the CHOICE-SET journal (`docs/architecture/CHOICE-SETS.md` §6.4).
+    # Three record kinds, and the SET is not an operator: membership is a bare
+    # `hasMember` edge per member plus these rows, because an operator's inputs
+    # cannot be widened (its dedup matches arity) and a pair cannot carry two
+    # mechanisms. ⛔ They are here AND have a real replay arm
+    # (`projection._SET_JOURNAL_EVENT_TYPES`): membership that cannot survive a
+    # rebuild is not membership, and an unregistered kind is a silent no-op while
+    # an un-REPLAYED kind makes `rebuild_all` refuse the whole journal (#3585 R8).
+    "SetCreated",      # #15195: source · word · charge — the set's identity
+    "MemberAdded",     # #15195: member + a SNAPSHOT of that member's operator ids
+    "MemberRetired",   # #15195: the membership ends (the bare edge survives)
 })
 
 
@@ -23037,6 +23048,29 @@ class TortoiseSDK:
             id, by_id=True, by_eventId=True, by_url=True)
         if not resolved:
             return False
+        # ── #15195: the CHOICE-SET cascade, BEFORE the delete ──────────────
+        # ⛔ A hard-deleted member folds as a RETIREMENT in EVERY set it was in
+        # (`docs/architecture/CHOICE-SETS.md` §6.1), and this door's
+        # `DETACH DELETE` is not a `memberRetired` record: without this the fold
+        # would keep calling the member live, the browse count would include it,
+        # and its set's pair operators would keep inputs that no longer exist. A
+        # deleted SOURCE closes EVERY set sourced at it — `memberRetired` for each
+        # live member, all of their operators deleted — which is also what makes
+        # the no-revival guarantee true rather than merely asserted.
+        # RUNS BEFORE THE ARM, on both paths (Point and entity), because the
+        # operators, the edges and the journal rows must go while the node that
+        # identifies them still exists.
+        try:
+            _cascade_receipt = self._choice_set_delete_cascade(id)
+        except Exception:  # noqa: BLE001, RUF100 — best-effort, like every
+            # journal half: a set bookkeeping failure must not turn a requested
+            # delete into a refusal. The loss is logged, never swallowed whole.
+            _logger.exception(
+                "delete: the choice-set cascade failed for %r — its "
+                "memberships and pair operators may outlive it (#15195)", id)
+        else:
+            if _cascade_receipt:
+                _logger.info("delete %r: choice sets — %s", id, _cascade_receipt)
         if resolved[0]["label"] == "Point":
             return self._delete_point(id)
         return self._delete_entity__svc(id)
@@ -65406,6 +65440,65 @@ class TortoiseSDK:
         }
         return out
 
+    # ══════════════════════════════════════════════════════════════════════
+    # #15195 — CHOICE SETS: the engine half of `docs/architecture/CHOICE-SETS.md`
+    # ══════════════════════════════════════════════════════════════════════
+    # ⛔ PRIVATE ON PURPOSE, AND NOT A SILENT SURFACE DECISION. The design's §7.1
+    # surfaces are a `set` verb (an MCP tool) and a `graph_overview(section="choices")`
+    # read; BOTH are MCP-surface changes needing the owner's approval and a
+    # `config/surface-manifest.yml` cut (`CONTRIBUTING.md`), and NEITHER has been
+    # given. A public SDK method is a surface change on its own terms too
+    # (`tools/sdk_surface.py` + `config/surface-manifest.json`), so the doors
+    # below are UNDERSCORE-PRIVATE and the two functions an MCP tool would call
+    # are `tortoise.choice_sets.set_write` / `.read_choices`.
+    #
+    # ⛔ APPEND-ONLY at the END of the class body: every `tortoise/sdk.py:NNNNN`
+    # citation in the repo is a line anchor, so a method inserted above would
+    # re-stale all of them (the discipline the block at the foot of this module
+    # records). These four add no line above any existing one.
+
+    def _choice_set_write(self, *, operation: str, word: str | None = None,
+                          source: str | None = None,
+                          members: list[str] | None = None,
+                          retire: list[str] | None = None,
+                          set: str | None = None) -> dict:
+        # ⛔ The parameter NAME is `set` because that is the design's name for it
+        # (§7.1), so the builtin is shadowed deliberately and locally rather than
+        # renamed into a second spelling a caller would have to learn.
+        """The `set` verb's engine door (#15195, design §6). Replies are strings."""
+        from .choice_sets import set_write
+
+        return set_write(self, operation=operation, word=word, source=source,
+                         members=members, retire=retire, set_id=set)
+
+    def _choice_set_read(self, *, read: str, source: str | None = None,
+                         set: str | None = None,
+                         decision: str | None = None) -> dict:
+        """The four `choices` reads (#15195, design §7.4)."""
+        from .choice_sets import read_choices
+
+        return read_choices(self, read=read, source=source, set_id=set,
+                            decision=decision)
+
+    def _choice_set_delete_cascade(self, node_id: str) -> str | None:
+        """The pre-delete set cascade (#15195, design §6.1) — the receipt.
+
+        ⛔ `delete_knowledge` returns a BOOL, so the receipt this produces is
+        LOGGED by the door rather than returned: changing that verb's reply shape
+        is a surface change this lane has no approval for. Wiring it here (rather
+        than inline in `_delete`) is what keeps the string renderable and testable
+        without touching the door's contract.
+        """
+        from .choice_sets import delete_cascade
+
+        return delete_cascade(self, node_id)
+
+    def _choice_set_currency_note(self, node_id: str, verb: str) -> str | None:
+        """Re-derive a node's sets after a currency change (#15195, design §6.1)."""
+        from .choice_sets import rederive_for_currency
+
+        return rederive_for_currency(self, node_id, verb)
+
 
 class _V2SessionMock:
     """Deterministic offline v2 extractor stand-in (TORTOISE_SESSION_LLM_MOCK=1,
@@ -66074,3 +66167,169 @@ def _wire_spends_published_cache_verdict_13829() -> None:
 
 _wire_spends_published_cache_verdict_13829()
 
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# #15195 — the CHOICE-SET currency hook
+# ══════════════════════════════════════════════════════════════════════════
+# `docs/architecture/CHOICE-SETS.md` §6.1: "the re-derivation hook is every
+# transition that CHANGES a member's or a source's currency — promote, deprecate,
+# invalidate, retract, archive and supersede". A promotion ADDS the pairs a draft
+# member never had; a retirement DELETES the pairs a hidden member can no longer
+# price. Without the hook a `draft` member stays uncoupled after promotion, and a
+# retracted member keeps a factor every read hides.
+#
+# ⛔ WIRED AT MODULE SCOPE, NOT BY EDITING SIX DOORS. The reason is measured, not
+# stylistic: this module is 65k lines and a `tortoise/sdk.py:NNNNN` citation is a
+# line anchor, so an inline hook above the middle re-stales every citation below
+# it (the same discipline `_wire_spends_published_cache_verdict_13829` records at
+# the foot of the file). A wrapper also cannot reorder a door's own
+# journal-vs-cache sequence, which is what `tests/test_9124_declared_live_doors.py`
+# pins: the re-derivation runs AFTER the currency write has landed, in its own
+# declared lane (`choice_sets.WRITE_LANE`), never inside the door's.
+#
+# The receipt goes into the reply under `choice_sets` (an ADDITIVE key — the same
+# shape `relation_declaration` / `warnings` / `advisories` already use), because
+# §6.3 pins the string (`4 couplings removed · 1 mitigation lost · deprecating
+# product:acme-memory`) and the alternative — inventing a new public verb whose
+# reply IS that string — is an unapproved surface change.
+
+#: Door → the VERB a re-derivation reports, and which positional argument(s)
+#: name the node(s) whose currency changed.
+_CHOICE_SET_CURRENCY_DOORS: dict[str, tuple[tuple[int, ...], str]] = {
+    "_promote_point": ((0,), "promoting"),
+    "_retract_point": ((0,), "retracting"),
+    "_invalidate_point": ((0, 1), "invalidating"),
+    "_supersede_point": ((0, 1), "superseding"),
+}
+
+#: The lifecycle words a `update_knowledge` write can change currency with, and
+#: the verb each reports. `outdated` is the legacy FLAG (`invalidate_point` sets
+#: it and leaves status alone), and the position axis (`isClosed`, a terminal
+#: pipeline slot) is an ending on its own terms.
+_CURRENCY_PROP_VERBS: dict[str, str] = {
+    "status": "deprecating",
+    "outdated": "invalidating",
+    "isClosed": "archiving",
+    "pipelineSlot": "archiving",
+    "pipelineStageId": "archiving",
+}
+
+#: `status` → the verb the transition reports. Only words that CHANGE currency
+#: appear: a re-stage to `draft` is not one of §6.1's transitions and gets no
+#: re-derivation, because a draft member prices no pairs either way.
+_STATUS_VERBS: dict[str, str] = {
+    "live": "promoting",
+    "deprecated": "deprecating",
+    "archived": "archiving",
+    "retracted": "retracting",
+    "superseded": "superseding",
+}
+
+
+def _attach_choice_set_note(result, notes):
+    """Attach the joined receipts to a door's reply dict, additively.
+
+    ⛔ A note already present is KEPT, never overwritten: several doors compose
+    (`update_knowledge` -> `_retract_point`), the inner door is the one that knows
+    WHICH transition happened, and replacing its receipt with the outer door's
+    generic one reported `sets unchanged` for a write that had just removed a
+    retracted member's couplings.
+    """
+    text = " · ".join(n for n in notes if n)
+    if not text:
+        return result
+    if isinstance(result, dict):
+        result.setdefault("choice_sets", text)
+    return result
+
+
+def _wrap_choice_set_currency_door(name, args, verb, original):
+    """One wrapper per currency door, closing over ITS OWN name/verb/args."""
+    import functools
+
+    @functools.wraps(original)
+    def _currency(self, *a, **kw):
+        result = original(self, *a, **kw)
+        notes = []
+        for index in args:
+            if index >= len(a):
+                continue
+            node_id = a[index]
+            if not isinstance(node_id, str):
+                continue
+            try:
+                note = self._choice_set_currency_note(node_id, verb)
+            except Exception:  # noqa: BLE001, RUF100 — a currency write that
+                # LANDED must not be reported as failed because set bookkeeping
+                # broke: §6.1's hook is derived state, and the loss is logged.
+                _logger.exception(
+                    "choice sets: the currency re-derivation failed for %r "
+                    "after %s — its pair operators may be stale (#15195)",
+                    node_id, name)
+                continue
+            if note:
+                notes.append(note)
+        return _attach_choice_set_note(result, notes)
+
+    return _currency
+
+
+def _wrap_choice_set_restatus(original):
+    """`update_knowledge` re-derives only when the props change CURRENCY."""
+    import functools
+
+    @functools.wraps(original)
+    def _restatus(self, id, *a, **kw):
+        result = original(self, id, *a, **kw)
+        # `update_knowledge(id, *, valid_until=None, ..., **props)` — the currency
+        # keys ride `**props`, i.e. this `kw`.
+        if not isinstance(id, str):
+            return result
+        verb = None
+        status = kw.get("status")
+        if isinstance(status, str):
+            verb = _STATUS_VERBS.get(status.strip().lower())
+        if verb is None:
+            for key in ("outdated", "isClosed", "pipelineSlot", "pipelineStageId"):
+                if key in kw:
+                    verb = _CURRENCY_PROP_VERBS[key]
+                    break
+        if verb is None and ("invalid_at" in kw or "valid_until" in kw):
+            # The TEMPORAL arm of `update_knowledge` is a currency change: it
+            # retracts (or, with `corrected_by_id`, invalidates) the node — §9's
+            # `terminal doors` row, reached through the one verb that carries the
+            # window end rather than through a verb named after the transition.
+            verb = "invalidating" if kw.get("corrected_by_id") else "retracting"
+        if verb is None:
+            # §7.7 W5: a rename (or any non-currency update) on a node that
+            # participates in a set says the sets did not move — answering "did my
+            # rename disturb the landscape?" is the whole point of the receipt.
+            if kw:
+                from .choice_sets import rename_note
+
+                return _attach_choice_set_note(result, [rename_note(self, id)])
+            return result
+        try:
+            note = self._choice_set_currency_note(id, verb)
+        except Exception:  # noqa: BLE001, RUF100 — same posture as above
+            _logger.exception(
+                "choice sets: the currency re-derivation failed for %r after "
+                "update_knowledge — its pair operators may be stale (#15195)",
+                id)
+            return result
+        return _attach_choice_set_note(result, [note])
+
+    return _restatus
+
+
+def _wire_choice_set_currency_hooks() -> None:
+    for _name, (_args, _verb) in _CHOICE_SET_CURRENCY_DOORS.items():
+        setattr(TortoiseSDK, _name,
+                _wrap_choice_set_currency_door(
+                    _name, _args, _verb, getattr(TortoiseSDK, _name)))
+    TortoiseSDK.update_knowledge = _wrap_choice_set_restatus(
+        TortoiseSDK.update_knowledge)
+
+
+_wire_choice_set_currency_hooks()

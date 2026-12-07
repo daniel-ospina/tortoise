@@ -7776,6 +7776,53 @@ class _EntityHandlers:
         """
         self._upsert_source(ev)
 
+    def _fold_set_journal(self, ev: dict) -> None:
+        """#15195 — replay ONE choice-set journal record (§6.4 precondition 3).
+
+        Membership is a bare ``hasMember`` edge per member plus a journal row that
+        says WHICH set it belongs to and whether it is still live. A rebuild
+        restores the edges (``DirectEdgeCreated``) and the pair operators
+        (``OperatorAdded``) — but the ``:GraphEvent`` store is the one store a
+        rebuild wipes and does NOT replay, so without this fold the rows that make
+        a set a set are gone: every set would read empty, permanently, and
+        `browse` would answer "no sets recorded" over a graph full of memberships.
+
+        ⛔ THE FOLD IS THE LIVE WRITER, DELIBERATELY. It re-appends the record
+        through ``event_store.append_event`` at its own journal position rather
+        than re-deriving the row by hand — the same reason
+        ``_fold_source_versioned`` delegates to ``_upsert_source``: a second clause
+        list is a second thing to keep in sync, and the `(seq, ts, type,
+        event_id, payload)` shape of a store row is the store's to write.
+
+        The payload is rebuilt from the RECORD's top-level fields, because that is
+        what survives a JSONL round trip: ``_emit_event`` writes the domain dict to
+        the graph and the same names (plus ``id=<setId>``) to the journal. The
+        ``event_id`` is carried too, so a replay of an already-replayed journal
+        cannot append the same record twice (the store's own dedup keys on it).
+        """
+        from ..choice_sets import JOURNAL_FIELDS
+
+        kind = ev.get("type")
+        fields = JOURNAL_FIELDS.get(kind)
+        if not fields:
+            return
+        set_id = ev.get("id") or ev.get("setId")
+        if not set_id:
+            # A record with no setId names no set: the emit path always writes
+            # `id=<setId>`, so its absence is a malformed line rather than a
+            # set. Recording it as a miss would fail a run over a record that
+            # cannot be folded on either side.
+            return
+        payload = {"setId": set_id,
+                   "recordKind": (ev.get("recordKind")
+                                  or kind[:1].lower() + kind[1:])}
+        for field_name in fields:
+            payload[field_name] = ev.get(field_name)
+        from ..event_store import append_event, next_seq
+
+        append_event(self, next_seq(self), kind, payload,
+                     str(ev.get("event_id") or ""), ts=ev.get("ts"))
+
 
 #: #3998 (D30): the declared `:Source` node-property surface, exposed at module
 #: level so the OTHER write path that reaches `:Source` — the generic
