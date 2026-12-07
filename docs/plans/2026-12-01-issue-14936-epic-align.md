@@ -144,7 +144,15 @@ product-strategy        Ephemeral: ticket status, sprint mechanics, meeting logi
 project-management      Ephemeral: card/board status, sprint burndown, assignment logistics,
                         issue triage.
 agent-ops               Ephemeral: rule mechanics, approval logistics, tool-specific workarounds.
+venture                 Ephemeral: meeting logistics, attendance, scheduling, pleasantries, and
+                        superseded restatements of a state already recorded.
 ```
+
+**Four packs, not three — and `venture` appears in BOTH blocks.** It declares *"who owns which action item
+and by when"* durable and *"meeting logistics"* ephemeral, so meeting logistics is ephemeral **by its own
+manifest**, not only by `product-strategy`'s. ⚠️ An earlier revision of this block listed three packs, which
+made `venture` look like it treated meetings as durable — the opposite of its manifest, and the opposite of
+what the S1 evidence and the research brief both count.
 
 And **no pack declares an approval/hand-off step list, and none declares a role → responsibility
 partition** — the §5.0 form, which is falsifiable, rather than the unfalsifiable *"appear nowhere as a
@@ -599,3 +607,14 @@ default in `40-60`; no suite covers these docs) are unchanged.
 **Both are the same class as cycles 6–8 — a claim left standing in a section a correction did not revisit —
 and finding 1 is the one that mattered:** it is the only place where the direction of the measured defect was
 still stated backwards, in the *hand-off* rather than in the argument.
+
+### Cycle 10 — fifth post-hoc review at the PR's head (fresh context), 1 finding, fixed
+
+| # | finding | fix |
+|---|---|---|
+| 1 | **P2 — the ephemeral enumeration listed three packs and omitted `venture`**, which its own manifest declares ephemeral (*"Ephemeral: meeting logistics, attendance, scheduling, pleasantries…"*, `packs/venture/manifest.yaml:496`). Because the block immediately above lists `venture` among the packs with a **durable** fragment, a reader comparing the two concluded `venture` treats meetings as durable — the opposite of its manifest, and of what this PR's own S1 evidence (§4: *"four name coordination steps as ephemeral"*) and research brief both count | `venture` added to the block, with a note that it appears in **both** blocks (durable *ownership*, ephemeral *meeting logistics*) and that the earlier three-pack form inverted its meaning |
+
+**This is why the finding matters more than its severity suggests:** the epic's claim is that the *coordination
+steps* are ephemeral while *flow and ownership* are durable. A block that hides one pack's ephemeral half
+undercuts the exact distinction being argued — and it was the last place in the set where that distinction read
+wrongly.
