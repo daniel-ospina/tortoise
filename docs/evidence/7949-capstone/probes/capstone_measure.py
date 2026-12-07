@@ -67,8 +67,8 @@ claim nothing supports. **The seam has since LANDED (#9116), so this module no
 longer reports them as unobservable-by-construction.** Pre-seam, ``capture_session``'s
 receipt could not carry them and the failure was ONE LAYER UP from where it was
 first attributed: ``extract_session_v2`` built the surfaces
-(``result["classify_later"]`` at ``tortoise/extractor_v2.py:17525-17531`` and
-``result["vet"]`` at ``:17535-17539``) while the meta fold dropped them with
+(``result["classify_later"]`` at ``tortoise/extractor_v2.py:17534-17540`` and
+``result["vet"]`` at ``:17544-17548``) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
 ``_capture_stats_with_step_witness`` (in ``tortoise/sdk.py``, by SYMBOL — this cite is deliberately symbol-only), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
@@ -161,8 +161,8 @@ def _sdk_line(code: str) -> int:
     A line cite is the one number in this bundle no reader can keep true by hand:
     any commit that inserts a line above the site moves it, and the meta fold has
     moved on this branch's own history and again on ``main``'s ``#9964``. Typed,
-    the CAUSE re-stales SILENTLY — a shipped cause once named ``:13593`` for a fold
-    that had moved to ``:13611``, and the only thing that caught it was
+    the CAUSE re-stales SILENTLY — a shipped cause once named ``:13602`` for a fold
+    that had moved to ``:13620``, and the only thing that caught it was
     ``tests/test_7949_capstone_measure.py``, which derives the line in the PIN and
     compares. Deriving it here too means the cause a reader (and #9116's fixer)
     actually reads cannot re-stale on a merge that touched nothing this bundle
@@ -278,7 +278,7 @@ ANCHOR_OUT = ("extractedFrom",)
 #: ->(Event|Document)``, written by ``_EdgeHandlers.link_source_to_event``
 #: (``tortoise/projection/edges.py:3101-3126``, ``MERGE (s)-[r:references]->(e)
 #: ON CREATE SET r.sourceVersion = s.contentHash``) and reached from the capture
-#: path at ``tortoise/sdk.py:22845`` (``proj.link_source_to_event(source_key,
+#: path at ``tortoise/sdk.py:22854`` (``proj.link_source_to_event(source_key,
 #: event_id)`` — ``(Source)-[:references]->(sessionCaptured Event)``). The anchor
 #: is on the same link, but the DERIVED node is its TARGET.
 #: ⚠️ Counting this one in the ``extractedFrom`` direction counts SOURCES.
@@ -1843,27 +1843,27 @@ _IDLE_CITES: dict[str, str] = {
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16236, the "
-        "flag; :16240, the early return; :16271, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20066), "
-        "`if vet_enabled and complete_list:` (:16820) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16245, the "
+        "flag; :16249, the early return; :16280, its vet surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20075), "
+        "`if vet_enabled and complete_list:` (:16829) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15869 and :15872)."
+        "returns {} on its fail-open path, :15878 and :15881)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16205 (and set False when its classifier cannot "
-        "be constructed, :16230), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py:16214 (and set False when its classifier cannot "
+        "be constructed, :16239), the `if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16267-16270), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16276-16279), and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:16689) around `if items:` "
-        "(:16692), `if classify_later and complete_list:` (:16835) around "
-        "`if items:` (:16845) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` (:16698) around `if items:` "
+        "(:16701), `if classify_later and complete_list:` (:16844) around "
+        "`if items:` (:16854) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :16705 / :16856)."
+        "empty stats (its fail-open `except` at :16714 / :16865)."
     ),
 }
 
@@ -1875,26 +1875,26 @@ def _pass_ran(block: dict) -> bool | None:
     where the two were confused. ``extract_session_v2`` emits ``result["vet"]``
     and ``result["classify_later"]`` UNCONDITIONALLY — on the flag-OFF arm and on
     the early-return path the block is ``{"enabled": False, "s2": {}, "union":
-    {}}`` (:16267-16270, :16271, :17525-17531, :17535-17539) — so an acceptance test of "a non-empty dict"
+    {}}`` (:16276-16279, :16280, :17534-17540, :17544-17548) — so an acceptance test of "a non-empty dict"
     reports S2.2/S2.3 WITNESSED on a run measured with the flags OFF, printing
     ``enabled=false, s2={}`` beside the word WITNESSED.
 
     ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
     this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
-    pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:16236`` and
-    ``edus = _edus_from_conversation(...)`` follows at ``:16239``, whose
-    ``if not edus:`` early return (``:16240``) emits literally ``"vet": {"enabled":
-    vet_enabled, "s2": {}, "union": {}}`` (``:16271``) — with the flag ON. The
+    pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:16245`` and
+    ``edus = _edus_from_conversation(...)`` follows at ``:16248``, whose
+    ``if not edus:`` early return (``:16249``) emits literally ``"vet": {"enabled":
+    vet_enabled, "s2": {}, "union": {}}`` (``:16280``) — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
-    embed_list:`` (``:20066``) and ``if vet_enabled and complete_list:`` (``:16820``).
+    embed_list:`` (``:20075``) and ``if vet_enabled and complete_list:`` (``:16829``).
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open
-    exception path (``extractor_v2.py:15869-15872``). ``enabled: true`` therefore
+    exception path (``extractor_v2.py:15878-15881``). ``enabled: true`` therefore
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
-    is different code (``classify_later`` at `:16205`, its own early-return
+    is different code (``classify_later`` at `:16214`, its own early-return
     block, its ``if classify_later and …`` gates around ``if items:``, its own
     fail-open ``except``), so the rule is stated pass-agnostically here and the
     CITES a reader gets are raised per surface from ``_IDLE_CITES`` — never one
@@ -3276,7 +3276,7 @@ def _a4_writer_attribution(projection) -> dict:
     not a stored fact and the census must not pretend otherwise. What IS mechanical at this head:
 
     * `extractor_v2` CANNOT be the source of a typed claim. Its write gate repairs every point kind
-      outside the master vocabulary to `statement` (`extractor_v2.py:11712-11715`; `:11706` is the
+      outside the master vocabulary to `statement` (`extractor_v2.py:11721-11724`; `:11715` is the
       EMPTY-kind default only), so a claim carrying `decision`/`plan`/… did not come from that lane.
     * `extractor.py::_classify_point_kind` is a PURE keyword classifier over the claim's own
       content, so its answer is REPRODUCIBLE for any node: apply it and compare.
@@ -3368,7 +3368,7 @@ def _a4_pointkind(projection) -> dict:
 
     ⛔ Two further folds that would have manufactured that same win (#10982 review, finding 4):
     a **blank** `pointKind` (`''` is what the #548 rebuild SNAPSHOT synthesis writes for an operator
-    with no kind — `tortoise/projection/__init__.py:15175-15177`, `# Ensure pointKind is present
+    with no kind — `tortoise/projection/__init__.py:15184-15186`, `# Ensure pointKind is present
     (operators often lack it)` / `clean["pointKind"] = ""`; the live write is
     `projection/entities.py:3125`, which leaves the property ABSENT instead) is ABSENT, not typed;
     and **capture rows** are

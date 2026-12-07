@@ -3111,8 +3111,16 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         if not row:
             continue
         names = [n for n in (row[1] or []) if n]
-        if names:
-            p["about_entities"] = names
+        # ⛔ SET ON EVERY ROW THIS READ COVERED, empty included: `_attachments_preserved`
+        # (#5006) reads the key as the prior's attachment set and fails OPEN on an
+        # absent one, so leaving `[]` unset made a point with NO `aboutObject` edge
+        # read as UNKNOWN. It bit only the caller that did not run the traversal,
+        # because `search_graph` keeps the FTS dict when both legs find the same
+        # point — so the two producers disagreed about one key (#15470 review,
+        # measured: a fold silently dropped the candidate's attachments). Rows this
+        # read did NOT cover (`not row`, above) stay untouched: unknown is correct
+        # there, and fail-open follows.
+        p["about_entities"] = names
         if row[2]:
             p["when"] = row[2]
         if row[3]:
@@ -3436,6 +3444,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                         per_seed.setdefault(eid, []).append((charge_key, rid))
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
+            report["entities"] -= len(ids)  # a failed label traversed none of its seeds
             continue
     # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, ON EACH ROW'S OWN KEY. The graph window
     # above is exact (correlated `CALL ... ORDER BY ... LIMIT`), so this is the
