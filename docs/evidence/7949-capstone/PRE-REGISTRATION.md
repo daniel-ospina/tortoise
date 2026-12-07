@@ -4004,7 +4004,14 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   sentence, which still quoted the old number. The rule is the one a previous round already paid
   for: **a content map belongs to the file it maps**, frozen stamps and recorded pasts are not
   shifted, and `:NNNN`-shaped tokens that are not cites (ports, URIs) are not shifted either. All
-  seven were restored to their pre-delta values and re-checked by CONTENT, not by arithmetic.
+  seven were restored to their pre-delta values and re-checked by CONTENT, not by arithmetic —
+  with one exception stated rather than absorbed: the `docs/00_index.md:124` pair is a RECORDED
+  PAST (`the number stays unshifted because it is the address that edition WROTE`), so it was
+  restored to what the edition wrote and NOT re-pointed, even though a re-measurement of
+  `9f327e1435` puts the filter at `sdk.py:27861` and `_list_dedup_candidates` at `:27824` — i.e.
+  that row's own address was already out at its own head. Recorded on `#15498` with the
+  measurement instead of corrected here, because a recorded past is the one thing this re-cut may
+  not move.
 - **The carriers this entry names are re-cut in the same commit**, in
   `docs/evidence/7949-capstone/README.md`,
   `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES`, `docs/00_index.md` and

@@ -225,7 +225,7 @@ them.** That log renders, for the capture path's `proj.link_source_to_event` cal
 not be read as such. At the base it ships from (`9152448d7`) those lines are exactly those symbols;
 neither number resolves at any head of this PR: measured at `cc182244497b1`, `15506` is prose
 (*"it spends the window and surfaces the graph abort…"*) and `_missing: list[str] = []` is at
-`:18331` inside `_create_point` (`:17499` — the public name `create_point` no longer exists, it
+`:18306` inside `_create_point` (`:17474` — the public name `create_point` no longer exists, it
 was privatised by `127294ccadf97`); `2408` is *"a trailing truncation marker off…"*, `the caller
 passes.` is at `:2729` inside `_capture_turn_texts_with_redactions` (`:2689`), and the `#:`
 comment recording *"Do NOT reintroduce a literal tuple at this site"* is at `:2812`. `sdk.py` has moved many times since — `git log
@@ -913,8 +913,8 @@ removal/relocation (**#5333**).
 by a probe with two defects this bundle has since fixed — it printed an arm it never set (so it
 measured the default-OFF population under a log declaring both passes ON) and it counted the E3
 anchor in one direction (so its `:Event 0/41` contradicted its own `references=7/7`). `7c9c34d84`
-fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12205` for the meta
-fold, `:12486` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
+fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12196` for the meta
+fold, `:12477` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
 it when `main` advanced, so the one instruction it carried for #9116 — "the fix targets
 `sdk.py:12205`" — pointed into unrelated code. `8a8bbcba2` fixed
 the OFF-block witness hazard, but its rule accepted `enabled: true` on its own — and `enabled` is the
