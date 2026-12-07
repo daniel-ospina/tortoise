@@ -198,10 +198,10 @@ version: 1
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
 # which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
 # and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
-# packs eleven shards at 946.5 s (a, b, c, d, e, f, g, h, i, j, k) and one at 946.4 s (l), so
-# `ceil(946.5/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs seven shards at 946.7 s (a, b, c, d, f, i, j) and five at 946.6 s (e, g, h, k, l), so
+# `ceil(946.7/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.5 = 2.0285) on every one of the twelve shards, so the two agree by construction
+# (1920 / 946.7 = 2.0281) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
