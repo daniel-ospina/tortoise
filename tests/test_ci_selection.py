@@ -23217,7 +23217,46 @@ def _code_only(run: str) -> str:
 #: self-contained: `-p`, `-P`, `--paginate`, or an ATTACHED value (`-C.`, `-cgc.auto=0`,
 #: `--git-dir=.git`). Used only to skip the value when locating the SUBCOMMAND; see
 #: `_git_subcommands`.
-_VALUED_GIT_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+#: ⛔ THIS LIST IS NOT THE GUARD. A global option missing from it is exactly how `--attr-source`
+#: hid a write: `git --attr-source log rm -f docs/evidence/7949-capstone/capstone.log` skipped ONE
+#: token, read `log` as the subcommand, and the arm stayed GREEN while git deleted the log and the
+#: gate exited 0 (measured, review pass 17). So `_git_subcommands` treats every option NOT in
+#: `_VALUELESS_GIT_OPTS` as POSSIBLY taking a value and reads BOTH branches: an unlisted option can
+#: only ADD candidates, never hide one.
+_VALUED_GIT_OPTS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source",
+})
+
+#: Global options that are known to consume NO value token, so the substring after them is
+#: unambiguously the subcommand. Anything outside both sets is graded as possibly-valued (see
+#: above), which is the fail-closed direction.
+_VALUELESS_GIT_OPTS = frozenset({
+    "-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects",
+    "--no-optional-locks", "--no-lazy-fetch", "--no-advice", "--literal-pathspecs",
+    "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "-h", "--help",
+    "-v", "--version",
+})
+
+
+def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
+    """Every token that could be the SUBCOMMAND of a `git` invocation, given unknown option arity.
+
+    An option whose arity the guard does not know is expanded BOTH ways (it may or may not consume
+    the next token), so an unrecognised global option can only add candidates. That is what makes
+    `git --attr-source log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
+    value of `--attr-source` and `rm` as the subcommand.
+    """
+    if not toks or depth > 8 or len(toks) > 64:
+        return set()
+    tok = toks[0]
+    if not tok.startswith("-"):
+        return {tok}
+    if tok in _VALUED_GIT_OPTS:
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if tok in _VALUELESS_GIT_OPTS:
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    return (_git_subcommand_candidates(toks[1:], depth + 1)
+            | _git_subcommand_candidates(toks[2:], depth + 1))
 
 
 def _executable(text: str) -> str:
@@ -23266,11 +23305,14 @@ def _git_subcommands(text: str) -> list[tuple[str, str]]:
         for idx, tok in enumerate(toks):
             if tok.rsplit("/", 1)[-1] != "git":
                 continue
-            i = idx + 1
-            while i < len(toks) and toks[i].startswith("-"):
-                i += 2 if toks[i] in _VALUED_GIT_OPTS else 1
-            if i < len(toks):
-                found.append((toks[i], " ".join(toks[i:])))
+            # ⛔ AN OPTION'S ARITY IS NOT ENUMERATED EITHER. Unknown options are expanded BOTH
+            # ways (they may or may not consume the next token), so `--attr-source` — a git global
+            # option that takes a separate value and was missing from `_VALUED_GIT_OPTS` — can no
+            # longer hide a write: `git --attr-source log rm -f docs/evidence/…/capstone.log` read
+            # `log` as the subcommand and stayed GREEN while git deleted the log and the gate
+            # exited 0 (measured). Candidates are `{log, rm}` now, and `rm` reds.
+            for sub in sorted(_git_subcommand_candidates(toks[idx + 1:])):
+                found.append((sub, " ".join(toks[idx + 1:])))
     return found
 
 #: …and the same prohibition as a REDIRECT: no step of the gate's job may write into the paths the
