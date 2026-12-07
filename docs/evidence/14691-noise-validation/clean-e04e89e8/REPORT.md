@@ -313,13 +313,16 @@ effect on the five tests.
 
 ## 9. Door findings and gaps (recorded, never worked around)
 
-- **D1 — CLOSED at this head (it was open at the bundle root).** An edge's direction **is** readable through a
-  supported door: `explore_connections` / the walk's `connected` rows carry `_from`/`_to` — *"the traversed
-  edge's two endpoint ids, in the edge's own order"* (`tortoise/navigation.py`, `#14852`) — and
-  `readback.json` carries both on all **150** connected rows. ⛔ **This run's D1 must not be inherited from the
-  root bundle:** `#14852` is an ancestor of the measured head `e04e89e8` and is **not** an ancestor of the
-  bundle root's `31a320e392`, which is why D1 was true there and is false here. Not needed for these five
-  anyway (T5 grades endpoints; the predicate axis is D6).
+- **D1 — `graph_overview("namespaces")` carries no kind names — STILL OPEN here.** Unchanged from the bundle
+  root, and *not* to be confused with the direction gap below: this run's `readback.json` →
+  `overview.namespaces[0]` is `{"namespace", "name", "kind_count"}`, the same three fields, with no kind-name
+  list.
+- **D10 — an edge's direction is now readable (CLOSED at this head; a separate gap, never the root's D1).**
+  `explore_connections` / the walk's `connected` rows carry `_from`/`_to` — *"the traversed edge's two endpoint
+  ids, in the edge's own order"* (`tortoise/navigation.py`, `#14852`) — and `readback.json` carries both on all
+  **150** connected rows, against **0 of 229** at the bundle root. ⛔ **This is why the two bundles differ:**
+  `#14852` is an ancestor of the measured head `e04e89e8` and is **not** an ancestor of `31a320e392`. Not
+  needed for these five anyway (T5 grades endpoints; the predicate axis is D6).
 - **D2 — the typed full scan does not enumerate Events** (`coverage.unresolved.event = 25` of 25). T1's Event
   counts therefore come from the graph's own taxonomy, and no Event can be an orphan under T3's population.
 - **D3 — the bare kind still zeroes.** Unchanged from the earlier bundles.
