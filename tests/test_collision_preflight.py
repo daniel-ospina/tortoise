@@ -10505,6 +10505,32 @@ class CollisionPreflightTest(unittest.TestCase):
 
     # ── helpers ─────────────────────────────────────────────────────────────
 
+    def _served_census_env(self):
+        """The process census `fleet_state` reads IN THIS PROCESS — the fixture's table.
+
+        ⛔ THE HOST IS NOT THE FIXTURE (#9983). `tool_env()` /
+        `tool_subprocess_env()` put the stub first on the `PATH` of every TOOL
+        SUBPROCESS, but `_wait_for_pi_cwd` calls `fleet_state.pi_processes()` IN THE
+        TEST PROCESS, where bare `ps` resolved to the HOST's — so this precondition's
+        answer depended on what else the box happened to be running. On a cell, or a CI
+        runner that shares its host with the fleet, that is the fail-closed
+        `INCOMPLETE … process-cwd-unreadable: N live pi process(es)` surface, and the
+        seven ids it reds are the claim-gate family — on a PR that touches neither this
+        file nor the tool (#9983, #14126).
+
+        While this is entered, `ps` in THIS process is the same stub the tool reads, so
+        the census this arm measures is the one the fixture SERVED (`setUp`'s own rule:
+        what may be demoted is decided by THIS fixture) and no host process can make it
+        INCOMPLETE. The CWD read stays a real measurement — the pid is a real child
+        standing in a real directory — which is the half this helper exists to prove.
+        The fail-closed arms are unaffected: they patch `pi_processes` /
+        `process_cwds` outright, or serve a deleted-cwd row through this same stub.
+        """
+        return mock.patch.dict(os.environ, {
+            "PATH": f"{self.ps_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PS_STUB_ROWS": str(self.ps_dir / "rows"),
+        })
+
     def _wait_for_pi_cwd(self, wt: Path, timeout: float = 10.0,
                          proc: subprocess.Popen | None = None) -> None:
         """Block until `fleet_state` can see the fake lane, then assert it did.
@@ -10514,23 +10540,15 @@ class CollisionPreflightTest(unittest.TestCase):
         worst kind of test.
 
         ⛔ ASK THE QUESTION ABOUT *OUR* LANE, NOT THE HOST'S POPULATION (#14122).
-        `pi_processes()` reads the WHOLE host, and four of the six red shards run on a
-        *self-hosted* pool that SHARES ITS HOST WITH THE FLEET — so real lane processes
-        are in that list too. What the narrowing removes is a **FALSE POSITIVE**: any
-        OTHER `pi` standing in this fixture's (temp, recycled, sibling-run) worktree
-        satisfies `any(...)` and the precondition goes green without having measured the
-        lane this test started.
-
-        ⛔ AND IT IS **NOT** THE CAUSE OF THE `test (j)` RED — do not record it as one
-        (review of #14388, F1). On the `/proc` path — the one every Linux CI leg takes —
-        `process_cwds` SKIPS a pid whose cwd it cannot read and returns an error string
-        that is unconditionally empty (`tools/fleet_state.py:1596-1599`, `:1627`), and
-        `_pi_pids_from_ps` drops every row from another uid (`:1503`). An unattributable
-        lane is therefore ABSENT from the mapping and cannot make `any(...)` unreachable,
-        and an unrelated lane cannot manufacture `cerr` either: the only way `cerr` is
-        non-empty is a WHOLE-census failure (`ps` timed out or printed nothing), which a
-        narrower population cannot repair. So `test (j)`'s 7 failures still need a cause
-        that exists — that classification is re-opened on #14122, not fixed here.
+        What the narrowing to our own pid removes is a **FALSE POSITIVE**: any OTHER
+        `pi` standing in this fixture's (temp, recycled, sibling-run) worktree satisfies
+        `any(...)` and the precondition goes green without having measured the lane this
+        test started. The POPULATION is now the SERVED table rather than the host's
+        (`_served_census_env`, #9983) — an ambient census made this family red exactly
+        when its shard landed on a busy box. The old text here claimed an unattributable
+        lane could not make `any(...)` unreachable, which is true on the `/proc` path;
+        what it missed is the whole-census `INCOMPLETE` arm that a shared host produces,
+        which is the one that actually reds these seven ids.
 
         `proc` is optional (a caller may have only a path). When it IS given, its exit
         status is read on failure: a fixture that DIED has no readable cwd, so no amount
@@ -10561,19 +10579,20 @@ class CollisionPreflightTest(unittest.TestCase):
         # surface.
         last_err = ""
         last_cerr = ""
-        while time.time() < deadline:
-            procs, err = mod.fleet_state.pi_processes()
-            last_err = err
-            if not err:
-                returned = [int(p["pid"]) for p in procs]
-                matching = (returned if pid is None
-                            else [p for p in returned if p == pid])
-                cwds, cerr = mod.fleet_state.process_cwds(matching)
-                last_cerr = cerr
-                if not cerr and any(
-                        os.path.realpath(c) == want for c in cwds.values()):
-                    return
-            time.sleep(0.1)
+        with self._served_census_env():
+            while time.time() < deadline:
+                procs, err = mod.fleet_state.pi_processes()
+                last_err = err
+                if not err:
+                    returned = [int(p["pid"]) for p in procs]
+                    matching = (returned if pid is None
+                                else [p for p in returned if p == pid])
+                    cwds, cerr = mod.fleet_state.process_cwds(matching)
+                    last_cerr = cerr
+                    if not cerr and any(
+                            os.path.realpath(c) == want for c in cwds.values()):
+                        return
+                time.sleep(0.1)
         fatal = ""
         # ⛔ READ THE CHILD'S STATUS WITHOUT REAPING IT (#14506 review, cycle 4). `poll()`
         # reaps, which frees the pid; `_stop_fake_lane` in every caller's `finally` then sees
