@@ -375,7 +375,25 @@ def _has_usable_key(store: dict) -> bool:
     banner claimed isolation. That is the one property this tool exists for, defeated silently. The
     tool and the resolver must not hold two stories about one file.
     """
-    return bool(str(store.get("api_key") or "").strip())
+    key = store.get("api_key")
+    # ⛔ The product's rule has TWO halves: blank/whitespace is ABSENT, and a non-`str` key is
+    # CORRUPT (`tortoise/__main__.py::_resolve_config_path` raises `_ConfigError`, `mcp_client`
+    # skips it as "no config here"). A truthiness test accepted a numeric key here and `run` then
+    # exported it, so the tool called a store usable that the CLI refuses with `Invalid config`.
+    return isinstance(key, str) and bool(key.strip())
+
+
+def _same_key(a: object, b: object) -> bool:
+    """Two spellings of the SAME credential. The RESOLVER strips, so the guard must too.
+
+    ⛔ `mcp_client.resolve_connection` returns `value.strip()`, so `"tt_live "` and `"tt_live"` are
+    ONE credential to the client this tool aims. Comparing raw spellings made a hand-copied ambient
+    key (`$(cat key)`, a pasted line — the `~/keys.env` shape the key comparison exists for) look
+    DIFFERENT from the store's copy, so the guard accepted the store and `run` announced the
+    disposable tenant while the child resolved the PRODUCTION key.
+    """
+    left = str(a or "").strip()
+    return bool(left) and left == str(b or "").strip()
 
 
 def _presence(value: object) -> str:
@@ -701,7 +719,7 @@ def _plant(minted: dict, *, ambient: dict, target: Path) -> int:
     with contextlib.suppress(Exception):
         print(f"✔ disposable tenant planted at {target} "
               f"(org {minted.get('org_name') or minted.get('org_id')})")
-        print("  The key is shown once and is stored only here. Exercise the write path with:")
+        print("  It is stored only here and is never printed. Exercise the write path with:")
         print("    uv run python tools/scratch_tenant.py run -- python your_probe.py")
     return 0
 
@@ -840,7 +858,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # were one line, so a store that IS isolated could be reported as not isolated because it was not
     # planted by this tool.
     isolated = not any(
-        (a.get("api_key") and a["api_key"] == scratch.get("api_key"))
+        _same_key(a.get("api_key"), scratch.get("api_key"))
         or (a.get("org_id") and a.get("org_id") == scratch.get("org_id"))
         for a in ambient_credentials())
     print(f"  different tenant from the ambient credential: {'yes' if isolated else 'NO'}")
@@ -893,7 +911,7 @@ def _ambient_conflict(scratch: dict) -> str | None:
     # so the team check alone is dead on exactly the boxes this exists for — the literal key
     # comparison is what catches the production credential arriving through `~/keys.env`.
     for ambient in ambient_credentials():
-        if ambient.get("api_key") and ambient["api_key"] == scratch.get("api_key"):
+        if _same_key(ambient.get("api_key"), scratch.get("api_key")):
             return f"it holds the SAME key as the ambient credential ({ambient.get('source')})"
         if ambient.get("org_id") and ambient["org_id"] == scratch.get("org_id"):
             return (f"it carries the SAME team as the ambient credential "
