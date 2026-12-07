@@ -360,7 +360,7 @@ def test_no_document_asserts_the_unscoped_claim() -> None:
 
 
 def test_the_excluded_module_really_reads_the_edge() -> None:
-    """Non-vacuity: the exclusions arm 1 names must read the edge at HEAD."""
+    """Non-vacuity: the exclusions arms 1 and 2 name must read the edge at HEAD."""
     ranking = EXCLUDED_MODULE_PATH.read_text(encoding="utf-8")
     assert "aboutObject" in ranking, (
         f"{EXCLUDED_MODULE_PATH.name} no longer mentions `aboutObject`; the §13 "
