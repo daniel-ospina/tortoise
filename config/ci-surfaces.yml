@@ -189,7 +189,8 @@ version: 1
 # pin; it held no `durations` entry when this clause was written — the sweeps since have measured it) and,
 # the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
-# own `durations` row at 9.0 s) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
+# own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S:
+# at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_15429_search_wire_shape.py']`,
 # reverse `[]`), so the "this delta's own" this sentence used to claim for it was the writing
 # fold's possessive and is re-attributed here — beside THIS delta's own ONE added member,
