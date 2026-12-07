@@ -25171,10 +25171,11 @@ class TestCssDesktopReachAndSpecificity:
         never sees a mutant this row injects; and `_cta_takes_the_slack_by_sizing`'
         own measurement table records the verdict of the NINE rows that class held
         at `bc6525269cba` on the mutations below, all GREEN — it holds eleven
-        today, and the table's 11 mutations plus its 11 controls cover every case
-        in this row EXCEPT TWO, which have no recorded browser verdict at all and
-        are decided at the reader's documented rule instead: `height: calc(100% -
-        2rem)` and `flex-basis: 50%`. Nor could the
+        today, and the table's 11 mutations plus its 11 controls are a STRICT
+        SUPERSET of this row's cases apart from three, which carry no recorded
+        browser verdict and are decided at the reader's documented rule
+        instead: `height: calc(100% - 2rem)`, `flex-basis: 50%`, and
+        `flex-grow: auto`. Nor could the
         class stand in: NO row in it applies a mutant at all
         (none calls `_page_with`), so every one of them reads the shipped page.
         The browser
@@ -25190,16 +25191,25 @@ class TestCssDesktopReachAndSpecificity:
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
             # are the three-baseline split, the permitted rows leave all four
-            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). TWO
-            # EXCEPTIONS, stated rather than implied — this header said ONE and
-            # the row already had two (#14948 review P2):
+            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). THREE
+            # EXCEPTIONS, stated rather than implied — this header said ONE, then
+            # TWO, and every added arm re-derived the count (#14948 review P2):
             #
-            #   `height: calc(100% - 2rem)` and `flex-basis: 50%` carry NO
-            #   browser verdict. Neither is in that measurement table. They are
-            #   here because `_is_nonzero_percentage`'s docstring and tuple rule
-            #   claim those spellings, they are the only arms that hold the
-            #   predicate either side of its boundary, and dropping them
-            #   re-opens `!= 0.0` -> `== 100.0` and a `calc()`-inert scan.
+            #   `height: calc(100% - 2rem)`, `flex-basis: 50%` and
+            #   `flex-grow: auto` carry NO browser verdict. None is in that
+            #   measurement table. ⛔ The COUNT is the fragile part — it has now
+            #   been wrong once per arm added. The durable statement is the one
+            #   in the docstring above: the table and its controls are a STRICT
+            #   SUPERSET of the cases, so ANY case not named here is
+            #   browser-measured. Add an arm with no verdict and this list must
+            #   grow; that is the check, and it is cheaper than a re-count.
+            #
+            # The three are here because `_is_nonzero_percentage`'s docstring and
+            # tuple rule (and, for `flex-grow`, the fail-closed arm) claim those
+            # spellings; they are the only arms that hold each predicate either
+            # side of its boundary, and dropping them re-opens `!= 0.0` ->
+            # `== 100.0`, a `calc()`-inert scan, and a fail-OPEN on an
+            # unreadable `flex-grow`.
             # One per member of each declared set, so the sets are pinned whole.
             ("flex: 1", True),                 # GROW_PROPS: flex
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
