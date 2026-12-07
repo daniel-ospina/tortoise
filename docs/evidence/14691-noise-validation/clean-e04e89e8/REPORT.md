@@ -125,8 +125,9 @@ Three mechanisms, each measured in this run:
    `content_hash_hit` means *no duplicate point was minted* (`tortoise/dedup_classify.py`,
    `tortoise/write_verb.py`, `tortoise/sdk.py`). So the duplicate growth is **22 of those 54 `new` rows
    restating a pass-1 Point at the 0.8 band (40.7 %)**, not the 31 of 63 the score artifact reports over the
-   whole row population. `rephrase_linked` fires **0** times in both passes (`merges: 0`, `deletions: 0` for
-   every document), which is the mechanism: the paraphrase leg never fires, so a re-wording is minted as
+   whole row population. `rephrase_linked` fires **0** times in both passes, and the near-duplicate counter
+   `merges` is **0** for every document, which is the mechanism: the paraphrase leg never fires, so a
+   re-wording is minted as
    `new`. This is an **admission-test failure** — the identity that would merge exists and the `new` rows are
    never handed it.
 2. **The lookup that would find the prior did not run.** All **12** captures carry an `S3 identity partial`
@@ -178,10 +179,11 @@ accounts … eighteen today … twenty-two are outstanding"* — against doc-03'
 numbers (`40` vs `forty`), so the near-duplicate leg is never handed a candidate to fold. The **byte-identity
 fold** does resolve what it *is* handed — mechanism 1 above records the **9** `content_hash_hit` rows resolving
 to the existing pass-1 node — while the **paraphrase/merge** path never fired in this run (`merges: 0`,
-`deletions: 0`, `rephrase_linked` **0** in both passes). ⛔ Those are different seams: `content_hash_hit` is the
+`rephrase_linked` **0** in both passes). ⛔ Those are different seams: `content_hash_hit` is the
 byte-identical fold (`tortoise/dedup_classify.py`), `merges` is the near-duplicate merge counter
 (`tortoise/near_dup_merge.py`), and `deletions` is the **D5 explicit-retraction** counter — three paths, and
-only the first ran. Nothing here says the merge machinery fired.
+only the first ran. Nothing here says the merge machinery fired — and ⛔ `deletions: 0` is **not** a fourth
+witness: this corpus states no retraction, so it is 0 whatever the merge path did.
 Named gap — the rule's "carrying two sources" leg is **not
 graded** (D7: the `sources` door answers per-Source point counts, not point→Source links).
 
