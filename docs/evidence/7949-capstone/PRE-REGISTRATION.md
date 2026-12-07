@@ -3850,6 +3850,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
 
 ### 10.51 — `#15456`'s review rounds re-rank the structural prior leg, charge its window per ENTITY and bound the seed READ (`+588`/−`14`, net `+574`, of which `+211` follows §10.50) and move every live cite at or above `:7758` (2026-12-07, `#15456`)
+
 > ⛔ **SUPERSEDED by §10.52.** The numbers below describe the head §10.51 names; the
 > `#15470` round-3 review residue then inserted `+9`/−`4` (net `+5`) at and above
 > `:3348`, moving every live cite at or above `:3452` once more. Kept as the record of
@@ -3917,7 +3918,6 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   starving the window, and stop an arbitrary subset being kept); the leg still decides nothing, so
   no registered bar moves with it.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
-
 
 ### 10.52 — `#15470`'s round-3 review residue stops a shading failure un-counting seeds, and removes the dead `about_entities` default (`+9`/−`4`, net `+5`) (2026-12-07, `#15456`)
 
