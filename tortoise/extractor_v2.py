@@ -3448,9 +3448,10 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     for _eid, entries in per_seed.items():
         entries.sort(reverse=True)
         retained.update(rid for _key, rid in entries[:_STRUCTURAL_PRIOR_PER_ENTITY])
-    rows = sorted((row for rid, row in found.items() if rid in retained),
-                  key=lambda r: (str(r.get("created_at") or ""), r["id"]),
-                  reverse=True)[:_STRUCTURAL_PRIOR_MAX_ROWS]
+    all_retained = sorted((row for rid, row in found.items() if rid in retained),
+                          key=lambda r: (str(r.get("created_at") or ""), r["id"]),
+                          reverse=True)
+    rows = all_retained[:_STRUCTURAL_PRIOR_MAX_ROWS]
     # ⛔ `about_entities` is filled from the point's COMPLETE `aboutObject` set by
     # the SAME one-read enrichment the FTS point leg uses — never from the seed the
     # traversal happened to arrive through. Measured (#15470 review): a prior
@@ -3463,10 +3464,30 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     # is fail-OPEN, and a prior reached only through `aboutSubject` would then permit
     # a fold that silently drops the candidate's attachment (#15470 review). Reading
     # "no Object attached" as unknown is the inversion this leg exists to close.
-    if rows and _enrich_point_priors(sdk, rows) is None:
+    # ⛔ AND THE READ CAN FAIL, which is why it is SPLIT: on success every row gets the
+    # known-empty set; on failure NO row is given one (a fabricated `[]` would state a
+    # measured absence) and the failure is REPORTED — the same rule the point-side
+    # seeds follow above, and the one that stops a starved enrichment from reading as
+    # "these claims are attached to nothing". Measured defect: the return was discarded
+    # (`… is None` used only as a predicate), so a failed read left every row with NO
+    # key — UNKNOWN to `_attachments_preserved`, i.e. fail-OPEN — and said nothing.
+    _enrich_err = _enrich_point_priors(sdk, rows) if rows else None
+    if _enrich_err:
+        # ⛔ COMPOSED, never assigned over: the point-SEED read can fail too, and its
+        # message is the one that says the point-side seeds are unmeasured.
+        _rows_msg = (f"prior enrichment did not run ({_enrich_err}) — the traversed "
+                     "rows' attachment sets are UNMEASURED, not absent")
+        report["error"] = (f"{report['error']}; {_rows_msg}"
+                           if report["error"] else _rows_msg)
+    else:
         for _row in rows:
             _row.setdefault("about_entities", [])
     report["rows"] = len(rows)
+    if len(all_retained) > len(rows):
+        # The run cap narrowed the set. Reported on the same doctrine the seed cap
+        # follows: `rows: 60` reads identically whether 60 were retained or 200 were
+        # and 140 were cut.
+        report["rows_capped"] = True
     return {"rows": rows, "report": report}
 
 
@@ -3853,8 +3874,9 @@ def search_graph(sdk, embed_list: dict, story: str, *,
              "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
              "query_results": {"ran": [], "failed": []},
-             "structural_prior": {"entities": 0, "rows": 0, "error": None,
-                                  "ran": False}}
+             "structural_prior": {"entities": 0, "seeds_capped": False,
+                                  "rows": 0, "rows_capped": False,
+                                  "error": None, "ran": False}}
     if not _is_searchable_backend(mode, sdk):
         store = ("FalkorDBLite (embedded)"
                  if _sdk_backend_is_embedded(sdk) else repr(mode))
@@ -7951,12 +7973,17 @@ _STRUCTURAL_PRIOR_MAX_ROWS = 60
 #: entities are in play in one capture, and the leg only ever widens the
 #: candidate set, so a seed past the cap degrades to the FTS-only prior set.
 _STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
-#: ``(attachment label, relationship)`` — the two spellings a claim can carry.
+#: ``(attachment label, relationship)`` — the two labels THIS LEG SEEDS.
 #: ⛔ BOTH, because they are written by different producers: capture writes
 #: ``aboutObject`` (§3.2) and the subject binder writes ``aboutSubject`` for a
 #: declared §5 Subject kind. A leg reading one of them misses half the graph's
 #: attachments, and which half depends on the entity's KIND — so the omission
 #: would look like "that claim was never attached".
+#: ⛔ NOT a census of attachment edges: ``_VALID_ABOUT_EDGE_PREDICATES`` carries six
+#: (``aboutAction``/``aboutEvent``/``aboutPoint``/``aboutDocument`` too) and production
+#: writes ``(Event)-[:aboutPoint]->(Point)``. Those are out of scope HERE because this
+#: leg seeds ``:Object`` and ``:Subject`` only, and of the six only these two reach
+#: either label.
 _STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
                             ("Subject", "aboutSubject"))
 

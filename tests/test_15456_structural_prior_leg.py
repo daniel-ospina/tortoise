@@ -116,8 +116,13 @@ class _EnrichBrokenGraph:
     PARTIAL report (`rows > 0` + `error`), not a whole-search failure.
     """
 
-    def __init__(self, graph):
+    def __init__(self, graph, fail_from: int = 1):
         self._graph = graph
+        #: 1-based index of the first enrichment call that RAISES. `1` is the default
+        #: (every read fails); `2` lets the FIRST read succeed and fails only a later
+        #: one, which is a different defect with a different report.
+        self._fail_from = fail_from
+        self._calls = 0
 
     #: The injection is scoped to the enrichment STATEMENT, but it must not hinge on
     #: which verb the leg uses: pinning one verb's literal text meant a correct
@@ -125,7 +130,10 @@ class _EnrichBrokenGraph:
     #: verb) made the injection silently stop firing, so the arm went red for a
     #: reason it does not name. Both verbs are intercepted.
     def _fails(self, cypher):
-        return "collect(DISTINCT o.name)" in str(cypher)
+        if "collect(DISTINCT o.name)" not in str(cypher):
+            return False
+        self._calls += 1
+        return self._calls >= self._fail_from
 
     def query(self, cypher, *args, **kwargs):
         if self._fails(cypher):
@@ -145,9 +153,9 @@ class _EnrichBrokenProjection:
     """A live projection whose `g` fails only on the enrichment read, and which
     otherwise delegates every call (`create_about_edge` in the harness, etc.)."""
 
-    def __init__(self, proj):
+    def __init__(self, proj, fail_from: int = 1):
         self._proj = proj
-        self.g = _EnrichBrokenGraph(proj.g)
+        self.g = _EnrichBrokenGraph(proj.g, fail_from=fail_from)
 
     def __getattr__(self, name):
         return getattr(self._proj, name)
@@ -789,6 +797,47 @@ def test_a_failed_enrichment_read_is_reported_as_a_partial_set(
     )
 
 
+def test_a_failed_post_pass_enrichment_is_reported_and_no_set_is_faked(
+        monkeypatch, live_backend, graph):
+    """The LEG's own enrichment is a SECOND read, and its failure is a second case.
+
+    MEASURED DEFECT (review P1): `_enrich_point_priors(sdk, rows)` was called for its
+    side effect and its returned message was DISCARDED. A failure here left every
+    traversed row with NO `about_entities` key — which `_attachments_preserved` reads as
+    UNKNOWN and fails OPEN on, letting a fold silently drop the candidate's attachment
+    (the duplicate-mint defect the comment above that call records as measured) — and
+    the run still reported a clean shape.
+
+    The two halves are ALTERNATIVES, not a sequence, which is why they are split: a read
+    that RAN gives each row a known-empty set; a read that FAILED gives no row one (a
+    fabricated `[]` would state a measured absence) and says so in `error`.
+
+    FALSIFIER — value: with NO point-side seeds, the leg's post-pass is the ONLY
+    enrichment call, so a run that traverses a prior must report
+    `prior enrichment did not run` AND leave that row without the key.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    attached = graph.claim("Acme deploys on Fridays.", attached_to=acme)
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(
+        _SDK(_EnrichBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}]}, "")
+
+    report = search["structural_prior"]
+    assert attached in _point_ids(search), (
+        f"this arm needs the traversal to have contributed a row; report {report!r}")
+    assert "prior enrichment did not run" in (report["error"] or ""), (
+        "a failed post-pass enrichment must be REPORTED, not swallowed — otherwise "
+        f"the rows read as complete with their attachment sets unknown; got {report!r}")
+    row = next(p for p in search["points"] if str(p.get("id")) == str(attached))
+    assert "about_entities" not in row, (
+        "a FAILED read must not fabricate a known-empty set — `[]` here states a "
+        f"measured absence the run does not have; row {row!r}")
+
+
 # ── 8b. the per-ENTITY budget is charged per entity, not per label ──────────
 
 
@@ -964,6 +1013,12 @@ def test_the_leg_is_bounded_per_run(monkeypatch, live_backend, graph):
     assert len(found) == cap, (
         f"the per-run cap must retain exactly {cap} traversed rows, kept "
         f"{len(found)} of {len(seeded)} seeded")
+    # ⛔ AND IT MUST SAY IT CUT. `rows: 60` reads identically whether 60 were retained
+    # or 100 were and 40 were dropped — the same doctrine the SEED cap follows
+    # (`seeds_capped`, review P2). Measured: the flag was absent on a truncated run.
+    assert search["structural_prior"].get("rows_capped") is True, (
+        "a run whose row cap truncated the retained set must report `rows_capped`, "
+        f"or `rows` reads as complete coverage; got {search['structural_prior']!r}")
 
 
 # ── 10. a STARVED run says partial, not "did not run" ──────────────────────
