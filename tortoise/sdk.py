@@ -3469,6 +3469,7 @@ def _write_capture_turns(
     prior_turn_max_index: int = -1,
     prior_graph_turns: list[tuple[str, int | None]] | None = None,
     embedding_texts: list[str] | None = None,
+    cache_fold_denial: Any = None,
 ) -> int:
     """Write a capture's episodic turn stream — to the RECORD when it can hold it (#10000).
 
@@ -3510,6 +3511,34 @@ def _write_capture_turns(
     missing Session would leave nodes unwired. ``proj`` is the caller's
     projection (the SDK lane passes ``self._get_proj()``); ``sdk`` supplies the
     journal seam.
+
+    ``cache_fold_denial`` (#13134) is the hosted capture door's over-cap verdict
+    for the DERIVED cache. It is the ONE fold point this writer owns, and it is
+    honoured in exactly one place — ``_SESSION_REDACTIONS_CYPHER``, a pure
+    counter on the Session node whose truth is the trailing ``SessionRecorded``
+    (which carries ``capture_redactions``), so skipping it is projection lag and
+    nothing else.
+
+    ⛔ THREE THINGS IT MUST NOT SKIP, each for a measured reason:
+
+    * the RECORD writes (the ``TurnsRecorded`` carrier / the ``PointAdded``
+      records) — they ARE the truth this verdict is only allowed to exist because
+      of;
+    * the GRAPH turn batch below when ``_record_first`` is False — there the graph
+      is the turns' ONLY durable copy and skipping it would lose the transcript
+      while reporting success. The verdict cannot legitimately reach that arm
+      (the door declares ``truth_carried`` only when
+      ``record_writer.record_holds_turns`` answers True), but the predicate is
+      re-asked HERE because a decision made before the write is not a decision
+      (#10000): a breaker that tripped between the door and this call flips it,
+      and truth outranks the cap. That arm logs, loudly;
+    * the per-turn FALLBACK write for turns the record REFUSED after its
+      preflight approved them — same rule, same reason.
+
+    So on the arm the verdict actually describes (``_record_first`` True), the
+    turn ``:Point``s' cache fold is already declined STRUCTURALLY (#10000: the
+    batch does not run, the record's carrier takes them), and this argument adds
+    the last cache-only write plus a named outcome.
 
     A SHORTER re-capture DELETES the turns the previous capture left beyond
     the new window (#1920): the merge alone keeps them on the graph AND
@@ -4342,13 +4371,46 @@ def _write_capture_turns(
             # The record holds every turn, so the graph keeps the Session's
             # counters and nothing else (#10000): one node write, no rows, no
             # `CONTAINS` edges.
-            sdk._graph_write_with_retry(
-                lambda: proj.g.query(
-                    _SESSION_REDACTIONS_CYPHER,
-                    params={"sid": session_id, "redactions": redacted_total},
-                ),
-                what="capture session redaction count",
-            )
+            #
+            # ⛔ #13134 — UNLESS THE CACHE DECLINED THIS CAPTURE. The hosted door
+            # declared the capture truth-carried (the `TurnsRecorded` carrier
+            # above IS the record's write of these turns), the gate published a
+            # `CacheFoldDenial`, and this is the last cache-only statement the
+            # capture would make: a counter whose truth rides the trailing
+            # `SessionRecorded` below. Skipping it leaves the cache exactly as it
+            # was, the record holds the count, and a replay folds it — projection
+            # lag, never a lost byte (#13829's posture, applied here).
+            if cache_fold_denial is None:
+                sdk._graph_write_with_retry(
+                    lambda: proj.g.query(
+                        _SESSION_REDACTIONS_CYPHER,
+                        params={"sid": session_id, "redactions": redacted_total},
+                    ),
+                    what="capture session redaction count",
+                )
+            else:
+                _logger.warning(
+                    "capture of session %s: the DERIVED cache DECLINED the "
+                    "redaction count (#13134, %s) — the record holds it on the "
+                    "trailing SessionRecorded; the graph is unchanged",
+                    session_id, cache_fold_denial.dimension)
+
+    if cache_fold_denial is not None and not _record_first:
+        # ⛔ THE DOOR'S PROOF DID NOT HOLD AT THE WRITE (#13134). The capture door
+        # declared this write truth-carried, and by the time the turns were
+        # written the record could no longer hold them (an armed DSN that lost its
+        # tenant, a durable journal that stopped being durable, the connect
+        # breaker opening between the gate and this call). The GRAPH took them
+        # above — deliberately: truth outranks the cap, and `record_holds_turns` is
+        # a PREFLIGHT rather than a promise. Say so, because the alternative
+        # reading of a quiet log is "the cap was enforced" when in fact the cache
+        # grew.
+        _logger.warning(
+            "capture of session %s: the door declared the write truth-carried "
+            "(#13134) but the record cannot hold these turns NOW — writing them "
+            "to the GRAPH anyway. Truth outranks the cache cap; the over-cap "
+            "reading is not enforced on this write.",
+            session_id)
 
     # #4911: the live `SET s.capture_redactions` above has no journal carrier
     # without this record — a journal-only ``rebuild()`` / ``recover_from_log``
@@ -4387,6 +4449,7 @@ def _write_session_and_turns(
     texts_and_counts: tuple[list[str], dict[str, int]] | None = None,
     session_existed: bool = True,
     on_session_merged: Callable[[dict], None] | None = None,
+    cache_fold_denial: Any = None,
 ) -> dict:
     """The ONE shared Session + turn store writer (#3551).
 
@@ -4443,6 +4506,19 @@ def _write_session_and_turns(
     (`@_declares_apply_first_write_lane`): the turn Points' `PointAdded` records
     follow their batched write. That nested claim is stated where it lives, not
     inherited from this door's stronger one.
+
+    ``cache_fold_denial`` (#13134) is the hosted capture door's over-cap verdict
+    for the DERIVED cache, carried here as DATA because the gate ran under a copy
+    of the request's context and this write runs under another. It is forwarded
+    to `_write_capture_turns`, which owns the fold half (see there). ⛔ It does
+    NOT skip the `:Session` MERGE below, and that is a MEASURED decision rather
+    than an omission: the capture lane READS that node to decide its own
+    behaviour — `_capture_session_impl`'s `session_existed` probe is a graph probe
+    of `:Session`, and it decides whether the next capture replays or re-extracts
+    (`_extract_session_llm`'s guard). A node the lane's own control flow consumes
+    is an INPUT, not a projection, so declining it would change the next
+    capture's behaviour rather than merely lag the cache. The truth of the MERGE
+    is `SessionRecorded` (above); the READ is what keeps it written.
 
     ⛔ ``machine_id`` and ``model`` MUST keep the set-if-absent ``coalesce``
     semantics. A plain ``SET s.machine_id=$mid`` would let a re-capture from a
@@ -4766,6 +4842,7 @@ def _write_session_and_turns(
         prior_turn_max_index=prior_turn_max_index,
         prior_graph_turns=prior_graph_turns,
         embedding_texts=embedding_texts,
+        cache_fold_denial=cache_fold_denial,
         texts_and_counts=(turn_texts, redaction_counts))
     return {
         "turn_count": turn_count,
@@ -4776,6 +4853,13 @@ def _write_session_and_turns(
         "redacted_total": redacted_total,
         "session_record": session_record,
         "merge_params": merge_params,
+        # #13134: the cache's answer for this capture, NAMED. ``None`` is the
+        # ordinary capture (the fold ran); a dict is the `CacheFoldDenial` that
+        # declined it, so an observer can tell "the cache did not take this"
+        # from "nobody asked" — the same discipline `LiveWrite.cache_fold`
+        # applies to a single write (#13829).
+        "cache_fold": (cache_fold_denial.as_dict()
+                       if cache_fold_denial is not None else None),
     }
 
 
