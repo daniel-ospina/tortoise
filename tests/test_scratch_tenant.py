@@ -190,3 +190,14 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     monkeypatch.setattr(scratch_tenant.subprocess, "run", broken_signup)
     assert scratch_tenant.main(["init", "--force"]) == 1
     assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+
+    # (e) an INTERRUPT lands after the producer saved the credential (that write is its last step) —
+    #     the token is still the only copy, so the dir survives the interrupt.
+    def interrupted(cmd, cwd, env, check):
+        fake_signup(cmd, cwd, env, check)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        scratch_tenant.main(["init", "--force"])
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()

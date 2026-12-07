@@ -253,7 +253,19 @@ def _mint(argv: list[str]) -> int:
         env.setdefault("TORTOISE_API_URL", DEFAULT_API_URL)
         cmd = [sys.executable, "-m", "tortoise", "signup", *argv]
         print(f"→ minting a throwaway tenant: {' '.join(cmd[3:])} (isolated HOME={tmp})")
-        completed = subprocess.run(cmd, cwd=tmp, env=env, check=False)
+        try:
+            completed = subprocess.run(cmd, cwd=tmp, env=env, check=False)
+        except BaseException:
+            # ⛔ A Ctrl-C (or a supervisor's SIGINT) can land AFTER the producer saved the
+            # credential — that write is its LAST step, so the multi-second region where an interrupt
+            # actually arrives is here, not around `_plant`. Read the store before the `finally`
+            # decides the directory has nothing to lose; `read_store` never raises, and `keep` is set
+            # before the (fallible) warning.
+            if read_store(tmp / ISOLATED_STORE):
+                keep = True
+                _keep_stranded(tmp / ISOLATED_STORE,
+                               Refused("the signup producer was interrupted"))
+            raise
         minted = read_store(tmp / ISOLATED_STORE)
         if not minted or not minted.get("api_key"):
             # Nothing to lose: no credential was saved, so the temp dir may go.

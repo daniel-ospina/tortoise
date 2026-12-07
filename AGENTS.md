@@ -741,7 +741,7 @@ it was always the production one.
 uv run python tools/scratch_tenant.py init            # once per checkout: mint a throwaway tenant
 uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
 uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
-uv run python tools/scratch_tenant.py down                  # remove the local credential
+uv run python tools/scratch_tenant.py down           # remove the local credential
 ```
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
