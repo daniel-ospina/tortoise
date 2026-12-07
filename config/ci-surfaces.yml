@@ -108,8 +108,8 @@ version: 1
 # rowless when this clause was written and the sweeps since have given a reading, so no default
 # applies), and `main`'s rows ALSO include the two `#15147`
 # registrations `#15179` (`5f5b7ab`) landed (`tests/test_15147_decision_state_table.py` and
-# `tests/test_15147_event_lifecycle.py`, both `core`, neither holding a `durations` row, so each
-# takes the header default). ⛔ This change's own delta is stated by the
+# `tests/test_15147_event_lifecycle.py`, both `core`, neither of which held a `durations` row when
+# this clause was written; the sweeps since have given each a reading). ⛔ This change's own delta is stated by the
 # SET DIFFERENCE below, not by a possessive — and at THIS head it is ONE member ADDED and nothing
 # retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
 # `test_15429_search_wire_shape.py`, this PR's own (ONE `core` registration and NO `durations`
@@ -326,7 +326,7 @@ version: 1
 # LANE'S. Measured on the base this delta was cut against rather than inherited, from the SET
 # DIFFERENCE: the pool delta over `origin/main` WAS the ONE added member the head-delta clause above
 # names (`set(fast_pool(head)) - set(fast_pool(main))` returned exactly that one), and the reverse
-# direction was `[]` — at THIS head both are `[]` (the supersession note above states it once). (`tests/test_15170_record_tenant_count.py`, the `core` registration this
+# direction was `[]` — and the supersession note above states this head's own reading once. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
 # `tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is `main`'s
 # too.) The three `core` rows an earlier cut
@@ -337,16 +337,16 @@ version: 1
 # missing classification rather than a code failure is still the class #11978 records, and it is why
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
 # and the pool delta over `origin/main` WAS this lane's ONE added member with an empty reverse ON THE
-# BASE IT WAS MEASURED AGAINST (both directions are `[]` at this head — see the supersession note
-# above, which is where that reading is stated) — `#15081`'s
+# BASE IT WAS MEASURED AGAINST — see the supersession note
+# above, which is where this head's reading is stated, and not restated here — `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s REGISTRATION as well (`#15135` landed it; it carried
 # no `durations` row on `main`, so the row this head holds is the 2026-12-07 sweep's) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured ON THAT BASE is that one added member and nothing retired (at this head both
-# directions are `[]`). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured ON THAT BASE is that one added member and nothing retired.
+# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
