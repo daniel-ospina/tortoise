@@ -2412,8 +2412,9 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
     # `#15429`. BOTH entries below are DOCSTRING prose, which `_declared_symbol_bodies` does NOT
     # strip — it strips whole-line `#` comments only, a residual it states in its own docstring.
     # The functions are READS: `_drop_vector_props` REMOVES the vector family from a served row and
-    # `search_knowledge`'s `tag` arm and the `_search_sessions` it delegates to serve rows through
-    # it — its DEFAULT `hybrid` arm returns `_tortoise_fts_query`'s rows WITHOUT that projection.
+    # `search_knowledge` serves its rows through it on the `full_text` arm (via `list_knowledge`),
+    # the `tag` arm, and the `sessions` arm (via `_search_sessions`) — its DEFAULT `hybrid` arm
+    # returns `_tortoise_fts_query`'s `to_dict()` envelopes WITHOUT that projection.
     # Each docstring spells the builder only to explain why `:Event` rows carry vectors, and each
     # function's ONLY `set_embedding_clause(` is inside
     # double backticks in that docstring (measured). Declared rather than reworded: the
@@ -2424,8 +2425,9 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
         "the vector family from a row and stores nothing"
     ),
     "tortoise.sdk::search_knowledge": (
-        "the same DOCSTRING note on the read funnel — its `tag` arm projects through "
-        "`_drop_vector_props` and its `sessions` arm delegates to `_search_sessions`, which does; "
+        "the same DOCSTRING note on the read funnel — its `full_text` arm (via "
+        "`list_knowledge`), its `tag` arm, and its `sessions` arm (via `_search_sessions`) serve "
+        "rows through `_drop_vector_props`; its `hybrid` arm returns `to_dict()` envelopes; "
         "no statement in the body stores a vector"
     ),
 }
