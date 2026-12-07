@@ -176,6 +176,12 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     "website/apps/dashboard/src/graphsBackupColumnTripwire.test.js": "'retained' in a backup-list assertion — not a window",
     "docs/scoping-432-subscriptions-claim-lifecycle.md": "event-store (30-day) retention — a different axis, not a deletion promise",
     "supabase/migrations/20260906000001_graphs_deleted_at.sql": "additive schema-history migration comment",
+    # #15446's fixture census. The windows it quotes (Datadog 15 vs 30 days,
+    # Stripe 3 vs 7 days) are the DELIBERATE CONTRADICTIONS inside hand-built
+    # conversations — that is what makes them contradictions — and none of them
+    # is a statement about this product's retention. The bundle states no
+    # promise of its own, so there is nothing to link.
+    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence bundle — quotes vendor windows as the fixture's deliberate contradictions, states no retention promise",
     # #7435: the docs-lint baseline snapshot. Machine-generated data — every
     # "claim" it appears to make is a linter finding's quoted context, copied
     # verbatim from whichever file the finding is in (e.g. an MD032 context line

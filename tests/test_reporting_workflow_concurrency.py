@@ -2948,21 +2948,56 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
     """PR lint and main lint must install the SAME ruff, or they disagree on findings.
 
     Three installs pin ruff: `agent-infra`'s reusable workflow (external repo, so
-    not readable from here), `ci.yml`'s `lint-command` for the PR job, and
-    `main-lint.yml`. The external one moves by tag bump; the two in this repo are
-    coupled to pyproject here, so a bump cannot land in one leg only — which is
-    the #1685 class (an unpinned/differently-pinned leg reports a different set of
-    findings for the same tree).
+    not readable from here), the in-repo PR-lint leg, and `main-lint.yml`. The
+    external one moves by tag bump; the in-repo ones are coupled to pyproject
+    here, so a bump cannot land in one leg only — which is the #1685 class (an
+    unpinned/differently-pinned leg reports a different set of findings for the
+    same tree).
+
+    ⛔ WHICH LEG IS THE IN-REPO PR ONE MOVED IN #15475, AND THIS PIN HAS TO FOLLOW IT.
+    `ci.yml`'s `agent-infra-ci.with.lint-command` is now EMPTY (`''`): the lint was
+    moved into `python-ci.yml`'s `ruff` job so it can be a REQUIRED context instead
+    of a step in a job that `check-success` treats as skipped on a docs PR. Reading
+    only `lint-command` therefore grades an EMPTY command and, once the empty string
+    is accepted, asserts nothing at all — a vacuous pass on the one leg that now
+    decides the required aggregate. So both carriers are collected and EVERY install
+    found in them must carry the pyproject pin, with a liveness arm that refuses a
+    tree where neither carrier installs ruff (that tree has no PR lint at all, which
+    is a different defect and must not read as agreement).
     """
     pin = _dev_ruff_pin()
     ci = _load(WORKFLOW_DIR / "ci.yml")
-    job = (ci.get("jobs") or {}).get("agent-infra-ci") or {}
-    command = str((job.get("with") or {}).get("lint-command", ""))
-    specs = _ruff_install_specs(command)
-    assert specs == [f"ruff=={pin}"], (
-        f"ci.yml's `agent-infra-ci.with.lint-command` is {command!r} and does not "
-        f"install the pyproject pin `ruff=={pin}` — PR lint would then run a "
-        "different ruff than main lint and than `uv sync` (#1685)"
+    ci_job = (ci.get("jobs") or {}).get("agent-infra-ci") or {}
+    ci_command = str((ci_job.get("with") or {}).get("lint-command", ""))
+
+    pr = _load(WORKFLOW_DIR / "python-ci.yml")
+    ruff_job = (pr.get("jobs") or {}).get("ruff") or {}
+    assert ruff_job, (
+        "python-ci.yml has no `ruff` job — #15475 made it the repo's only PR-lint leg "
+        "and the required aggregate's `ruff|…|-` row names it, so its absence means "
+        "either the leg moved again (re-anchor this pin) or the required leg is gone"
+    )
+    ruff_specs = [
+        spec
+        for step in (ruff_job.get("steps") or [])
+        for spec in _ruff_install_specs(str(step.get("run") or ""))
+    ]
+
+    carriers = {
+        "ci.yml's `agent-infra-ci.with.lint-command`": _ruff_install_specs(ci_command),
+        "python-ci.yml's `ruff` job": ruff_specs,
+    }
+    for where, specs in carriers.items():
+        assert all(spec == f"ruff=={pin}" for spec in specs), (
+            f"{where} installs {specs!r}, which does not pin the pyproject version "
+            f"`ruff=={pin}` — PR lint would then run a different ruff than main lint "
+            "and than `uv sync` (#1685)"
+        )
+    assert any(carriers.values()), (
+        "no in-repo PR lint install pins ruff any more "
+        f"({ {w: s for w, s in carriers.items()} }) — that is not agreement, it is "
+        "the absence of a PR-lint install, and `uv sync` would then be the only "
+        "carrier of `ruff` (#1685)"
     )
 
 

@@ -5887,8 +5887,13 @@ jobs:
   # a skipped check as a pass (its own comment: "a skipped or neutral check must
   # not read as a pass"). Naming it required would therefore deadlock the queue
   # on exactly the docs PRs this repo merges most often. So the gate has to be a
-  # leg that ALWAYS runs, which is this job: no `if:`, no paths filter, because
-  # ruff reads the whole tree and any tree can redden it.
+  # leg that ALWAYS runs, which is this job: no paths filter, and the ONE `if:` it
+  # carries is the fork-PR SKIP (#15267/#15408) — never a selector over the diff —
+  # because ruff reads the whole tree and any tree can redden it. On a fork PR the
+  # aggregate's `skipped` arm takes its fork branch and `continue`s, so the skip
+  # does not red the required check; on a member PR the condition is true and the
+  # leg runs. Removing the `if:` to "restore" an always-on leg re-opens outsider
+  # code on the pool: `tests/test_fork_pr_pool_guard.py` is what refuses that.
   #
   # WHY IT DUPLICATES NOTHING: `ci.yml`'s `agent-infra-ci` no longer runs a lint
   # command at all (`lint-command: ''`), so ruff runs EXACTLY ONCE per PR — here,
@@ -5901,6 +5906,14 @@ jobs:
   # LANDS on the line it names. Appending here shifts nothing above it; inserting
   # beside the other gate jobs would renumber all of them.
   ruff:
+    # #15475 added this job without the fork-PR guard #15267/#15408 made a property of EVERY
+    # `pull_request`-reachable job that steps an `actions/checkout`. It is pool-eligible through
+    # `ubuntu-latest` (all 18 pool runners carry that label), so without this arm a fork PR's own
+    # checked-out tree would be linted on a fleet box. The guard is a SKIP, not a rejection: a
+    # fork PR shows no red X, and a member push re-runs it. `tests/test_fork_pr_pool_guard.py`
+    # is the detector; a `skipped` ruff on a fork PR is tolerated by the aggregate's LEGS arm
+    # (the fork branch), so the required leg is not broken by this.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # A network install that feeds the REQUIRED aggregate, so it carries a bound:
     # without one a stalled PyPI would hold `python-ci-gate` red for the 360m
