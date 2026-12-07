@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-sa-15514-1796665177-p659431-13fc1e33",
+  "_sha": "9db6aed86f5c44d52b486e32090f98929600ffa1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/sa-15514.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr15514-v"
+    },
+    {
+      "kind": "sha",
+      "value": "7f3a08f55ea2badc52279d02b9dadcc8446f0997"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/sa-15514"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2600,
+  "duration_s": 278,
+  "ended_at": 1796665455,
+  "exit_code": 0,
+  "heartbeat_at": 1796665455,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-sa-15514-1796665177-p659431-13fc1e33",
+  "lease_until": 1796668055,
+  "pid": 659431,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796665177,
+  "state": "DONE",
+  "tag": "sa-15514",
+  "worktree": "/home/cmux/tortoise/.worktrees/sa-15514"
+}
