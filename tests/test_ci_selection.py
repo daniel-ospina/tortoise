@@ -23251,8 +23251,11 @@ def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
 
     An option whose arity the guard does not know is expanded BOTH ways (it may or may not consume
     the next token), so an unrecognised global option can only add candidates. That is what makes
-    `git --attr-source log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
-    value of `--attr-source` and `rm` as the subcommand.
+    `git --exec-path log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
+    value of `--exec-path` and `rm` as the subcommand. (The `--attr-source` example this paragraph
+    used to carry was FALSE: that option is in `_VALUED_GIT_OPTS`, so it is the ENUMERATED branch
+    that reds it — `--exec-path` is the case the both-ways rule is actually load-bearing for, which
+    is why the contract table now has a row for each.)
     """
     if not toks:
         return set()
@@ -23382,7 +23385,15 @@ _SIBLING_WRITE_SUBJECTS = ("tools/capstone_preregistration_check.py", "docs/evid
 
 
 def _sibling_write_targets(text: str) -> list[str]:
-    """The write-subject paths a sibling `run:` body writes into, by ANY write spelling.
+    """The write-subject paths a sibling `run:` body writes into, for the spellings this arm grades.
+
+    ⛔ NOT "by ANY write spelling" — that was an over-claim, and an over-claiming guard is the
+    same false-PASS shape this PR exists to remove. What is graded: a REDIRECT (`>`, `>>`, `>|`,
+    with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
+    followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
+    long option (`--outp=`), which git accepts and this regex does not, and any program that writes
+    the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
+    sibling arms' disclosed residual as a whole.
 
     ⛔ A REDIRECT IS NOT THE ONLY WRITE. The first form shipped here graded `>`/`>>` only, so an
     ALLOW-LISTED subcommand carried the write itself: `git diff --output=<path>` / `git log
@@ -23391,7 +23402,8 @@ def _sibling_write_targets(text: str) -> list[str]:
     measures (measured by review pass 19: `git diff --output=docs/evidence/.../capstone.log HEAD`
     wrote 128 bytes and the guard passed). Both spellings of the switch are graded (`--output=<path>`
     and `--output <path>` are the same argument to git), because a write is a write whichever side
-    of the `=` the path lands on.
+    of the `=` the path lands on. `>|` (bash's noclobber override) is the same redirect as `>` and
+    was green until review pass 24, which is why the operator is `>>?\\|?`.
 
     Kept as a HELPER rather than inline so the contract has a reader that does not depend on
     `python-ci.yml` containing the shape — an unexercised refinement is indistinguishable from its
@@ -23399,7 +23411,7 @@ def _sibling_write_targets(text: str) -> list[str]:
     """
     return sorted(
         subject for subject in _SIBLING_WRITE_SUBJECTS
-        if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}", text)
+        if re.search(rf"[0-9]?>>?\|?\s*[^\s|;&]*{re.escape(subject)}", text)
         or re.search(rf"--output(?:=|\s+)[\"']?[^\s|;&\"']*{re.escape(subject)}", text)
     )
 
@@ -23743,6 +23755,15 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # is what makes this a RESOLUTION channel rather than another spelling: it is the same
         # relationship `shell:` had to `run:`, one field over. Refused by KEY rather than by
         # enumerating the paths it could reach, so the refusal cannot be walked past by a spelling.
+        #
+        # ⛔ AND THE INLINE FORM IS A STATED RESIDUAL, NOT A GAP IN THIS CLAIM. `cd …` inside `run:`
+        # moves the same reference point (measured, review pass 24: `cd docs/evidence/7949-capstone`
+        # + `git log --output=capstone.log HEAD` writes 6 bytes with rc=0 and every arm stays
+        # GREEN). It is deliberately NOT refused here: a `cd` is an ordinary shell builtin, so an
+        # arm for it would have to re-enter the spelling treadmill this PR exists to retire, and a
+        # sibling `run:` is a deliberate edit visible in the PR's own diff. The KEY is refused
+        # because a key is a declaration; a line of shell is a program. Do not read the sentence
+        # above as covering it.
         assert "working-directory" not in step, (
             f"`{gate_job_id}` step {step.get('name')!r} sets `working-directory:` — a sibling's "
             "relative paths then resolve against THAT directory, so a write into the evidence corpus "
@@ -23875,7 +23896,14 @@ def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
         f'bash -c "git restore {subject}"': {"restore"},  # nested interpreter
         f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
         f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
-        "git --attr-source log rm -f docs/evidence/x": {"rm"},  # unknown-arity option
+        "git --attr-source log rm -f docs/evidence/x": {"rm"},  # ENUMERATED valued option (skip 2)
+        # ⛔ AND THIS ONE IS THE BOTH-WAYS EXPANSION'S ONLY READER: `--exec-path` is in NEITHER
+        # `_VALUED_GIT_OPTS` nor `_VALUELESS_GIT_OPTS`, so only the unknown-arity branch (which
+        # expands an option BOTH ways) finds `rm` at all. Measured: at this head -> {'rm'}
+        # (all=['log','rm']); with the expansion reverted to skip-2-only -> {} -> this row REDS.
+        # Without it the branch had no attributing row, and the docstring above claimed
+        # `--attr-source` made it RED, which is false (`--attr-source` is enumerated).
+        "git --exec-path log rm -f docs/evidence/x": {"rm"},  # UNLISTED option — both-ways arity
         # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
         # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
         # write behind nine unknown global options — `git -p`×9 `restore docs/evidence/` was GREEN.
@@ -23910,6 +23938,8 @@ def test_the_sibling_write_arm_grades_every_write_spelling():
     contract = {
         f"echo x > {corpus}": ["docs/evidence/"],            # plain redirect
         f"git diff HEAD >> {corpus}": ["docs/evidence/"],    # append
+        f"echo x >| {corpus}": ["docs/evidence/"],           # noclobber override — same redirect
+        f"echo x 1>| {corpus}": ["docs/evidence/"],          # …with an explicit fd
         f"git diff --output={corpus} HEAD": ["docs/evidence/"],        # attached switch
         f"git diff --output {corpus} HEAD": ["docs/evidence/"],        # separated switch
         f'git show --output="{corpus}" HEAD': ["docs/evidence/"],      # quoted value
