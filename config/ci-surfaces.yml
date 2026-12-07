@@ -959,9 +959,13 @@ version: 1
 # `parse_manifest_text` REFUSES instead — measured on `24493da53136`'s tree, it raised
 # `DuplicateManifestKeyError` naming both lines (13593 repeats 13591, 13594 repeats 13592) — which is
 # why both readers are cited: the red is the arm, and the silence is what the arm exists for.
-# Resolved by PROVENANCE rather than by a side — this branch owns the `#14560` row's rewrite (`main`
-# never touched it), `main` owns the `#13098` row's (`#14625` rewrote it; this branch inherited the
-# pre-cut note) — so neither side was picked wholesale.
+# Resolved by PROVENANCE rather than by a side — AT `2e9c5cdfbbdff`, the head that took the
+# resolution, this branch owned the `#14560` row's rewrite while `main` owned the `#13098` row's
+# (`#14625` rewrote it; this branch still carried the pre-cut note) — so neither side was picked
+# wholesale. ⛔ THAT IS A READING OF THAT HEAD, NOT OF THIS ONE: `#14899` (`9ad9ef32c11a4`) has
+# since re-cut BOTH rows on `main` and the fold carried that text in, so the two rows this tree
+# holds are `main`'s own and no side's text was dropped. Stated with its head, as
+# the paragraph above requires; nothing grades this sentence, so it is the kind that rots silently.
 # ⛔ The one cause this paragraph does NOT claim is `#14544`'s removal of
 # `tests/test_dod_5090_probe.py` from the `core` surface: dropping that REGISTRATION cannot move a
 # bin, because the file's pool entry comes from the `eval` registration ALONE (as the sentence above
