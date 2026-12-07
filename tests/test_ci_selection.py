@@ -23237,17 +23237,23 @@ def _git_subcommands(text: str) -> list[tuple[str, str]]:
     """
     found = []
     for line in text.splitlines():
-        # ⛔ `\bgit\b` MATCHES INSIDE THE WORDS THIS GUARD MUST TOLERATE: `--git-dir`, and the
-        # `.git/…` path in `ls .git/hooks` or `test -f .git/shallow`. It then reads the NEXT token
-        # as the subcommand — `.git`, `/hooks`, `/shallow` — and REFUSES a step that runs no git at
-        # all, with a message calling `.git` a subcommand (measured, review pass 16: three false
-        # blocks, all GREEN at the parent commit, while the `--git-dir` entry in
-        # `_VALUED_GIT_OPTS` became dead because its spelling could never pass). The lookbehind
-        # allows the token only at a word start that is not inside a path or an option name; every
-        # option-prefixed bypass the positional rule closed stays RED.
-        for m in re.finditer(r"(?<![\w./-])git\b", line):
-            toks = line[m.end():].split()
-            i = 0
+        # ⛔ MATCH THE PROGRAM'S TOKEN, NOT ITS TEXT, AND IDENTIFY IT BY ITS BASENAME. Two measured
+        # failures bracket the wrong answers here:
+        #   * `\bgit\b` matches inside `--git-dir` and inside the `.git/…` path of
+        #     `ls .git/hooks`, so the NEXT token (`.git`, `/hooks`) was read as a subcommand and a
+        #     step running no git at all was REFUSED with a message calling `.git` a verb;
+        #   * a TEXT lookbehind (`(?<![\w./-])git`) fixes that and hides the inverse — `/usr/bin/git
+        #     restore --source=origin/main docs/evidence/` and `./git switch --detach origin/main`
+        #     then match NOTHING, so the very allow-list this arm exists for is bypassed by a PATH
+        #     PREFIX, which is a spelling of the program, not a different program.
+        # So the token is split off the line and its BASENAME decides: `git`, `/usr/bin/git` and
+        # `./git` are the program, while `.git`, `.git/hooks`, `--git-dir` and `--git-dir=/…` are
+        # not (`rorigin`/`git-lfs` are not either, so a lookalike prefix does not arm this arm).
+        toks = line.split()
+        for idx, tok in enumerate(toks):
+            if tok.rsplit("/", 1)[-1] != "git":
+                continue
+            i = idx + 1
             while i < len(toks) and toks[i].startswith("-"):
                 i += 2 if toks[i] in _VALUED_GIT_OPTS else 1
             if i < len(toks):
