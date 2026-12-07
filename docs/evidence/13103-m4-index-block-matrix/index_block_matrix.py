@@ -375,17 +375,27 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
                 f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window finished "
                 f"before the block began, so this is a reading gap, not a 'no block' measurement"
             )
-    if not bystander.ping_samples or not bystander.query_samples:
-        # ⛔ A vacuous reading is a REFUSAL. `_stats` returns `worst: None` on an empty sample set,
-        # and `_fmt` renders that as `—` — so an empty set is not read as "no block", it is read as
-        # NOTHING, in every block column, while the arm exits 0. (The `0.0` form of this hazard lives
-        # in #12766's `Bystander.worst_ms` (`max(...) if latencies else 0.0`), not here; citing that
-        # mechanism in this file was a copy inheritance.) A `—` on the cell the verdict rests on,
-        # with a green exit, is the vacuous pass this arm exists to refuse.
+    # ⛔ A vacuous reading is a REFUSAL. The guard is an OR over two INDEPENDENT probes (separate
+    # connections, separate threads), so the two branches lose DIFFERENT columns — one message
+    # claiming "every block column" would be false on either branch taken alone. `_stats` returns
+    # `worst: None` on an empty set and `_fmt` renders that as `—`, so what is lost is a READING, not
+    # a 0.0. (The `0.0` form lives in #12766's `Bystander.worst_ms` — `max(...) if latencies else
+    # 0.0` — so citing that mechanism here was a copy inheritance.) The tenant-query cell is the one
+    # the verdict rests on, so it gets its own branch and its own wording.
+    if not bystander.query_samples:
         h._invalid_harness(
-            f"the bystander took no successful samples in arm {arm!r} "
-            f"({bystander.failures} failed) — every block column would render `—` and the arm would "
-            f"exit 0 with no reading at all, which is not a 'no block' result"
+            f"the other-tenant QUERY probe took no successful samples in arm {arm!r} "
+            f"({bystander.failures} failed) — the DUMP and RESTORE block columns are the ones that "
+            f"rest on it, they would render `—`, and the arm would exit 0 with no reading on the "
+            f"cell the verdict rests on"
+        )
+    if not bystander.ping_samples:
+        # The PING column is opportunistic (§1), so losing it alone does not cost the verdict — but
+        # it is still a missing reading, and a missing reading is a refusal, never a proceed.
+        h._invalid_harness(
+            f"the bystander PING probe took no successful samples in arm {arm!r} "
+            f"({bystander.failures} failed) — the PING column would render `—` while the arm "
+            f"exited 0"
         )
 
     result["nodes_after"] = h.node_count(client, graph)

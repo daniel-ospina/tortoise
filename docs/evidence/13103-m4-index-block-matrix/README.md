@@ -262,8 +262,10 @@ The harness **writes nothing itself** — the committed logs were produced by te
 **Exit codes: 2 = INVALID HARNESS.** Any of these suppresses the table — the list is not counted
 here, because a numeral kept against a list drifts: the server reports no graph module; the index
 was not populated before the restore; it did not come back populated after it; the payload did not
-come back whole; the bystander took no successful samples at all (an empty set would report a
-0.0 ms worst latency — i.e. *no block*); or — **index arms only** — no bystander sample overlapped
+come back whole; the other-tenant probe took no successful samples at all (that probe's block columns
+would render `—` while the arm exited 0 with no reading — see §9; ⚠️ it is NOT that an empty set
+reads as `0.0`, which is `#12766`'s `Bystander.worst_ms` mechanism, not this harness's); or — **index
+arms only** — no bystander sample overlapped
 the restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
