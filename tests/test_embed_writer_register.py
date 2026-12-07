@@ -2401,34 +2401,25 @@ STORE_CLAUSE_MARKERS = ("vecf32(", "set_embedding_clause(", "clear_then_set_pref
 STORE_CLAUSE_PATTERNS = (re.compile(r"\.embedding\s*=(?!\s*NULL)"),)
 
 #: The shapes that legitimately NAME a store clause without storing, each with the reason. Kept as
-#: data so the exemption is read and re-checked rather than being an invisible `if`: every key must
-#: still be a LIVE `no-live-vector` declaration, so the table cannot outlive the shape it exempts.
-NO_STORE_EXEMPTIONS: dict[str, str] = {
+#: data so the exemption is read and re-checked rather than being an invisible `if`.
+#:
+#: ⛔ Keyed to the NAMED NEEDLE, never to the symbol: a symbol-wide row does not silence one false
+#: positive, it `continue`s the writer past the check entirely, which is indistinguishable from
+#: deleting it from the population. That was measured twice on `#15429` — with symbol-wide rows in
+#: place, an executable `SET n.embedding = $e` injected into `search_knowledge` left the check
+#: green (and so did the same injection into the clause builder, by the same route). A row here
+#: therefore excuses exactly the needles it names, and
+#: `test_a_no_store_exemption_cannot_cover_a_store_it_does_not_name` is what holds it to that.
+#:
+#: Each value is `(the needles this body may name, the reason)`. Every key must still be a LIVE
+#: `no-live-vector` declaration AND still name every needle it excuses, so the table cannot outlive
+#: the shape it exempts in either direction.
+NO_STORE_EXEMPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     "tortoise.vector_write::set_embedding_clause": (
+        ("set_embedding_clause(", "vecf32("),
         "the store-clause BUILDER itself: it renders the fragment another (declared) writer "
         "executes, so it names `set_embedding_clause(` by defining it and `vecf32(` while "
-        "building the string — neither is a store in this body"
-    ),
-    # `#15429`. BOTH entries below are DOCSTRING prose, which `_declared_symbol_bodies` does NOT
-    # strip — it strips whole-line `#` comments only, a residual it states in its own docstring.
-    # The functions are READS: `_drop_vector_props` REMOVES the vector family from a served row and
-    # `search_knowledge` serves its rows through it on the `full_text` arm (via `list_knowledge`),
-    # the `tag` arm, and the `sessions` arm (via `_search_sessions`) — its DEFAULT `hybrid` arm
-    # returns `_tortoise_fts_query`'s `to_dict()` envelopes WITHOUT that projection.
-    # Each docstring spells the builder only to explain why `:Event` rows carry vectors, and each
-    # function's ONLY `set_embedding_clause(` is inside
-    # double backticks in that docstring (measured). Declared rather than reworded: the
-    # instrument's over-inclusiveness is deliberate and recorded.
-    "tortoise.sdk::_drop_vector_props": (
-        "the match is its DOCSTRING quoting `set_embedding_clause("
-        "\"e\")` to explain that `session_indexer` stamps `:Event` vectors; the body REMOVES "
-        "the vector family from a row and stores nothing"
-    ),
-    "tortoise.sdk::search_knowledge": (
-        "the same DOCSTRING note on the read funnel — its `full_text` arm (via "
-        "`list_knowledge`), its `tag` arm, and its `sessions` arm (via `_search_sessions`) serve "
-        "rows through `_drop_vector_props`; its `hybrid` arm returns `to_dict()` envelopes; "
-        "no statement in the body stores a vector"
+        "building the string — neither is a store in this body",
     ),
 }
 
@@ -3932,6 +3923,41 @@ def test_a_bare_string_statement_is_not_a_carrier() -> None:
 
 
 
+def _without_docstring(lines: list[str], node: ast.AST) -> str:
+    """`node`'s source by line range, DOCSTRING blanked and whole-line comments stripped.
+
+    ⛔ This is the repair this module's own residual paragraph names, and it is here because the
+    alternative was measured to disarm the guard: `#15429`'s review found that the two
+    `NO_STORE_EXEMPTIONS` rows for `tortoise.sdk::_drop_vector_props` / `search_knowledge` did not
+    just silence a false positive — they REMOVED both symbols from
+    `test_a_no_live_vector_declaration_executes_no_store_clause` entirely, so an executable
+    `SET n.embedding = $e` injected into `search_knowledge` afterwards left 52 + 32 + 127 green,
+    while the identical injection into the non-exempted `_search_sessions` redded. A declaration
+    that says "this body stores nothing" must not be able to buy its way out of that check.
+
+    ⛔ Scope, precisely: the DOCSTRING `STRING` only. Blanking every `STRING` would erase the Cypher
+    held in string CONSTANTS (`_TURN_WRITE_CYPHER`) — the very text a positive needle must still
+    find.
+    """
+    span = list(lines[node.lineno - 1:node.end_lineno])
+    doc = node.body[0] if getattr(node, "body", None) else None
+    if (
+        isinstance(doc, ast.Expr)
+        and isinstance(doc.value, ast.Constant)
+        and isinstance(doc.value.value, str)
+        and getattr(doc.value, "end_lineno", None) is not None
+    ):
+        for row in range(doc.value.lineno, doc.value.end_lineno + 1):
+            index = row - node.lineno
+            if not 0 <= index < len(span):
+                continue
+            line = span[index]
+            start = doc.value.col_offset if row == doc.value.lineno else 0
+            end = doc.value.end_col_offset if row == doc.value.end_lineno else len(line)
+            span[index] = line[:start] + " " * (end - start) + line[end:]
+    return _without_comments("\n".join(span))
+
+
 def _declared_symbol_bodies(key: str) -> list[str]:
     """Every definition of `module::symbol` in its own file, PLUS one hop of module constants.
 
@@ -3939,13 +3965,12 @@ def _declared_symbol_bodies(key: str) -> list[str]:
     (`_TURN_WRITE_CYPHER`) — the same reader rule `test_every_declared_label_re_derives_at_this_head`
     applies to its cited needles. ⛔ Whole-line `#` comments are stripped (`_without_comments`): a
     comment quoting a clause is not a store, and one such comment sits inside the very span this
-    reader returns, which is how a whole-file `in` check stayed green on a mutated source. ⚠️ The
-    boundary, stated rather than implied: DOCSTRINGS and TRAILING comments are NOT stripped, so a
-    clause quoted in either still satisfies a needle. Closing that needs AST-range blanking of
-    `STRING`/trailing-`COMMENT` tokens, not a line filter; it is a residual, not a claim of coverage.
-    (⚠️ Scope that precisely: the DOCSTRING `STRING` and the trailing `COMMENT` token. Blanking every
-    `STRING` would erase the Cypher held in string CONSTANTS — `_TURN_WRITE_CYPHER` — which is the
-    very text a positive needle must still find.)
+    reader returns, which is how a whole-file `in` check stayed green on a mutated source. ⛔ THE
+    DOCSTRING is blanked too (`_without_docstring`) — `#15429`'s review closed the residual this
+    paragraph used to record, after measuring that excusing the symbols instead (`NO_STORE_EXEMPTIONS`)
+    removed them from the store check altogether and let a real store through. ⚠️ TRAILING comments
+    are still NOT stripped: that half of the residual stands, because it needs the same AST-range
+    blanking of `COMMENT` tokens and no live row depends on it yet.
     """
     module, symbol = key.split("::", 1)
     if "/" in module or module.endswith(".py"):
@@ -3976,7 +4001,7 @@ def _declared_symbol_bodies(key: str) -> list[str]:
     for node in ast.walk(tree):
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name == symbol):
-            own = _without_comments("\n".join(lines[node.lineno - 1:node.end_lineno]))
+            own = _without_docstring(lines, node)
             bodies.append(own + "\n" + "\n".join(
                 _without_comments(text) for text in _constants_named_by(node, constants)))
     assert bodies, f"{key} cites {rel}::{symbol}, which that file does not define"
@@ -4021,21 +4046,68 @@ def test_a_no_live_vector_declaration_executes_no_store_clause() -> None:
         f"{sorted(set(NO_STORE_EXEMPTIONS) - set(no_vector))}"
     )
     offenders: dict[str, list[str]] = {}
+    stale: dict[str, list[str]] = {}
     for key in no_vector:
-        if key in NO_STORE_EXEMPTIONS:
-            continue
         bodies = _declared_symbol_bodies(key)
         hits = [m for m in STORE_CLAUSE_MARKERS if any(m in b for b in bodies)]
         hits += [f"/{p.pattern}/" for p in STORE_CLAUSE_PATTERNS
                  if any(p.search(b) for b in bodies)]
-        if hits:
-            offenders[key] = hits
+        # ⛔ A row excuses the NEEDLES IT NAMES and nothing else — the writer still runs the scan, so
+        # a store spelled differently still reds. This is the half a symbol-wide `continue` could not
+        # do: it removed the writer from the population, and an injected `.embedding =` went unseen.
+        excused, _reason = NO_STORE_EXEMPTIONS.get(key, ((), ""))
+        gone = [needle for needle in excused if needle not in hits]
+        if gone:
+            stale[key] = gone
+        remaining = [hit for hit in hits if hit not in excused]
+        if remaining:
+            offenders[key] = remaining
+    assert not stale, (
+        "these `NO_STORE_EXEMPTIONS` needles no longer match their writer's body, so the row "
+        f"excuses nothing and has stopped covering a clause that moved: {stale}. Re-derive the "
+        "row against the body or delete it"
+    )
     assert not offenders, (
         "these writers are declared `no-live-vector` but their own body executes a store clause "
         f"{offenders} — row 2 REMOVES such a writer from the map it audits, so a real store would "
-        "still print `stored-without-a-query-path: none`. Declare the label, or add a reasoned "
-        "entry to NO_STORE_EXEMPTIONS"
+        "still print `stored-without-a-query-path: none`. Declare the label, or name that exact "
+        "needle in NO_STORE_EXEMPTIONS with the reason it is rendered rather than executed"
     )
+
+
+def test_a_no_store_exemption_cannot_cover_a_store_it_does_not_name() -> None:
+    """The exemption is NEEDLE-scoped, so no row can take a writer out of the scan.
+
+    This is the falsifier for the mechanism itself, not for one entry in it. A symbol-wide row
+    (`if key in NO_STORE_EXEMPTIONS: continue`) is what let `#15429`'s two rows hide a real
+    `SET n.embedding = $e` injected into an exempted body — measured, twice, on this file. The
+    arms below drive the SAME real body, no mock of the reader, so what they pin is the property
+    a future row has to keep: excusing one needle leaves every other needle live, and a needle that
+    no longer matches is a stale row rather than a silent pass.
+    """
+    key = "tortoise.vector_write::set_embedding_clause"
+    # the row as recorded is the true shape of that body: it renders both needles, executes neither
+    test_a_no_live_vector_declaration_executes_no_store_clause()
+
+    # ⛔ THE HOLE THIS CLOSES: excuse one of the two needles and the OTHER must still red. A
+    # symbol-wide row would have excused both, and any store added later with it.
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setitem(NO_STORE_EXEMPTIONS, key, (("vecf32(",), "synthetic: one needle only"))
+        with pytest.raises(AssertionError, match="set_embedding_clause\\("):
+            test_a_no_live_vector_declaration_executes_no_store_clause()
+
+        # …and a row that names a needle the body no longer holds has stopped covering anything.
+        monkeypatch.setitem(
+            NO_STORE_EXEMPTIONS,
+            key,
+            (("set_embedding_clause(", "vecf32(", "clear_then_set_prefix("),
+             "synthetic: a needle that is not in this body"),
+        )
+        with pytest.raises(AssertionError, match="no longer match their writer's body"):
+            test_a_no_live_vector_declaration_executes_no_store_clause()
+    finally:
+        monkeypatch.undo()
 
 
 #: `#12170`. An `EXEMPT` row whose `stores` is :data:`NO_LIVE_VECTOR` because the store is

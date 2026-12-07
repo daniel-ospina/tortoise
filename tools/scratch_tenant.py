@@ -113,6 +113,19 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+#: ⛔ THESE ARE THE PRODUCT'S NAMES, IMPORTED RATHER THAN RE-TYPED for the reason stated below at
+#: `_ENV_KEY_NAMES`: a copy drifts silently, and drift here is a door left open — the record stores
+#: (`RECORD_*`) and the mirror bucket (`_MIRROR_REQUIRED`) are destinations a child would otherwise
+#: inherit. This is exactly how the asymmetry this scrub closes was introduced (the SCRATCH sibling
+#: was listed, the PRIMARY was not).
+#: ⚠️ `tortoise/selfhost.py`'s `_OFF_BOX_TARGET_ENVS` is the one set that is copied instead of
+#: imported, and the reason is NOT that it cannot be imported: it imports fine. `selfhost.py` is the
+#: SERVER module, so importing it boots the app — `tortoise/auth` runs at import (and raises there
+#: when a hosted key is set with no `TORTOISE_SECRET_PEPPER`), plus the embedded-FalkorDB and
+#: off-box-backup boot warnings — which is a dependency a credential helper should not drag in. So
+#: its five names are copied below with a source-level drift test instead.
+from tortoise.backup_config import _MIRROR_REQUIRED
+
 # ⛔ THE KEY NAMES ARE DERIVED, never re-listed. `resolve_connection` iterates
 # `mcp_client._ENV_KEY_NAMES`, so a copy here is the fail-open #5200 grew once already: a third name
 # added upstream would be inherited by the child under `run` — a surviving ambient name shadows the
@@ -120,6 +133,9 @@ from pathlib import Path
 # exists for. `mcp_selfcheck` derives its tuple for the same reason ("importing the tuple makes the
 # drift impossible rather than asserted").
 from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_KEY_NAMES
+from tortoise.record_backup import RECORD_BACKUP_DSN_ENV
+from tortoise.record_writer import RECORD_DSN_ENV
+from tortoise.supabase_control import _SERVICE_KEY_ENV
 
 DEFAULT_API_URL = "https://api.premiselabs.co"
 
@@ -128,6 +144,78 @@ DEFAULT_API_URL = "https://api.premiselabs.co"
 #: exported key that silently wins is the ambience this tool exists to break.
 AMBIENT_KEY_NAMES: tuple[str, ...] = tuple(_CLIENT_KEY_NAMES)
 AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
+
+#: ⛔ The credential names are not the only door to a REAL graph. `#15429`'s review measured that a
+#: child of `run` still inherited `TORTOISE_DB_URI`, `TORTOISE_DB_PATH` and
+#: `TORTOISE_RECORD_SCRATCH_DSN` — so an experiment that constructs a `TortoiseSDK()` directly wrote
+#: whatever graph the ambient DSN named, which is the "production write credential, ambient" failure
+#: one door over from the one this tool exists to close. Removed for the same reason as the keys; a
+#: lane that genuinely wants the local graph states it explicitly (`run -- env TORTOISE_DB_URI=… …`),
+#: which makes the destination a stated choice instead of an inheritance.
+#:
+#: ⛔ AND THE WHOLE DOOR, not the one the review happened to name: the record writer
+#: (`RECORD_DSN_ENV`), its backup (`RECORD_BACKUP_DSN_ENV`) and the audit log (`TORTOISE_AUDIT_DSN`,
+#: a literal in `tortoise/audit_events.py` — the module exposes no constant) are Postgres
+#: destinations in exactly the same sense, and scrubbing the SCRATCH sibling while INHERITING the
+#: primary would have been the asymmetry that reads as deliberate scope and is not.
+#:
+#: ⛔ AND THE LEGACY GRAPH TRIO, which is a SECOND graph address the same review missed. Scrubbing
+#: `TORTOISE_DB_URI` is not enough on a box configured from this repo's own `.env.example`: when it
+#: is absent, `tortoise/__main__.py` honours `FALKORDB_HOST` / `FALKORDB_PORT` /
+#: `FALKORDB_PASSWORD` as a `docker://` target (still shipped in `.env.example` and still probed by
+#: `doctor`), so `tortoise init` / `tortoise index` in the child would write the REAL graph while the
+#: banner said the graph names were removed. Scrubbing the modern name and INHERITING its legacy
+#: fallback is the same asymmetry as the SCRATCH/primary split above, one level down.
+AMBIENT_GRAPH_NAMES = (
+    "TORTOISE_DB_URI",
+    "TORTOISE_DB_PATH",
+    "TORTOISE_RECORD_SCRATCH_DSN",
+    RECORD_DSN_ENV,
+    RECORD_BACKUP_DSN_ENV,
+    "TORTOISE_AUDIT_DSN",
+    # `tortoise/__main__.py`'s legacy trio, honoured as a graph address when the URI above is unset.
+    "FALKORDB_HOST",
+    "FALKORDB_PORT",
+    "FALKORDB_PASSWORD",
+)
+
+#: ⛔ The CONTROL PLANE is the third door, and it reaches FURTHER than either of the others: a
+#: service-role Supabase credential mints and revokes API keys and patches org rows
+#: (`tortoise/supabase_control.py` — `POST api_keys`, `revoke_api_key`, the org `PATCH`/`POST`),
+#: so an inherited one lets a child mint a key for the PRODUCTION org. Imported, not re-typed, for
+#: the same drift reason as the record names. `SUPABASE_ANON_KEY` is deliberately NOT here: it is the
+#: public half (`tortoise/consent_token.py`) that every browser holds, it grants nothing beyond what
+#: the anon client already may do, and scrubbing it would break a child that legitimately loads the
+#: public config while closing nothing.
+AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
+
+#: ⛔ The OFF-BOX OBJECT STORE is a write destination too, and it is the destructive one:
+#: `prune_record_backups` DELETES whole backup artifacts, and `alert_store.upload` writes into
+#: whatever bucket the ambient credentials open — both from `R2Storage()`, which reads the
+#: environment (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
+#: IMPORTED from the product (`tortoise.backup_config._MIRROR_REQUIRED`), so those four cannot
+#: drift. The primary half is copied with a pointer rather than imported because
+#: `tortoise/selfhost.py` is the SERVER module: importing it boots the app (fastapi, env reads, the
+#: embedded-FalkorDB and off-box-backup boot warnings — all observed) and `tortoise/auth` raises at
+#: import when a hosted key is set with no `TORTOISE_SECRET_PEPPER` — so it is not a dependency this
+#: helper should take. Drift is closed by a SOURCE-level test instead
+#: (`tests/test_scratch_tenant.py`, which reads `_OFF_BOX_TARGET_ENVS` out of the product file).
+_OFF_BOX_TARGET_NAMES: tuple[str, ...] = (
+    "R2_ACCOUNT_ID",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "R2_BUCKET",
+    "TORTOISE_BACKUP_KEY",
+)
+AMBIENT_STORE_NAMES: tuple[str, ...] = (
+    *_OFF_BOX_TARGET_NAMES, *_MIRROR_REQUIRED, "R2_MIRROR_ENDPOINT",
+)
+
+#: Every name `run`/`init` removes from a child — one tuple, so the scrub sites cannot drift apart.
+AMBIENT_NAMES: tuple[str, ...] = (
+    *AMBIENT_KEY_NAMES, *AMBIENT_URL_NAMES, *AMBIENT_GRAPH_NAMES, *AMBIENT_CONTROL_NAMES,
+    *AMBIENT_STORE_NAMES,
+)
 
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
@@ -426,9 +514,18 @@ def _mint(argv: list[str], *, target: Path) -> int:
     # interruptible, and an interrupt there would have to decide the keep/delete verdict while holding
     # the only copy of a fresh token.
     ambient = ambient_identity() or {}
-    env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
-    tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
+    env = {k: v for k, v in os.environ.items() if k not in AMBIENT_NAMES}
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
+    except OSError as exc:
+        # ⛔ The `Refused` contract is "a refusal the operator can act on — never a traceback", and
+        # this call sits BEFORE the `try:` that keeps a mint, so an unwritable/full TMPDIR escaped
+        # `main()`'s handler entirely (measured: `ESCAPED main(): PermissionError`). Nothing has been
+        # minted at this point, so there is no state to keep and a plain refusal is the whole story.
+        raise Refused(
+            f"could not create an isolated HOME under {tempfile.gettempdir()}: {exc} — "
+            "the mint needs a writable temporary directory (TMPDIR)"
+        ) from exc
     keep = False
     # Set only on the deliberate same-team refusal, so the cleanup warning below can name what it is
     # actually leaving behind: a PRODUCTION credential, not a disposable one.
@@ -972,8 +1069,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         command = command[1:]
     if not command:
         raise Refused("nothing to run — usage: `run -- <command> [args…]`")
-    env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
+    env = {k: v for k, v in os.environ.items() if k not in AMBIENT_NAMES}
     # The DISPOSABLE credential is passed in the environment — deliberately. It is not ambient in the
     # sense this issue is about (a production credential every process inherits); it is the target the
     # lane just asked for, and passing it is what keeps the guarantee TRUE for a child that `cd`s
@@ -993,12 +1089,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     env["TORTOISE_MCP_URL"] = f"{base}/mcp/"
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) at {base} with the ambient "
-          f"credential names removed: {' '.join(command)}", file=sys.stderr)
+          f"credential, endpoint, graph, record, control-plane and object-store names "
+          f"removed: {' '.join(command)}",
+          file=sys.stderr)
     # ⛔ A NUL in any exported value makes `subprocess.run` raise `ValueError` ("embedded null
     # byte"), which is neither `OSError` nor `Refused` — so it escaped `main()` as a raw traceback.
     # A NUL-bearing key cannot be a credential the product resolves, so refuse it by name, and widen
     # the handler below for the same class.
-    for name in (*AMBIENT_KEY_NAMES, "TORTOISE_API_URL", "TORTOISE_MCP_URL"):
+    for name in (*AMBIENT_NAMES,):
         if "\0" in str(env.get(name) or ""):
             raise Refused(
                 f"the store at {_store_target()} supplies a value for {name} containing a NUL "

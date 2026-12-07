@@ -23,6 +23,7 @@ What this file proves is the destination half, in two behaviours:
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import os
@@ -53,7 +54,7 @@ def _pin_scratch_env(monkeypatch, root):
     box that had followed `AGENTS.md`'s `export` also got a live `tortoise signup` spent from pytest
     (measured). A list repeated four times is a list that drifts; this one cannot.
     """
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+    for name in (*scratch_tenant.AMBIENT_NAMES,):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(scratch_tenant.STORE_ENV, raising=False)
     monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: root)
@@ -136,6 +137,120 @@ def test_run_puts_the_disposable_credential_in_force(clean_env, monkeypatch):
     assert payload["mcp_key"] == "tt_scratch_key", payload
     assert payload["mcp_url"] == "https://scratch.example.test/mcp/", payload
 
+
+
+def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatch):
+    """The credential names are not the only door to a REAL graph (`#15429`'s review).
+
+    `TORTOISE_DB_URI` / `TORTOISE_DB_PATH` / `TORTOISE_RECORD_SCRATCH_DSN` name where an SDK
+    constructor points, so a child that builds one directly would write the AMBIENT graph while the
+    `run` banner said "ambient credential names removed" — the same
+    production-write-credential-ambient failure one door over. Both halves are asserted, because the
+    scrub must not be so wide that a lane cannot deliberately address the local graph.
+    """
+    sentinel = "ambient-must-not-reach-the-child"
+    _store(clean_env / ".tortoise", org_id="org-throwaway")
+    for name in scratch_tenant.AMBIENT_NAMES:
+        monkeypatch.setenv(name, sentinel)
+    probe = clean_env / "probe.json"
+    # ⛔ DERIVED FROM THE TUPLE, not re-listed: a probe that hard-lists the names can only catch a
+    # REMOVAL from the tuple, never an omission FROM it — which is the defect this test's own review
+    # found one level up (the scratch DSN was scrubbed, the primary was inherited, and every test
+    # stayed green). The membership assertion below is the other half.
+    names = list(scratch_tenant.AMBIENT_NAMES)
+    child = (
+        "import json, os\n"
+        f"open({str(probe)!r}, 'w').write(json.dumps({{\n"
+        f"    n: os.environ.get(n) for n in {names!r}}}))\n"
+    )
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
+    # ⛔ NOT `== {None}`: four of these names are deliberately RE-POPULATED with the DISPOSABLE value
+    # (the key pair and the URL pair), so the invariant is "no AMBIENT value survived", which is what
+    # the guarantee actually says — a stronger and more honest assertion than "the name is absent".
+    survived = {k: v for k, v in json.loads(probe.read_text()).items() if v == sentinel}
+    assert not survived, survived
+
+    # …and the tuple itself must name every surface that can point a writer at a real graph, record
+    # store, CONTROL PLANE or OFF-BOX OBJECT STORE. ⛔ A FLOOR, not a proof (the same shape
+    # `tests/test_9121_onboarding_residual_pins.py` carries on `main` from #15516): it reds when a
+    # name the product declares LEAVES the tuple, and the record / service-key / mirror names are
+    # IMPORTED so a product rename cannot be missed — except `TORTOISE_RECORD_SCRATCH_DSN` and
+    # `TORTOISE_AUDIT_DSN`, which the product does not export as constants and which this floor
+    # therefore holds instead. ⚠️ Its residual is stated rather than implied:
+    # "which env names name a store" has no single product-side register to derive from, so a
+    # destination nobody has listed yet is invisible here — that is how the Supabase control plane,
+    # then the R2 object store, then the legacy `FALKORDB_*` graph trio each stayed unnamed until a
+    # review enumerated them.
+    assert {
+        "TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN",
+        "TORTOISE_AUDIT_DSN", "SUPABASE_URL", "R2_MIRROR_ENDPOINT",
+        # `tortoise/__main__.py`'s legacy graph address, honoured when `TORTOISE_DB_URI` is unset —
+        # and `run` removes that URI, so inheriting the trio would hand the child a real graph.
+        "FALKORDB_HOST", "FALKORDB_PORT", "FALKORDB_PASSWORD",
+        scratch_tenant.RECORD_DSN_ENV,
+        scratch_tenant.RECORD_BACKUP_DSN_ENV,
+        *scratch_tenant._SERVICE_KEY_ENV,
+        *scratch_tenant._MIRROR_REQUIRED,
+    } <= set(scratch_tenant.AMBIENT_NAMES), scratch_tenant.AMBIENT_NAMES
+    # …and the public half is a stated DECISION, not an omission.
+    assert "SUPABASE_ANON_KEY" not in scratch_tenant.AMBIENT_NAMES
+
+    # …and a lane that WANTS the local graph states it, which is the point of the scrub.
+    explicit = clean_env / "explicit.json"
+    child = (
+        "import json, os\n"
+        f"open({str(explicit)!r}, 'w').write(json.dumps(os.environ.get('TORTOISE_DB_URI')))\n"
+    )
+    assert scratch_tenant.main(
+        ["run", "--", "env", "TORTOISE_DB_URI=bolt://:pw@localhost:6379/local",
+         sys.executable, "-c", child]) == 0
+    assert json.loads(explicit.read_text()) == "bolt://:pw@localhost:6379/local"
+
+
+def test_the_off_box_targets_are_derived_from_the_product_and_scrubbed():
+    """The primary R2 set is copied, so it is checked against the product's OWN tuple at source.
+
+    ⛔ `tools/scratch_tenant.py` cannot IMPORT it: `tortoise/selfhost.py` is the SERVER module, so
+    importing it boots the app — `tortoise/auth` runs at import (and raises there when a hosted key
+    is set with no `TORTOISE_SECRET_PEPPER`), plus the app's boot warnings — which is exactly the box
+    this tool runs on and a dependency a credential helper should not take. So the drift is closed
+    the other way: read `_OFF_BOX_TARGET_ENVS` out of the
+    product file by AST and require every name in it to be scrubbed. A rename or an addition there
+    reds here instead of leaving a bucket reachable — this tuple is destructive in the wrong hands
+    (`prune_record_backups` deletes artifacts in whatever bucket the ambient creds open).
+
+    ⛔ The path comes from THIS file, not from `_repo_root()`: the fixture pins that to `tmp_path`
+    so no test can touch the real checkout, so asking it here would read a directory that has no
+    `tortoise/` in it and this pin would silently assert nothing.
+    """
+    product_file = pathlib.Path(__file__).resolve().parent.parent / "tortoise" / "selfhost.py"
+    product: list[str] = []
+    for node in ast.parse(product_file.read_text(encoding="utf-8")).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "_OFF_BOX_TARGET_ENVS"):
+            product = [e.value for e in node.value.elts if isinstance(e, ast.Constant)]
+    assert product, (
+        "could not read `_OFF_BOX_TARGET_ENVS` from the product — this pin would assert nothing")
+    missing = sorted(set(product) - set(scratch_tenant.AMBIENT_NAMES))
+    assert not missing, f"the product's off-box targets are not scrubbed by `run`: {missing}"
+
+
+def test_an_unwritable_temp_directory_is_a_refusal_not_a_traceback(clean_env, monkeypatch, capsys):
+    """`mkdtemp` sits BEFORE the mint's `try:`, and `main()` catches only `Refused`.
+
+    A full or unwritable `TMPDIR` therefore escaped as a raw traceback — the class this file closes
+    for `read_store` (`RecursionError`), `_unlink_store` (`OSError`) and a NUL-bearing key
+    (`ValueError`). Nothing has been minted when this fails, so the refusal must KEEP nothing.
+    """
+    def explode(*_args, **_kwargs):
+        raise PermissionError("TMPDIR is not writable or full (ENOSPC)")
+
+    monkeypatch.setattr(scratch_tenant.tempfile, "mkdtemp", explode)
+    assert scratch_tenant.main(["init"]) == 1, "an OSError from mkdtemp escaped main()"
+    captured = capsys.readouterr()
+    assert "TMPDIR" in captured.err and "ENOSPC" in captured.err, captured.err
+    assert "Traceback" not in captured.err, captured.err
 
 
 def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monkeypatch, capsys):
