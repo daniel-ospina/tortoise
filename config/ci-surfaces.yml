@@ -4135,6 +4135,7 @@ surfaces:
   # carve_out-registered.
   - test_record_verb.py
   - test_15138_graph_topology.py
+  - test_scratch_tenant.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
