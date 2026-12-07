@@ -1369,17 +1369,16 @@ def _strict_main_gate(runs, required) -> int:
         token = "unorderable" if newest is None else _conclusion_token(newest)
         # ⛔ DECLARED PR-ONLY, and ONLY in its declared structural state: `skipped`.
         #
-        # ⛔ THE TEST IS PER GROUP, NOT ON THE WHOLE-LIST NEWEST. A NAME can span MORE
-        # THAN ONE group — `(app, workflow, name)` is the grouping key, and a second
-        # workflow publishing the same check name, or an unresolvable workflow on one
-        # attempt, splits it. Keying on `_newest(name_runs)` alone let a `skipped`
-        # attempt in one group mask a `failure` attempt in another and the gate returned
-        # 0 over a red context — the false-PASS class, measured in review cycle 3. So
-        # the exclusion requires EVERY ATTEMPT to be `skipped` — not merely each group's
-        # newest — so a re-run that skipped cannot clear an earlier `failure` and no group
-        # can be RED; anything else falls through to hard/soft and is reported.
-        # `mergify_mergeable` already returned non-MERGEABLE to reach here, so this is
-        # the narrow structural carve-out, not a green.
+        # ⛔ THE GRAIN IS EVERY ATTEMPT, NOT PER GROUP AND NOT THE WHOLE-LIST NEWEST. A NAME
+        # can span MORE THAN ONE group — `(app, workflow, name)` is the grouping key, and a
+        # second workflow publishing the same check name, or an unresolvable workflow on one
+        # attempt, splits it. Keying on `_newest(name_runs)` alone let a `skipped` attempt in
+        # one group mask a `failure` attempt in another and the gate returned 0 over a red
+        # context — the false-PASS class, measured in review cycle 3. Keying on each group's
+        # NEWEST still let a `failure` and a LATER `skipped` in the SAME group read as a skip —
+        # cycle 6. So the grain is every ATTEMPT: the context is excluded only when every
+        # attempt ever recorded for it is `skipped`. `mergify_mergeable` already returned
+        # non-MERGEABLE to reach here, so this is the narrow structural carve-out, not a green.
         #
         # The non-vacuity guard is untouched: a set that is ALL PR_ONLY still returns 2.
         every_attempt_skipped = bool(name_runs) and all(
@@ -1390,19 +1389,34 @@ def _strict_main_gate(runs, required) -> int:
             pr_only.append(name)
             continue
         # A DECLARED name that was not all-skipped keeps its ordinary judgment — but an
-        # attempt that is itself RED is reported as the hard red it is, rather than falling
+        # attempt that genuinely FAILED is reported as the hard red it is, rather than falling
         # to `soft` because a NEWER attempt happens to be `skipped`. `skipped` exercised
-        # nothing, so it cannot outrank a real failure just by being later (cycle 6: this
-        # shape returned 0 before the grain fix and 2 after; neither told the reader that a
-        # check had failed). ⛔ SCOPED TO DECLARED NAMES ON PURPOSE — an UNLISTED name keeps
-        # the module-wide contract that an unorderable group is UNKNOWN(2) and not a red, so
+        # nothing, so it cannot outrank a real failure just by being later (cycle 6: this shape
+        # returned 0 before the grain fix and 2 after; neither told the reader a check had
+        # failed). ⛔ AN UNCOMPLETED ATTEMPT IS NOT A RED: `_conclusion_token` returns the
+        # `in_flight` sentinel for any non-completed run, and `_token_verdict` calls anything
+        # outside its allow-lists RED — so the test must require `status == "completed"` first,
+        # or a declared name that is merely STILL RUNNING would be reported as a failing check
+        # (a false "main is red", the inverse of the false PASS this whole block guards). The
+        # module invariant is `test_in_flight_is_unknown_not_green` (cycle 7).
+        # ⛔ SCOPED TO DECLARED NAMES ON PURPOSE — an UNLISTED name keeps the module-wide
+        # contract that an unorderable group is UNKNOWN(2) and not a red, so
         # `test_unorderable_group_is_unknown_not_green` still holds; only the carve-out map
-        # gets the stricter reading.
-        any_attempt_red = name in PR_ONLY_CONTEXTS and any(
-            _token_verdict(_conclusion_token(r)) == "RED" for r in name_runs
-        )
-        if any_attempt_red:
-            hard.append(f"{name}={token}")
+        # gets the stricter reading. The message names the CONCLUDED red attempt, never the
+        # newest token, so it cannot print `=skipped`/`=in_flight` while returning 1.
+        # A LIST, not `next(..., None)`: a completed run whose conclusion is null IS a red under
+        # this module's polarity (`_token_verdict(None) == "RED"`), so a `None` sentinel would
+        # conflate "no red attempt" with "a red attempt that reported null" and silently demote
+        # the second to `soft` (review cycle 7). Emptiness is the only "no red" answer.
+        red_conclusions = [
+            r.get("conclusion") for r in name_runs
+            if name in PR_ONLY_CONTEXTS
+            and r.get("status") == "completed"
+            and _token_verdict(r.get("conclusion")) == "RED"
+        ]
+        if red_conclusions:
+            first = red_conclusions[0]
+            hard.append(f"{name}={first if first is not None else 'null'}")
             continue
         if "RED" in verdicts:
             hard.append(f"{name}={token}")

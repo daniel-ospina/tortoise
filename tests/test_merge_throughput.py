@@ -3910,7 +3910,9 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     one name can span several groups (a second workflow publishing it, or an unresolvable workflow
     on one attempt). The first cut of this fix keyed the exclusion on the whole-list NEWEST
     attempt, so a `skipped` in one group masked a `failure` in another and the gate returned 0
-    over a red context — a false PASS. The exclusion now requires EVERY group to be `skipped`.
+    over a red context — a false PASS. The second cut keyed it on each group's NEWEST, which still
+    let a `failure` and a LATER `skipped` in the SAME group read as a skip. The grain is now every
+    ATTEMPT: the context is excluded only when every attempt ever recorded for it is `skipped`.
     """
     ctx = "dependencies (dependency-review)"
     assert ctx in mt.PR_ONLY_CONTEXTS, "the declared map lost the promotion's PR-only context"
@@ -3949,6 +3951,24 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     # blanket "any past failure blocks" — only a RED that nothing non-skipped has answered.
     rerun = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "success", id=300)]
     assert run_check("main-gate", json=_gate([*live_main, *rerun], required), strict=True) == 0
+    # ⛔ AN UNCOMPLETED ATTEMPT IS NOT A RED (cycle 7). `_conclusion_token` yields the `in_flight`
+    # sentinel for a non-completed run and `_token_verdict` calls anything outside its allow-lists
+    # RED, so a declared name that is merely STILL RUNNING must stay UNKNOWN(2) — reporting it as
+    # a failing check would be a false "main is red", the inverse of the false pass above.
+    running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100},
+               _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *running], required), strict=True) == 2
+    only_running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                     "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100}]
+    assert run_check("main-gate", json=_gate([*live_main, *only_running], required),
+                     strict=True) == 2
+    # ...but a COMPLETED run with a null conclusion IS a red under this module's polarity, even
+    # with a newer `skipped` beside it — the `None` sentinel that a `next(..., None)` would use
+    # cannot tell "no red attempt" from "a red that reported null", and demoting the second to
+    # `soft` is the wrong answer (cycle 7).
+    nulled = [_gcheck(ctx, None, id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *nulled], required), strict=True) == 1
 
 
 def test_ci_yml_declares_the_main_health_workflow_call_input():
