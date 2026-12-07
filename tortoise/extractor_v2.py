@@ -3170,9 +3170,16 @@ def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, lis
         label = entity_labels.get(rid)
         if rid and label:
             _add(label, [rid])
+    # ⛔ The label vocabulary is derived from `_STRUCTURAL_REL_BY_LABEL`, never
+    # re-spelled as literals: `_bound` counts `seeds.items()` while the traversal
+    # loop iterates the constant, so a bucket created under a label the constant
+    # does not carry would be COUNTED and never TRAVERSED — the "record and read
+    # disagree" inversion this leg's report exists to prevent. A third attachment
+    # label added to the constant without a seed field here is caught at import by
+    # the assertion below rather than at runtime by a wrong number.
     for row in (results.get("points") or {}).values():
-        _add("Object", [str(i) for i in (row.get("about_object_ids") or []) if i])
-        _add("Subject", [str(i) for i in (row.get("about_subject_ids") or []) if i])
+        for label, _rel in _STRUCTURAL_REL_BY_LABEL:
+            _add(label, [str(i) for i in (row.get(_SEED_FIELD[label]) or []) if i])
     return seeds
 
 
@@ -3302,25 +3309,30 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # the id anchor is dropped and the query returns OTHER entities'
             # rows. The traversal is an id-scoped read; without the barrier it
             # silently becomes a whole-label scan of every attachment.
-            "WITH e "
-            f"MATCH (p:Point)-[:{rel}]->(e) "
+            # ⛔ The top-N per entity goes in a CORRELATED `CALL { WITH e ... LIMIT }`
+            # subquery, NOT in `WITH e, collect(p)[0..$fetch]`. MEASURED on
+            # FalkorDB 6.0.1, both halves on a 200-claim entity:
+            #   - `WITH e, p ORDER BY ... WITH e, collect(p)[0..$fetch]` does NOT
+            #     preserve the order through the aggregation: it returns an
+            #     ARBITRARY subset (16 claims -> kept p4, p5, p9..p14, missed the
+            #     newest p15), so the newest rows can be dropped BEFORE Python ever
+            #     sees them and no caller-side sort can repair it.
+            #   - the correlated form returns the true newest eight (`p192..p199`
+            #     of 200), so the window and the ranking agree.
+            # The `RETURN` therefore carries NO aggregation: `collect(DISTINCT ...)`
+            # is what destroyed the order, and the seed's own name is no longer
+            # needed here — `about_entities` is filled from the point's COMPLETE
+            # `aboutObject` set after the cut (a seed-only name made
+            # `_attachments_preserved` refuse folds the row does support, which
+            # re-mints a duplicate of an identical claim).
+            f"CALL {{ WITH e MATCH (p:Point)-[:{rel}]->(e) "
             f"WHERE {live_pred} "
-            # top-N per entity: the slice is taken inside the per-entity group,
-            # so one well-connected entity cannot fill the whole leg.
-            "WITH e, p ORDER BY coalesce(p.createdAt, '') DESC, p.id "
-            "WITH e, collect(p)[0..$fetch] AS pts "
-            "UNWIND pts AS p "
-            # ⛔ NO terminal `ORDER BY` here, and that is deliberate: the ranking is
-            # taken from each row's OWN `(created_at, id)` key in Python. Ordering at
-            # this `RETURN` would also have to survive an AGGREGATION
-            # (`collect(DISTINCT e.name)`), and FalkorDB 6.0.1 does not carry `ORDER BY`
-            # through `collect` — measured twice on this branch, first as a slice that
-            # returned an arbitrary subset and then as a row order that reached the
-            # caller in hash order. So the two `ORDER BY`s above and the `$fetch` slice
-            # are a COST bound; correctness comes from the sort on the row's own key in
-            # `_structural_prior_rows`, so "capped" and "ranked" cannot disagree.
-            "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, "
-            "collect(DISTINCT e.name), collect(DISTINCT e.id)"
+            "RETURN p ORDER BY coalesce(p.createdAt, '') DESC, p.id LIMIT $fetch } "
+            # `e.id` travels WITHOUT an aggregation: the seed the row was reached
+            # through has to reach the caller (it is charged to that entity's budget),
+            # and `collect(DISTINCT e.id)` is exactly what would destroy the window's
+            # order. One row per (point, seed) pair is the query's own grain.
+            "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, e.id"
         )
         try:
             # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
@@ -3367,7 +3379,9 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                 rid = str(r[0] or "")
                 if not rid:
                     continue
-                seed_ids = [str(i) for i in (r[6] or []) if i]
+                # `e.id` comes back UNAGGREGATED (`collect(DISTINCT ...)` is what
+                # destroyed the graph window's order), so it is ONE id, not a list.
+                seed_ids = [str(r[5])] if len(r) > 5 and r[5] else []
                 if rid in found:
                     # ⛔ CHARGED BEFORE THE DEDUPE, NOT AFTER IT (review P2, measured).
                     # Deduped ACROSS labels: a claim attached to both an Object and
@@ -3388,17 +3402,6 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                 row = {"id": rid,
                        "content": str(r[1] or ""),
                        "kind": "" if r[2] is None else str(r[2])}
-                # ⛔ `about_entities` is NOT set from a Subject row. The key is
-                # documented as the ``aboutObject`` names (`_enrich_point_priors`
-                # keeps the traversal ids OFF it "so the entity gate's documented
-                # meaning does not widen silently"), and `_attachments_preserved`
-                # reads it as the prior's attachment set (#5006's fold guard). A
-                # Subject name under that key would make it mean two different
-                # things depending on which producer wrote the row, so the Subject
-                # name is not carried at all: the row's ID is what the traversal
-                # proves, and the prior is reached either way.
-                if label == "Object":
-                    row["about_entities"] = [n for n in (r[5] or []) if n]
                 if r[3]:
                     row["when"] = r[3]
                 if r[4]:
@@ -3434,14 +3437,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
             continue
-    # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, NOT IN THE GRAPH, AND NOT IN ARRIVAL
-    # ORDER. MEASURED on FalkorDB 6.0.1: `ORDER BY` before `WITH e, collect(p)`
-    # does NOT survive the aggregation — `collect(p)[0..$fetch]` returns an
-    # ARBITRARY subset rather than the newest rows, so the arrival order a cut
-    # reads is not a ranking at all (falsified: 16 claims on one entity kept p4,
-    # p5 and p9..p14, missing the newest p15). The scan above is therefore a COST
-    # bound only, and the ranking is done on the row's own key — the same key the
-    # final sort uses, so "capped" and "ranked" cannot disagree.
+    # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, ON EACH ROW'S OWN KEY. The graph window
+    # above is exact (correlated `CALL ... ORDER BY ... LIMIT`), so this is the
+    # SECOND half of one rule, not a repair of a bad first half: the window is
+    # `_STRUCTURAL_PRIOR_PER_ENTITY * _STRUCTURAL_ECHO_OVERFETCH` so that this
+    # capture's own turn echoes — dropped just above, newest-first — cannot consume
+    # the entity's budget, and what survives is then cut to the per-entity cap. Cut
+    # on arrival order instead and an echo-heavy entity keeps the wrong rows.
     retained: set[str] = set()
     for _eid, entries in per_seed.items():
         entries.sort(reverse=True)
@@ -3449,6 +3451,21 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     rows = sorted((row for rid, row in found.items() if rid in retained),
                   key=lambda r: (str(r.get("created_at") or ""), r["id"]),
                   reverse=True)[:_STRUCTURAL_PRIOR_MAX_ROWS]
+    # ⛔ `about_entities` is filled from the point's COMPLETE `aboutObject` set by
+    # the SAME one-read enrichment the FTS point leg uses — never from the seed the
+    # traversal happened to arrive through. Measured (#15470 review): a prior
+    # attached to Acme AND Globex, reached via Acme only, carried
+    # `about_entities: ['Acme']`; `_attachments_preserved` (#5006's fold guard) then
+    # refused a fold the row fully supports, and an IDENTICAL claim was re-minted as
+    # a duplicate point. Two producers of one key must not disagree about it.
+    # ⛔ A row whose attachment set we just READ keeps a KNOWN-EMPTY set (`[]`)
+    # rather than the key being absent: absent reads as UNKNOWN to that guard, which
+    # is fail-OPEN, and a prior reached only through `aboutSubject` would then permit
+    # a fold that silently drops the candidate's attachment (#15470 review). Reading
+    # "no Object attached" as unknown is the inversion this leg exists to close.
+    if rows and _enrich_point_priors(sdk, rows) is None:
+        for _row in rows:
+            _row.setdefault("about_entities", [])
     report["rows"] = len(rows)
     return {"rows": rows, "report": report}
 
@@ -4014,7 +4031,9 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     structural = _structural_prior_rows(
         sdk, _structural_prior_seeds(results, entity_labels),
         session_id=session_id, enrich_error=_enrich_error)
-    if not structural["report"].get("entities") and failed_keys:
+    _seed_leg_failures = sorted({k for k in failed_keys
+                                 if k.split(":", 1)[0] in _ENTITY_LABEL})
+    if not structural["report"].get("entities") and _seed_leg_failures:
         # ⛔ The OTHER zero-row inversion, and it is not the enrichment one. This leg
         # had no seed entity at all — but "no entity resolved" is itself a RESULT of
         # the legs above: each of their failures is non-fatal (the run continues on
@@ -4025,8 +4044,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         # degraded exit below covers the degraded path only; this is the live one.
         structural["report"]["error"] = (
             "the legs that supply seed entities FAILED "
-            f"({', '.join(sorted(set(failed_keys))[:4])}"
-            f"{'…' if len(set(failed_keys)) > 4 else ''}) — the attachment "
+            f"({', '.join(_seed_leg_failures[:4])}"
+            f"{'…' if len(_seed_leg_failures) > 4 else ''}) — the attachment "
             "traversal had nothing to start from, so whether a candidate already "
             "exists on an attachment edge is UNMEASURED")
     _present_point_ids = {str(pid) for pid in results["points"]}
@@ -7940,6 +7959,17 @@ _STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
 #: would look like "that claim was never attached".
 _STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
                             ("Subject", "aboutSubject"))
+
+#: The point-row field carrying each attachment label's ids, keyed by the SAME
+#: labels `_STRUCTURAL_REL_BY_LABEL` declares. The `assert` is the guard, not
+#: documentation: adding a label to the constant without a field here would make
+#: `_structural_prior_seeds` raise on the FIRST capture that reads a point, which
+#: is the loud failure, where a missing bucket is a silent wrong number.
+_SEED_FIELD = {"Object": "about_object_ids", "Subject": "about_subject_ids"}
+assert set(_SEED_FIELD) == {label for label, _rel in _STRUCTURAL_REL_BY_LABEL}, (
+    "_SEED_FIELD and _STRUCTURAL_REL_BY_LABEL must name the same labels: "
+    f"{sorted(_SEED_FIELD)} vs "
+    f"{sorted(label for label, _rel in _STRUCTURAL_REL_BY_LABEL)}")
 
 
 class DecisionRecord:

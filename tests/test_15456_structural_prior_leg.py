@@ -282,8 +282,13 @@ def test_a_claim_attached_to_the_resolved_entity_reaches_the_verdict(
     assert retired not in ids, (
         "a superseded claim is not a contradiction target — the leg reads the "
         "canonical terminal predicate, not 'any attached row'")
-    assert search["structural_prior"] == {"entities": 1, "rows": 2, "error": None,
-                                         "ran": True, "seeds_capped": False}
+    # The VALUES of the contract, not its exact key set: the report is a diagnostic
+    # record that gains keys as the leg learns to say more (it gained `ran` and
+    # `seeds_capped` in review), and equality here reddened a behaviour test for an
+    # additive change.
+    _sp = search["structural_prior"]
+    assert (_sp["entities"], _sp["rows"], _sp["error"], _sp["ran"]) == (
+        1, 2, None, True), _sp
 
     # The payoff, at the product grain: the classifier now REACHES the changed
     # value through the traversed prior and names the id it supersedes. A
@@ -980,3 +985,105 @@ def test_the_seed_bound_is_what_the_report_counts():
         f"the read is bounded too — got per-label id counts {seen}")
     assert out["report"]["ran"] is True, (
         "a bound that answered IS a run: `rows: 0` here is a measured absence")
+
+
+def test_a_traversed_prior_carries_its_complete_attachment_set(monkeypatch, live_backend, graph):
+    """A prior reached through ONE seed must report EVERY entity it is attached to.
+
+    `about_entities` has one meaning across producers: the point's `aboutObject`
+    names. The traversal used to fill it from the SEED it arrived through, so a
+    prior attached to Acme AND Globex carried `['Acme']` — and
+    `_attachments_preserved` (#5006's fold guard) then refused a fold the prior
+    fully supports, re-minting an IDENTICAL claim as a duplicate point (#15470
+    review, measured).
+
+    FALSIFIER — value: the traversed row's `about_entities` and the classifier's
+    NOOP on an identical candidate. Fill it from the seed and the subset test
+    refuses the fold, so the decision becomes ADD.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    globex = graph.entity("Object", "Globex", "company")
+    prior = graph.claim("Acme deploy takes 10 minutes.", attached_to=acme)
+    graph.proj.g._query(
+        "MATCH (p:Point {id:$pid}), (o:Object {id:$oid}) "
+        "CREATE (p)-[:aboutObject]->(o)",
+        params={"pid": prior, "oid": globex})
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "Acme"}]}, "")
+    row = next(p for p in search["points"] if p["id"] == prior)
+    assert set(row.get("about_entities") or []) == {"Acme", "Globex"}, (
+        "the attachment set is the point's OWN, not the seed's: "
+        f"{row.get('about_entities')!r}")
+
+    decision = v2.classify_consolidation(
+        {"content": "Acme deploy takes 10 minutes."}, search["points"],
+        entity_mentions=["Acme", "Globex"])
+    assert decision.decision == "NOOP", (
+        "the fold loses nothing — the prior carries every entity the candidate "
+        f"names — so a duplicate must not be minted; got {decision.decision}")
+
+
+def test_a_subject_only_prior_reads_as_known_not_unknown(monkeypatch, live_backend, graph):
+    """A prior with NO Object attachment reports `[]`, not "unknown".
+
+    `_attachments_preserved` is fail-OPEN on an absent set, so a row whose
+    attachment set we just READ must not be left absent: a prior reached only
+    through `aboutSubject` would then permit a fold that silently drops the
+    candidate's attachments (#15470 review). Known-empty is the safe, honest
+    shape — and it is a fact the leg measured, not an inference.
+    """
+    subject = graph.entity("Subject", "the team", "core:team")
+    prior = graph.claim("Release train ships on Fridays.",
+                        attached_to=subject, rel="aboutSubject")
+    candidate = graph.claim("Release train ships on Mondays.",
+                            attached_to=subject, rel="aboutSubject")
+    # The Subject seed arrives through the candidate's own `aboutSubject` edge (the
+    # entity legs derive `object` queries only), and the CANDIDATE must not be the
+    # prior being asserted on here — it is retrieved by text and carries its own set.
+    _install_fts(monkeypatch,
+                 points=[{"id": candidate,
+                          "content": "Release train ships on Mondays.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(graph.proj),
+        {"points": [{"content": "Release train ships on Mondays."}]}, "")
+    row = next(p for p in search["points"] if p["id"] == prior)
+    assert row.get("about_entities") == [], (
+        "a read attachment set is KNOWN (empty), never absent: "
+        f"{row.get('about_entities')!r}")
+
+
+def test_the_per_entity_window_is_newest_even_past_the_fetch_ceiling(
+        monkeypatch, live_backend, graph):
+    """The per-entity cap keeps the NEWEST claims on a HOT entity.
+
+    The graph window is `PER_ENTITY x ECHO_OVERFETCH` (64), and past it the
+    `collect(p)[0..$fetch]` slice used to return an ARBITRARY subset — measured on
+    200 claims, the retained set was p092..p099 while the newest were p192..p199
+    (#15470 review). The correlated `CALL { WITH e … LIMIT }` window makes the
+    slice exact; this arm seeds MORE than the ceiling, so a regression to the
+    aggregating slice can red here.
+
+    FALSIFIER — value: whether the newest claims are the retained ones at 70
+    attachments, which is above `8 x 8`.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    for i in range(70):
+        graph.claim(f"Acme fact {i}.", attached_to=acme)
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "Acme"}]}, "")
+    ids = _point_ids(search)
+    mine = sorted((i for i in ids if i.startswith(graph.tag)), key=lambda i: i)
+    assert len(mine) == v2._STRUCTURAL_PRIOR_PER_ENTITY, (
+        f"the cap still holds above the window: kept {len(mine)}")
+    newest = {f"{graph.tag}-p{i}" for i in range(70 - len(mine), 70)}
+    assert set(mine) == newest, (
+        "the window must keep the NEWEST claims — an arbitrary slice silently "
+        f"drops them; kept {sorted(mine)}")
