@@ -25170,8 +25170,11 @@ class TestCssDesktopReachAndSpecificity:
         page has no offender (`_cta_takes_the_slack_by_sizing(page) == []`), so it
         never sees a mutant this row injects; and `_cta_takes_the_slack_by_sizing`'
         own measurement table records the verdict of the NINE rows that class held
-        at `bc6525269cba` on exactly the mutations below, all GREEN — it holds
-        eleven today. Nor could it: NO row in that class applies a mutant at all
+        at `bc6525269cba` on the mutations below, all GREEN — it holds eleven
+        today, and the table's 11 mutations plus its 11 controls cover every case
+        in this row EXCEPT `height: calc(100% - 2rem)`, which has no recorded
+        browser verdict and is decided at the reader level only. Nor could the
+        class stand in: NO row in it applies a mutant at all
         (none calls `_page_with`), so every one of them reads the shipped page.
         The browser
         measurements quoted here were taken out of band (1440x900, headless
