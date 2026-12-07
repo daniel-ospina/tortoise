@@ -97,7 +97,9 @@ milliseconds. Sizes are **MiB** (`len(payload) / (1024 * 1024)`, the same diviso
 `12766` labels `1.11 MiB` — a multiplier mixing the two units mixes index type with unit, which is
 why that record refuses one). ⚠️ **The JSON key is still `dump_mb` and the committed logs' summary
 line still prints `MB`; both hold THIS MiB value** — the relabel postdates those logs, and renaming
-the key would make the committed artifacts stop matching the harness that produced them. ⚠️ **That figure rests on 0–2 samples per arm, not a distribution** —
+the key would make the committed artifacts stop matching the harness that produced them.
+
+⚠️ **That figure rests on 0–2 samples per arm, not a distribution** —
 which is the design working, not a defect: the poll is 50 ms and `socket_timeout` is far above any
 block, so ONE probe is in flight across the whole restore and its latency **is** the outage. The
 11–14 samples per arm in the JSON are the WHOLE-CYCLE set; `during_restore.query_samples` is 0–2
@@ -110,11 +112,12 @@ Four readings:
 1. **The block IS the restore.** At 20 000 and 90 000 the other tenant's worst query tracks the
    restore duration (B 1 870.3 / 1 887 = **0.99**; C 319.0 / 346 = **0.92**; D 2 300.0 / 2 308 =
    **1.00**; at 90 000, C 1 566.5 / 1 616 = **0.97**, B 11 897.6 / 11 946 = **1.00**). A restore
-   that were merely *slow* would leave the other tenant answering at its 2.4–3.6 ms baseline
-   throughout; it answers **nothing** for the duration instead. ⚠️ **The 5 000-node fulltext arm is
-the exception** — 32.6 / 77 = **0.42** — and that is the undersampling the ⚠️ below describes, not a
-   different shape: at 77 ms the block is barely one poll wide. Zero failed samples in any arm: the
-   instance is **blocked, never dead**, and it recovers the moment the restore returns.
+   that were merely *slow* would leave the other tenant answering at its **2.0–3.6 ms** idle
+   baseline throughout; it answers **nothing** for the duration instead. ⚠️ **The 5 000-node
+   fulltext arm is the exception** — 32.6 / 77 = **0.42** — and that is the undersampling the ⚠️
+   below describes, not a different shape: at 77 ms the block is barely one poll wide. Zero failed
+   samples in any arm: the instance is **blocked, never dead**, and it recovers the moment the
+   restore returns.
 2. **Its RESTORE is 5.5–7.4× cheaper than the vector index's on the same engine and payload** —
    6.1× at 5 000, **5.5× at 20 000**, 7.4× at 90 000 (by **block** the pairs are 15.4× / 5.9× /
    7.6× ⚠️ — the 5 000 pair is inflated by the same undersampling). These are like-for-like
@@ -221,10 +224,9 @@ supports, and the distinction is the point of this section:
 The recorded decision in scope is **§6.2 / §7 decision item 2: the fulltext index STAYS in the
 graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
 cost, and the measurement supports keeping it: the kept path is the cheap index, its **RESTORE** is
-5.5× cheaper
-than the one the decision removes, and there is a mitigation that moves the pause out of the restore
-(measured by #12766 on its own payload). Nothing
-here argues for moving fulltext search to Postgres — and if a later lane reads these numbers that
+5.5× cheaper than the one the decision removes, and there is a mitigation that moves the pause out
+of the restore (measured by #12766 on its own payload). Nothing here argues for moving fulltext
+search to Postgres — and if a later lane reads these numbers that
 way, that is **a reopen argued on `#13103`/`#4051` with these numbers**, not a change to be made in
 an evidence record.
 
@@ -256,14 +258,16 @@ uv run python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py 16
 The harness **writes nothing itself** — the committed logs were produced by teeing its stdout under
 `bash -o pipefail`, so its exit status is not masked by `tee`'s.
 
-**Exit codes: 2 = INVALID HARNESS.** Five refusals, any of which suppresses the table: the index was
-not populated before the restore; it did not come back populated after it; the payload did not come
-back whole; the bystander took no successful samples at all (an empty set would report a 0.0 ms
-worst latency — i.e. *no block*); or — **index arms only** — no bystander sample overlapped the
-restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
+**Exit codes: 2 = INVALID HARNESS.** Any of these suppresses the table — the list is not counted
+here, because a numeral kept against a list drifts: the server reports no graph module; the index
+was not populated before the restore; it did not come back populated after it; the payload did not
+come back whole; the bystander took no successful samples at all (an empty set would report a
+0.0 ms worst latency — i.e. *no block*); or — **index arms only** — no bystander sample overlapped
+the restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
-No committed arm hits it (the smallest index-arm restore is 77 ms).
+No committed arm hits it (the smallest index-arm restore is 77 ms). Exit 2 prints the refusal on
+stderr and never prints a table.
 
 ## 8. Committed logs
 
@@ -289,13 +293,17 @@ measurements are unaffected; a fresh run prints MiB and refuses rather than prin
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
   now **refuses (exit 2)** if an INDEX arm records zero overlapping restore samples, because that is
   exactly the cell the verdict rests on and it would otherwise print `—` and exit 0.
-- **A probe that spans BOTH windows is charged in full to each**, so the two phase columns are not a
-  partition of the cycle and must not be added. At 90 000 the floor's dump window runs 0.651 s and its
-  restore window 0.286 s; the probe charged to both is the **237.4 ms** one (it must start in the
-  ~0.415–0.652 s overlap to qualify), while **475.8 ms** is a *different*, dump-only probe — the
-  restore column's worst is 237.4, and `worst` is a max, so 475.8 cannot be in that set. It moves no
-  published verdict: the index arms' restores outrun their dumps by **2.5–24×** (vector 12.2–19.3×,
-  fulltext 2.5–3.4×, both 15.3–24.3×).
+- **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
+  charges a probe in flight across the boundary to **both** windows, and the `DEL` between them means
+  the windows are adjacent rather than gapped. ⚠️ **Whether a double-charge actually occurred in the
+  90 000 floor arm is NOT established** — an earlier revision of this bullet asserted *which* probe
+  it was, which the log refutes: that arm's restore column has `query_samples` 1 and a 286 ms window,
+  so its single probe was blocked across essentially the whole window — released at the restore's end
+  it started ≈0.700 s, **inside** the restore window and after the dump closed at ≈0.652 s. So the
+  restore-column figure (237.4 ms) is restore-only, and the 475.8 ms probe is dump-only. The
+  non-partition property follows from the windows themselves, not from this pair, and it moves no
+  published verdict: the index arms' restores outrun their dumps by **2.5–24×** (vector
+  12.2–19.3×, fulltext 2.5–3.4×, both 15.3–24.3×).
 - **In the `both-kept` arm the two kinds share one catalogue row** (both are declared on `:Doc`), so
   `numDocuments` is not independent per kind and the VECTOR entry carries the FULLTEXT term count
   (`terms` 25 035 / 450 035 in the logs). Population independence comes from the **live probe**, not

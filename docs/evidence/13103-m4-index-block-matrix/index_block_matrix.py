@@ -48,12 +48,14 @@ Usage::
     python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py <port> <nodes> \
         [--arms noindex,vector-kept,fulltext-kept,both-kept]
 
-Exit codes: **2** INVALID HARNESS — four refusals: an index was not populated before the
-restore; it did not come back populated after it; the payload did not come back whole; the
-bystander took no successful samples at all; or (index arms only) no bystander sample
-overlapped the restore window — which is fail-closed for BOTH "the instrument missed the
-block" and "the restore was shorter than the 50 ms poll", i.e. below this instrument's own
-resolution. A missing reading is a REFUSAL, never a proceed.
+Exit codes: **2** INVALID HARNESS, on any of these — a count word kept against a list
+just drifts, so there is none: the server reports no graph module; an index was not
+populated before the restore; it did not come back populated after it; the payload did
+not come back whole; the bystander took no successful samples at all; or (index arms
+only) no bystander sample overlapped the restore window — which is fail-closed for BOTH
+"the instrument missed the block" and "the restore was shorter than the 50 ms poll",
+i.e. below this instrument's own resolution. A missing reading is a REFUSAL, never a
+proceed.
 """
 
 from __future__ import annotations
