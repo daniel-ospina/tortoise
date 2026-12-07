@@ -27,10 +27,12 @@ graph or a record the product uses.
 **Model:** `deepseek-v4-flash` (the extraction default), one run per side.
 **Completeness:** **12 of 12 captures landed** — `passes[*].documents[*].ok` is `true` and
 `result.status` is `"ok"` on every row, 0 `WriteNotLandedError`, 0 retries, 0 truncated. Every count below has
-its own denominator; none is a lower bound. ⛔ **"Clean" in this bundle means exactly that and nothing else** —
-all twelve captures landed; it is **not** the graph audit's `clean` flag, which is `false` on all five
-committed receipts (including this one), and a reader who checks `audit.summary.clean` will find `false` there
-without the run being incomplete.
+its own denominator; none is a lower bound. ⛔ **When this report calls a run or a bundle "clean" it means
+that, and only that** — all twelve captures landed. It is **not** the graph audit's `clean` flag, which is
+`false` on all five committed receipts (including this one), so a reader who checks `audit.summary.clean` will
+find `false` there without the run being incomplete. The word is also used of a *leg* passing (§4's "the
+entity leg is clean") and of a relation set being duplicate-free (§3's "not clean on re-ingestion") — a
+different subject, stated here so the three senses are not conflated.
 **Cost:** 46 LLM calls, **329,093 prompt + 46,071 completion tokens** (375,164 total), **$0.0325**, and
 `calls_without_cost` is **0 on all 46 calls** — the product priced its own extraction on this run (the
 `31a320e392` run recorded `cost_usd: 0.0` on all 47). ≈71× token amplification over the 5.3k-char corpus.
