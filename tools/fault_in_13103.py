@@ -61,10 +61,13 @@ from __future__ import annotations
 
 import sys
 
-# #5128: refuse a <3.12 interpreter BEFORE the imports below — a module-level
-# 3.11+-only import would fail first and unattributed (the guard shape
-# `tools/ci_selection.py` carries, and `tests/test_entry_point_python_guard.py`
-# requires of every `tools/` entry point).
+# #5128: refuse a <3.12 interpreter BEFORE the imports below. This file's own
+# module-level imports are 3.9-safe (`argparse`, `json`, `os`, `statistics`,
+# `time`, `pathlib`; `psycopg2` is imported lazily), so the reason here is the
+# repo contract (`pyproject` `requires-python = ">=3.12"`) plus the corpus rule
+# `tests/test_entry_point_python_guard.py` applies to every `tools/` entry
+# point — not an import that would fail first unattributed (the shape
+# `tools/ci_selection.py` carries).
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/fault_in_13103.py requires Python >= 3.12 (got "
