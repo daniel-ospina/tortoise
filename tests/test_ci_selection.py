@@ -23240,6 +23240,12 @@ _VALUELESS_GIT_OPTS = frozenset({
 })
 
 
+#: The candidate a locator that ran out of budget hands back. It is NOT a git subcommand and is
+#: deliberately NOT a member of `_READ_ONLY_GIT`, so hitting a bound REDS the arm ("cannot be
+#: parsed") instead of certifying the line.
+_UNPARSED_GIT = "<unparsed-git-invocation>"
+
+
 def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
     """Every token that could be the SUBCOMMAND of a `git` invocation, given unknown option arity.
 
@@ -23248,16 +23254,19 @@ def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
     `git --attr-source log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
     value of `--attr-source` and `rm` as the subcommand.
     """
-    if not toks or depth > 8:
+    if not toks:
         return set()
-    # ⛔ PAST THIS POINT IS NOT A PERMISSION, IT IS A REFUSAL. The recursion bounds are there to stop
-    # an adversarial option run from exhausting the stack; a guard that answers `set()` at the bound
-    # would FAIL OPEN, and its own comment two lines up promises an unlisted option "can only ADD
-    # candidates, never hide one". So the bound returns a token that can never be in
-    # `_READ_ONLY_GIT`, which reds the arm instead of clearing it (measured: 66 tokens after `git`
-    # hid `rm -f docs/evidence/…/capstone.log` and the arm stayed GREEN).
-    if len(toks) > 64:
-        return {"<git invocation too long to grade — refused, not skipped>"}
+    # ⛔ PAST THIS POINT IS NOT A PERMISSION, IT IS A REFUSAL. The recursion bounds exist to stop an
+    # adversarial option run from exhausting the stack; a guard that answers `set()` at a bound
+    # would FAIL OPEN, and the paragraph above promises an unlisted option "can only ADD
+    # candidates, never hide one". So BOTH bounds return a token that can never be in
+    # `_READ_ONLY_GIT`, which reds the arm instead of clearing it. Measured on this file's own
+    # helper (review pass 19): `['rm','-f', *63 paths]` (65 tokens) came back `[]` under the old
+    # LENGTH cap, and `['-p']*k + ['restore']` came back 1, 1, 0 at k = 7, 8, 9 under the old DEPTH
+    # cap — so `git rm -f` with enough paths, or a write behind nine unknown global options, was
+    # certified GREEN while git executed it.
+    if depth > 8 or len(toks) > 64:
+        return {_UNPARSED_GIT}
     tok = toks[0]
     if not tok.startswith("-"):
         return {tok}
@@ -23370,6 +23379,29 @@ def _git_subcommands(text: str) -> list[tuple[str, str]]:
 #: gate reads. `$GITHUB_OUTPUT`/`$GITHUB_STEP_SUMMARY` are how a step legitimately reports, so they
 #: are not subjects; the tool's own file and the evidence corpus are.
 _SIBLING_WRITE_SUBJECTS = ("tools/capstone_preregistration_check.py", "docs/evidence/")
+
+
+def _sibling_write_targets(text: str) -> list[str]:
+    """The write-subject paths a sibling `run:` body writes into, by ANY write spelling.
+
+    ⛔ A REDIRECT IS NOT THE ONLY WRITE. The first form shipped here graded `>`/`>>` only, so an
+    ALLOW-LISTED subcommand carried the write itself: `git diff --output=<path>` / `git log
+    --output=<path>` / `git show --output=<path>` write the named file with rc=0 and no `>` anywhere
+    in the text, so the arm read GREEN while an allowed subcommand overwrote the corpus the gate
+    measures (measured by review pass 19: `git diff --output=docs/evidence/.../capstone.log HEAD`
+    wrote 128 bytes and the guard passed). Both spellings of the switch are graded (`--output=<path>`
+    and `--output <path>` are the same argument to git), because a write is a write whichever side
+    of the `=` the path lands on.
+
+    Kept as a HELPER rather than inline so the contract has a reader that does not depend on
+    `python-ci.yml` containing the shape — an unexercised refinement is indistinguishable from its
+    absence (see `test_the_sibling_write_arm_grades_every_write_spelling`).
+    """
+    return sorted(
+        subject for subject in _SIBLING_WRITE_SUBJECTS
+        if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}", text)
+        or re.search(rf"--output(?:=|\s+)[\"']?[^\s|;&\"']*{re.escape(subject)}", text)
+    )
 
 #: The bundles the required step must keep reading. ADDING one is free; DELETING one silently stops
 #: that bundle's ordering half from running anywhere WITH history (the in-test arm passes
@@ -23624,13 +23656,12 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     # or backslash survives above, so the text IS the argv) also moves this from a spelling list to
     # the property: EVERY token starting with `-` is a flag, whatever its length, and `--dir=x`
     # counts as `--dir`.
+    # (No prefix assertion here. The `re.match(r"python3( -u)? tools/capstone_preregistration_check
+    # \.py ", run)` arm above already pins the first tokens, so a second arm could never be the row
+    # that reds — the same unreachable dead weight `_SHELL_OPERATORS` was deleted for (review pass
+    # 10). `argv` is still needed: the flag allow-list below grades its TAIL.)
     argv = shlex.split(bare)
-    assert argv[:1] == ["python3"] and argv[1:2] in (["tools/capstone_preregistration_check.py"],
-                                                     ["-u"]), (
-        f"the command must start `python3 [-u] <tool>` — the prefix assertion above pins it: {argv}")
     tool_argv = argv[2:] if argv[1] == "-u" else argv[1:]
-    assert tool_argv[:1] == ["tools/capstone_preregistration_check.py"], (
-        f"the second token must be the tool itself: {argv}")
     rest = tool_argv[1:]
     flags = {tok.split("=", 1)[0] for tok in rest if tok.startswith("-")}
     assert flags <= _GATE_FLAGS, (
@@ -23730,7 +23761,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # treadmill as enumerating step labels, one level down. The allow-list below is what makes
         # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
         # unable to hide one.
-        subs = _git_subcommands(_executable(sibling_run))
+        sibling_code = _executable(sibling_run)
+        subs = _git_subcommands(sibling_code)
         mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
         assert not mutated, (
             f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not "
@@ -23738,14 +23770,13 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
             "`git switch`/`merge`/`read-tree` the tree, or `git fetch --depth=1` a complete clone "
             "into a shallow one — and the ordering half then measures evidence this commit never "
             f"carried. Allowed: {sorted(_READ_ONLY_GIT)}")
-        targeted = sorted(
-            subject for subject in _SIBLING_WRITE_SUBJECTS
-            if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}",
-                         _executable(sibling_run))
-        )
+        # ⛔ A REDIRECT IS NOT THE ONLY WRITE — see `_sibling_write_targets`, which grades both the
+        # redirect and an allow-listed subcommand's own `--output` switch.
+        targeted = _sibling_write_targets(sibling_code)
         assert not targeted, (
-            f"`{gate_job_id}` step {step.get('name')!r} REDIRECTS into {targeted} — the same "
-            "false pass as a `git restore`, one shell redirect instead of one subcommand")
+            f"`{gate_job_id}` step {step.get('name')!r} WRITES into {targeted} — by a shell "
+            "redirect or by an allow-listed subcommand's `--output` switch, the same false pass as "
+            "a `git restore`, one write instead of one subcommand")
 
     assert not gate_job.get("defaults"), (
         f"`{gate_job_id}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
@@ -23765,9 +23796,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     assert step.get("if") in _ALWAYS_FORMS, (
         "the aggregate's ONE step must run unconditionally — a step-level `if: false` skips it and "
         f"the job still concludes success: {step.get('if')!r}")
-    assert not step.get("env"), (
-        f"the aggregate step must carry no `env:` - a `BASH_ENV`/`PATH` hook there exits 0 with "
-        f"the sweep never running: {sorted(step.get('env') or {})}")
+    # (No `step["env"]` arm: the key allow-list two assertions up refuses the `env` KEY outright,
+    # so an arm about its VALUE could never be the row that reds — dead weight by the same rule.)
     assert not aggregate.get("env"), (
         "`python-ci-gate` must carry no job-scope `env:` either — the aggregate is the ONE required "
         f"check, so a `BASH_ENV`/`PATH` key at ITS scope is the same false PASS: {sorted(aggregate.get('env') or {})}")
@@ -23811,6 +23841,11 @@ def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
         f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
         f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
         "git --attr-source log rm -f docs/evidence/x": {"rm"},  # unknown-arity option
+        # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
+        # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
+        # write behind nine unknown global options — `git -p`×9 `restore docs/evidence/` was GREEN.
+        f"git {'-p ' * 9}restore {subject}": {_UNPARSED_GIT},
+        f"git rm -f {' '.join(f'f{i}.log' for i in range(63))}": {_UNPARSED_GIT},  # (LENGTH bound)
         "git -C. rev-parse HEAD": set(),                    # attached value, READ-ONLY
         'git --git-dir="$PWD/.git" rev-parse HEAD': set(),  # attached value, quoted, READ-ONLY
         "git --git-dir .git rev-parse HEAD": set(),         # separated value, READ-ONLY
@@ -23823,6 +23858,36 @@ def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
         assert mutated == expected, (
             f"the sibling-git arm must grade {body!r} as {sorted(expected)}, got {sorted(mutated)} "
             f"(all candidates: {sorted(found)})")
+
+
+def test_the_sibling_write_arm_grades_every_write_spelling():
+    """The write-subject arm's contract, table-driven, for the same reason the locator's is.
+
+    ⛔ WHY THIS EXISTS. The sibling arms must refuse a step that WRITES what the gate measures, and
+    the first form shipped here graded a shell REDIRECT only. That left the write available through
+    an ALLOW-LISTED git subcommand's own output switch — `git diff --output=docs/evidence/…` writes
+    the file with rc=0 and contains no `>` at all — so the arm certified a step that overwrote the
+    evidence corpus (measured, review pass 19: 128 bytes written, guard GREEN). The fix is worth
+    nothing if only the real `python-ci.yml` can exercise it: the workflow holds no `--output`,
+    so the refinement would be inert and the next cleanup could drop it silently.
+    """
+    corpus = "docs/evidence/7949-capstone/capstone.log"
+    contract = {
+        f"echo x > {corpus}": ["docs/evidence/"],            # plain redirect
+        f"git diff HEAD >> {corpus}": ["docs/evidence/"],    # append
+        f"git diff --output={corpus} HEAD": ["docs/evidence/"],        # attached switch
+        f"git diff --output {corpus} HEAD": ["docs/evidence/"],        # separated switch
+        f'git show --output="{corpus}" HEAD': ["docs/evidence/"],      # quoted value
+        "git show --output=tools/capstone_preregistration_check.py HEAD":
+            ["tools/capstone_preregistration_check.py"],
+        # …and the legitimate shapes stay free, or the arm is a false block:
+        "git diff --no-renames --name-only HEAD > /dev/null": [],
+        "git rev-parse --verify --quiet HEAD": [],
+    }
+    for body, expected in contract.items():
+        got = _sibling_write_targets(_executable(body))
+        assert got == expected, (
+            f"the sibling-write arm must grade {body!r} as {expected}, got {got}")
 
 
 def test_required_gate_covers_the_long_legs():
