@@ -1,0 +1,234 @@
+# Evaluation design — #14936
+
+**Stage:** Plan (first deliverable, per the owner's method redirect of 2026-12-07).
+**Status:** design. No run has been executed. Every number below is either a **measured anchor** (cited) or
+**PENDING** — there are no invented values.
+**Supersedes:** the eval section of `2026-12-01-issue-14936-epic-scope.md` §7, on four points the owner has
+since ruled on (dual track, per-stage attribution, steps 2/3 in scope, and the no-summariser arm).
+
+---
+
+## 0. The one-line summary
+
+**Two tracks, run cheaply and repeatedly.** A **LongMemEval subset** (10–50 questions) tells us we have not
+broken general long-term memory. A **business operating-model set** — which is what Tortoise is supposed to
+be good at, and which LongMemEval cannot measure — tells us whether the fix works. The cheapest, most
+decisive experiment comes first: **run without the summariser at all**.
+
+---
+
+## 1. Why two tracks, in the owner's words
+
+> *"runnign 10-50 long mem eval questions helps us elanr more abiut what's workigna nd not. longmeme eval
+> doens't help su elanr if we'r eproperly mappign the business oepraiton model, strategy, organsiaiton
+> desing,e tc which is what torotise shoudl optimsie for (noting that if longmemeveal is not good then we'll
+> have issues too, so dieally we do both while keepign speed fine and cost manageable)"*
+
+| track | question it answers | what it CANNOT tell us |
+|---|---|---|
+| **A — LongMemEval subset** | Did we regress general long-term recall/QA? Are we still competitive externally? | Anything about the business operating model. It is chat-history QA. |
+| **B — business operating model** | Are we actually capturing actors, processes, rules, cause-effect, decisions-with-reasoning? | Whether we broke general memory — it is a small, hand-built set. |
+
+**Neither substitutes for the other.** A green Track A over a broken Track B is precisely the failure this
+epic exists to prevent, and a good Track B with a red Track A means we fixed one thing by breaking another.
+
+---
+
+## 2. Track A — LongMemEval subset
+
+**The machinery already ships — in two pieces, and they are not interchangeable.**
+
+```bash
+# 1. the MEASUREMENT slice: deterministic, type-stratified, 50 questions
+python -m tools.longmem_eval.run_protocol run 3        # writes pilot_stratified_50.json
+
+# 2. run an arm against it
+python -m tools.longmem_eval.run --data pilot_stratified_50.json
+
+# wiring smoke only — first-N-in-dataset-order, NOT a measurement subset
+python -m tools.longmem_eval.run --split s --limit 10
+```
+
+⚠️ **`--limit N` is not the measurement subset.** It takes the first N in dataset order, so its composition
+is an accident of file order. `run_protocol.py` is the stratified slice (see below), and
+`tests/test_run_protocol.py:174-180` pins that the protocol uses it and **not** `--limit 50`.
+
+**Speed — measured anchor, not an estimate.** The run report records a pilot at **4 m 16 s for 10 questions
+at 3 workers** (`docs/benchmarks/longmemeval-500q/run-report.md` §6). ⇒ 10 questions ≈ 4 min; 50 ≈ 20 min.
+That is fast enough to run per-arm, which is the whole point.
+
+**Cost.** `HARD_STOP_USD = 10.00` is pre-registered for the **500-question** run, so a 10–50 question subset
+is a small fraction of that. Read `tools/longmem_eval/costing.py` for the per-run figure; record the actual
+per-run spend in the report rather than quoting a projection.
+
+**⚠️ RULE — the subset baseline does not exist yet.** The 500-Q report has `run_status: PENDING` and every
+metric `PENDING`; it has never been executed. So "did we regress" has nothing to compare against on the
+subset. **Establish the subset baseline at the current head FIRST**, and pin it, before any arm is measured.
+An arm compared to an empty baseline is not a comparison.
+
+**Composition: the stratified slice ALREADY SHIPS — do not write one.** ⚠️ Two of this repo's own tools look
+like the answer and one of them is not:
+
+- **`tools/longmem_eval/build_cohorts.py` is NOT a stratified sampler.** Verified on `main`: it returns three
+  **pinned fixed slices** — `tail` = `instances[150:250]` (100 questions), `head` = the first 50
+  `single-session-user` items, `ms_tail` = the multi-session items inside the tail — and its CLI offers only
+  `--cohort {tail,head,ms_tail,both}`. No random, sample or shuffle path exists in it.
+- ✅ **`tools/longmem_eval/run_protocol.py` IS the stratified sampler, and it is deterministic.** It ships
+  `stratified_slice_indices()` (round-robin across question types, no RNG, source order — `:556`),
+  `_build_stratified_slice()` which emits `pilot_stratified_50.json` (`:635`), and it **refuses** a slice
+  spanning fewer than `STRATIFIED_MIN_TYPES = 2` question types (`:126`, `:535`). Reach it with
+  `python -m tools.longmem_eval.run_protocol run 3` (or `plan`).
+
+**⇒ Use `run_protocol.py` for the 10–50 question slice.** `tests/test_run_protocol.py:174-180` pins that the
+protocol's third step runs `--data pilot_stratified_50.json` and **explicitly not `--limit 50`** — which is
+exactly this design's mistake, already pinned so it cannot recur. `--limit N` (first-N-in-dataset-order) is
+acceptable only for a wiring smoke test, never for a measurement.
+
+**Either way, record the exact question ids** in the report's provenance. A subset whose membership is not
+pinned cannot be compared across arms, which would make every later number unfalsifiable.
+
+**Also required by the existing protocol:** the belief layer must be armed (`--activate-beliefs`), or every
+claim reads the neutral `0.50` of an unmeasured prior (`#2598`, `#8486`). An un-armed run is EP-inert and its
+numbers do not mean what they appear to mean. Report the posture (`activated` / `partial` / `inert` /
+`unknown`) and describe results as *"for the N of M questions whose claims carry a measured posterior"*.
+
+---
+
+## 3. Track B — the business operating model
+
+**What it must measure.** Six classes, taken from the epic's own problem statement:
+
+1. **actors and roles**, and what each is responsible for
+2. **processes** — the steps, their order, their trigger, their outcome
+3. **rules and constraints** — what must/must not happen, thresholds, approvals, exceptions
+4. **cause and effect** — "when X happens we do Y, because Z"
+5. **systems and artefacts** a process touches, by name
+6. **decisions and their reasoning**, including the tradeoff
+
+**⛔ The gold set is the bottleneck, and it is thin.** Stated honestly:
+
+| what exists today | size | why it is not enough |
+|---|---|---|
+| the 150-row ladder | 3 source documents, **65 A-class rows** (A = 17 / 30 / 18) | **effective n = 3.** Items inside a document are not independent draws, so the usable sample is three documents, not 65 items |
+| `eval/how-to-use-tortoise/step1/inputs.json` | **10 entries**, **143–440 chars each** | a **layer/kind classification** gold ("a subject vs an event"), not an operating-model gold. The epic reuses it as a **format reference** only |
+
+**⇒ Before Track B can detect anything but gross change, it needs more business documents**, hand-annotated
+for the six classes above. That annotation is the largest single cost in this plan and it is unavoidable —
+the alternative is to grade against the ladder that was used to design the change, which is circular
+(`§5`).
+
+**Sources to annotate, in priority order:** (a) an approved procedure or operations manual with a real
+approval chain; (b) a strategy document with explicit decisions and their reasoning; (c) an organisational
+description with roles and reporting lines; (d) one deliberately **low-signal** document (boilerplate,
+version history, repeated headers) as the over-retention control.
+
+**A length control is mandatory.** The ten frozen inputs are all *under* the 8,000-character transcript cap,
+so on those the mapping stage already receives the raw text and the summariser is not the only carrier —
+**the defect cannot manifest there**. At least one Track B document must be **over** the cap, because that is
+the regime the epic exists for.
+
+---
+
+## 4. Per-stage attribution — the owner's requirement
+
+> *"we need the eval to record the middle steps so we can see where the loss happens so step 2 and 3 are also
+> optimised"*
+
+For **every** gold item, record its fate at each stage — one of *kept / dropped / fragmented / merged*:
+
+| stage | what it is | what we record |
+|---|---|---|
+| **S1 — summarise** | the source becomes a narrative | is the item present in the S1 narrative text? (a substring/semantic containment check against the gold item) |
+| **S2 — map** | the narrative becomes individual points | did an emitted point match the gold item? |
+| **S4 — merge** | near-duplicates fold together | did the item survive merging as a distinct point? |
+
+**This yields the stage-wise oracle**, which is what makes a loss actionable: *"if S2 were perfect, what would
+we recover?"* — the upper bound each stage could contribute. Without it, a null end-to-end result cannot
+distinguish *"the summary lost it"* from *"the mapper dropped what the summary kept"*, which is exactly the
+situation the scope doc was in.
+
+**⚠️ The no-summariser arm (§6 arm 1) has only two stages.** Attribution must handle a variable stage count,
+and the report must say which shape it measured.
+
+**⚠️ A third deleter exists below S2.** `ANTI_ROUTINE_EXCLUSION` (`extractor_v2.py:439`, rendered into **both**
+S2 and S4) can remove an item the summary kept, and a granularity change does not touch it. The attribution
+record must include it, or "S2 lost it" will be attributed to the mapping prompt when a separate filter did it.
+
+---
+
+## 5. The loss function and the gate
+
+**Headline: `lost_evidence = 1 − recall(A)`.** Dropped, fragmented and merged all count as lost. A plain
+accuracy score would not do: published re-analysis found plain and cost-weighted metrics disagree about which
+system is best in **55 %** of cases, and the accuracy-best system had lost **63.3 %** of relevant items.
+
+**Two gates.**
+
+1. **Effect** — `lost_evidence` improves by at least a **pre-declared MDE**, document-paired, across ≥3
+   repeats with non-overlapping ranges, **and it must hold on a blind held-out source that is GATING**.
+2. **No regression — hard fail.** No arm may drop an item in the **baseline reference set**, in **any**
+   repeat. The reference set is the **UNION** of what baseline kept in any of its repeats, because baseline
+   is itself stochastic — union is the stricter choice, which is the direction the owner's asymmetry points.
+
+**A run that satisfies (1) but violates (2) is a FAIL. (2) without (1) is a null result, not a win.**
+
+**Circularity.** A second annotator on the same rows does not break it. What does: pre-register the arms, the
+MDE and the tolerances **before** the held-out source is opened; grade **blind** (the grader is not the arm
+designer); report the held-out result as **gating**.
+
+---
+
+## 6. Arms — cheapest and most decisive first
+
+| # | arm | change | why it is worth a run |
+|---|---|---|---|
+| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage read the raw source directly instead of the S1 narrative — in practice, lift `_SOURCE_TRANSCRIPT_CAP` (8,000 chars) so `_render_source_transcript` stops returning `""` for large sources | **Tests the epic's premise.** If this recovers the lost items at acceptable cost, the whole "fix the summariser's instruction" approach is unnecessary — you bypass the stage instead. Nearly free to run: no new code path, one constant, and S2 already consumes the raw transcript for sources under the cap. **Cost risk:** S2 input grows from a ~1,500-token summary to the whole document (the ladder's sources are 55k–492k chars), so measure spend, not just quality |
+| **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
+| **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
+| **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
+| **5** | pack exclusions | per-domain exclusions, **weakest-wins** (another pack's inclusion removes the item from exclusion) | tests the owner's exclusion design, and whether exclusions are "too harsh" |
+| **6** | keep-side kinds account | the instruction states the **kinds we want**, not only the kinds we drop | the owner's instruction-shape change |
+| **7** | per-shape labels | parser-tagged `step/approval/role/rule/decision` steering one shared prompt | permitted by the ruling; nothing emits these labels yet |
+| **8** | container-kind context | a modular paragraph keyed on document / chat log / agent session | **permitted but sequenced last** — and possibly the wrong instrument if signal-to-noise is the real axis |
+
+**Arms are single-variable.** One change per run. Attribution (§4) is recorded on every arm, so a null
+end-to-end result is still diagnostic.
+
+**Cost of arm 1 is the one to watch.** It is the only arm that *increases* per-document token spend
+substantially, and the extraction meter is customer-visible (`#4495`: extraction usage is billed in tokens).
+A quality win there has to be priced.
+
+---
+
+## 7. Protocol
+
+1. **Baseline first.** Track A subset baseline at the current head, pinned. Track B baseline on the annotated
+   set.
+2. **One arm, one run set.** ≥3 repeats, same sources, same render mode. Both `verbose` and `compact` —
+   the compact render gates pack granularity on a fixed dev/product-strategy trigger list, so an arm measured
+   only under compact would be reading the renderer, not the content.
+3. **Attribution recorded every run** (§4).
+4. **Cost and latency recorded every run** — `tools/longmem_eval/costing.py`.
+5. **Direction, then confirmation.** A promising arm is confirmed on the larger Track B set and then promoted
+   to Track A. **Promotion rule: a Track B winner that regresses the Track A subset does not ship.**
+6. **Every number reproducible** from a committed command plus its output.
+
+---
+
+## 8. What this design explicitly does NOT do
+
+- **It does not prove the loss is closed** — only that it shrinks on this set.
+- **It does not use LongMemEval to judge business fidelity.** Two tracks, two jobs.
+- **It does not let a summary-grade signal stand in for an extraction-grade one** on sources above the cap.
+- **It does not begin until the subset baseline exists** — comparing an arm to nothing is not a measurement.
+
+---
+
+## 9. Open, and blocking
+
+1. **Track B gold set size.** Currently 3 documents / effective n=3. Needs annotation before fine changes are
+   detectable. **This is the critical path.**
+2. **The Track A subset baseline** — never executed; the 500-Q report is `PENDING`.
+3. **The MDE and tolerances** — set before the first run, not after.
+4. **Whether arm 1 changes the epic.** If skipping the summariser dominates, this becomes a different piece
+   of work with a much smaller surface.
