@@ -6987,10 +6987,15 @@ def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
         f"{mapped['error']!r}")
 
     # ⛔ AND A NON-JSON VALUE MUST NOT TURN A REFUSAL INTO A CRASH (review P2). Both
-    # halves of one envelope are rendered by the same normaliser: `bytes` decodes and a
-    # `set` becomes a list, so `json.loads` succeeds and the MCP seam's own
-    # serialisation cannot raise on a refusal.
-    exotic = {"code": "weird", "blob": b"\xff\xfe", "tags": {"a", "b"}}
+    # halves of one envelope are rendered by the same normaliser: `bytes` decodes, a
+    # `set` becomes a list and a non-finite float cannot emit the bare `NaN` strict JSON
+    # rejects — so `json.loads` succeeds and the seam's own serialisation cannot raise.
+    exotic = {"code": "weird", "blob": b"\xff\xfe", "tags": {"a", "b"},
+              "ratio": float("nan"),
+              # reserved: `_mcp_result_count` reads this key, so a REFUSAL must never
+              # publish it — a non-null count on a failed call is a plausible wrong
+              # number in the series whose contract is "exact or refused".
+              "results": [1, 2, 3]}
 
     def _refuse_exotic(*_a, **_k):
         raise _ha.HTTPException(status_code=500, detail=exotic)
@@ -7001,10 +7006,48 @@ def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
             conversation=_CONV, harness="claude", session_id="s-11231-exotic")
 
     parsed = json.loads(weird["error"])
-    assert set(parsed) == {"code", "blob", "tags"}, (
+    assert set(parsed) == {"code", "blob", "tags", "ratio", "results"}, (
         f"a non-JSON detail lost a key instead of being rendered: {weird['error']!r}")
     assert parsed["blob"] == "\ufffd\ufffd" and sorted(parsed["tags"]) == ["a", "b"], (
         f"a non-JSON value was not normalised: {weird['error']!r}")
+    assert parsed["ratio"] == "nan", (
+        f"a non-finite float left the message unparseable: {weird['error']!r}")
+    assert "results" not in weird, (
+        "a detail published a key the seam reads as a result count on a FAILED "
+        f"call: {dict(weird)!r}")
+
+    # ⛔ AND A PAYLOAD THAT DEFEATS THE READER IS STILL A REFUSAL, NOT A CRASH (review
+    # P2). A virtually-registered `Mapping` has none of the ABC's `get`/`items` mixins;
+    # the renderer and the typed block both degrade instead of raising out of the
+    # `except` arm that runs them.
+    from collections.abc import Mapping as _Mapping
+
+    class _GetOnly:
+        def __init__(self):
+            self._d = {"code": "x"}
+
+        def __getitem__(self, key):
+            return self._d[key]
+
+        def __len__(self):
+            return len(self._d)
+
+        def __iter__(self):
+            return iter(self._d)
+
+    _Mapping.register(_GetOnly)
+
+    def _refuse_virtual(*_a, **_k):
+        raise _ha.HTTPException(status_code=503, detail=_GetOnly())
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_virtual)
+        virtual = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-virtual")
+
+    assert virtual.get("status") == 503 and isinstance(virtual.get("error"), str), (
+        "a detail that defeats the reader crashed the tool instead of degrading to a "
+        f"refusal: {dict(virtual)!r}")
 
     tok_org = _current_org_id.set("team-11231-repr")
     tok_scope = _current_scopes.set(["team:manage"])

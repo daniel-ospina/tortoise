@@ -143,7 +143,7 @@ _EXECUTED_CONCLUSIONS = frozenset({"success", "failure", "timed_out"})
 # the verdict job itself, and a verdict that credits itself measures nothing.
 _UNCONDITIONAL_LEGS = frozenset({
     "changes", "manifest-integrity", "workflow-lint",
-    "test-d14-hosted-api", "test-record-postgres", "surface-guard",
+    "test-d14-hosted-api", "test-record-postgres", "surface-guard", "ruff",
 })
 
 

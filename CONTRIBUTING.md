@@ -395,10 +395,28 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
 > not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
 > address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is KEPT — this PR
-> changes only its own explanatory prose, never its resolver — and
-> still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
-> `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
-> needs is still legal and still gated. (2) *"a design's own
+> changes only its own explanatory prose, never its resolver — so an address pin that a
+> customer-facing artefact needs is still legal, and the resolver is still there to gate it.
+> What changed is that the module now has **no caller**: its only two importers were the
+> `tests/test_7949_capstone_measure.py` and `tests/test_7949_capstone_verdict_check.py` arms
+> this PR deleted, so nothing is currently checked through it. ⚠️ STATUS 2026-12-06 (recorded, not a ruling): the
+> `main`-red fix DELETED four of the address pins in those two files — the four that were red
+> (`test_the_bundles_cites_resolve_where_the_bundle_says_they_do`,
+> `test_the_readmes_line_citations_resolve_to_the_symbols_they_name`,
+> `test_the_probes_line_citations_resolve_too`, and
+> `test_a_stale_cite_in_the_readme_or_probe_names_the_resolved_line`), each red because a number
+> in a document had drifted from the tree. ⛔ THIS NOTE DOES NOT CLAIM THE CLASS IS GONE FROM
+> THOSE FILES: they still carry address pins (e.g.
+> `test_7949_capstone_measure.py::test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name`,
+> `::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`, and
+> `test_7949_capstone_verdict_check.py::test_the_epic_scopes_verdict_gate_cites_resolve_where_they_say`),
+> each of which re-reds `main` on the next insertion above its cite. Deleting those is the same
+> action and the same rule; it was not done here because they were GREEN at this head and this
+> lane's scope was the red set. The carve-out's PERMISSION is unchanged (an address pin a
+> customer-facing artefact needs is still legal and still gated) and `tests/_cite_resolution.py` is
+> still KEPT; what changed is that it currently has NO caller. Whether the repo keeps a
+> consumer-less resolver, and whether the surviving address pins go, are the owner's calls,
+> recorded here rather than taken. (2) *"a design's own
 > table stays internally consistent"* — a document's own arithmetic is not behaviour either, so
 > a pin that recomputes a report's stated totals from its own rows was NOT kept: it reds when the
 > prose moves and never when the product misbehaves. ⛔ The carve-out's remaining example — *"a
