@@ -1,7 +1,8 @@
 """M4 (#13103) — does a KEPT index block a restore? A FOUR-ARM matrix on ONE payload.
 
 ``docs/architecture/SEARCH-ARCHITECTURE.md`` §7 removes the VECTOR index from the graph
-(§12.1c moves it to Postgres) and **KEEPS** the fulltext index (decision item 2, §6.2).
+(`STORAGE-ARCHITECTURE.md` §12.1c moves it to Postgres) and **KEEPS** the fulltext index
+(`SEARCH-ARCHITECTURE.md` §6.2 decision item 2).
 It then says, of itself, that the block was *"measured for the VECTOR index; whether a
 fulltext or range index blocks a restore the same way is not measured in that record"*,
 and hands that leg to M4.

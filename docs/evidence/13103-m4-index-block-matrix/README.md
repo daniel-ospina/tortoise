@@ -45,7 +45,8 @@ arm's cycle — not one baseline stretched across all four. The per-arm values a
 ## 1. The leg this settles, and why it was still open
 
 `docs/architecture/SEARCH-ARCHITECTURE.md` §7's window **removes** the vector index from the graph
-(§12.1c) and **KEEPS** the fulltext index (decision item 2, §6.2). The record says of itself that
+(`docs/architecture/STORAGE-ARCHITECTURE.md` §12.1c) and **KEEPS** the fulltext index
+(`docs/architecture/SEARCH-ARCHITECTURE.md` §6.2 decision item 2). The record says of itself that
 the block was *"measured for the VECTOR index; whether a fulltext or range index blocks a restore
 the same way is not measured in that record"* — and hands that leg to M4.
 

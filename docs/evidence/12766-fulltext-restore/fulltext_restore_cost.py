@@ -22,11 +22,14 @@ like-for-like same-engine comparison can be built on top of this module
 (``docs/evidence/13103-m4-index-block-matrix/``); this harness's own arms stay
 text-only, because ``build()`` writes no embedding unless ``with_embeddings`` is asked
 for — the committed logs in ``docs/evidence/12766-fulltext-restore/README.md`` §9 are
-unchanged by that keyword. (⛔ Name the file, not just the section: the bare ``§N`` in
-THIS DOCSTRING means a ``SEARCH-ARCHITECTURE.md`` section — not so elsewhere in the module,
-see ``(§4)`` on the bystander join, which is this record's own README — and this paragraph
-has just named the 13103 directory, whose §3 IS a Results section and whose committed logs
-are the EMBEDDING runs, i.e. the opposite of keyword-neutral.)
+unchanged by that keyword. (⛔ Name the file, not just the section. A ``§N`` with NO
+document qualifier in this docstring means a ``SEARCH-ARCHITECTURE.md`` section; a
+``README §N`` names a README, and which one is stated at each use — this docstring cites
+BOTH records' READMEs (§1 is ``docs/evidence/7846-indexed-graph-restore/README.md``'s
+"populated-index gate"; §4 is this record's "the bystander"). A bare ``§4`` at the bystander
+join below is also this record's README. And this paragraph has just named the 13103
+directory, whose §3 IS a Results section and whose committed logs are the EMBEDDING runs,
+i.e. the opposite of keyword-neutral.)
 
 Every arm reports: DUMP / DEL / RESTORE step timings, the WHOLE cycle wall time, the worst
 bystander ``PING`` sampled on a second socket throughout, the post-restore index status and
@@ -47,15 +50,17 @@ because an ``assert`` is stripped under ``python -O``.
 ⚠️ Three harness details are copied from the #7846 record because each was a MEASURED
 correction there, not a style choice:
 
-1. **A populated-index gate before any timer starts** (above; README §1).
+1. **A populated-index gate before any timer starts** (above;
+   ``docs/evidence/7846-indexed-graph-restore/README.md`` §1).
 2. **The bystander's socket timeout is set ABOVE the longest block this harness can
    measure**, so ONE probe spans the block and its latency IS the outage. With a shorter
    timeout, ``redis-py``'s default ``Retry`` lists ``TimeoutError`` in ``supported_errors``,
    so a timed-out PING is silently retried and the call RETURNS with the retry-SUMMED wall
-   time — a true number that cannot tell one 3 s stall from four 0.8 s ones (README §4).
+   time — a true number that cannot tell one 3 s stall from four 0.8 s ones (this
+   record's README §4).
 3. **The bystander is read AFTER its thread is joined** — the one PING that spans the block
    is still in flight when the restore returns, so reading inside the block reports the
-   last COMPLETED probe and understates the outage by everything (README §4).
+   last COMPLETED probe and understates the outage by everything (this record's README §4).
 """
 
 from __future__ import annotations
@@ -74,7 +79,8 @@ import redis
 #: a client timeout anything near that would convert a measurement into a socket error.
 CLIENT_TIMEOUT_S = 1800.0
 
-#: Above any block this harness is likely to see, per README §4: one probe, one number.
+#: Above any block this harness is likely to see, per this record's README §4: one probe, one
+#: number.
 BYSTANDER_TIMEOUT_S = 1800.0
 
 #: The index build is a full pass over the restored graph. The #7846 record's re-create
@@ -368,7 +374,8 @@ class Bystander:
     """A ``PING`` poller on its OWN connection — the instance's serving-ness, measured.
 
     ``socket_timeout`` is deliberately far ABOVE the longest block this harness can
-    measure, so ONE probe spans the block and its latency IS the outage (README §4).
+    measure, so ONE probe spans the block and its latency IS the outage (this record's
+    README §4).
     ``socket_connect_timeout`` stays short: a REFUSED port is a different diagnosis
     (the process died, #8270) and must not be confused with a block.
     """
