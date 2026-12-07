@@ -663,20 +663,23 @@ def _fake_lane_argv(seconds: int = 120) -> list[str]:
     So on Ubuntu CI (`/bin/sh` is dash) the tail is inert, and on every box where
     `/bin/sh` is bash (macOS, Fedora) it is the ONLY thing keeping the lane
     visible. ⛔ Do not "verify" this on Ubuntu and delete the tail: that is the one
-    platform where it cannot fail, and the deletion takes every census arm with it
-    on the platforms where it does. (Review of #14506 measured both rows; the
-    earlier comment here claimed the optimization was POSIX-mandated, which dash
-    disproves.)
+    platform where it cannot fail, and BEFORE `_served_census_env` the deletion took
+    every census arm with it on the platforms where it does. (Review of #14506
+    measured both rows; the earlier comment here claimed the optimization was
+    POSIX-mandated, which dash disproves.)
 
-    ⛔ AND IT IS NOT CURRENTLY FALSIFIABLE FROM THIS FILE (#14948 review P2). After
+    ⛔ AND IT IS NOT CURRENTLY FALSIFIABLE FROM THIS FILE (#14948 review P2) — which
+    is why the paragraph above says BEFORE `_served_census_env` and not "now". After
     `_served_census_env` (#9983) the one in-process `pi_processes()` read here is
     served from the fixture's row table, and the tool reads that same table through
     `PS_STUB_ROWS` — so no arm in this file observes this argv through a REAL `ps`,
-    and deleting the tail would leave the file green on both shells. `test_fleet_state`
-    still pins the matcher (and the `-ww`) end-to-end, so the tail is kept as the true
-    shape of a real lane rather than as something this fixture proves. If a future arm
-    reads an UNSTUBBED census, this warning becomes load-bearing again — do not delete
-    the tail before then.
+    and deleting the tail would leave the file green on both shells (measured:
+    `FAKE_LANE_PROGRAM="/bin/bash"` with the tail deleted still passes all seven arms
+    that start a fake lane and wait on the census). `test_fleet_state` still pins the
+    matcher (and the `-ww`) end-to-end, so the tail is kept as the true shape of a
+    real lane rather than as something this fixture proves. If a future arm reads an
+    UNSTUBBED census, the warning above becomes load-bearing again — do not delete the
+    tail before then.
     """
     return ["pi", "-c", f"sleep {seconds}; :"]
 
