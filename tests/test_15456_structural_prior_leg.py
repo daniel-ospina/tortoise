@@ -212,6 +212,66 @@ class _MintingRefusedProjection:
         return getattr(self._proj, name)
 
 
+class _LabelBrokenGraph:
+    """A real graph whose ONLY failing reads are the per-LABEL traversals.
+
+    The traversal loop runs once per attachment label (``Object``/``Subject``), and
+    each iteration can fail independently. A flat ``report["error"] = …`` inside
+    that loop keeps the LAST failure and evicts the first, so a capture whose two
+    labels both failed reports one of them — the same measured-absence inversion the
+    sibling compose exists to stop, one layer down.
+
+    The injection is scoped to the TRAVERSAL statement (the correlated ``CALL``
+    subquery) rather than to an attachment spelling, because the enrichment read
+    carries both spellings and must keep answering: the arm needs the point-side
+    seeds to exist, and only the traversal to fail. The message is per-label so the
+    assertion can name which half was evicted instead of counting occurrences.
+    """
+
+    def __init__(self, graph):
+        self._graph = graph
+        # Delegate through the PRIVATE verb spelling, as this file's own seeding does
+        # (`_Graph.entity` calls `proj.g._query`): the sweep counts an untyped
+        # `graph.query`/`.update`/`.delete` receiver as residue and its ratchet forbids
+        # a rise, so a test double must not add one.
+        self._write = graph._query
+        self._read = graph._query
+
+    def _fails(self, cypher):
+        text = str(cypher)
+        if "CALL { WITH e MATCH (p:Point)" not in text:
+            return None
+        if "aboutObject" in text:
+            return "object-label blip"
+        if "aboutSubject" in text:
+            return "subject-label blip"
+        return None
+
+    def query(self, cypher, *args, **kwargs):
+        blip = self._fails(cypher)
+        if blip:
+            raise RuntimeError(blip)
+        return self._write(cypher, *args, **kwargs)
+
+    def ro_query(self, cypher, *args, **kwargs):
+        blip = self._fails(cypher)
+        if blip:
+            raise RuntimeError(blip)
+        return self._read(cypher, *args, **kwargs)
+
+    def _query(self, *args, **kwargs):
+        return self._graph._query(*args, **kwargs)
+
+
+class _LabelBrokenProjection:
+    def __init__(self, proj):
+        self._proj = proj
+        self.g = _LabelBrokenGraph(proj.g)
+
+    def __getattr__(self, name):
+        return getattr(self._proj, name)
+
+
 @pytest.fixture()
 def live_backend(monkeypatch):
     """Make `search_graph` believe a real, searchable backend is live."""
@@ -724,8 +784,9 @@ def test_a_newer_swarm_of_turn_echoes_does_not_evict_the_attached_prior(
         monkeypatch, live_backend, graph):
     """#15456 review P2 — the per-entity window must not be spent on TRANSCRIPT.
 
-    The graph-side slice (`collect(p)[0..$fetch]`) runs BEFORE the caller-side
-    turn-echo drop, and this capture's own turn Points are attached to the SAME
+    The graph-side window (a correlated `CALL { … ORDER BY … LIMIT $fetch }`)
+    runs BEFORE the caller-side turn-echo drop, and this capture's own turn
+    Points are attached to the SAME
     Objects a capture resolves (`sdk.session_link` wires
     `(turn Point)-[:aboutObject]->(Object)`, #3664) while carrying `createdAt` —
     so they sort NEWEST-first and, at a 1x fetch, eight of them fill every slot.
@@ -886,6 +947,51 @@ def test_both_enrichment_failures_are_reported_not_just_one(
         f"`error or _rows_msg` loses it silently; got {error!r}")
 
 
+def test_both_label_failures_are_reported_not_just_the_last(
+        monkeypatch, live_backend, graph):
+    """One compose rule, a THIRD site: the per-LABEL traversal loop.
+
+    Not a granular re-pin of the arm above: that one covers the pair of reads that
+    feed the leg, and neither of them is inside this loop. The loop iterates one
+    attachment label at a time, so it can fail twice in one run, and the site was
+    written as a flat `report[\"error\"] = …` — which keeps the second failure and
+    silently drops the first. Reverting that line leaves every other arm green, so
+    the site needs its own falsifier.
+
+    FALSIFIER — value: with seeds on BOTH labels and both traversal queries raising,
+    each failure's own message must be present. A flat assignment yields exactly one.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    datadog = graph.entity("Subject", "Datadog", "vendor")
+    in_object = graph.claim("Acme debugs daily.", attached_to=acme)
+    # A candidate point the point leg retrieves and the enrichment read attaches to a
+    # SUBJECT — which is the only way the Subject bucket gets a seed at all, since the
+    # entity legs derive `object` queries only.
+    on_subject = graph.claim("Datadog is reliable.", attached_to=datadog,
+                            rel="aboutSubject")
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": on_subject, "content": "Datadog is reliable.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(_LabelBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "Acme debugs daily."}]}, "")
+
+    error = search["structural_prior"]["error"] or ""
+    assert "object-label blip" in error, (
+        "the Object label's failure must survive a later label's failure — a flat "
+        f"`report['error'] = …` evicts it; got {error!r}")
+    assert "subject-label blip" in error, (
+        "the Subject label's failure must be reported too, not only the last one; "
+        f"got {error!r}")
+    assert in_object not in _point_ids(search), (
+        "this arm needs BOTH traversals to have failed — otherwise the Object half "
+        "did not fail and the assertion above proves nothing; "
+        f"got {_point_ids(search)!r}")
+
+
 # ── 8b. the per-ENTITY budget is charged per entity, not per label ──────────
 
 
@@ -1007,11 +1113,15 @@ def test_the_leg_is_bounded_per_entity(monkeypatch, live_backend, graph):
     """An entity's contribution is capped, and the cap keeps its NEWEST rows.
 
     The leg quotes this bound in its own docstring ("capped rows **per entity**")
-    and nothing asserted what the slice SELECTS — which matters, because the
-    graph-side `collect(p)[0..$fetch]` cannot rank: `ORDER BY` does not survive
-    the aggregation (measured on FalkorDB 6.0.1), so the ranking has to be the
-    caller's. A dropped rank, or one read off arrival order, ships green
-    otherwise — arrival order kept p4, p5 and p9..p14 of 16 and lost the newest.
+    and nothing asserted what the window SELECTS. That matters twice over: the
+    graph-side slice this leg USED to use (`collect(p)[0..$fetch]`) could not
+    rank — `ORDER BY` did not survive the aggregation (measured on FalkorDB
+    6.0.1: arrival order kept p4, p5 and p9..p14 of 16 and lost the newest) —
+    and the correlated `CALL { … ORDER BY … LIMIT $fetch }` that replaced it
+    ranks, but only the CALLER-side re-cut keeps that true once the echo drop
+    has removed rows. A dropped rank, or one read off arrival order, ships green
+    otherwise. See #15495, which the raw-window half of this arm was filed from
+    and which the correlated form closed.
 
     FALSIFIER — value, not shape: seed MORE than the cap on one entity and read
     the ids back. The fixture timestamps ascend with creation order, so the tail

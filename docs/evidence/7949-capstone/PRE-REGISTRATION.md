@@ -410,7 +410,7 @@ environments are recorded in the evidence log:
   They do not share a default and the CONTROL must not pretend they do: `:1217` (`_vet_enabled`) and
   `:1154` (`_classify_later_enabled`) treat unset as off, but `:1228` (`_value_gate_enabled`) routes
   to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
-  (`is_truthy("1" if raw is None else raw)`), and `:15619` ORs the result into `vet_enabled` — so
+  (`is_truthy("1" if raw is None else raw)`), and `:15644` ORs the result into `vet_enabled` — so
   leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
   treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
   `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
@@ -1078,7 +1078,7 @@ steps:
     - step: S2.3
       condition: >-
         the S2 map left at least one candidate's kind missing or `unclassified`, so
-        `_collect_classify_items` (tortoise/extractor_v2.py:14227, `def _collect_classify_items`) had an item to hand the classifier;
+        `_collect_classify_items` (tortoise/extractor_v2.py:14252, `def _collect_classify_items`) had an item to hand the classifier;
         when the map types every candidate the pass has no work and neither classify pass runs
       idle_evidence: >-
         the run's own classify surface reads enabled=true with empty s2/union, the receipt's
@@ -1207,7 +1207,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | 90 of 90 m2 baseline | `tests/eval/write_path/baselines/m2.json` at this `fixtures_hash` |
 | 53/37, 7/8, 5/9, 21/8 split counts | the per-session sums above, partitioned by §2.1 |
 | 9 of 15 shape coverage (60%) | §1.3, `is_positively_bare_definite_description` |
-| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14227-14249` (`_collect_classify_items`, the collector's item set), `:16715` and `:16868` (the two `if items:` gates, one per classify pass) |
+| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14252-14274` (`_collect_classify_items`, the collector's item set), `:16740` and `:16893` (the two `if items:` gates, one per classify pass) |
 | 148 / 433 (0.34180), 148 / 383 (0.38642) | `capstone-measured-e0fc940b.log`'s `E3 census` block: `e3 label=Point nodes=338 anchored=141`, `Object 50/0`, `Event 45/7`, no `Document` written (§10.1) |
 | 141/150 (0.940000), 159 turn rows, 29 operator Points | the same census block's `point composition` line — reported, NOT adopted as E3's denominator (§10.1) |
 | 5/25 (20%) vs 13/25 (52%) recovered; 0.4800 raw absolute on n=25 | §10 @ `ecc7bc8ca` (run 1 losses 80.0%/48.0%) and `capstone-measured-e0fc940b.log`'s E5 row (§10.2) |
@@ -2170,9 +2170,9 @@ the condition; the gate reads the declaration below instead of asserting eight.
 
 ### 11.1 The finding, and what it is not
 
-`_collect_classify_items` (`tortoise/extractor_v2.py:14227-14249`) collects only candidates whose kind
+`_collect_classify_items` (`tortoise/extractor_v2.py:14252-14274`) collects only candidates whose kind
 is **missing or the `unclassified` sentinel**. Both classify passes are gated on that list being
-non-empty — `if items:` at `:16715` (the S2 pass) and `:16868` (the post-S4 pass). So S2.3 has work **iff the S2 map left
+non-empty — `if items:` at `:16740` (the S2 pass) and `:16893` (the post-S4 pass). So S2.3 has work **iff the S2 map left
 something untyped** — and that is a property of the candidate set, not of the pipeline's health. A
 corpus whose map assigns a concrete kind to every candidate legitimately idles the pass.
 
@@ -2216,7 +2216,7 @@ evidence or its evidence issue.
    run log, so making a step conditional is a reviewed edit to a hash-pinned artefact rather than a
    lane's local choice. A log whose declaration the frozen record does not confirm is **refused**.
 
-**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16728`, `classify(S2) failed` / `:16879`, `classify(union) failed`) leaves
+**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16753`, `classify(S2) failed` / `:16904`, `classify(union) failed`) leaves
 the *same* empty `s2`/`union` block as an idle pass — `#9823` measured that. Accepting a bare empty
 block would therefore hand a **crashed** classify pass the same verdict as a pass with nothing to do,
 which is the fail-open shape a gate may not have. The failure is visible: the extractor appends
@@ -3922,6 +3922,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 ### 10.52 — `#15470`'s round-3 review residue stops a shading failure un-counting seeds, and removes the dead `about_entities` default (`+9`/−`4`, net `+5`) (2026-12-07, `#15456`)
 
+> ⛔ **SUPERSEDED by §10.53.** The numbers below describe the head §10.52 names; the
+> round-4 review residue then inserted `+39`/−`14` (net `+25`). Kept as the record of what
+> THAT delta did — re-pointing it would make it describe a revision it never recorded.
+
 - **Why it exists.** Two findings from the review at `10f648a1d5`'s parent, both in
   `_structural_prior_rows`:
   1. **a shading failure un-counted seeds the graph had ANSWERED.** The `except` wrapped the
@@ -3956,4 +3960,46 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   corpus pin, split or salience pin is touched. Item 1 changes what the leg REPORTS about its
   own reads; item 2 removes an unreachable default. The leg still decides nothing, so no
   registered bar moves with it.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
+
+### 10.53 — `#15470`'s round-4 review residue COMPOSES the leg's failure report instead of assigning over it, and documents the six-member `structural_prior` shape (`+39`/−`14`, net `+25`) (2026-12-07, `#15456`)
+
+- **Why it exists.** Four findings from the review at `cc182244497b`, all in the report the leg
+  publishes about its own reads:
+  1. **a second failure erased the first.** The traversal loop runs once per attachment label and
+     assigned the failure flat, so a run whose two labels both failed reported only the last one —
+     and the same flat assignment dropped an already-set point-SEED message at the zero-seed
+     branch. Both sites now COMPOSE, which is the rule the rows' enrichment failure already
+     followed. `test_both_label_failures_are_reported_not_just_the_last` reds when the label site
+     is restored to a flat assignment; reverting it leaves every earlier arm green, which is why
+     the site needed its own falsifier.
+  2. **the documented shape was short of the shipped one.** The in-function note and the `Returns`
+     block named three and four members of a report that carries six — `seeds_capped` and
+     `rows_capped` were missing from both, so a consumer reading the contract could not see the
+     two flags that separate a COMPLETE read from a narrowed one.
+  3. **a set identity that does not close.** The `_STRUCTURAL_REL_BY_LABEL` note called the five
+     predicates "the seven without `aboutSource`" while also asserting `aboutAction` was in
+     neither set; 7 − 1 ≠ 5. Both omissions are now named.
+  4. **two test docstrings described the window this branch DELETED**, in the present tense — so the
+     next reader was told the graph-side slice cannot rank, which the correlated `CALL` subquery
+     (§10.51) replaced. They now state the correlated form and mark the older one as the shape this
+     leg USED to have.
+- **The measured shift.** `+39`/−`14` (net `+25`) in hunks at old `:3451` (the label-failure
+  compose note, `+10`), `:3850` (the `Returns` shape, `+4`), `:4090` (the zero-seed compose, `+6`),
+  `:4150` (the report-shape note, `+4`) and `:8004` (the set identity, `+1`); the two hunks at old
+  `:3835` and `:4085` are 1:1 and move nothing.
+- **The bands, measured rather than rounded:** cites below old `:3451` did not move; `3451`-`3860`
+  moved `+10`; `3861`-`4104` moved `+14`; `4105`-`4169` moved `+20`; `4170`-`8009` moved `+24`; at
+  or above old `:8010` moved `+25`. The boundary at `8010` is the last hunk, not a rounding.
+- **The carriers this entry names are re-cut in the same commit**, in
+  `docs/evidence/7949-capstone/README.md`,
+  `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES`, `docs/00_index.md` and
+  this file's live cites, together with `result["classify_later"]` `:17573` and
+  `result["vet"]` `:17583`, and the collector §11's argument rests on at
+  `tortoise/extractor_v2.py:14252-14274`. Every number was re-derived from the tree, not shifted by
+  a remembered delta.
+- **Scope: cites and comments, no behaviour beyond the report envelope.** No metric, denominator,
+  threshold, class set, corpus pin, split or salience pin is touched. Items 2-4 are documentation;
+  item 1 changes only WHICH failure messages the report carries — the traversal adds rows and still
+  decides nothing, so no registered bar moves with it.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.

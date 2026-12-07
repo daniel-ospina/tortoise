@@ -3448,7 +3448,17 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                         charged.add((eid, rid))
                         per_seed.setdefault(eid, []).append((charge_key, rid))
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
-            report["error"] = f"{type(e).__name__}: {e}"
+            # ⛔ COMPOSED, never assigned over — the same rule the rows' enrichment
+            # failure follows below (~:3494). The loop runs once per attachment
+            # LABEL, so a second failure would otherwise erase the first, and an
+            # already-set message can hold the point-SEED read's failure, which is
+            # the one that says the point-side seeds are UNMEASURED. Reporting only
+            # the last failure turns a two-sided gap into a one-sided one, which is
+            # the same measured-absence inversion the composition exists to stop —
+            # merely one layer down.
+            _label_msg = f"{type(e).__name__}: {e}"
+            report["error"] = (f"{report['error']}; {_label_msg}"
+                               if report["error"] else _label_msg)
             # ⛔ ONLY the QUERY's own failure means none of this label's seeds were
             # traversed. A raise inside the shading loop comes AFTER the graph
             # answered, so its rows are already in `found` and `report["rows"]`;
@@ -3832,8 +3842,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # measured absence, which §4.4 I1 makes
                                        # license a CREATE.
          "points": [{id, content, kind}],
-         "structural_prior": {entities: int, rows: int, error: str|None,
-                              ran: bool},
+         "structural_prior": {entities: int, seeds_capped: bool, rows: int,
+                              rows_capped: bool, error: str|None, ran: bool},
                                        # #15456: the traversal leg's own record.
                                        # `rows` are ALREADY inside `points`
                                        # (they are added to the same union the
@@ -3848,6 +3858,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # traversed). `error` set + `ran: False`
                                        # means the traversal did not run — the
                                        # graph is NOT proven attachment-free.
+                                       # `seeds_capped` / `rows_capped` say the
+                                       # seed cap or the run cap NARROWED the
+                                       # set — a count alone reads identically
+                                       # whether the set was complete or cut.
          "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
                                        # run order — the RENDER's round-robin
                                        # input (the `points` list stays the
@@ -4082,12 +4096,18 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         # error: None` — which this leg's own contract reads as "traversed, nothing
         # attached". It traversed NOTHING because nothing supplied it a seed. The
         # degraded exit below covers the degraded path only; this is the live one.
-        structural["report"]["error"] = (
+        _seed_msg = (
             "the legs that supply seed entities FAILED "
             f"({', '.join(_seed_leg_failures[:4])}"
             f"{'…' if len(_seed_leg_failures) > 4 else ''}) — the attachment "
             "traversal had nothing to start from, so whether a candidate already "
             "exists on an attachment edge is UNMEASURED")
+        # COMPOSED, never assigned over (the rule the leg's own sibling sites follow):
+        # `entities: 0` can coexist with an already-set enrichment failure, and the
+        # two name different halves of the same starved traversal.
+        structural["report"]["error"] = (
+            f"{structural['report']['error']}; {_seed_msg}"
+            if structural["report"].get("error") else _seed_msg)
     _present_point_ids = {str(pid) for pid in results["points"]}
     _structural_ids: list[str] = []
     for _row in structural["rows"]:
@@ -4147,10 +4167,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         "queries_run": q_run,
         "query_coverage": coverage,
         "query_results": {"ran": ran_keys, "failed": failed_keys},
-        # #15456: `{entities: N, rows: N, error: str|None}` — the structural prior
-        # leg's own record. `error` is the fail-open report: the capture proceeds
-        # on the other legs' priors, and the run says the traversal did not run
-        # instead of letting its absence read as "nothing is attached".
+        # #15456: the structural prior leg's own record — SIX members, every one
+        # present on every exit (`entities`, `seeds_capped`, `rows`, `rows_capped`,
+        # `error`, `ran`). `error` is the fail-open report: the capture proceeds on
+        # the other legs' priors, and the run says the traversal did not run instead
+        # of letting its absence read as "nothing is attached". `ran` is the ONE "did
+        # it execute" signal; `seeds_capped` / `rows_capped` say the SEED cap or the
+        # RUN cap narrowed the set, which the bare counts cannot distinguish from a
+        # complete read.
         "structural_prior": structural["report"],
     }
     if entities_unresolved:
@@ -8001,12 +8025,13 @@ _STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
 #: name neither loosely: ``capture_fold._FOLD_ATTACHMENT_RELS`` is the SEVEN the fold
 #: can mint (``aboutObject``/``aboutSubject``/``aboutEvent``/``aboutSource``/
 #: ``aboutAction``/``aboutDocument``/``aboutPoint``), while
-#: ``projection.edges._VALID_ABOUT_EDGE_PREDICATES`` is the FIVE that constant admits
-#: (the same set without ``aboutSource``, and ``aboutAction`` IS a member of neither the
-#: five-only reading nor this leg's scope). Those edges are out of scope HERE because
-#: this leg seeds ``:Object`` and ``:Subject`` nodes only, and of the seven none of the
-#: other five reaches either label — production writes ``(Event)-[:aboutPoint]->(Point)``
-#: and ``(Point)-[:aboutSource]->(Source)``, which are different node pairs.
+#: ``projection.edges._VALID_ABOUT_EDGE_PREDICATES`` is the FIVE that constant admits —
+#: the same set WITHOUT ``aboutSource`` AND WITHOUT ``aboutAction`` (7 − 2 = 5; naming
+#: only one of the two omissions is arithmetic that does not close). Those two edges
+#: are out of scope HERE because this leg seeds ``:Object`` and ``:Subject`` nodes
+#: only, and of the seven none of the other five reaches either label — production
+#: writes ``(Event)-[:aboutPoint]->(Point)`` and ``(Point)-[:aboutSource]->(Source)``,
+#: which are different node pairs.
 _STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
                             ("Subject", "aboutSubject"))
 
