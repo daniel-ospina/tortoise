@@ -23151,12 +23151,14 @@ def test_drift_gate_cannot_skip_the_test_matrix():
 #: The only `if:` forms that do not drop enforcement.
 _ALWAYS_FORMS = (None, "always()", "${{ always() }}")
 
-#: A `run:` body's shell is `bash -e {0}` unless `shell:` says otherwise, so these operators MAKE
-#: THE EXIT CODE something other than the command's: `||`/`&&`/`;` chain it, `|` hands the status to
-#: the last stage (there is no `pipefail`), and `&` backgrounds it so the step exits 0. Refusing the
-#: OPERATORS is what "one command" means; it is a property of the shape, so a legitimate argument
-#: change never re-cuts it.
-_SHELL_OPERATORS = ("||", "&&", ";", "|", "&")
+#: A `run:` body's shell is `bash -e {0}` unless `shell:` says otherwise, so these characters MAKE
+#: THE EXIT CODE something other than the command's: `||`/`&&`/`;` chain it, `|` hands the status
+#: to the last stage (there is no `pipefail`), and `&` backgrounds it so the step exits 0. They are
+#: refused by the `_special` CHARACTER rule below, which is what "one command" means — a property
+#: of the shape, so a legitimate argument change never re-cuts it. (`_SHELL_OPERATORS` used to hold
+#: the same five as a second, dedicated assertion; every member is built from a character in that
+#: set, so once the character rule passed the operator arm was provably unreachable and was deleted
+#: rather than kept as the appearance of coverage — review pass 10.)
 
 #: `env:` keys that hook the interpreter or the shell BEFORE the command runs. At the two jobs'
 #: own scope the rule is stronger and simpler — no `env:` at all — so this set governs only the
@@ -23272,6 +23274,15 @@ def _executable(text: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
 
 
+#: The characters bash uses to QUOTE or to WRAP a word, none of which can occur inside a program's
+#: own name. Replacing them with spaces before the line is split is what keeps the locator honest
+#: when the program is spelled `"git"`, `'git'`, `\git`, `(git …)`, `X=$(git …)` or `X=`git …``:
+#: a quote or a subshell is a SPELLING of the program, not a different program, so grading only the
+#: bare token left every one of those GREEN (measured by review pass 10 — six spellings of the very
+#: `git restore --source=origin/main docs/evidence/` this arm exists to refuse).
+_GIT_TOKEN_BREAKS = re.compile(r"""["'\\`$(){};&|<>,]""")
+
+
 def _git_subcommands(text: str) -> list[tuple[str, str]]:
     """`(subcommand, remainder-of-that-line)` for every `git …` invocation in `text`.
 
@@ -23301,7 +23312,17 @@ def _git_subcommands(text: str) -> list[tuple[str, str]]:
         # So the token is split off the line and its BASENAME decides: `git`, `/usr/bin/git` and
         # `./git` are the program, while `.git`, `.git/hooks`, `--git-dir` and `--git-dir=/…` are
         # not (`rorigin`/`git-lfs` are not either, so a lookalike prefix does not arm this arm).
-        toks = line.split()
+        # ⛔ AND THE QUOTING IS STRIPPED BEFORE THE SPLIT (`_GIT_TOKEN_BREAKS`): the token rule
+        # above sees whatever bash hands the exec, which is `git` even when the text says
+        # `"git"`, `\git`, `(git …)` or `X=$(git …)`. Nothing else in the arm changes — this is
+        # the same positional rule, applied to the words bash would build.
+        #
+        # ⛔ THE RESIDUAL, STATED RATHER THAN IMPLIED: a sibling that rewrites the same bytes with a
+        # program this arm does not enumerate (`sed -i`, `python -c`, `cp -r` from a fresh clone)
+        # is NOT caught, and neither is a spelling that survives the break-set (`"g"it restore …`).
+        # That class is the disclosed residual of the sibling arms as a whole; the narrow claim is
+        # that the OBVIOUS route — run git itself — is refused in every ordinary spelling.
+        toks = _GIT_TOKEN_BREAKS.sub(" ", line).split()
         for idx, tok in enumerate(toks):
             if tok.rsplit("/", 1)[-1] != "git":
                 continue
@@ -23515,11 +23536,10 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "--no-git` and the tool then reports `run_order_claim = UNVERIFIED` and exits 0. The "
         f"`${{{{ … }}}}` base fallback is GitHub-rendered and is stripped before this check: {_special} "
         f"in {run!r}")
-    ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
-    assert not ops, (
-        "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
-        f"replaces it, `| tee` hands it to the last stage (no `pipefail`), `&` backgrounds it: {ops} "
-        f"in {run!r}")
+    # (No separate operator assertion: `;`, `&` and `|` are members of the `_special` character
+    # set asserted immediately above, so a dedicated arm could never be the row that reds — it was
+    # unreachable dead weight, deleted rather than kept as the appearance of coverage (review
+    # pass 10). `||`, `&&` and `|` still red, on that character assertion, which names them.)
     # ⛔ THE BASE IS GRADED BY VALUE, NOT BY TOKEN PRESENCE. `"--base-ref" in run` is satisfied by a
     # SECOND occurrence appended after the real one, and argparse keeps the LAST — so
     # `… --base-ref origin/main` would pin `origin/main` while the assertion still read green. The
