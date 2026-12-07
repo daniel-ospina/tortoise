@@ -2055,7 +2055,7 @@ def test_a_tracked_non_text_file_under_tortoise_is_a_stated_state_error(
     the literal bytes `:Document`, so excluding it narrows the population the
     figure is stated in — the same false-CLEAN class as the `.py`-only walk,
     arriving by a different door. There are zero such files at this head (all
-    362 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
+    363 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
     today; it exists so that adding one is a decision, not a silent subtraction.
     """
     target = _tracked_files_under(_TRACKED_DIR)[0]
@@ -2209,8 +2209,9 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     from `#15158`'s, so a carried constant would have been wrong for one of the two.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
-    the four FIGURES, and the address pin below reads the four addresses above — but
-    nothing reads this narrative (measured before that pin existed: this docstring
+    the four FIGURES, and NOTHING grades the four addresses above — the pin that did
+    was deleted (`#15471`'s rule, the `#15350` family; see the tombstone below). Nor
+    does anything read this narrative (measured before that pin existed: this docstring
     still said "four moves" while §5 and the tree said five, and 47 tests passed).
     It is updated by hand at the same time as §5, and that is the whole reason it is
     spelled out here with per-file arithmetic rather than summarised: a reader can
