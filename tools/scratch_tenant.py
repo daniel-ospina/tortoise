@@ -159,9 +159,20 @@ class PlantFailed(Refused):
 
     Deliberately distinct from `Refused`: this is the one failure that strands a tenant. The isolated
     HOME holds the only copy of its `signup_token` and the mint budget is 2 teams/IP/24h, so `_mint`
-    keeps that directory and names it. A same-team `Refused` is a DECISION, not a loss — there is
-    nothing to recover, and its credential is the box's own production one, which must not be left in
-    a temp directory for anyone to pick up.
+    keeps that directory and names it. A same-team `SameTeamRefused` is a DECISION, not a loss —
+    there is nothing to recover, and its credential is the box's own production one, which must not
+    be left in a temp directory for anyone to pick up.
+    """
+
+
+class SameTeamRefused(Refused):
+    """The minted credential belongs to THIS box's own production team — a DECISION, not a loss.
+
+    ⛔ Its OWN class so that only this verdict may discard a mint. `_mint`'s isolated HOME holds the
+    only copy of the credential and its `signup_token`, so every other refusal — including one raised
+    while this tool resolves the STORE TARGET (which shells out to `git`) — must KEEP it. A bare
+    `except Refused` there deleted the mint and then told the operator the directory had held their
+    production credential, which it never did.
     """
 
 
@@ -202,32 +213,70 @@ def _existing_ancestor(path: Path) -> Path:
     return Path.cwd()
 
 
+def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
+    """One `git` read with the ambient `GIT_*` names SCRUBBED — or None when git could not run.
+
+    ⛔ `_repo_root` scrubs the same names for the same reason: an inherited `GIT_DIR` /
+    `GIT_WORK_TREE` makes git answer about a DIFFERENT checkout, and a guard that believes it either
+    refuses a safe path (a false block on the sanctioned destination, which is what sends a lane back
+    to the ambient credential) or accepts an unsafe one.
+    """
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=5, check=False,
+            stdin=subprocess.DEVNULL,
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _has_git_ancestor(path: Path) -> bool:
+    """Is any ancestor a git work tree — answered by the FILESYSTEM, not by asking git.
+
+    ⛔ This is how the guard tells "outside every repo" (safe: allow) from "git FAILED" (unknown:
+    refuse). `rev-parse` exits non-zero for BOTH, so reading its exit code alone is a fail-OPEN — a
+    corrupt index, a `dubious ownership` refusal or an index race would silently license a
+    committable store (measured: with `rev-parse` answering 128 the tool planted at a committable
+    path and exited 0).
+    """
+    return any((candidate / ".git").exists() for candidate in (path, *path.parents))
+
+
 def _refuse_a_committable_store(path: Path) -> None:
     """An explicit store inside a git work tree must be IGNORED — otherwise the key is committable.
 
-    The default `./.tortoise` is covered by `.gitignore`, and `_plant` relies on that: it writes a
-    `mkstemp` sibling from the same name family precisely so a crash leaves something ignored. An
-    override is not covered by that reasoning, so a path such as `<checkout>/.tortoise-scratch`
-    would put a plaintext API key AND recovery token at a path `git add` happily takes.
+    The default `./.tortoise` is covered by `.gitignore`, and `_plant` relies on that. An override is
+    not covered by that reasoning, so `<checkout>/.tortoise-scratch` would put a plaintext API key AND
+    recovery token at a path `git add` happily takes.
+
+    ⛔ The TEMP SIBLING is checked too. `_plant` writes `<name>.<rand>.tmp` beside the store, so a
+    SIGKILL between that write and the `os.replace` leaves the key in the sibling — the store being
+    ignored does not ignore its own leftovers, and the default family only works because this repo's
+    `.gitignore` carries the `.<name>.*.tmp` rule as well.
     """
-    try:
-        toplevel = subprocess.run(
-            ["git", "-C", str(_existing_ancestor(path)), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
-        if toplevel.returncode != 0 or not toplevel.stdout.strip():
-            return  # not inside a work tree: nothing to commit it into
-        ignored = subprocess.run(
-            ["git", "-C", toplevel.stdout.strip(), "check-ignore", "-q", "--", str(path)],
-            capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return
-    if ignored.returncode == 0:
-        return
-    raise Refused(
-        f"{STORE_ENV}={path} is inside the git work tree at {toplevel.stdout.strip()} and is NOT "
-        "ignored — planting there puts a plaintext key and recovery token at a COMMITTABLE path. "
-        "Add it to .gitignore, or point the override outside the work tree "
-        "(e.g. $HOME/.tortoise-scratch).")
+    base = _existing_ancestor(path)
+    toplevel = _git(["rev-parse", "--show-toplevel"], base)
+    top = ""
+    if toplevel is not None and toplevel.returncode == 0:
+        top = (toplevel.stdout or "").strip()
+    if not top:
+        if _has_git_ancestor(base):
+            raise Refused(
+                f"{STORE_ENV}={path} is inside a git work tree but `git rev-parse` could not answer, "
+                "so this tool cannot prove the path is ignored — refusing rather than planting a key "
+                "at a possibly-committable path. Fix the repository state (a corrupt index and a "
+                "dubious-ownership refusal are the usual causes), or point the override outside the "
+                "work tree (e.g. $HOME/.tortoise-scratch).")
+        return  # no `.git` anywhere above: there is nothing to commit the file into
+    for candidate in (path, path.parent / f"{path.name}.probe.tmp"):
+        ignored = _git(["check-ignore", "-q", "--", str(candidate)], Path(top))
+        if ignored is None or ignored.returncode != 0:
+            raise Refused(
+                f"{STORE_ENV}={path} and its `.{path.name}.*.tmp` sibling must both be gitignored "
+                f"inside the work tree at {top}: planting there would put a plaintext key and "
+                "recovery token at a COMMITTABLE path, and a kill mid-plant would leave them at the "
+                f"temp name. Add `{path.name}` and `{path.name}.*.tmp` to .gitignore, or point the "
+                "override outside the work tree (e.g. $HOME/.tortoise-scratch).")
 
 
 def _store_target() -> Path:
@@ -327,7 +376,7 @@ def _presence(value: object) -> str:
     return "present" if str(value or "") else "<none>"
 
 
-def _mint(argv: list[str]) -> int:
+def _mint(argv: list[str], *, target: Path) -> int:
     """Run the product's own signup producer in an ISOLATED HOME, then plant its store here.
 
     ⛔ The producer is `tortoise signup` — not a re-implementation. A second producer for the same
@@ -344,7 +393,6 @@ def _mint(argv: list[str]) -> int:
     # identity is a `~/.tortoise` READ and the repo root a `git rev-parse` SUBPROCESS — both
     # interruptible, and an interrupt there would have to decide the keep/delete verdict while holding
     # the only copy of a fresh token.
-    root = _repo_root()
     ambient = ambient_identity() or {}
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
@@ -407,7 +455,7 @@ def _mint(argv: list[str]) -> int:
             # remaining path is the ambient credential — the `#15446` path this tool exists to close.
             raise Refused(
                 "the signup producer wrote nothing "
-                f"(exit {completed.returncode}). Nothing was written to {_store_target()}.\n"
+                f"(exit {completed.returncode}). Nothing was written to {target}.\n"
                 "      The usual cause on a box that has minted before in the last 24 h is the\n"
                 "      2-teams-per-IP-per-24h signup budget. If that is it: reuse a planted store\n"
                 f"      (any checkout's `{SCRATCH_STORE}` works — `run` accepts it), or set\n"
@@ -450,17 +498,24 @@ def _mint(argv: list[str]) -> int:
         # is 2 teams/IP/24h. If planting fails, deleting it strands a tenant that cannot be recovered
         # — so the directory is KEPT and named.
         try:
-            rc = _plant(minted, ambient=ambient, root=root)
+            rc = _plant(minted, ambient=ambient, target=target)
         except PlantFailed as exc:
             keep = True  # the DECISION, before anything fallible runs
             _keep_stranded(material, exc)
             raise
-        except Refused:
-            # The same-team DECISION: a production credential must not linger in `/tmp`. `_plant` has
-            # resolved everything before the producer ran, so this decision is reached without an
-            # interruptible step in between — nothing to lose, nothing to leak.
+        except SameTeamRefused:
+            # The same-team DECISION: a production credential must not linger in `/tmp`. Only THIS
+            # verdict may discard the mint — the isolated HOME is the only copy of a real credential.
             keep = False
             refused_production = True
+            raise
+        except Refused as exc:
+            # ⛔ ANY OTHER refusal after the producer ran is NOT a production verdict. `_plant` used
+            # to re-resolve the store target here (a `git` shell-out), so a changed or failed git
+            # answer raised `Refused` and this handler deleted the only copy of a fresh mint while
+            # reporting that the directory had held a PRODUCTION credential — which it never did.
+            keep = True
+            _keep_stranded(material, exc)
             raise
         except BaseException:
             # ANY other failure after a successful mint (Ctrl-C, an OSError inside a hook) leaves the
@@ -534,7 +589,7 @@ def _keep_stranded(store: Path, exc: BaseException) -> None:
               "do not re-mint.", file=sys.stderr)
 
 
-def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
+def _plant(minted: dict, *, ambient: dict, target: Path) -> int:
     """Write the minted credential into the project-local store, atomically and at 0600.
 
     ⛔ `write_text` + `chmod` is the shape `tortoise/__main__.py::_cmd_signup` (#1708) already rejected
@@ -555,13 +610,14 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
     # credential — but it must not DIVERGE from `_mint`'s wording, which it did (it offered `--force`
     # advice the live one does not).
     if ambient.get("org_id") and minted.get("org_id") == ambient.get("org_id"):
-        raise Refused(
+        raise SameTeamRefused(
             "the minted credential belongs to the SAME team as this box's ambient credential "
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written.")
-    # `root` is the base the caller resolved (the checkout root), so a unit test can inject it; an
-    # explicit `SCRATCH_TENANT_STORE` wins over it, which is what makes one mint serve a whole box.
-    target = _store_target() if _store_is_explicit() else root / SCRATCH_STORE
+    # ⛔ `target` arrives RESOLVED, and is never re-read here. `_store_target()` shells out to `git`
+    # for the committability guard, and this function runs AFTER the producer minted: a second read
+    # is an interruptible window that can also ANSWER DIFFERENTLY, and `_mint` would then delete the
+    # only copy of the credential on a refusal that never proved anything about the team.
     # ⛔ A mint with no `org_id` cannot be shown to be a DIFFERENT tenant, so `_ambient_conflict`
     # refuses it — planting it would print a ✔ for a store `run` then rejects, and spend one of the
     # 2 mints/IP/24h on an unusable target. The producer's contract admits it (it requires only a
@@ -676,7 +732,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise Refused(
             f"{target} holds a credential that is NOT a disposable target — {conflict}. Nothing "
             "was minted. Run `init --force` to replace it with a throwaway tenant.")
-    rc = _mint(["--force"])
+    rc = _mint(["--force"], target=target)
     if rc == 0:
         _note_cwd_store_gap()
     return rc

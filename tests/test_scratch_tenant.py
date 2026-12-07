@@ -184,10 +184,21 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     assert "do not re-mint" in capsys.readouterr().err
 
     # (b) a same-team DECISION → the temp dir is gone and no recovery advice is printed.
-    monkeypatch.setattr(scratch_tenant, "_plant", refuse(scratch_tenant.Refused("SAME team")))
+    #     ⛔ `SameTeamRefused`, not a bare `Refused`: ONLY that verdict may discard the mint, because
+    #     every other refusal after the producer ran leaves the isolated HOME as the only copy of the
+    #     credential. A plain `Refused` here is arm (b2), and it must KEEP it.
+    monkeypatch.setattr(scratch_tenant, "_plant",
+                        refuse(scratch_tenant.SameTeamRefused("SAME team")))
     assert scratch_tenant.main(["init", "--force"]) == 1
     assert not homes["home"].exists()
     assert "do not re-mint" not in capsys.readouterr().err
+
+    # (b2) any OTHER refusal from the plant is not a production verdict → the mint is KEPT and named.
+    monkeypatch.setattr(scratch_tenant, "_plant", refuse(scratch_tenant.Refused("target unreadable")))
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists(), (
+        "a non-same-team refusal DELETED the only copy of a fresh mint")
+    assert "do not re-mint" in capsys.readouterr().err
 
     # (c) the WARNING itself cannot be delivered (a stderr that cannot encode the message, a closed
     #     stream) — the decision was the keep, so the token survives the diagnostic's failure.
@@ -406,7 +417,7 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
     assert scratch_tenant._plant(
         {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway",
          "signup_token": "st_recovery_only_copy"},
-        ambient={}, root=clean_env) == 0
+        ambient={}, target=target) == 0
 
     assert target.is_file()
     assert (target.stat().st_mode & 0o777) == 0o600, oct(target.stat().st_mode)
@@ -439,7 +450,7 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
         with contextlib.suppress(scratch_tenant.PlantFailed):
             scratch_tenant._plant(
                 {"api_key": "tt_second", "org_id": "org-other", "org_name": "agent-other"},
-                ambient={}, root=clean_env)
+                ambient={}, target=target)
         after = target.read_bytes()
     finally:
         clean_env.chmod(0o700)
@@ -765,13 +776,25 @@ def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch
     (repo / ".git").mkdir(parents=True)
     (repo / ".gitignore").write_text(".tortoise\n")
     subprocess.run(["git", "init", "-q", str(repo)], check=False, capture_output=True)
-    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(repo / ".tortoise-scratch"))
+    store = repo / ".tortoise-scratch"
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(store))
     assert scratch_tenant.main(["status"]) == 1, "a committable store path was accepted"
     assert "COMMITTABLE" in capsys.readouterr().err
 
-    # …and the same path is fine once it IS ignored, so the guard is about committability alone.
+    # ⛔ THE TEMP SIBLING COUNTS TOO. `_plant` writes `<name>.<rand>.tmp` beside the store and only
+    # then `os.replace`s it, so ignoring the store alone still leaves a plaintext key + recovery
+    # token at a committable path whenever a plant dies in that window. Ignoring only the store is
+    # therefore REFUSED — the default family passes only because `.gitignore` also carries the
+    # `.<name>.*.tmp` rule.
     (repo / ".gitignore").write_text(".tortoise\n.tortoise-scratch\n")
-    assert scratch_tenant.main(["status"]) == 0, "an ignored override was refused"
+    assert scratch_tenant.main(["status"]) == 1, (
+        "an override whose TEMP SIBLING is committable was accepted")
+    assert "sibling" in capsys.readouterr().err
+
+    # …and the same path is fine once the whole family is ignored, so the guard is about
+    # committability alone.
+    (repo / ".gitignore").write_text(".tortoise\n.tortoise-scratch\n.tortoise-scratch.*.tmp\n")
+    assert scratch_tenant.main(["status"]) == 0, "a fully-ignored override was refused"
 
 
 def test_a_producer_that_returns_before_renaming_keeps_the_mint(clean_env, monkeypatch):
@@ -799,3 +822,36 @@ def test_a_producer_that_returns_before_renaming_keeps_the_mint(clean_env, monke
         "the isolated HOME was deleted, taking the only copy of the minted credential and its "
         "recovery token with it")
     assert not (clean_env / ".tortoise").exists(), "a rename that never happened must not be planted"
+
+
+def test_a_planted_mint_is_one_run_accepts(clean_env, monkeypatch):
+    """The composition the docstrings claim: a ✔ from `init` means `run` works against that store.
+
+    Every other arm either calls `_plant` with an injected dict or hand-writes the store through
+    `_store` — so a divergence between what `_plant` writes the marker/`org_id`/`api_url` AS and what
+    `_ambient_conflict`/`cmd_run` REQUIRE would leave the suite green while `init` blessed a store
+    `run` then refused. Driven end to end here: a fake producer, a REAL `_plant`, then `run`.
+    """
+    real_run = subprocess.run
+
+    def fake_signup(cmd, cwd=None, env=None, check=False, **kwargs):
+        if "signup" not in cmd:
+            # `run` executes the child through the same `subprocess.run`; let it through.
+            return real_run(cmd, cwd=cwd, env=env, check=check, **kwargs)
+        store = pathlib.Path(env["HOME"]) / ".tortoise" / "credentials.json"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({
+            "api_key": "tt_minted_key", "api_url": "https://scratch.example.test",
+            "org_id": "org-minted", "org_name": "agent-minted", "signup_token": "st_minted"}))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", fake_signup)
+    assert scratch_tenant.main(["init", "--force"]) == 0, "init did not report a usable store"
+
+    child = (
+        "import os,sys;"
+        "sys.exit(0 if os.environ.get('TORTOISE_API_KEY') == 'tt_minted_key'"
+        " and os.environ.get('TORTOISE_API_URL') == 'https://scratch.example.test' else 3)"
+    )
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0, (
+        "`init` reported a usable store that `run` then refused — the two disagree")
