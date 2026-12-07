@@ -755,8 +755,8 @@ version: 1
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THIS HEAD AND
 # `origin/main` do NOT emit the same partition: `f999d92e721a` (a PAST tip of `main`) emitted
 # `eight at 793.9 /
-# four at 794.0`, `0fd000dc01810` (also a PAST tip — this branch's merge base UP TO the
-# `18166c3a73a5` fold, which is the base at this head) emitted
+# four at 794.0`, `0fd000dc01810` (also a PAST tip of `main`, and no base of THIS branch's:
+# the fold this head sits on took `571700e90e2c9` as its base) emitted
 # `eight at 794.3 / four at 794.2`, `#15141`'s landing (`b0c304f4a9`) emits `eight at 794.4 / four
 # at 794.5`, and this head emits
 # the split the graded clause above states — each of these
