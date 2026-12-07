@@ -2409,6 +2409,22 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
         "executes, so it names `set_embedding_clause(` by defining it and `vecf32(` while "
         "building the string — neither is a store in this body"
     ),
+    # `#15429`. BOTH entries below are DOCSTRING prose, which `_declared_symbol_bodies` does NOT
+    # strip — it strips whole-line `#` comments only, a residual it states in its own docstring.
+    # The functions are READS: `_drop_vector_props` REMOVES the vector family from a served row and
+    # `search_knowledge` serves rows through it. Each docstring spells the builder only to explain
+    # why `:Event` rows carry vectors, and each function's ONLY `set_embedding_clause(` is inside
+    # double backticks in that docstring (measured). Declared rather than reworded: the
+    # instrument's over-inclusiveness is deliberate and recorded.
+    "tortoise.sdk::_drop_vector_props": (
+        "the match is its DOCSTRING quoting `set_embedding_clause("
+        "\"e\")` to explain that `session_indexer` stamps `:Event` vectors; the body REMOVES "
+        "the vector family from a row and stores nothing"
+    ),
+    "tortoise.sdk::search_knowledge": (
+        "the same DOCSTRING note on the read funnel that serves rows through "
+        "`_drop_vector_props`; no statement in the body stores a vector"
+    ),
 }
 
 
