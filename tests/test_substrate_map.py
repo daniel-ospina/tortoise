@@ -2055,7 +2055,7 @@ def test_a_tracked_non_text_file_under_tortoise_is_a_stated_state_error(
     the literal bytes `:Document`, so excluding it narrows the population the
     figure is stated in — the same false-CLEAN class as the `.py`-only walk,
     arriving by a different door. There are zero such files at this head (all
-    287 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
+    363 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
     today; it exists so that adding one is a decision, not a silent subtraction.
     """
     target = _tracked_files_under(_TRACKED_DIR)[0]
@@ -2130,14 +2130,19 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (`tortoise/hosted_backup.py` — a file the population had not previously reached,
     carrying no `:Document` mention at `4f68a2aa7`; its added mentions are the
     dump-and-restore prose about pre-D10 artifacts), #11682's own
-    `tortoise/search_engine.py:3544` corpus-join comment (one line, an existing
-    file; the block opens at `:3542` — re-measured at this head, because the
+    `tortoise/search_engine.py:3562` corpus-join comment (one line, an existing
+    file; the block opens at `:3560` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
     re-measure left in one copy only; ⛔ and AGAIN at #14796's round 8 — +29 lines
     (22 for F1's two `SearchResult` fields and their `to_dict()` emit, then 7 for
     that round's comment corrections, all above this block) — `3512`→`3544`,
-    `3510`→`3542` (+29 there, then +3 at `#15136`'s `search_engine.py` insert), re-cut in
+    `3510`→`3542` (+29 there, then +3 at `#15136`'s `search_engine.py` insert), and a
+    further `+18` then landed ABOVE this block before the fold, so the pair is
+    `:3562`/`:3560` at this head — re-derived BY CONTENT (`grep -n ':Document'
+    tortoise/search_engine.py` names the line; the block's first line is 3560 and the
+    §5 copy at `docs/architecture/SUBSTRATE-REBUILD-MAP.md:308-309` states the same pair),
+    re-cut in
     `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
     this docstring is §5's hand-maintained second copy and the two must state the
     same addresses), #12015's edge-vector prose — three lines in
@@ -2147,15 +2152,17 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4978`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`
+    docstring at `tortoise/sdk.py:38797` and `_file_human_approval`'s `:38839`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
+    re-measured: `mcp_server.py:4870` is the `# prop named "error"` comment, the prose is at `:4978`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
-    (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
-    the two `:Document` docstring lines are `:38686` / `:38728` (re-measured by
-    content at this head: both took a `+6` fold above them) — ⛔ and these four
+    (`9b4e18787d153`, +12/−4), then `+34` on the `#15141` fold, then `+7` at `#15468`
+    (`d857af488cff4`) and `+22` at `#15478` (`c78bdde224b79`) — re-derived BY CONTENT
+    at each move rather than by adding a constant);
+    the two `:Document` docstring lines are `:38797` / `:38839` at this head (they were
+    `:38743` / `:38785` at `#15109`'s landing and moved again on the `main` fold — ⛔ these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2202,8 +2209,9 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     from `#15158`'s, so a carried constant would have been wrong for one of the two.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
-    the four FIGURES, and the address pin below reads the four addresses above — but
-    nothing reads this narrative (measured before that pin existed: this docstring
+    the four FIGURES, and NOTHING grades the four addresses above — the pin that did
+    was deleted (`#15471`'s rule, the `#15350` family; see the tombstone below). Nor
+    does anything read this narrative (measured before that pin existed: this docstring
     still said "four moves" while §5 and the tree said five, and 47 tests passed).
     It is updated by hand at the same time as §5, and that is the whole reason it is
     spelled out here with per-file arithmetic rather than summarised: a reader can

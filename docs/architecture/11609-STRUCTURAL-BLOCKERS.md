@@ -225,7 +225,7 @@ warning shim with `None` schemas and are excluded because they are not advertise
 
 ### 1.3 Why the containers are `Any` — it is not laziness
 
-`TortoiseSDK.list_knowledge` (`sdk.py:31597`) returns **different shapes per `kind`**:
+`TortoiseSDK.list_knowledge` (`sdk.py:31714`) returns **different shapes per `kind`**:
 
 - `claim` → `paginated_query` → `{results, total, hasMore}` (already paged, AIP-158)
 - `batch` (no `id`) → `list_batches` → **list**; `batch` with `id` → `list_batch` → dict
@@ -256,7 +256,7 @@ What #14919 landed, in the order the precondition required:
 1. **The route.** `POST /v1/graphs/{graph_id}/ingest` — `hosted_api.py:35454`,
    `async def ingest_graph_bundle(...)` — takes the `bundle` / `granularity` /
    `promotion_policy` triple and calls `TortoiseSDK.write_knowledge_batch`
-   (`sdk.py:36258`) — one write implementation, one HTTP destination.
+   (`sdk.py:36375`) — one write implementation, one HTTP destination.
 2. **The caller.** `tortoise/curation.py`'s `IngestWriter` lost `TOOL = "tortoise_ingest"`
    and now takes a `write(target_graph, payload)` callable;
    `tools/curate_graph.py:1202` (`def _live_write_bundle`) POSTs to the route, and the

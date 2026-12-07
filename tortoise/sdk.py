@@ -11653,6 +11653,104 @@ def _capture_minted_ids(extracted: list[dict]) -> list[str]:
             if p.get("dedup", DEDUP_NEW) == DEDUP_NEW and p.get("id")]
 
 
+#: The keys every `filing` receipt block carries, so the FAILURE arm and the
+#: success arm have the SAME shape (#15138 review P2-2): a monitor that reads
+#: `receipt["filing"]["points"]` must not KeyError precisely on the path that
+#: represents a measurement failure.
+_FILING_BLOCK_KEYS = ("points", "operators", "objects", "subjects", "sources",
+                      "edges")
+
+
+def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
+    """#15138: the capture receipt's additive ``filing`` block. ALWAYS returns.
+
+    ONE implementation for both lanes and for every early return, so the block
+    cannot mean different things depending on which branch built it.
+
+    The block DECLINES to measure on two distinguishable classes, and the whole
+    point of the split is that they are not the same bucket:
+
+    ``not_applicable`` — no measurement was ATTEMPTED, because there was
+    nothing new to look at:
+      * a replay / keyless capture ran no extraction;
+      * every extracted claim folded onto an existing node (dedup) — the fold
+        count is reported, since calling ordinary folding ``unmeasurable``
+        would put it in the same bucket as a broken provenance stamp.
+
+    ``unmeasurable`` — a measurement was attempted (or should have been) and
+    could NOT produce counts. Reporting any of these as a clean zero would hide
+    the regression the block exists to surface:
+      * a claim the extractor marked ``new`` came back WITH NO ID (a broken
+        provenance stamp, ``… but carry no id``) — nothing can be looked up, so
+        the shape is unknown, not absent;
+      * ``measure()`` was handed ids but none is USABLE (a non-string id is
+        dropped) — ``none of the N reported id(s) are usable``;
+      * ``measure()`` found none of the ids in the graph (the store disagrees
+        with the write receipt);
+      * a count raised (``count failed: …``, a store problem);
+      * the measure raised here (``measurement failed: …``).
+
+    Those five are ALL of them: the THREE ``measured=False`` returns in
+    ``filing_quality.measure``, plus this function's own two — the
+    unstamped-claim return above, and the ``except``. Pinned by
+    ``test_the_docstring_names_every_unmeasurable_cause``, which counts them
+    from the source rather than trusting this sentence.
+
+    ``empty`` is the one real reading of nothing: nothing was extracted at all.
+
+    ⛔ Never raises: the caller is a receipt writer whose contract is fail-soft.
+    """
+    from tortoise import filing_quality as _filing
+
+    try:
+        mode = (meta or {}).get("mode")
+        if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
+            return _filing.receipt_block(_filing.FilingShape(
+                session_id=session_id, measured=False,
+                verdict_override="not_applicable",
+                reason=f"{mode} — no extraction ran"))
+        claims = list(extracted or [])
+        minted = list(_capture_minted_ids(claims))
+        operators = list((meta or {}).get("operator_ids") or [])
+        if not minted and not operators:
+            if claims:
+                # ⛔ "minted nothing" has TWO causes and they are not the same
+                # lane: every claim folded onto an existing node (ordinary
+                # dedup), or a claim the extractor called NEW came back
+                # WITHOUT an id. The second is a broken provenance stamp — the
+                # exact regression this block exists to surface — so it must
+                # not be reported under the same `not_applicable` that means
+                # "nothing to measure".
+                from tortoise.write_verb import DEDUP_NEW
+                unstamped = [p for p in claims
+                             if p.get("dedup", DEDUP_NEW) == DEDUP_NEW
+                             and not p.get("id")]
+                if unstamped:
+                    return _filing.receipt_block(_filing.FilingShape(
+                        session_id=session_id, measured=False,
+                        verdict_override="unmeasurable",
+                        reason=(f"{len(unstamped)} of {len(claims)} extracted "
+                                f"claim(s) are marked {DEDUP_NEW!r} but carry no "
+                                f"id — nothing can be looked up, so the shape "
+                                f"is unknown, not absent")))
+                return _filing.receipt_block(_filing.FilingShape(
+                    session_id=session_id, measured=False,
+                    verdict_override="not_applicable",
+                    reason=(f"all {len(claims)} extracted claim(s) folded "
+                            f"onto existing nodes (dedup) — nothing new to "
+                            f"measure")))
+            return _filing.receipt_block(
+                _filing.FilingShape(session_id=session_id))
+        return _filing.receipt_block(
+            _filing.measure(proj, [*minted, *operators],
+                            session_id=session_id))
+    except Exception as exc:  # a receipt must never break a capture
+        block: dict[str, Any] = {key: 0 for key in _FILING_BLOCK_KEYS}
+        block |= {"verdict": "unmeasurable", "measured": False,  # NOT `dict.update(` — ratcheted
+                  "reason": f"measurement failed: {type(exc).__name__}"}
+        return block
+
+
 #: The §17.1 lane the capture provenance stamp writes under (#9350).
 #:
 #: Before this, the stamp was a raw write at the projection's handle with NO
@@ -19764,6 +19862,10 @@ class TortoiseSDK:
                 "stats": {},
                 "warnings": [],
                 "capture_redactions": 0,
+                # #15138: the block is ALWAYS present on every receipt this
+                # lane can return, and this gate produced nothing — which is
+                # the `empty` reading, not a missing measurement.
+                "filing": _capture_filing_block(None, session_id, [], {}),
             }
         session_id = session_id or mint_session_id()
 
@@ -19833,6 +19935,8 @@ class TortoiseSDK:
                 # distinguishable from 'this lane never ran the control'")
                 # has to hold on every receipt this lane can return.
                 "capture_redactions": 0,
+                # #15138: same always-present block, same `empty` reading.
+                "filing": _capture_filing_block(None, session_id, [], {}),
                 # Deliberately NO report_url on this gate (review second-
                 # model P3): the empty/blank conversation is a CLIENT input
                 # error, not a provider/extraction bug — the bug-report hook
@@ -20646,6 +20750,13 @@ class TortoiseSDK:
             # distinguishable from "this lane never ran the control".
             "capture_redactions": _capture_redactions,
         }
+        # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
+        # ingest actually produced, and whether the extractor wired it. Read
+        # back from the graph over the ids this capture minted, never from the
+        # extractor's own claim. Additive and ALWAYS present; ⛔ it never blocks
+        # the write (#13989 — curate, don't refuse). One implementation for both
+        # lanes (`_capture_filing_block`), so they cannot drift.
+        resp["filing"] = _capture_filing_block(proj, session_id, extracted, meta)
         # #1530 D8: extraction_provider reports the configured provider when a
         # route was resolved (the v2 path); the M2 path has no route/provider.
         if meta.get("route"):

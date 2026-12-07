@@ -297,7 +297,7 @@ and the reason is measured: `:Document` occurs on **77** lines across **24**
 files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
 `git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
-nine moves have since been made, one per workstream: the #10976
+ten moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
 (`cache_eviction.py:956`, which is also one of those that lifted the file
 count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
@@ -321,39 +321,38 @@ map had to go) — measured at this head as `tortoise/live.py:1506` and `:1516`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4710`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4978`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`, one line each in a file this population already
+`tortoise/sdk.py:38797` and `_file_human_approval`'s `:38839`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4602` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4870` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4710` (both moved `+1` at `#15311`'s landing,
+`:Document` retirement prose is at `:4978` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
-`#15348` (`9b4e18787d153`, +12/−4), and then `+34` on THIS merged tree from this branch's own
-`tortoise/mcp_server.py` insert, which `git diff --numstat $(git merge-base HEAD origin/main) HEAD --
-tortoise/mcp_server.py` prints as `35 1` and which sits above both anchors; re-derived BY CONTENT at
-each move rather than by adding a constant); `sdk.py:38180` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38211`
+`#15348` (`9b4e18787d153`, +12/−4), then `+7` at `#15468` (`d857af488cff4`) and `+22` at
+`#15478` (`c78bdde224b79`); re-derived BY CONTENT at each move rather than by
+adding a constant); `sdk.py:38297` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38328`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38686` in `record_decision` (opening `:38666`;
-`:38685` is the `:Source` line immediately above it) and `:38728` in `_file_human_approval`
-(opening `:38706`)**) — ⛔ RE-MEASURED BY CONTENT at this head (both anchors took a `+6` fold
-above them; nothing grades these two numbers — the pin that did was deleted, `AGENTS.md`'s
-line-number-citation rule, `#15350` family) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 175 higher in this tree —
+`:Document` docstring lines are `:38797` in `record_decision` (opening `:38777`;
+`:38796` is the `:Source` line immediately above it) and `:38839` in `_file_human_approval`
+(opening `:38817`)**) — ⛔ RE-MEASURED BY CONTENT at this head, where NOTHING grades these two
+numbers (the pin that did was deleted — `AGENTS.md`'s line-number-citation rule, the `#15350`
+family) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` through `#15144` — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
-`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here against
-`:31422` at `8b19a3887b` — the `+175` is the intervening landings', NOT this diff's: this diff's own
-`sdk.py` change is `1 1`, one hunk at `:15691`, so it inserts nothing at `:14259`/`:29580`) and ABOVE
-all seven `sdk.py` addresses in this
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31714` here — `main`'s `:31603` plus a further `+111` at `#15245`, on top of `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36258` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:36375` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.
 ⛔ AND RE-DERIVED ONCE MORE at `#15144`, whose `sdk.py` insert moved every address in this paragraph:
 the `+80`/`+34`/`+26` history above is why no constant was carried to it either — each figure was
-grepped and re-anchored on the line carrying its fragment at that head. And this eighth move's
+grepped and re-anchored on the line carrying its fragment at that head. Then `#15245`'s `+111 / −0`
+`sdk.py` change (hunks at `:11650`, `:19859`, `:19932`, `:20747`) moved every address in this
+paragraph again by exactly that much; re-derived BY CONTENT once more at `928ba823dd84`, fragment by
+fragment, rather than by adding the offset. And this eighth move's
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the

@@ -240,6 +240,7 @@ from tortoise.sdk import (
     _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,  # #3892: shared "stored, never extracted" disclosure
     _CAPTURE_NO_PROVIDER_MODE,  # #3892: keyless-capture receipt mode (reused, not reinvented)
     _CAPTURE_NO_PROVIDER_WARNING,  # #3892: the canonical "stored, not extracted" notice
+    _FILING_BLOCK_KEYS,  # ...and the key set it documents, never re-spelled
     _WRITER_CLOCK,  # #3985: the resolution's "falls to the writer's clock" sentinel
     REPORT_HOOK_URL,  # #2335 WI-2: the bug_report.yml report-hook target
     InvertedSupersedeWindow,  # #5363: the named #4021 refusal the commit path maps to 422
@@ -250,6 +251,7 @@ from tortoise.sdk import (
     _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
+    _capture_filing_block,  # #15138: the receipt's filing-quality block, ONE home
     _capture_gate_window,  # #4897: strip synthetic markers before the empty/blank gate
     _capture_minted_ids,  # W5 Phase D (#2104): provenance-stamp gate (minted only)
     _capture_redaction_warning,  # #4911: the shared "a secret was redacted" receipt warning
@@ -628,9 +630,10 @@ async def _run_off_loop_fail_open(fn, /, *args, executor=None, **kwargs):
     warning) without four copies of one ``try``/``except``.
 
     Only for legs that are NON-FATAL by contract: an escaped worker exception is
-    swallowed here too, which is what "fail-open" means for the three capture
-    closures it serves — the session-alive probe, the orphan sweep, and the
-    extraction/EP pass.
+    swallowed here too, which is what "fail-open" means for the capture closures
+    it serves — the session-alive probe, the orphan sweep, the extraction/EP
+    pass, and (#15138) the filing-quality measure, which is the same class of
+    fixed per-capture cost and must never fail a committed capture.
     """
     try:
         return await _run_off_loop(
@@ -26661,6 +26664,27 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         }
         if meta.get("route"):
             resp["extraction_provider"] = meta.get("provider")
+        # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — byte-parity
+        # with the SDK receipt through the ONE measurement home
+        # (`sdk._capture_filing_block` → `tortoise.filing_quality`), so the two
+        # lanes cannot disagree about what "points only" means.
+        # ⛔ OFF THE EVENT LOOP: the measure is ~5 synchronous FalkorDB
+        # round-trips and this function is `async` — running them inline is the
+        # #13722 shape (a 53 s loop wedge measured on exactly this pattern), and
+        # a FIXED per-capture cost is invisible to the existing
+        # `test_capture_write_does_not_scale_loop_blocking_with_turns` gate,
+        # which asserts the per-turn DELTA. Fail-open: a dispatch failure (a
+        # shut-down pool) or a raise reports `unmeasurable`, never a 500 on a
+        # committed capture.
+        _filing_block = await _run_off_loop_fail_open(
+            _capture_filing_block, proj, session_id, extracted, meta)
+        if _filing_block is _DISPATCH_FAILED:
+            _filing_block = {
+                "verdict": "unmeasurable", "measured": False,
+                "reason": "the capture pool could not dispatch the measurement",
+                **{k: 0 for k in _FILING_BLOCK_KEYS},
+            }
+        resp["filing"] = _filing_block
         # #5516: the write-time notice that a fact was written against a Source
         # whose recorded read version is no longer current (shared with the SDK
         # receipt via the ONE home, so the two cannot drift).
@@ -56926,7 +56950,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 220 tracked files (508 distinct
+# ABSOLUTE line number from 219 tracked files (507 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason
