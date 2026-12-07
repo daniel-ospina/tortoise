@@ -13591,10 +13591,12 @@ tier1:
 # fallback never selects this file (#4309/#9076). Hermetic — a scripted model, no
 # DB, no network.
 - test_referentiality_11021.py
-# #9075: the capstone pre-registration gate (`core` above) — a markdown table scan, a YAML pins
-# parse, a JSON record cross-check and a `tests/eval/write_path` re-derivation. No DB, no network,
-# no graph fixture, so a docs-only PR runs it here — and a docs-only PR is exactly the change class
-# that can edit a threshold after the numbers landed.
+# #9075: the capstone pre-registration gate (`core` above) — a markdown table scan, a JSON record
+# cross-check and a `tests/eval/write_path` re-derivation. No DB, no network, no graph fixture, so a
+# docs-only PR runs it here — and a docs-only PR is exactly the change class that can edit a
+# threshold after the numbers landed. (#15489 retired the file's `python-ci.yml` digest pin, so the
+# `yaml` parse this row used to name is gone; the CI-shape property guard lives in
+# `tests/test_ci_selection.py`.)
 - test_capstone_preregistration_9075.py
 # #5092: the extractor-v4 design's step-list guard is a fast, no-DB file scan, so a
 # docs-only PR runs it here — the same placement as `test_retention_promise.py` above.

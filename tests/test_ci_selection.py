@@ -23178,6 +23178,22 @@ _SAFE_WORKFLOW_ENV = frozenset(
 #: The bare name matches `$X`, `${X}` and `"$X"` alike.
 _ENV_AND_PATH_SINKS = ("GITHUB_ENV", "GITHUB_PATH")
 
+#: Worktree-mutating git verbs no SIBLING step in the gate's job may run. The gate evaluates
+#: whatever tree the earlier steps leave, so a sibling that restores the evidence corpus from
+#: another ref (or re-shallows the clone) makes the required check green over evidence this commit
+#: never carried — the class the retired digest caught and a property guard otherwise cannot. These
+#: are the cheap routes: READ-ONLY git (`rev-parse`, `diff`, `ls-files`, `log`, `merge-base`) stays
+#: free, and a sibling that rewrites the tool with `sed`/`python -c` remains the disclosed residual.
+_WORKTREE_MUTATING_GIT = (
+    "restore", "checkout", "reset", "clean", "stash", "rm", "mv", "apply", "am",
+    "sparse-checkout",
+)
+
+#: …and the same prohibition as a REDIRECT: no step of the gate's job may write into the paths the
+#: gate reads. `$GITHUB_OUTPUT`/`$GITHUB_STEP_SUMMARY` are how a step legitimately reports, so they
+#: are not subjects; the tool's own file and the evidence corpus are.
+_SIBLING_WRITE_SUBJECTS = ("tools/capstone_preregistration_check.py", "docs/evidence/")
+
 #: The bundles the required step must keep reading. ADDING one is free; DELETING one silently stops
 #: that bundle's ordering half from running anywhere WITH history (the in-test arm passes
 #: `--no-git`), so the required set is asserted as a subset, not as an equality.
@@ -23241,18 +23257,19 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         `container:` each let it report success without running — and `python-ci-gate` is the ONE
         required check, so a silenced aggregate certifies a red leg.
 
-    Scope, stated honestly: a SIBLING STEP is the one class this guard cannot reach. The digest
-    this replaces graded every step's whole definition, so it refused a sibling that rewrote the
-    tool or restored the `docs/evidence/` corpus from another ref; a property guard cannot see
-    that, and getting it back needs the digest. A sibling step can therefore `sed`
-    `capstone_preregistration_check.py`'s return value or `cp -r` a ref's evidence bundle and this
-    test stays GREEN — the gate step's own shape IS clean. (`$GITHUB_ENV`/`$GITHUB_PATH` are
-    refused below, but that is one route of that class, not the class.) What this guard buys is
-    that every route INSIDE the gate step, its job scope and its checkout is closed; what it
-    cannot buy is a hostile sibling, which is a deliberate edit visible in the PR's own workflow
-    diff — the same limit every test has against a deliberate silencing edit, including the digest
-    this replaces (whose failure message told the reader how to re-cut the allow-list, in the same
-    diff).
+    Scope, stated honestly: a SIBLING STEP is the one class this guard can only partly reach. The
+    digest this replaces graded every step's whole definition, so it refused a sibling that rewrote
+    the tool or restored the `docs/evidence/` corpus from another ref. Grading MUTATIONS recovers
+    the cheap half of that: no step of the gate's job may run a worktree-mutating git verb
+    (`restore`, `checkout`, `reset`, `clean`, `stash`, `rm`, `mv`, `apply`, `am`,
+    `sparse-checkout`), `git fetch … --depth` (which re-shallows a full clone — see the checkout arm
+    below), or a shell redirect into the tool's file or `docs/evidence/`; `$GITHUB_ENV`/
+    `$GITHUB_PATH` are refused too. What survives is a sibling that rewrites the subject with an
+    arbitrary program (`sed -i`, `python -c`, `cp -r` into the tool) — no property can see that
+    without pinning the step's bytes, which is the digest this file exists to retire. That residual
+    is a deliberate edit, visible in the PR's own workflow diff, and it is the same limit every
+    test has against deliberate silencing, including the digest this replaces (whose failure
+    message told the reader how to re-cut the allow-list, in the same diff).
 
     Non-vacuity is measured, not claimed: the mutation harness covers every class below — each one
     measured RED, not inferred from the code's shape (all five
@@ -23415,6 +23432,30 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         assert not sinks, (
             f"`{gate_job_id}` step {step.get('name')!r} writes {sinks} — that reaches every LATER "
             "step, so a sibling can hook the gate's interpreter without touching the gate step")
+        sibling_run = str(step.get("run") or "")
+        # ⛔ THE SUBJECT IS THE TREE, NOT THE GATE STEP'S TEXT. A sibling can leave the gate step's
+        # own shape clean and still decide what it MEASURES: restore `docs/evidence/` from another
+        # ref, re-shallow the clone, or overwrite the tool. The retired digest refused these by
+        # grading every step's whole definition; grading the MUTATIONS keeps that refusal without
+        # pinning labels, so a timeout bump or a step rename stays free.
+        mutated = sorted(
+            verb for verb in _WORKTREE_MUTATING_GIT
+            if re.search(rf"\bgit\s+(?:-C\s+\S+\s+)?{re.escape(verb)}\b", sibling_run)
+        )
+        if re.search(r"\bgit\s+fetch\b[^\n]*--depth", sibling_run):
+            mutated.append("fetch --depth")
+        assert not mutated, (
+            f"`{gate_job_id}` step {step.get('name')!r} MUTATES the tree the gate evaluates "
+            f"({mutated}): a sibling can restore `docs/evidence/` from another ref or re-shallow "
+            "the clone, and the ordering half then measures evidence this commit never carried "
+            "(read-only git is fine — `rev-parse`, `diff`, `ls-files`, `log`)")
+        targeted = sorted(
+            subject for subject in _SIBLING_WRITE_SUBJECTS
+            if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}", sibling_run)
+        )
+        assert not targeted, (
+            f"`{gate_job_id}` step {step.get('name')!r} REDIRECTS into {targeted} — the same "
+            "false pass as a `git restore`, one shell redirect instead of one subcommand")
 
     assert not gate_job.get("defaults"), (
         f"`{gate_job_id}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
