@@ -1849,7 +1849,7 @@ _IDLE_CITES: dict[str, str] = {
         "`if vet_enabled and complete_list:` (:16838) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15923 and :15926)."
+        "returns {} on its fail-open path, :15914 and :15917)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
@@ -1890,7 +1890,7 @@ def _pass_ran(block: dict) -> bool | None:
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open
-    exception path (``extractor_v2.py:15878-15881``). ``enabled: true`` therefore
+    exception path (``extractor_v2.py:15914-15917``). ``enabled: true`` therefore
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
