@@ -28,10 +28,12 @@ that must be settled before a scope can converge.
 > (`packs/product-strategy/manifest.yaml::ontology.subclassOf.requirement`) for a manifest — per this repo's
 > recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME — never by line number"*).
 > The COUNTS below were first measured at `e809803e`; §1's and §2.4's are re-measured at this head, and
-> each section that quotes a PACK-DERIVED count names the head it was taken at (the live-graph counts in
-> §2.2/§3.2 are bound to their own noted runs). ⚠️ Nothing here is **re-derived on
+> each section that quotes a PACK-DERIVED count names the head it was taken at. ⛔ The live-graph
+> snapshot quoted in §2.2, §3.1 and §3.2 is **not** head-bound: it is the graph as measured for this
+> note (`21,369` nodes — no run id was recorded), so it cannot be re-derived from
+> `packs/*/manifest.yaml` at any head and must be re-measured against a live graph. ⚠️ Nothing here is **re-derived on
 > every run**: the pin that derived them (`tests/test_11656_endpoint_kind_binding_scope.py`)
-> was retired with the remembered-figure family, so every figure is a MEASUREMENT AT A NAMED HEAD — re-derive from
+> was retired with the remembered-figure family, so every PACK-DERIVED figure is a MEASUREMENT AT A NAMED HEAD — re-derive from
 > `packs/*/manifest.yaml` rather than trusting it. See the scope's §1 note and §10 errata for the count
 > revisions `main`'s pack edits forced. A line number would rot on
 > the next `main` merge, which is why none is carried here — and that is now **enforced, not asserted**:
