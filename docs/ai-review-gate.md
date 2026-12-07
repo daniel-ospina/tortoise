@@ -15,7 +15,10 @@ ownedBy: epistemic-team
 `ai-review-gate` **is** a branch-protection required status context on `main`, and an
 ENTRY condition of the Mergify merge queue, as of 2026-09-29 (#5433). Verified: the live
 required contexts are `pricing-artifact`, `docs`, `test-isolation`, `license-surface`,
-`legal-e2e`, `python-ci-gate`, `ai-review-gate`, and `.mergify.yml` names
+`legal-e2e`, `python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)` and
+`dependencies (dependency-review)` (#15291 promoted the last two to enforcement; the
+authority for the set is `docs/ci/required-contexts.json`, re-taken with
+`.github/scripts/check-required-set.py --live`), and `.mergify.yml` names
 `- check-success=ai-review-gate` in `queue_conditions`. Entry is evaluated against the
 **author PR head** — where this check actually reports — while the synthetic
 `mergify/merge-queue/*` batch deliberately PASSES instead of being evaluated (#5426), so

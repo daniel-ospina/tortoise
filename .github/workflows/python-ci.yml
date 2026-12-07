@@ -5887,8 +5887,11 @@ jobs:
   # a skipped check as a pass (its own comment: "a skipped or neutral check must
   # not read as a pass"). Naming it required would therefore deadlock the queue
   # on exactly the docs PRs this repo merges most often. So the gate has to be a
-  # leg that ALWAYS runs, which is this job: no `if:`, no paths filter, because
-  # ruff reads the whole tree and any tree can redden it.
+  # leg that ALWAYS runs, which is this job: no paths filter, because ruff reads
+  # the whole tree and any tree can redden it. Its ONLY `if:` is the #15408
+  # one-line fork-PR skip guard on the job itself (see there) — that arm keeps
+  # `push`/`schedule`/member PRs alive, so the leg still always runs for them, and
+  # it is the same spelling `:4254` uses for "ONLY `if:` this job may carry".
   #
   # WHY IT DUPLICATES NOTHING: `ci.yml`'s `agent-infra-ci` no longer runs a lint
   # command at all (`lint-command: ''`), so ruff runs EXACTLY ONCE per PR — here,
