@@ -355,9 +355,12 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
     # an index it never actually observed under load. An index arm whose worst overlapping query
     # is not ABOVE its own idle baseline has no measurement, only a gap, and refuses.
     if kinds:
-        # ⛔ THE BASELINE IS A PARAMETER, NOT `result["idle_baseline"]`: the caller attaches that
-        # field only AFTER this returns, so reading it here would be None on EVERY arm and the gate
-        # would refuse a correct run — a refusal that reports itself as the defect it guards.
+        # ⛔ THE BASELINE IS A PARAMETER, NOT `result["idle_baseline"]`: `result` is a plain dict
+        # built above and `main` attaches that key only AFTER this returns, so dereferencing it here
+        # would raise `KeyError: 'idle_baseline'` — a traceback and exit 1, a CRASH, not the exit-2
+        # refusal that reports the reading gap this arm exists to catch. (A `.get()`-shaped first cut
+        # would instead be None on EVERY arm and refuse a correct run.) Passed in from `main`'s
+        # per-arm `idle_baseline()`, and a None/empty baseline REFUSES rather than disables the gate.
         _idle_worst = (baseline or {}).get("bystander_query_worst_ms")
         _blocked = result["during_restore"]["query_worst_ms"]
         if _blocked is None or _idle_worst is None or _blocked <= _idle_worst:
@@ -506,8 +509,8 @@ def _summary(results, nodes: int) -> None:
     # ⛔ 'cycle samples' IS NOT THE COUNT THE BLOCK COLUMNS REST ON, and the unlabelled `samples`
     # let a log-only reader pair 1870.3 ms with "samples 12" when that row's RESTORE reading came
     # from ONE overlapping probe. §3 says this in prose; the table a reader actually reads did not.
-    print("'cycle samples' = the WHOLE-CYCLE bystander set; the DUMP/RESTORE columns rest on")
-    print("`during_dump`/`during_restore`'s own query_samples, which are 0-2 by design (§3).")
+    print("'cycle samples' = the WHOLE-CYCLE bystander set; the block columns rest on")
+    print("`during_restore`'s own query_samples (0-2, §3) and `during_dump`'s (0-3), never this.")
     print()
     for arm in ARM_ORDER:
         r = by_arm.get(arm)

@@ -26,7 +26,7 @@ one engine and one payload its **RESTORE** is **5.5×** cheaper than the vector 
 (**0.346 s** vs **1.887 s** at 20 000; **5.9×** by block), and the two costs **add** (both =
 **2.308 s**, against **2.164 s** predicted from the parts — **+6.7 %**, mildly super-additive). So
 the window's fault-in has a **real cross-tenant stall** — it is a tail-latency
-event, not an outage, and it is the cheaper of the two index costs rather than the expensive one.**
+event, not an outage, and it is the cheaper of the two index costs rather than the expensive one.
 
 | 20 000 nodes, 10.5 MiB | RESTORE | other-tenant query blocked | vs that arm's own idle |
 |---|---|---|---|
@@ -295,6 +295,10 @@ is, and each is named so a later lane can tell what produced these logs:
 - their rendered baseline footer prints **one arm's** idle reading for all four — the JSON lines
   carry all four, only the footer is lossy, so a ratio computed from that footer can differ from
   §3's (divide by the arm's own `idle_baseline` in its JSON line);
+- their table's last column is headed `samples` with nothing saying what it counts, and it is the
+  WHOLE-CYCLE set — the harness now heads it `cycle samples` and prints the two footer lines that
+  name what the block columns rest on, because a bare `samples 12` beside an 1870.3 ms block reads
+  as twelve probes on that cell when the cell's own `query_samples` is 1;
 - `build_other_tenant` was rewritten from the `falkordb` writer to a raw `execute_command` with a
   literal `UNWIND` — measurement-neutral: it builds the bystander's scenery, and nothing in it is
   timed;
