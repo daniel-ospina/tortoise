@@ -225,6 +225,7 @@ do not invent kinds** — a kind nothing consumes is write-path noise.
 ## 6. High-Level E2E Test Cases
 
 ### E2E-1: A coordination step survives as a durable memory
+
 **Given:** a business architecture document containing an approval hand-off (who approves, in what order,
 with what authority), ingested with a pack whose durable/ephemeral **rule** (5a) admits those classes.
 ⚠️ **This case tests the RULE, not 5b's phrasebook** — it asserts the hand-off survives as durable, not that
@@ -236,6 +237,7 @@ armed the predicate, so `agent-ops` works now and would stop being selected once
 **And:** it is **not** merged into a single summary sentence with the surrounding narrative.
 
 ### E2E-2: The same fact yields the same verdict from a different source shape
+
 **Given:** the same approval hand-off delivered as (i) plain text, (ii) markdown, and (iii) a chat
 transcript.
 **When:** the extractor runs on each.
@@ -246,6 +248,7 @@ invariance, and it does not refute §2.1 point 3 — the transcript arm is **ins
 source is a transcript, so it has no scored gold).
 
 ### E2E-3: The noise classes are still filtered
+
 **Given:** a business document containing version history, a tool-invocation log, and repeated headers.
 **When:** the extractor runs.
 **Then:** none of those become durable items.
@@ -254,6 +257,7 @@ source is a transcript, so it has no scored gold).
 of the axis, not a bug (§2.1 point 3).
 
 ### E2E-4: A process split across sections is recovered as one process *(a CONTROL, not a capability test)*
+
 **Given:** a document where a process's trigger is in one section and its escalation terminal condition in
 another (the ladder's `P2` shape — rows `P2a · S1 §3 WF-2` for the trigger and `P2b · S1 §6.7` for the
 terminal; `P2c · S1 §2 UJ-2` is a *restatement* of the terminal, not the trigger).
@@ -265,6 +269,7 @@ one process or two related items".
 regression; it does not claim the capability.
 
 ### E2E-5: Changing **only** the example set moves a business hand-off
+
 **Given:** the same business document as E2E-1, with **nothing changed but `S1_TMPL`'s example set**.
 **When:** the extractor runs (arm (a)).
 **Then:** the hand-off appears where baseline dropped it.
@@ -272,6 +277,7 @@ regression; it does not claim the capability.
 had no case of its own and was tested only through the aggregate metric.)*
 
 ### E2E-6: The coding-session path does not regress
+
 **Given:** a representative agent coding session **annotated into the gold set** (§7.1), with commit
 hashes, test counts, PR numbers and tool calls.
 **When:** the extractor runs with the changed example set and packs.
@@ -279,6 +285,7 @@ hashes, test counts, PR numbers and tool calls.
 **And:** the process mechanics are still excluded — the session contract is untouched and this proves it.
 
 ### E2E-7 *(was E2E-6)*: An arm that drops what baseline kept FAILS *(relative, not absolute)*
+
 ⚠️ **Moved to a scoring unit test, because it asserts a property of the scoring code, not an end-to-end
 behaviour.** The rule it encodes is §7.3 criterion 2 — **relative to baseline**, not the absolute *"a run that
 drops A-class items fails"* (baseline itself drops them; that is the defect under repair). Count: **6 E2E

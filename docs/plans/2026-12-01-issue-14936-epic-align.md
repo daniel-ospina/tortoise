@@ -122,7 +122,7 @@ was wrong; cycle 2 then used three different counts for it. One count, with name
 **Five of the seven packs declare a durable fragment of the operating model** — `dev`, `venture`,
 `investment-portfolio-manager`, `product-strategy` and `agent-ops` — and the fragments are these:
 
-```
+```text
 dev                     "the delivery flow shape (theme → epic → issue → PR → deployment)"
 venture                 "who owns which action item and by when"
 investment-portfolio    "when each position was last marked, by whom and as of which date"
@@ -132,7 +132,7 @@ agent-ops               "the rule text, the situation that created it, and the r
 
 **What the packs declare EPHEMERAL — the coordination steps, which are exactly the operating model:**
 
-```
+```text
 product-strategy        Ephemeral: ticket status, sprint mechanics, meeting logistics.
 project-management      Ephemeral: card/board status, sprint burndown, assignment logistics,
                         issue triage.
@@ -327,6 +327,7 @@ value rather than blocking.
 **Placement: Important · Urgent → Do now — bounded.**
 
 **Justification:**
+
 - **Important — genuinely.** Seven business/dev packs ship. *(relayed)* — *"over filtering is pretty bad as
   it makes our recall benchmark drop and users get immediately annoyed, while memory being maxed is a
   problem but less quick to anger customers."* And §2.1/§2.4 make the case **stronger** than the brief did:
@@ -343,7 +344,7 @@ value rather than blocking.
 
 ## 8. Profit growth alignment
 
-```
+```text
 S1 stops deleting the operating model on business sources
   → S2/S4 populate the business packs' kinds (delivery chain, decisions + reasoning, rules,
     campaigns, mandates) instead of a summary
@@ -393,6 +394,7 @@ A1)** instead of the one the brief named.
 > departure is flagged for the verifier to overrule if it disagrees.
 
 **Alternatives considered:**
+
 1. **A1 — shape-keyed labels/units** — **live**: permitted by the ruling's own constraint 1; unbuilt; Scope weighs it against B.
 2. **A2 — shape-keyed prompt text** (the brief) — rejected: forbidden by the 2026-11-10 ruling; adoption over a decision is never the route.
 3. **B + B′ — per-pack domain policy displacing a global default, plus the content to displace to** — recommended; B alone fails on §5.0, and B′ alone is alternative E.

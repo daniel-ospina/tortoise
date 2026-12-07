@@ -105,7 +105,7 @@ where the pack vocabulary becomes visible.
 - **The failure is silent, not loud.** ConInstruct finds that models detect conflicting constraints well
   (best average F1 91.5 %) but *"rarely explicitly notify users about the conflicts or request clarification
   when faced with conflicting constraints"* — so a user cannot tell a filtered operating model from one that
-  was never there. [VERIFIED] https://arxiv.org/abs/2511.14342
+  was never there. [VERIFIED] <https://arxiv.org/abs/2511.14342>
 - **A user's complaint would surface as "it doesn't know our process", not as "it filtered"** — which is
   why the eval has to grade the artifact rather than wait for a bug report.
 - **The retrieval-side precedent** is parent-document / small-to-big retrieval: embed the small unit, keep
@@ -128,15 +128,15 @@ measured consequence is that only **9 of 50** documents carry a raw SOURCE TRANS
 
 - **mem0** extracts candidates, then reconciles each against existing memory with **ADD / UPDATE / DELETE /
   NOOP**, plus priority scoring and contextual tagging. [DOCS-STATED]
-  https://mem0.ai/library/agent-memory/memory-in-agents-what-why-and-how
+  <https://mem0.ai/library/agent-memory/memory-in-agents-what-why-and-how>
 - A 2026 survey names **filtering** of *"outdated, redundant, or low-utility memories"* as one of five core
   management operations (beside connecting, integrating, transforming and updating). Its own dimensions are
   information extraction / management operations / storage structure / retrieval — **"contextual tagging" is
   mem0's vocabulary, not the survey's**, and is attributed to mem0 above. [VERIFIED — §5 full text; NOT in the abstract]
-  https://arxiv.org/abs/2604.01707
+  <https://arxiv.org/abs/2604.01707>
 - The standard axis is **memory type** (episodic / semantic / procedural), *not source type* — production
   write-ups gate on similarity, confidence, recency, access frequency and future utility. [DOCS-STATED]
-  https://mem0.ai/library/agent-memory/long-term-memory
+  <https://mem0.ai/library/agent-memory/long-term-memory>
 
 **⇒ Two workflow findings that constrain our design:**
 
@@ -182,21 +182,21 @@ remaining work).
   demonstration prominence dominates: *"This prominence is perhaps because the LMs prefer to exploit the
   **more superficial aspects of the demonstrations** rather than the other complex contents"*
   (arXiv:2303.10475v4, instruction-learning section). [VERIFIED against the paper text]
-  https://direct.mit.edu/coli/article/50/3/1053/121669
+  <https://direct.mit.edu/coli/article/50/3/1053/121669>
   ⚠️ **Corrected in review:** an earlier revision quoted a *search snippet* (*"sometimes disregarding
   detailed task definitions and favouring superficial patterns in examples"*) that **does not appear in any
   accessible version of this paper** — the note admitting only the snippet was read was the tell. The
   substance survives; the quotation is now the paper's own sentence, with title/venue/year so a reader can
   resolve it.
 - **Position matters, and the middle is worst.** Few-shot accuracy swings from near-chance to near-SOTA on
-  reordering alone [VERIFIED] https://arxiv.org/abs/2102.09690; information in the middle of a long context
-  is the worst-used [VERIFIED] https://arxiv.org/abs/2307.03172. **Measured in the RENDERED prompt (6,811 chars): packs at 8.4–15.6 %, the core "logistics" gloss at 51.6 %,
+  reordering alone [VERIFIED] <https://arxiv.org/abs/2102.09690>; information in the middle of a long context
+  is the worst-used [VERIFIED] <https://arxiv.org/abs/2307.03172>. **Measured in the RENDERED prompt (6,811 chars): packs at 8.4–15.6 %, the core "logistics" gloss at 51.6 %,
   the per-domain dominance rule at 67.1 %, the durable permission at 75.1 %, and the prohibition LAST at
   83.2 %.** So the prohibition sits in the position the literature says is *best* used, with only an
   eight-point margin over the permission it must override.
 - **Nominal priority is not honoured.** *"the widely-adopted system/user prompt separation fails to
   establish a reliable instruction hierarchy"*, and models show *"strong inherent biases toward certain
-  constraint types regardless of their priority designation"*. [VERIFIED] https://arxiv.org/abs/2502.15851
+  constraint types regardless of their priority designation"*. [VERIFIED] <https://arxiv.org/abs/2502.15851>
 - **Recency of a constraint raises its compliance — CONFOUNDED 2026-12-07, and the correction is the
   opposite of what an earlier revision said.** An earlier revision recorded that *"the paper text does not
   contain that claim"* and told future lanes not to cite it. **That was wrong** — it had verified only the
@@ -212,8 +212,8 @@ remaining work).
 organizational roles, resources, **decision rules**"* (Process Mining Manifesto) and a prose-extraction
 route covering *"process elements, **business rules, roles, responsibilities, outcomes, dependencies**"*,
 including *"the identification of meaningful hand-offs"*. [VERIFIED]
-https://www.tf-pm.org/upload/1580737614108.pdf ·
-https://publica-rest.fraunhofer.de/server/api/core/bitstreams/978fb060-a826-4f48-a5d0-d75186238b59/content
+<https://www.tf-pm.org/upload/1580737614108.pdf> ·
+<https://publica-rest.fraunhofer.de/server/api/core/bitstreams/978fb060-a826-4f48-a5d0-d75186238b59/content>
 
 **⇒ The reading that matters:** the literature's unit is *activity + role + decision right + hand-off +
 rule + outcome* — **exactly the class our prompt tells the model is noise.** We do not lack a schema for
@@ -225,12 +225,12 @@ the operating model; our prompt labels the schema's own fields as droppable.
   conditions"*; across 29 papers **"none of the five papers claiming workload savings priced
   false-negative cost"**; MCC and cost-weighted WMCC *"disagree on the best LLM in **55 %** of evaluable
   studies"*; and the Accuracy-best model *"loses **63.3 % of relevant"*** items. [VERIFIED]
-  https://arxiv.org/abs/2511.12635
+  <https://arxiv.org/abs/2511.12635>
 - The construction recipe: a value function with **separate FN and FP costs**, reporting **"lost evidence"
   (1 − recall)** as a headline, and preferring a chance-corrected cost-weighted metric over a bespoke score.
   [VERIFIED — abstract]
 - Precedent for customisable utility/loss with different values on correct detection and FP/FN. [VERIFIED]
-  https://aclanthology.org/2006.amta-papers.27/
+  <https://aclanthology.org/2006.amta-papers.27/>
 
 **⇒ Without a cost-weighted metric the eval would very likely read GREEN with the bug intact**, because the
 failure is false negatives on a minority class.

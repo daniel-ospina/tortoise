@@ -87,7 +87,7 @@ rules it must be reconciled with.**
 
 Verbatim, from the core policy block (51.5 %):
 
-```
+```text
 Only INCIDENTAL process logistics remain droppable: ids, hashes, and
 ephemeral counters not central to a decision.
 ```
@@ -102,7 +102,7 @@ entire subject is that operational values are **DURABLE** (`STATE_VALUE_CARVE_OU
 
 This part is unmitigated and it is the strongest measured finding. Verbatim, at 75.1 %:
 
-```
+```text
 OPERATIONAL KNOWLEDGE (tertiary but DURABLE — do not drop it): cause-effect
 lessons about how the environment behaves and how the org works, when they
 would change future behavior: tool/process behaviors ("the bash tool kills

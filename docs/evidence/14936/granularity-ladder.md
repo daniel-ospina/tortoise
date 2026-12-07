@@ -42,6 +42,7 @@ C's share by source: 28.9 % / 25.9 % / 29.8 %.
 
 > **These counts are derived from the rows, not asserted.** Recount every figure above (total, lanes, per-source
 > split, C-share) with:
+>
 > ```bash
 > python3 - <<'EOF'
 > import collections
