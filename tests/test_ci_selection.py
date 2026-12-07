@@ -23271,8 +23271,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     test has against deliberate silencing, including the digest this replaces (whose failure
     message told the reader how to re-cut the allow-list, in the same diff).
 
-    Non-vacuity is measured, not claimed: the mutation harness covers every class below — each one
-    measured RED, not inferred from the code's shape (all five
+    Non-vacuity WAS measured, per review pass, with a THROWAWAY harness — it is not committed, and
+    nothing here claims it is: a `bash -e` subprocess of each mutated `run:` plus a `python3` shim
+    that records `sys.argv`, and a monkeypatch of the workflow loader so every mutation goes
+    through THIS test. Rebuild it from the classes below rather than trusting a number. Each class
+    was measured RED, not inferred from the code's shape (all five
     operators, a shell `#` that truncates the argv, `$(…)`/`${…}`/`$VAR` and a backtick, a
     backslash continuation,
     `continue-on-error` on step and job, `if: false` on the
@@ -23289,8 +23292,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     leaves the hosted classes on either job, and the two flags that switch a half OFF
     (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
     `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
-    the job). No total is quoted — it re-stales every round, and the CLASSES are what the harness
-    has to keep covered. Every LEGITIMATE edit tried against the same harness is GREEN (timeout
+    the job). No total is quoted — the figure re-stales every round, and the CLASSES are what a
+    re-measurement has to keep covered. Every LEGITIMATE edit tried the same way is GREEN (timeout
     bump, step rename, a new unrelated job, an added `--dir` bundle, `python3 -u`, the `--dir=VALUE`
     spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
     expression), so the guard carries no re-cut obligation for ordinary maintenance.
