@@ -23730,6 +23730,25 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
         "`python-ci-gate`, which is the one required check")
     for step in gate_job.get("steps") or []:
+        # ⛔ A STEP MAY NOT MOVE THE REFERENCE POINT ITS ARMS ARE RESOLVED AGAINST. Every path this
+        # guard grades is spelled relative to the REPO ROOT, but the runner resolves a step's
+        # relative paths against its `working-directory:` — so
+        #
+        #     working-directory: docs/evidence/7949-capstone
+        #     run: git log --output=capstone.log HEAD
+        #
+        # writes the corpus the gate measures while the text contains no subject path at all
+        # (measured, review pass 21: GREEN, and the write lands — `-rw-r--r-- capstone.log`). The
+        # same write spelled `./docs/evidence/…/capstone.log`, with the corpus named out, REDS, which
+        # is what makes this a RESOLUTION channel rather than another spelling: it is the same
+        # relationship `shell:` had to `run:`, one field over. Refused by KEY rather than by
+        # enumerating the paths it could reach, so the refusal cannot be walked past by a spelling.
+        assert "working-directory" not in step, (
+            f"`{gate_job_id}` step {step.get('name')!r} sets `working-directory:` — a sibling's "
+            "relative paths then resolve against THAT directory, so a write into the evidence corpus "
+            "the gate reads can be spelled as a bare filename and graded as nothing: "
+            f"{step.get('working-directory')!r}. The gate reads `--dir docs/evidence/…` relative "
+            "to the repo root; a step that needs another cwd is a decision, not a default")
         step_text = _executable(str(step.get("run") or "")) + json.dumps(
             {k: v for k, v in step.items() if k != "run"}, sort_keys=True)
         sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in step_text)
@@ -23940,6 +23959,42 @@ def test_a_sibling_shell_field_is_graded_as_code(monkeypatch):
         wf = copy.deepcopy(base_wf)
         wf["jobs"]["changes"]["steps"].insert(
             1, {"name": "decoy", "run": "echo ok", "shell": shell})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_a_sibling_working_directory_cannot_move_the_gates_reference_point(monkeypatch):
+    """⛔ `working-directory:` RE-RESOLVES the very paths the sibling arms grade.
+
+    Those arms match the corpus by its text (`docs/evidence/`), which is spelled relative to the repo
+    root. A sibling step's relative paths resolve against its own `working-directory:` instead, so
+
+        working-directory: docs/evidence/7949-capstone
+        run: git log --output=capstone.log HEAD
+
+    writes the corpus the gate measures while the graded text contains no subject path — the run is
+    certified GREEN and the file lands (measured, review pass 21). It is not the disclosed residual:
+    the program is `git`, the subcommand is allow-listed, and the write spelling is the `--output`
+    switch this arm exists to grade. The refusal is by KEY, so no spelling can walk past it, and it
+    is committed here for the same reason the `shell:` fix is: `python-ci.yml` carries no
+    `working-directory`, so the arm's only other caller can never exercise it.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "git log --output=capstone.log HEAD"}, False),
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "echo x > capstone.log"}, False),
+        ({"working-directory": ".", "run": "echo ok"}, False),  # a cwd is a decision, not a default
+        ({"run": "echo ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
         monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
         if legitimate:
             test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
