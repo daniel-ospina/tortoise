@@ -3905,6 +3905,12 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     `skipped` is still `soft`, so this cannot become a global laundering of `skipped`. A RED for
     the declared name still returns 1, and a set of ONLY the excluded name still returns 2 — the
     non-vacuity guard is not drained by the exclusion.
+
+    ⛔ THE TWO-GROUP ARM IS THE ONE THAT MATTERS. `(app, workflow, name)` is the grouping key, so
+    one name can span several groups (a second workflow publishing it, or an unresolvable workflow
+    on one attempt). The first cut of this fix keyed the exclusion on the whole-list NEWEST
+    attempt, so a `skipped` in one group masked a `failure` in another and the gate returned 0
+    over a red context — a false PASS. The exclusion now requires EVERY group to be `skipped`.
     """
     ctx = "dependencies (dependency-review)"
     assert ctx in mt.PR_ONLY_CONTEXTS, "the declared map lost the promotion's PR-only context"
@@ -3923,6 +3929,16 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
                      strict=True) == 1
     # Control: a set of ONLY the excluded name observes no success → 2 (non-vacuity intact).
     assert run_check("main-gate", json=_gate([_gcheck(ctx, "skipped")], [ctx]), strict=True) == 2
+    # ⛔ THE FALSE-PASS ARM: one group RED, a second group `skipped` with the HIGHER id, so the
+    # whole-list newest is `skipped`. Before the per-group fix this returned 0 over a red context.
+    split = [_gcheck(ctx, "failure", wf="wfA.yml", id=100),
+             _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *split], required), strict=True) == 1
+    # ... and the mirror: EVERY group skipped is a declared PR-only skip, so it IS excluded.
+    both_skipped = [_gcheck(ctx, "skipped", wf="wfA.yml", id=100),
+                    _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *both_skipped], required),
+                     strict=True) == 0
 
 
 def test_ci_yml_declares_the_main_health_workflow_call_input():

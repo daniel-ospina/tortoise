@@ -1346,10 +1346,26 @@ def _strict_main_gate(runs, required) -> int:
         newest = _newest(name_runs)
         token = "unorderable" if newest is None else _conclusion_token(newest)
         # ⛔ DECLARED PR-ONLY, and ONLY in its declared structural state: `skipped`.
-        # A `RED` or an in-flight row for a listed name still falls through to
-        # hard/soft and is reported, so this cannot launder a broken PR-only job.
+        #
+        # ⛔ THE TEST IS PER GROUP, NOT ON THE WHOLE-LIST NEWEST. A NAME can span MORE
+        # THAN ONE group — `(app, workflow, name)` is the grouping key, and a second
+        # workflow publishing the same check name, or an unresolvable workflow on one
+        # attempt, splits it. Keying on `_newest(name_runs)` alone let a `skipped`
+        # attempt in one group mask a `failure` attempt in another and the gate returned
+        # 0 over a red context — the false-PASS class, measured in review cycle 3. So
+        # the exclusion requires EVERY group's newest conclusion to be `skipped`, and
+        # no group may be RED; anything else falls through to hard/soft and is reported.
+        # `mergify_mergeable` already returned non-MERGEABLE to reach here, so this is
+        # the narrow structural carve-out, not a green.
+        #
         # The non-vacuity guard is untouched: a set that is ALL PR_ONLY still returns 2.
-        if name in PR_ONLY_CONTEXTS and token == "skipped":
+        groups = _group_runs(name_runs)
+        every_group_skipped = bool(groups) and all(
+            (lambda n: n is not None and _conclusion_token(n) == "skipped")(_newest(g))
+            for g in groups.values()
+        )
+        if (name in PR_ONLY_CONTEXTS and every_group_skipped
+                and "RED" not in verdicts):
             pr_only.append(name)
             continue
         if "RED" in verdicts:
