@@ -2698,6 +2698,10 @@ def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
     assert "manage_sources" in names, (
         "the #3540 amendment's added tool is missing — the reader must take it from "
         "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
+    assert "rank_options" in names, (
+        "the #15147 amendment's added tool is missing — the reader reads MCP-only additions "
+        "from `canonical-mcp-tools.md`'s amendment prose (`merged list gains \`tortoise_x\``), "
+        "which is where both of them are recorded")
     assert "graph_set_recording" in names, (
         "beta row 30's twin is `graph_set_recording (recording only)` and the trailing "
         "parenthetical must be dropped, not read as part of the name")
@@ -2719,6 +2723,7 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         CANONICAL_DOC,
         ApprovalUnreadable,
         load_approved_tools,
+        mcp_target_count,
     )
 
     beta_text = BETA_DOC.read_text(encoding="utf-8")
@@ -2738,9 +2743,14 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         load_approved_tools(beta=b, canonical=c)
     assert "yield" in str(exc.value), exc.value
 
-    # (b) the two documents disagree about the count
+    # (b) the two documents disagree about the count.
+    # ⛔ The number is DERIVED from the doc, not typed: a literal here reds on a correct
+    # record the moment the owner approves a tool (#15147 moved 27 → 28), and the pin's
+    # subject is the DISAGREEMENT, not which number the target happens to hold.
+    stated = mcp_target_count()
     b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+                 beta=beta_text.replace(f"**MCP: {stated} tools**",
+                                        f"**MCP: {stated + 1} tools**"))
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value

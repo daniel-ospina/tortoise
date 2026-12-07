@@ -19,13 +19,14 @@ they do — not pruned from the existing 110.
 
 > **Scope of this approval.** The owner settled the **target surface** on 2026-09-21, including the
 > ruling that `graph_set_recording` is kept — which is what sets the MCP count at **26** (26 at
-> that ruling; amended to **27** by #3540 on 2026-10-17 — see `canonical-mcp-tools.md`). The
+> that ruling; amended to **27** by #3540 on 2026-10-17 and to **28** by #15147 on 2026-12-04 —
+> see `canonical-mcp-tools.md`). The
 > **four** placement questions that were left open in `canonical-mcp-tools.md` (`packs_list`,
 > `pack_install`, `run_onboarding`, `manage_deployment`) were **settled on 2026-09-22** (recorded on
 > **#4282**) — see
 > §"The four open placements — settled". None of the four changes the count: they are all **off the
-> MCP target**, which is why the MCP **stayed at 26** for that ruling (it is **27** since #3540,
-> 2026-10-17 — see the current-target note below). See `vision-mcp-sdk-surface.md`
+> MCP target**, which is why the MCP **stayed at 26** for that ruling (it is **28** since #15147,
+> 2026-12-04 — see the current-target note below). See `vision-mcp-sdk-surface.md`
 > §"Cross-artifact tensions".
 
 **This document is a PROPOSAL, and it is NOT the authority for the MCP target** (⛔). Where it
@@ -128,13 +129,14 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **110** today. **MCP: 27 tools** (26 at the 2026-09-21 ruling; 27 since #3540) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **110** today. **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15147, 2026-12-04) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **27**,
-because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
-switches it retires were not target tools. The **served** surface moved the other way, **82 → 81**.
+arithmetic is the 2026-09-21 derivation and stays as written; the target was **27** until #15147 (2026-12-04) added `tortoise_rank_options` — the second
+MCP-only name, declared below — and is **28** now. #3540 (2026-10-17) added the first
+(`tortoise_manage_sources`), which was never on this list either: the two switches it retires were
+not target tools. The **served** surface moved the other way, **82 → 81**.
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **27** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **5** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`) have a prefixed equivalent. The other **22** have neither — no target name matches a served name verbatim.
@@ -237,6 +239,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
+| `rank_options` | owner surface approval on #15147 (2026-12-04, PR #15520) — read-only, decision-scoped ranking; on the MCP because it writes nothing, while `check_confidence` persists |
 
 ## Provisioning: primitives, and the credential carries the tenant
 

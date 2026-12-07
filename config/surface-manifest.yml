@@ -1,4 +1,4 @@
-# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
+# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
 #
 # ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface
 # as it exists today (`counts.sdk_public_methods`, derived — never typed into a comment)
@@ -23,6 +23,15 @@
 # deliberate, reviewable act in the approving PR — so a re-cut over a grown surface
 # cannot be green by construction.
 #
+#
+# RAISED 27 → 28 (tools) on 2026-12-05 by #15147 S9, the batch that ADDED
+# `tortoise_rank_options` — the read-only, decision-scoped ranking. This is a DELIBERATE
+# raise, not a re-cut artifact: the tool exists because the contract it serves CANNOT live
+# on `tortoise_check_confidence` (that tool persists; this one writes nothing), and the
+# owner approved the addition on #15147 (2026-12-04), recorded as the fourth entry in
+# `docs/product/canonical-mcp-tools.md`. The pin moves WITH the approved target, 27 → 28;
+# every rule below still applies, including the one this raise must not be used to relax —
+# slack above the live surface is a false PASS waiting to happen.
 #
 # LOWERED 28 → 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED
 # `tortoise_ingest` — the LAST door outside the approved 27. The door could not leave
@@ -1289,11 +1298,11 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 27
+  tools: 28
   sdk_public_methods: 39
   retired: 82
   keyword_distribution:
-    fetch: 5
+    fetch: 6
     create: 4
     update: 4
     delete: 2
@@ -1304,7 +1313,7 @@ counts:
     link: 3
     operate: 1
 high_water_counts:
-  tools: 27
+  tools: 28
   sdk_public_methods: 39
 retired:
 - name: tortoise_annotate_operator
@@ -2154,6 +2163,33 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
+- name: tortoise_rank_options
+  served_from: tortoise/mcp_server.py:8f9041656788f3f5
+  served_attributes: 17f2b91ed85bc54e
+  family: reasoning
+  family_rank: 3
+  served: http
+  sdk_method: _rank_options
+  group_source: mapped
+  keyword: fetch
+  keyword_rank: 1
+  cluster: null
+  canonical: null
+  job: 'Rank the options a decision is weighing, against each other. Use when choosing between candidates: returns
+    a number per option plus the basis it came from. The number is a what-if for that decision, not this graph''s
+    belief — for a belief about one claim, use `tortoise_check_confidence`.'
+  dependency: declares TortoiseSDK._rank_options (resolves)
+  lifecycle: active
+  used_by: never called, tooling, docs
+  recommendation: keep
+  basis: observed
+  reason: not called over MCP, but used by tooling — removing it would break that
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
+  cluster_canonical: null
 - name: tortoise_refresh_confidence
   served_from: tortoise/mcp_server.py:6831593d9638c99e
   served_attributes: 3616fcf15bd938ef
@@ -2369,7 +2405,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_record_decision
-  served_from: tortoise/mcp_server.py:5f6bd427ffd975e4
+  served_from: tortoise/mcp_server.py:3aa884257b592581
   served_attributes: bde251bf8d7cd4ae
   family: journal
   family_rank: 7
@@ -2380,10 +2416,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Record that a question was resolved — a human approval of a planning artifact: an Event (eventKind humanApproval)
-    with full provenance, a decision Point carrying an EP evidence prior, and unidirectional IMPL (approvedBy) edges
-    to the approved claims so dependent claims strengthen. Returns {event_id, decision_point_id, impl_operator_ids,
-    confidence_delta}.'
+  job: 'Record that a question was resolved — the human-approval record. Use when a person approves an artifact:
+    writes the approval event and the `approvedBy` edges. The decision itself is the event; no separate decision
+    claim is created.'
   dependency: declares TortoiseSDK.record_decision (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
@@ -2397,8 +2432,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_write_question
-  served_from: tortoise/mcp_server.py:35287db8a5067794
-  served_attributes: da87ff8736c0ecdc
+  served_from: tortoise/mcp_server.py:49198c1d9ccf96b9
+  served_attributes: 1021b9d28f9fcd82
   family: journal
   family_rank: 7
   served: http
@@ -2408,9 +2443,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'File a QUESTION with its options and the evidence behind them — not a decision. Creates the question, its
-    option Points, the evidence Points and the IMPL edges atomically. options: option descriptions; evidence: evidence
-    statements; choice: 0-indexed preferred option. Returns {decision_id, option_ids, evidence_ids}.'
+  job: 'File a question with the options it weighs, the evidence, and the outcome. Use for a low-stakes decision
+    whose answer is clear: one call records the menu, the evidence and what was chosen. Pass `option_entities` when
+    the options already exist; omit it and one work item is created per option.'
   dependency: declares TortoiseSDK.write_question (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
