@@ -59,9 +59,12 @@ def test_a_read_scoped_credential_cannot_write_the_tenants_memory(monkeypatch):
     assert "graphs:write" in detail["message"]
 
 
-def _scratch_store(path, *, org_id):
-    path.write_text(json.dumps({"api_key": "tt_scratch_key", "api_url": "https://api.example.test",
-                                "org_id": org_id, "org_name": f"agent-{org_id}"}))
+def _scratch_store(path, *, org_id, minted=True):
+    payload = {"api_key": "tt_scratch_key", "api_url": "https://api.example.test",
+               "org_id": org_id, "org_name": f"agent-{org_id}"}
+    if minted:
+        payload["minted_by"] = scratch_tenant.MINT_MARKER
+    path.write_text(json.dumps(payload))
     path.chmod(0o600)
 
 
@@ -75,18 +78,26 @@ def clean_env(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_run_refuses_the_production_credential_as_a_target(clean_env, capsys):
-    """Same team as the ambient credential ⇒ it is the tenant, not a disposable target."""
-    _scratch_store(clean_env / ".tortoise", org_id="org-production")
+def test_run_refuses_a_store_that_is_not_a_disposable_target(clean_env, capsys):
+    """Two triggers, one behaviour: the credential in `./.tortoise` is the tenant, or not ours.
+
+    (a) the same team as the ambient credential — it IS the production credential;
+    (b) no `minted_by` marker — a key nobody's tool planted, e.g. a copy of the box's own.
+    """
     (clean_env / "home" / ".tortoise").mkdir(parents=True, exist_ok=True)
     _scratch_store(clean_env / "home" / ".tortoise" / "credentials.json", org_id="org-production")
 
-    rc = scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"])
-
+    _scratch_store(clean_env / ".tortoise", org_id="org-production")
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
     captured = capsys.readouterr()
-    assert rc == 1, captured
     assert "MUST NOT RUN" not in captured.out
     assert "not a disposable target" in captured.err
+
+    _scratch_store(clean_env / ".tortoise", org_id="org-production", minted=False)
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
+    captured = capsys.readouterr()
+    assert "MUST NOT RUN" not in captured.out
+    assert "was not planted by this tool" in captured.err
 
 
 def test_run_puts_the_disposable_credential_in_force(clean_env):

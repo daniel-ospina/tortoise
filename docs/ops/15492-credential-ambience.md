@@ -66,7 +66,9 @@ tenant, and the production credential is never the path of least resistance.
    so the disposable credential is the only one resolvable — a deliberate act by the lane, which is
    the whole point.
 4. **A production credential is refused as a target.** `run` refuses when the store it would put in
-   force carries the same `org_id` as the ambient credential. Naming the tenant's own credential a
+   force carries the same `org_id` as the ambient credential, and refuses any store THIS tool did not
+   plant (a `minted_by` marker) — an env-sourced ambient credential carries no `org_id`, so the
+   comparison alone would pass a hand-copied production key. Naming the tenant's own credential a
    "scratch target" is precisely how the fixtures got in.
 
 ## Evidence (measured 2026-12-07, this box)

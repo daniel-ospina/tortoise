@@ -111,6 +111,10 @@ AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
 
+#: Marks a store as planted by THIS tool. `run` requires it, because the org comparison cannot see an
+#: env-sourced ambient credential — a hand-copied production key carries no `minted_by`.
+MINT_MARKER = "tools/scratch_tenant.py"
+
 #: Where `signup` writes when HOME is redirected — the isolated mint's only output.
 ISOLATED_STORE = Path(".tortoise") / "credentials.json"
 
@@ -200,6 +204,10 @@ def _plant(minted: dict) -> int:
             "nothing was written. Re-run with --force to mint a fresh team.")
     target = _repo_root() / SCRATCH_STORE
     target.write_text(json.dumps({
+        # `minted_by` is what `run` requires: the store must be one THIS tool planted. The org
+        # comparison below cannot see an env-sourced ambient credential (an env key carries no
+        # org metadata), so without this a hand-copied production key in `./.tortoise` would pass.
+        "minted_by": MINT_MARKER,
         "api_key": minted["api_key"],
         "api_url": (minted.get("api_url") or DEFAULT_API_URL).rstrip("/"),
         "org_id": minted.get("org_id"),
@@ -252,6 +260,11 @@ def _guard_scratch_is_disposable() -> dict:
             f"no scratch credential at {_repo_root() / SCRATCH_STORE} — run `init` first. "
             "Refusing to run against the ambient credential: that is the production tenant, and "
             "reusing it for an experiment is the path #15446 closed.")
+    if scratch.get("minted_by") != MINT_MARKER:
+        raise Refused(
+            f"the store at {SCRATCH_STORE} was not planted by this tool (no `minted_by` marker) — "
+            "it is a credential someone copied here, and `run` will not call it a disposable target. "
+            "Run `init` to mint a throwaway tenant.")
     ambient = ambient_identity() or {}
     if ambient.get("org_id") and ambient.get("org_id") == scratch.get("org_id"):
         raise Refused(
@@ -270,10 +283,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise Refused("nothing to run — usage: `run -- <command> [args…]`")
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
-    # The store carries both halves, so a client that reads it resolves the scratch tenant and
-    # nothing else. Passing the key in the environment as well would recreate the ambience this
-    # tool removes — the whole contract is that the credential is NOT inherited.
-    env["TORTOISE_SCRATCH_TENANT"] = str(scratch.get("org_id") or "")
+    # No credential is passed in the environment: the store carries both halves, and re-exporting
+    # the key would recreate the ambience this tool removes.
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) with the ambient credential names "
           f"removed: {' '.join(command)}", file=sys.stderr)
