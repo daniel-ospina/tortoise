@@ -96,6 +96,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > approved §5 text's cross-reference *"see §5's Object Kind Vocabulary note"* names a note that does not say the
 > thing it is cited for; that is approved text and is reported, not edited.
 
+---
+
 > **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
 >
 > **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`
