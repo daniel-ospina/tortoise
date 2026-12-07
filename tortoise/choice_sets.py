@@ -488,7 +488,7 @@ def _receipt(
     removed: int = 0,
     couplings_added: int = 0,
     mitigations: int = 0,
-    skipped: list[str] | None = None,
+    skipped: list[tuple[int, str]] | None = None,
     now_live: int | None = None,
     now_live_changed: bool = True,
     label: str | None = None,
