@@ -554,7 +554,7 @@ SEAM_LEDGER = (
 
 #: The three Point classes E3's frozen denominator mixes, each read off a
 #: property its writer stamps (never a hand-kept list): ``is_episodic`` is set by
-#: the turn writer (``_TURN_WRITE_CYPHER``, ``tortoise/sdk.py:2924`` — turn
+#: the turn writer (``_TURN_WRITE_CYPHER``, `tortoise/sdk.py::_TURN_WRITE_CYPHER` — turn
 #: rows carry ``is_episodic=true``, ``is_operator=false`` and are wired only by
 #: ``CONTAINS``), ``is_operator`` by the operator writers, and an
 #: ``extractedFrom`` edge by the extraction projection.
@@ -1843,27 +1843,27 @@ _IDLE_CITES: dict[str, str] = {
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16284, the "
-        "flag; :16288, the early return; :16319, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20114), "
-        "`if vet_enabled and complete_list:` (:16868) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16333, the "
+        "flag; :16337, the early return; :16368, its vet surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20181), "
+        "`if vet_enabled and complete_list:` (:16917) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15944 and :15947)."
+        "returns {} on its fail-open path, :15993 and :15996)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16253 (and set False when its classifier cannot "
-        "be constructed, :16278), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py:16302 (and set False when its classifier cannot "
+        "be constructed, :16327), the `if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16315-16318), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16364-16367), and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:16737) around `if items:` "
-        "(:16740), `if classify_later and complete_list:` (:16883) around "
-        "`if items:` (:16893) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` (:16786) around `if items:` "
+        "(:16789), `if classify_later and complete_list:` (:16932) around "
+        "`if items:` (:16942) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :16753 / :16904)."
+        "empty stats (its fail-open `except` at :16802 / :16953)."
     ),
 }
 
@@ -3368,12 +3368,12 @@ def _a4_pointkind(projection) -> dict:
 
     ⛔ Two further folds that would have manufactured that same win (#10982 review, finding 4):
     a **blank** `pointKind` (`''` is what the #548 rebuild SNAPSHOT synthesis writes for an operator
-    with no kind — `tortoise/projection/__init__.py:15175-15177`, `# Ensure pointKind is present
-    (operators often lack it)` / `clean["pointKind"] = ""`; the live write is
-    `projection/entities.py:3125`, which leaves the property ABSENT instead) is ABSENT, not typed;
+    with no kind — `tortoise/projection/__init__.py`, the `# Ensure pointKind is present
+    (operators often lack it)` / `clean["pointKind"] = ""` block — cited by FRAGMENT, not by line; the live write is
+    `projection/entities.py` (`n.pointKind=coalesce($pk, n.pointKind)`), which leaves it ABSENT instead), not typed;
     and **capture rows** are
     not claims — turn rows carry `pointKind='event'`: the row dict is written with `"k": "event"`
-    and lands through the capture path's turn writer `_TURN_WRITE_CYPHER` (`tortoise/sdk.py:2924`)
+    and lands through the capture path's turn writer `_TURN_WRITE_CYPHER` (`tortoise/sdk.py::_TURN_WRITE_CYPHER`)
     inside `_write_capture_turns` — and 159 of
     the committed run's 354 Points are turn rows (`capstone-measured-9152448d.log:73`), so counting
     them read ~45% "typed" against the owner's 0.6% ceiling. The excluded populations are COUNTED
