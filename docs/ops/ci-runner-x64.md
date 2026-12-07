@@ -1180,7 +1180,7 @@ Two further facts measured on the canary, so the next author copies the right pr
 while the fleet's own capacity sat idle — measured at the owner's 2026-11-18 decision on that PR:
 **151 runs queued, 8 in progress, 21 self-hosted runners online with only 3 busy**, so 18 pool
 runners were idle while the hosted pool backed up. Neither is a required context
-(`docs/ci/required-contexts.json`'s `required_contexts` lists all seven, and neither job is among
+(`docs/ci/required-contexts.json`'s `required_contexts` lists all nine, and neither job is among
 them; `redis-guard.yml`'s own header records the same), so the departure is scoped exactly like
 the #10237 canary above: a pin whose red costs a WAIT and a re-run, never a required leg.
 

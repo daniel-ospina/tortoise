@@ -4099,7 +4099,7 @@ def ci_ordering_half_violations(workflow: dict) -> list[str]:
 
     # The SINK. `needs` membership says a red leg FEEDS the aggregate; it says nothing about the
     # aggregate still being able to report it — and the aggregate is the ONLY `merge_condition`
-    # (`.mergify.yml`; it is one of 7 contexts in `docs/ci/required-contexts.json`), so silencing it
+    # (`.mergify.yml`; it is one of 9 contexts in `docs/ci/required-contexts.json`), so silencing it
     # turns a red ordering half into a merge-green PR with every producer-side check still green.
     if gate_job.get("if") not in _ALWAYS_RUN:
         violations.append(
