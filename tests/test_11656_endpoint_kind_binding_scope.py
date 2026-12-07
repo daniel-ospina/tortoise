@@ -15,11 +15,16 @@ produced the same way: asserted from a partial reading instead of re-measured.
     fourth — `pack_hierarchy._matching_row` + `_binding` — is the pair→writer resolver §5.5 says to reuse,
     not rebuild).
   * "a `create_edge`-only pin leaves 31 untested" — 2 declarations also bind the structural path, so 33
-    (the corpus is 35 kind-bearing at this head; this line read "31 → 30" before `main` added three).
+    (this line read "31 → 30" before `main` added three). ⛔ The kind-bearing POPULATION is not restated
+    here: it moves with every pack declaration (#15195 moved it again) and the census artifact is its
+    graded home.
 
-Each number below is re-measured from `packs/*/manifest.yaml` (offline: no graph, no SDK construction, no
-network; the pack registry is loaded from `packs/`), so a manifest edit that makes a scope claim false reds here instead of rotting in prose. This is
-the "dogfood the repo's own declared relations" pin the brief's CI shape asks for.
+The assertions below read `packs/*/manifest.yaml` directly (offline: no graph, no SDK construction, no
+network; the pack registry is loaded from `packs/`), so the SHAPE they grade — the mechanism set, the
+routing, the kind/axis map — reds here rather than rotting in prose. ⛔ The aggregate COUNTS are not
+restated: they move with every pack declaration, and their graded home is
+`docs/evidence/11083/pack-relation-census.json` (held to a live re-derivation). This is the "dogfood the
+repo's own declared relations" pin the brief's CI shape asks for.
 
 It also pins the three DEFECTS the review found in the docs themselves — all are cheap, mechanical, and would
 have shipped because nothing reads prose:
@@ -486,11 +491,12 @@ class TestTheInventoryTheScopeCites:
                                  "hasTarget", "hasTarget", "implements", "manifests",
                                  "marks", "measuredBy"], cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "ownedBy"], layer
-        # ⛔ No `len(cross) + len(layer) == 8` row here. The two exact sorted rows above FIX both lists, so
-        # such a row is determined by them: any edit that makes it false has already reddened line 241 or
-        # 242 first, and it can never be the failing row under any mutation (review F3 — a DEAD assertion in
-        # a file whose header says every assertion below must be able to FAIL). The 5 + 3 = 8 arithmetic is
-        # the message those two rows carry, not a third claim.
+        # ⛔ No `len(cross) + len(layer) == <N>` row here. The two exact sorted rows above FIX both lists, so
+        # such a row is determined by them: any edit that makes it false has already reddened those two
+        # `assert sorted(...)` rows first, and it can never be the failing row under any mutation (review F3
+        # — a DEAD assertion in a file whose header says every assertion below must be able to FAIL). The
+        # arithmetic is the message those two rows carry, not a third claim; neither the total nor the line
+        # numbers are restated, because both move.
 
     def test_a_layer_valued_declaration_binds_after_11000s_six_leg(self):
         """Pin 12 (§5.3): `toKind: Subject` must **bind**, not sit `unbound` forever.
