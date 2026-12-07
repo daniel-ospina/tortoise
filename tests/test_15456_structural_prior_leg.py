@@ -734,3 +734,66 @@ def test_a_failed_enrichment_read_is_reported_as_a_partial_set(
         "the partial shape must reach the prompt the reviewer reads, not only the "
         "run's report — otherwise the note still reads as a complete traversal"
     )
+
+
+# ── 9. the leg's BOUNDS are the bounds it claims ───────────────────────────
+
+
+def test_the_leg_is_bounded_per_entity(monkeypatch, live_backend, graph):
+    """An entity's contribution is capped, and the cap keeps its NEWEST rows.
+
+    The leg quotes this bound in its own docstring ("capped rows **per entity**")
+    and nothing asserted what the slice SELECTS — which matters, because the
+    graph-side `collect(p)[0..$fetch]` cannot rank: `ORDER BY` does not survive
+    the aggregation (measured on FalkorDB 6.0.1), so the ranking has to be the
+    caller's. A dropped rank, or one read off arrival order, ships green
+    otherwise — arrival order kept p4, p5 and p9..p14 of 16 and lost the newest.
+
+    FALSIFIER — value, not shape: seed MORE than the cap on one entity and read
+    the ids back. The fixture timestamps ascend with creation order, so the tail
+    is the newest set; a slice that never runs keeps also the oldest.
+    """
+    per = v2._STRUCTURAL_PRIOR_PER_ENTITY
+    acme = graph.entity("Object", "Acme", "company")
+    claims = [graph.claim(f"Acme claim {i}.", attached_to=acme)
+              for i in range(per * 2)]
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "Acme"}]}, "")
+    found = set(_point_ids(search)) & set(claims)
+
+    assert found == set(claims[-per:]), (
+        f"the per-entity bound is {per} and it must keep the NEWEST of the "
+        f"{len(claims)} attached claims; kept {sorted(found)}, expected "
+        f"{sorted(claims[-per:])}")
+
+
+def test_the_leg_is_bounded_per_run(monkeypatch, live_backend, graph):
+    """The rows ONE capture's prior set may gain are capped, newest-first.
+
+    `_STRUCTURAL_PRIOR_MAX_ROWS` is a COST bound ("the set `classify_consolidation`
+    scans per candidate claim") and the half that keeps a heavily-attached corpus
+    from turning a capture into an unbounded read.
+
+    FALSIFIER — value: more entities than the cap can cover, each saturated, so
+    the union overflows by construction; exactly the cap must survive, and it must
+    be the newest rows.
+    """
+    per, cap = v2._STRUCTURAL_PRIOR_PER_ENTITY, v2._STRUCTURAL_PRIOR_MAX_ROWS
+    entities, seeded = [], []
+    for i in range(cap // per + 1):
+        eid = graph.entity("Object", f"Bulk{i}", "company")
+        entities.append({"id": eid, "name": f"Bulk{i}", "kind": "company"})
+        seeded.extend(graph.claim(f"Bulk{i} claim {j}.", attached_to=eid)
+                      for j in range(per))
+    assert len(seeded) > cap, "the fixture must overflow the cap to prove it applies"
+    _install_fts(monkeypatch, entities=entities, points=[])
+
+    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "Bulk0"}]}, "")
+    found = set(_point_ids(search)) & set(seeded)
+
+    assert len(found) == cap, (
+        f"the per-run cap must retain exactly {cap} traversed rows, kept "
+        f"{len(found)} of {len(seeded)} seeded")

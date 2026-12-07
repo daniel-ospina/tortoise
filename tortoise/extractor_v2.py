@@ -3244,15 +3244,16 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         return {"rows": [], "report": report}
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
-    #: The per-entity budget, spent only by a row that SURVIVES the echo drop
-    #: (see the `$fetch` note below) — reset per label, since a claim can be
-    #: attached to an Object and a Subject and the two must not share a budget.
-    per_entity: Counter[str] = Counter()
+    #: Candidates per seed entity, recorded with their ordering key so the
+    #: per-entity cut can be taken AFTER the echo drop AND in a guaranteed
+    #: newest-first order — the graph-side `$fetch` slice is a COST bound only,
+    #: because FalkorDB does not carry `ORDER BY` through `collect` (measured;
+    #: see `test_the_leg_is_bounded_per_entity`).
+    per_seed: dict[str, list[tuple[tuple[str, str], str]]] = {}
     for label, rel in _STRUCTURAL_REL_BY_LABEL:
-        ids = seeds.get(label) or []
+        ids = (seeds.get(label) or [])[:_STRUCTURAL_PRIOR_MAX_SEEDS]
         if not ids:
             continue
-        per_entity.clear()
         cypher = (
             f"MATCH (e:{label}) WHERE e.id IN $ids "
             # ⛔ The `WITH e` BARRIER is load-bearing, not decoration (#6976):
@@ -3270,7 +3271,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             "WITH e, collect(p)[0..$fetch] AS pts "
             "UNWIND pts AS p "
             "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, "
-            "collect(DISTINCT e.name), e.id"
+            "collect(DISTINCT e.name), collect(DISTINCT e.id)"
         )
         try:
             # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
@@ -3338,17 +3339,33 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                         # must not count against the entity's budget — that is the
                         # eviction this over-fetch exists to undo.
                         continue
-                # The per-entity cut the graph used to apply, re-applied HERE so it
-                # lands AFTER the echo drop and in the same newest-first order.
-                eid = str(r[6] or "")
-                if per_entity[eid] >= _STRUCTURAL_PRIOR_PER_ENTITY:
-                    continue
-                per_entity[eid] += 1
+                # The per-entity cut the graph used to apply, re-applied BELOW so
+                # it lands AFTER the echo drop — and in an order this function can
+                # actually guarantee (see the `per_seed` note above). A row
+                # reachable from SEVERAL entities is charged to each of them, and
+                # a row already `found` is charged to none (the cross-label
+                # dedupe above is unchanged).
+                seed_ids = [str(i) for i in (r[6] or []) if i]
                 found[rid] = row
+                for eid in seed_ids:
+                    per_seed.setdefault(eid, []).append(
+                        ((str(row.get("created_at") or ""), rid), rid))
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
             continue
-    rows = sorted(found.values(),
+    # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, NOT IN THE GRAPH, AND NOT IN ARRIVAL
+    # ORDER. MEASURED on FalkorDB 6.0.1: `ORDER BY` before `WITH e, collect(p)`
+    # does NOT survive the aggregation — `collect(p)[0..$fetch]` returns an
+    # ARBITRARY subset rather than the newest rows, so the arrival order a cut
+    # reads is not a ranking at all (falsified: 16 claims on one entity kept p4,
+    # p5 and p9..p14, missing the newest p15). The scan above is therefore a COST
+    # bound only, and the ranking is done on the row's own key — the same key the
+    # final sort uses, so "capped" and "ranked" cannot disagree.
+    retained: set[str] = set()
+    for _eid, entries in per_seed.items():
+        entries.sort(reverse=True)
+        retained.update(rid for _key, rid in entries[:_STRUCTURAL_PRIOR_PER_ENTITY])
+    rows = sorted((row for rid, row in found.items() if rid in retained),
                   key=lambda r: (str(r.get("created_at") or ""), r["id"]),
                   reverse=True)[:_STRUCTURAL_PRIOR_MAX_ROWS]
     report["rows"] = len(rows)
@@ -7789,6 +7806,16 @@ _STRUCTURAL_ECHO_OVERFETCH = 8
 #: — the set ``classify_consolidation`` scans per candidate claim, so it is a
 #: cost bound as much as a recall bound.
 _STRUCTURAL_PRIOR_MAX_ROWS = 60
+#: Ceiling on the SEEDS bound into one traversal statement, per label. Without it
+#: the read is unbounded even though the RETAINED set is not: a capture whose
+#: point leg fills `_POINT_PRIOR_WINDOW` rows contributes every attachment id of
+#: every row, so the statement could materialise `fetch x |seeds|` rows to return
+#: at most `_STRUCTURAL_PRIOR_MAX_ROWS`. Seeds are deduped and insertion-ordered
+#: (entity-leg rows first, then the point-side attachments), so the cap is
+#: deterministic. It costs recall only where more than this many DISTINCT
+#: entities are in play in one capture, and the leg only ever widens the
+#: candidate set, so a seed past the cap degrades to the FTS-only prior set.
+_STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
 #: ``(attachment label, relationship)`` — the two spellings a claim can carry.
 #: ⛔ BOTH, because they are written by different producers: capture writes
 #: ``aboutObject`` (§3.2) and the subject binder writes ``aboutSubject`` for a
