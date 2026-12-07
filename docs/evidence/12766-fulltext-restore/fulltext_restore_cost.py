@@ -261,9 +261,15 @@ RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
 #: fulltext-kept / fulltext-dropped / range-kept / range-dropped). ``tortoise/graph_storage.py``'s
 #: 2026-10-08 numbers (191.8 s at M=4 vs 436.5 s at M=16/efC=200, 20k x 384-d) are a STANDALONE
 #: BUILD on graph module 60001 — not this engine, and not a restore. The M=4 vector RESTORE is
-#: measured in the sibling record: 1.887 s, ``docs/evidence/13103-m4-index-block-matrix/``
-#: ``matrix-42006-20000.log`` arm ``vector-kept`` (~65x/102x/148x/231x away from those build
-#: seconds). Carry the M-effect, never the seconds.
+#: measured in the sibling record: **1.887 s**, ``docs/evidence/13103-m4-index-block-matrix/``
+#: ``matrix-42006-20000.log`` arm ``vector-kept``. Against that ONE denominator the two build
+#: figures are **102x** (191.8/1.887) and **231x** (436.5/1.887).
+#: ⛔ Do not quote a wider spread from this comment: 65x/148x need a SECOND restore
+#: (``#7846``'s 20 000-node vector restore, **2.955 s**,
+#: ``docs/evidence/7846-indexed-graph-restore/README.md``), which this module does not name and
+#: does not measure. The sibling README names it explicitly and quotes all four pairings there;
+#: this comment quotes only the two its own figures support. Carry the M-effect, never the
+#: seconds.
 VECTOR_DDL = (
     "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
     f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "
