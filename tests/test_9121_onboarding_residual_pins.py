@@ -882,23 +882,40 @@ def test_the_detector_population_stays_wider_than_the_projection_inventory():
     `tortoise/projection/edges.py::_structural_edge_write_scope` left 13/13
     green, restoring exactly the hole round 3 closed.
 
-    Stated as `detector > inventory` rather than as a remembered member list:
-    that equality fired on every WIDENING (a new opener joining, the safe
-    direction this population exists to grow in — `choice_sets.py`'s five did),
-    which made it a re-cut obligation instead of a safety pin; the NARROWING it
-    exists to refuse is exactly `detector == inventory`, and that still reds
-    here.
+    What replaces the remembered member list is a remembered COUNT, and the
+    difference is the whole point: the list fired on every WIDENING (a new
+    opener joining, the safe direction this population exists to grow in —
+    `choice_sets.py`'s five did), which made it a re-cut obligation instead of a
+    safety pin. A count floor never needs raising when an opener JOINS, so
+    growth is free; it reds only when the population SHRINKS, which is the act
+    that re-opens the hole. Lowering the constant is therefore a deliberate,
+    reviewed act rather than a chore — exactly the flag a narrowing should trip.
 
     The floor below is a SAMPLE of the hole class #9150 measured — openers
     declared OUTSIDE `projection/__init__.py` — not the whole outside
     population: NINE names are outside at this head (`choice_sets.py`'s five,
-    `_onboarding_write_scope`, and the three below), and only the three below are
-    pinned BY NAME. Losing any of the other six keeps this test green: that is
-    the stated residual, and remembering the other six would restore the re-cut
-    obligation this replaces.
+    `_onboarding_write_scope`, and the three below). The count floor, not this
+    sample, is what covers all nine: narrowing the derivation to just the three
+    pinned modules drops six and leaves 12 names, which `12 >= 18` reds.
     """
     detector = _declaration_primitives()
     inventory = _projection_openers()
+    # The narrowing guard. `>=`, so a new opener joining (the safe direction) is
+    # green with no edit here; a shrink of ANY size reds. This is the arm that
+    # covers the six outside openers the name sample below does not pin, and
+    # every future opener as well.
+    assert len(detector) >= 18, (
+        "the detector population SHRANK below the floor this pin records: "
+        f"{len(detector)} names vs the 18 recorded. Shrinking it re-opens "
+        "the #9150 hole: `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
+        "iterates this DERIVED set, so a site declared through a dropped opener "
+        "becomes invisible (#9157). Raising the constant is never required — "
+        "widening is green — so if you are here, a narrowing happened"
+    )
+    # Entailed by `floor <= detector` below (no floor member is in `inventory`),
+    # so this can never be the assertion that reds a narrowing. Kept because it
+    # states the invariant the instrument depends on: the escape-(3) walk needs
+    # `inventory` to be a SUBSET of the population it is checking against.
     assert detector > inventory, (
         "the detector population is no wider than the projection inventory: "
         f"detector {sorted(detector)} vs inventory {sorted(inventory)}. This "
