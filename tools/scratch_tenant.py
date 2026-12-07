@@ -96,8 +96,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 DEFAULT_API_URL = "https://api.premiselabs.co"
@@ -124,7 +122,21 @@ class Refused(Exception):
 
 
 def _repo_root() -> Path:
-    return Path.cwd()
+    """The CHECKOUT, not the cwd — one scratch store per checkout.
+
+    The store is cwd-relative by design (`mcp_client` reads `./.tortoise`), but the MINT budget is
+    per-IP (2 teams/24h). A per-cwd store therefore invites a second mint from `tools/`, so the tool
+    resolves the top level and writes there; the client still finds it because a child runs from the
+    checkout root.
+    """
+    try:
+        completed = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                                   text=True, timeout=5, check=False,
+                                   stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return Path.cwd()
+    top = completed.stdout.strip() if completed.returncode == 0 else ""
+    return Path(top) if top else Path.cwd()
 
 
 def read_store(path: Path) -> dict | None:
@@ -142,13 +154,43 @@ def ambient_identity() -> dict | None:
     Deliberately not `mcp_client.resolve_connection()`: that function already prefers `./.tortoise`
     (the scratch store), so it cannot answer "what is ambient here". The question this answers is
     "what would a lane's `python -c` have used before `init`", which is env-then-global only.
+
+    ⛔ An ENV key carries no org metadata, so identity alone cannot compare it with the scratch
+    store. `ambient_credentials()` returns every ambient credential this process can see, and the
+    guard compares BOTH the literal key and the org — the key comparison is what closes the
+    env-sourced case, which is the shape every fleet box actually has (`~/keys.env`).
     """
     for name in AMBIENT_KEY_NAMES:
         value = (os.environ.get(name) or "").strip()
         if value:
             return {"api_key": value, "api_url": os.environ.get("TORTOISE_API_URL") or None,
                     "source": name}
-    return read_store(Path.home() / ".tortoise" / "credentials.json")
+    return read_store(Path.home() / ".tortoise" / "credentials.json") if _home() else None
+
+
+def _home() -> Path | None:
+    """`$HOME`, or None. `Path.home()` raises `RuntimeError` on an unresolvable HOME (a container on
+    an arbitrary UID), which `mcp_client._credential_paths` guards for the same reason — a diagnostic
+    must not become a traceback."""
+    try:
+        return Path.home()
+    except (RuntimeError, OSError):
+        return None
+
+
+def ambient_credentials() -> list[dict]:
+    """Every ambient credential visible here: the env names AND the global store."""
+    found: list[dict] = []
+    for name in AMBIENT_KEY_NAMES:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            found.append({"api_key": value, "source": name})
+    home = _home()
+    if home:
+        stored = read_store(home / ".tortoise" / "credentials.json")
+        if stored and stored.get("api_key"):
+            found.append({**stored, "source": str(home / ".tortoise" / "credentials.json")})
+    return found
 
 
 def scratch_store() -> dict | None:
@@ -156,10 +198,15 @@ def scratch_store() -> dict | None:
 
 
 def _redact(value: object) -> str:
+    """A prefix only — never the length, which pins the entropy budget, and never the whole key.
+
+    The server's own `key_prefix` is `token[:10]`; 7 characters plus an ellipsis is enough to tell two
+    keys apart and not enough to narrow a search.
+    """
     text = str(value or "")
     if not text:
         return "<none>"
-    return f"{text[:7]}…({len(text)} chars)"
+    return f"{text[:7]}…"
 
 
 def _mint(argv: list[str]) -> int:
@@ -195,7 +242,13 @@ def _mint(argv: list[str]) -> int:
 
 
 def _plant(minted: dict) -> int:
-    """Write the minted credential into the project-local store, refusing the production one."""
+    """Write the minted credential into the project-local store, atomically and at 0600.
+
+    ⛔ `write_text` + `chmod` is the shape `tortoise/__main__.py` (#3197) already rejected for this
+    exact file: the file is created at umask (0644) with the plaintext key in it, and the truncation
+    destroys a previously minted store if the write fails. One `O_EXCL` temp file at 0600 and an
+    `os.replace` gives neither window.
+    """
     ambient = ambient_identity() or {}
     if ambient.get("org_id") and minted.get("org_id") == ambient.get("org_id"):
         raise Refused(
@@ -203,10 +256,9 @@ def _plant(minted: dict) -> int:
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written. Re-run with --force to mint a fresh team.")
     target = _repo_root() / SCRATCH_STORE
-    target.write_text(json.dumps({
-        # `minted_by` is what `run` requires: the store must be one THIS tool planted. The org
-        # comparison below cannot see an env-sourced ambient credential (an env key carries no
-        # org metadata), so without this a hand-copied production key in `./.tortoise` would pass.
+    payload = json.dumps({
+        # `minted_by` records that this tool planted the store; it is one of three checks `run`
+        # makes, never the only one (a self-declared literal is not provenance).
         "minted_by": MINT_MARKER,
         "api_key": minted["api_key"],
         "api_url": (minted.get("api_url") or DEFAULT_API_URL).rstrip("/"),
@@ -214,8 +266,16 @@ def _plant(minted: dict) -> int:
         "org_name": minted.get("org_name"),
         "device_id": minted.get("device_id"),
         "signup_token": minted.get("signup_token"),
-    }, indent=2))
-    target.chmod(0o600)
+    }, indent=2)
+    tmp = target.with_name(target.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(payload)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     print(f"✔ disposable tenant planted at {target} (org {minted.get('org_name') or minted.get('org_id')})")
     print("  The key is shown once and is stored only here. Exercise the write path with:")
     print("    uv run python tools/scratch_tenant.py run -- python your_probe.py")
@@ -223,6 +283,13 @@ def _plant(minted: dict) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    # ⛔ BEFORE the mint: `./.tortoise` can be a DIRECTORY (a repo's own state dir — `mcp_client`
+    # anticipates exactly that), and failing after the mint would strand the tenant: the isolated
+    # HOME is the only copy of its `signup_token`, and `_mint` deletes it on the way out.
+    if (target := _repo_root() / SCRATCH_STORE).is_dir():
+        raise Refused(
+            f"{target} is a DIRECTORY, and this tool needs it as a credential FILE. Nothing was "
+            "minted (the tenant's recovery token would have had nowhere to live).")
     existing = scratch_store()
     if existing and existing.get("api_key") and not args.force:
         print(f"✔ a scratch credential is already planted at {_repo_root() / SCRATCH_STORE} "
@@ -260,17 +327,29 @@ def _guard_scratch_is_disposable() -> dict:
             f"no scratch credential at {_repo_root() / SCRATCH_STORE} — run `init` first. "
             "Refusing to run against the ambient credential: that is the production tenant, and "
             "reusing it for an experiment is the path #15446 closed.")
+    if not scratch.get("org_id"):
+        raise Refused(
+            f"the store at {SCRATCH_STORE} records no org_id, so it cannot be shown to be a "
+            "different tenant from the ambient credential — refusing. Run `init` to mint one.")
     if scratch.get("minted_by") != MINT_MARKER:
         raise Refused(
             f"the store at {SCRATCH_STORE} was not planted by this tool (no `minted_by` marker) — "
             "it is a credential someone copied here, and `run` will not call it a disposable target. "
             "Run `init` to mint a throwaway tenant.")
-    ambient = ambient_identity() or {}
-    if ambient.get("org_id") and ambient.get("org_id") == scratch.get("org_id"):
-        raise Refused(
-            f"the store at {SCRATCH_STORE} carries the SAME team as the ambient credential "
-            f"(org_id {scratch.get('org_id')}). It is not a disposable target — refusing. "
-            "Run `init --force` to mint a throwaway tenant.")
+    # ⛔ BOTH comparisons, on EVERY ambient credential visible. An env-sourced key carries no
+    # org_id, so the org check alone is dead on exactly the boxes this exists for — the literal key
+    # comparison is what catches the production credential arriving through `~/keys.env`.
+    for ambient in ambient_credentials():
+        if ambient.get("api_key") and ambient["api_key"] == scratch.get("api_key"):
+            raise Refused(
+                f"the store at {SCRATCH_STORE} holds the SAME key as the ambient credential "
+                f"({ambient.get('source')}). It is the production credential, not a disposable "
+                "target — refusing.")
+        if ambient.get("org_id") and ambient["org_id"] == scratch.get("org_id"):
+            raise Refused(
+                f"the store at {SCRATCH_STORE} carries the SAME team as the ambient credential "
+                f"(org_id {scratch.get('org_id')}). It is not a disposable target — refusing. "
+                "Run `init --force` to mint a throwaway tenant.")
     return scratch
 
 
@@ -283,38 +362,35 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise Refused("nothing to run — usage: `run -- <command> [args…]`")
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
-    # No credential is passed in the environment: the store carries both halves, and re-exporting
-    # the key would recreate the ambience this tool removes.
+    # The DISPOSABLE credential is passed in the environment — deliberately. It is not ambient in the
+    # sense this issue is about (a production credential every process inherits); it is the target the
+    # lane just asked for, and passing it is what keeps the guarantee TRUE for a child that `cd`s
+    # somewhere else, where the cwd-relative `./.tortoise` would otherwise stop resolving and the
+    # global store would answer instead.
+    env["TORTOISE_API_KEY"] = str(scratch["api_key"])
+    env["TORTOISE_API_URL"] = str(scratch.get("api_url") or DEFAULT_API_URL).rstrip("/")
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) with the ambient credential names "
           f"removed: {' '.join(command)}", file=sys.stderr)
-    return subprocess.run(command, cwd=_repo_root(), env=env, check=False).returncode
+    try:
+        return subprocess.run(command, cwd=_repo_root(), env=env, check=False).returncode
+    except OSError as exc:
+        raise Refused(f"cannot execute {command[0]!r}: {exc}") from exc
 
 
 def cmd_down(args: argparse.Namespace) -> int:
+    """Remove the local credential. The throwaway tenant itself is left alone — there is no
+    key-authenticated org delete: `DELETE /v1/organizations/{org_id}` depends on a signed-in
+    SESSION (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token`. An
+    unreachable destructive verb would be worse than none.
+    """
     target = _repo_root() / SCRATCH_STORE
     store = read_store(target) or {}
     if not store.get("api_key"):
         print(f"nothing to remove — no credential at {target}")
         return 0
-    if args.delete_org:
-        org_id = store.get("org_id")
-        if not org_id:
-            raise Refused("the store records no org_id — cannot delete the tenant")
-        url = f"{(store.get('api_url') or DEFAULT_API_URL).rstrip('/')}/v1/organizations/{org_id}"
-        req = urllib.request.Request(
-            url, method="DELETE",
-            headers={"Authorization": f"Bearer {store['api_key']}"})
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                print(f"✔ tenant deletion accepted (HTTP {resp.status}) — {url}")
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode(errors="replace")[:200] if exc.fp else ""
-            raise Refused(f"tenant deletion refused (HTTP {exc.code}): {body}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise Refused(f"tenant deletion could not be requested: {exc}") from exc
     target.unlink()
-    print(f"✔ removed {target} (the tenant itself is untouched; pass --delete-org to delete it)")
+    print(f"✔ removed {target} (the throwaway tenant is untouched; abandon it)")
     return 0
 
 
@@ -338,8 +414,6 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.set_defaults(func=cmd_run)
 
     down_p = sub.add_parser("down", help="remove the local scratch credential")
-    down_p.add_argument("--delete-org", action="store_true",
-                        help="also delete the throwaway tenant (DELETE /v1/organizations/{id})")
     down_p.set_defaults(func=cmd_down)
     return parser
 

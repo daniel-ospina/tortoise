@@ -747,9 +747,11 @@ uv run python tools/scratch_tenant.py down [--delete-org]
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
 environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
 the key in the **project-local `./.tortoise`**, which is gitignored. `run` executes the child with
-`TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed**,
-because `resolve_connection` reads the environment first and one exported key silently shadows the
-store.
+`TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
+the *disposable* key in their place, because `resolve_connection` reads the environment first: one
+exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
+elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+credential, or no `minted_by` marker).
 
 **Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
 evidence. The observed writer was raw HTTP with a bearer token from the environment, so a
@@ -757,10 +759,11 @@ evidence. The observed writer was raw HTTP with a bearer token from the environm
 past it, and enforcing it server-side would be the new gate the owner's ruling refuses. A per-write
 "is this target disposable?" assertion cannot be answered where the write happens: `POST
 /v1/sessions` carries no graph selector — **the credential decides the tenant**. What is already true
-is the useful part: every write door calls `_require_scope(org, "graphs:write", …)`, so a credential
-that is not the tenant's **cannot address the tenant** (measured: read of a production fixture session
-with the disposable credential → `404`; write naming `live-v4` → `404 GRAPH_NOT_FOUND`), and the same
-read with the ambient credential → `200`.
+is the useful part: the data-plane write handlers call `_require_scope(org, "graphs:write", …)` as
+their first statement (`tests/test_tenancy_spine.py` pins points, sessions, dream and ingest against a
+real minted key), so a credential that is not the tenant's **cannot address the tenant** (measured:
+read of a production fixture session with the disposable credential → `404`; write naming `live-v4` →
+`404 GRAPH_NOT_FOUND`), and the same read with the ambient credential → `200`.
 
 **Scope, stated so nobody over-reads it.** This is the destination half. Making a box's *ambient*
 credential non-writable is a credential re-provisioning that needs `keys:manage`, which a graph-scoped

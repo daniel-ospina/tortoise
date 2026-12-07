@@ -46,15 +46,15 @@ tenant, and the production credential is never the path of least resistance.
 |---|---|
 | `TORTOISE_ALLOW_PROD_WRITE=1`-style gate, default off | The observed writer was **raw HTTP with a bearer token from the environment**. No client code was in the path, so a client-side flag polices only the callers that already behave — `curl` walks past it. Enforcing it server-side is a **new gate on the write path**, the machinery the owner's ruling refuses. |
 | a per-write "is this target disposable?" assertion | `POST /v1/sessions` carries **no graph selector** (`SessionRequest`); **the credential decides the tenant**, and the handler's own docstring says the graph is the tenant's. The question cannot be answered where the write happens — and answering it from content is the allowlist machinery `#15446` §2 already refused. |
-| a separate tenant + scoped credential (**chosen**) | Nothing new to police: a credential that is not the tenant's **cannot** address the tenant. That is a scope, and it is already enforced (`_require_scope(org, "graphs:write", …)` on every write door; `GRAPH_SCOPED_KEY_CROSS_GRAPH` for a graph-bound key naming another graph). |
+| a separate tenant + scoped credential (**chosen**) | Nothing new to police: a credential that is not the tenant's **cannot** address the tenant. That is a scope, and it is already enforced (`_require_scope(org, "graphs:write", …)` on the data-plane write handlers; `GRAPH_SCOPED_KEY_CROSS_GRAPH` for a graph-bound key naming another graph). |
 
 ## What makes it true
 
 1. **The write is refused by a scope that already exists.** A credential without `graphs:write` gets
-   `403 INSUFFICIENT_SCOPE` on `POST /v1/sessions`, on the handler's first statement — proven by a
-   test through the real app, not on the exception object. Re-provisioning a box's ambient credential
-   as read-scoped therefore makes the box **unable** to write a tenant's memory, with no new
-   machinery.
+   `403 INSUFFICIENT_SCOPE` on the data-plane write handlers, on the handler's first statement —
+   pinned against a real minted key by `tests/test_tenancy_spine.py` for points, sessions, dream and
+   ingest. Re-provisioning a box's ambient credential as read-scoped therefore makes the box **unable**
+   to write a tenant's memory, with no new machinery.
 2. **The sanctioned destination exists and is the easier path.**
    `uv run python tools/scratch_tenant.py init` mints a throwaway tenant through the product's own
    `tortoise signup` producer (in an isolated `HOME`, through a scrubbed environment), and plants its
@@ -62,14 +62,17 @@ tenant, and the production credential is never the path of least resistance.
    reads per-lane, per-checkout, and which is gitignored.
 3. **It is not ambient.** `resolve_connection` reads the environment **first**, so an exported key
    shadows `./.tortoise`. `scratch_tenant.py run -- <cmd>` executes the child with
-   `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed**,
-   so the disposable credential is the only one resolvable — a deliberate act by the lane, which is
-   the whole point.
+   `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed**
+   and the *disposable* key put in their place — so the credential in force is the throwaway tenant's
+   even for a child that changes directory, where the cwd-relative `./.tortoise` would stop resolving
+   and the global store would answer instead. A deliberate act by the lane, which is the whole point.
 4. **A production credential is refused as a target.** `run` refuses when the store it would put in
-   force carries the same `org_id` as the ambient credential, and refuses any store THIS tool did not
-   plant (a `minted_by` marker) — an env-sourced ambient credential carries no `org_id`, so the
-   comparison alone would pass a hand-copied production key. Naming the tenant's own credential a
-   "scratch target" is precisely how the fixtures got in.
+   force carries the same **key** or the same **team** as any ambient credential it can see (env, then
+   `~/.tortoise/credentials.json`), and refuses any store THIS tool did not plant (a `minted_by`
+   marker). The key comparison is the load-bearing one: an env-sourced ambient credential carries no
+   `org_id`, so a team comparison alone is dead on exactly the boxes this exists for — that is the
+   shape `~/keys.env` produces. Naming the tenant's own credential a "scratch target" is precisely
+   how the fixtures got in.
 
 ## Evidence (measured 2026-12-07, this box)
 
@@ -78,10 +81,10 @@ Throwaway tenant minted: `agent-59a88b`; ambient tenant: `agent-a28284`.
 ```text
 $ uv run python tools/scratch_tenant.py status
 ambient (what a bare `python -c` on this box resolves):
-  key    tt_e7db…(35 chars)  via ~/.tortoise/credentials.json
+  key    tt_e7db…  via ~/.tortoise/credentials.json
   org    agent-a28284
 scratch target (…/.worktrees/15492-key/.tortoise):
-  key    tt_9d75…(35 chars)
+  key    tt_9d75…
   org    agent-59a88b
   isolated from the ambient tenant: yes
 ```
@@ -110,7 +113,7 @@ And the property that matters — the disposable credential **cannot reach the p
 
 ```text
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
-credential in force: …/15492-key/.tortoise (tt_9d75…)
+credential in force: TORTOISE_API_KEY (tt_9d75…)
 read  prod session    (404, '{"detail":"Session not found"}')
 write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph
                       'live-v4' in this organization that this credential may write", …}}')
@@ -124,11 +127,14 @@ The box-side half, proven where the write is refused rather than by a flag:
 ```text
 $ env -u TORTOISE_API_KEY -u TORTOISE_MCP_API_KEY TORTOISE_TEST_CARVE_OUT=1 \
     uv run python -m pytest tests/test_scratch_tenant.py -v
-tests/test_scratch_tenant.py::test_a_read_scoped_credential_cannot_write_the_tenants_memory PASSED
-tests/test_scratch_tenant.py::test_run_refuses_the_production_credential_as_a_target PASSED
+tests/test_scratch_tenant.py::test_run_refuses_a_store_that_is_not_a_disposable_target PASSED
 tests/test_scratch_tenant.py::test_run_puts_the_disposable_credential_in_force PASSED
-3 passed
+2 passed
 ```
+
+The scope half is pinned once, against a **real minted key**, by
+`tests/test_tenancy_spine.py::test_read_only_key_write_denied_everywhere` (points, sessions, dream,
+ingest) — not re-proved here (one behaviour, one test).
 
 ## Using it
 
@@ -137,7 +143,6 @@ uv run python tools/scratch_tenant.py init          # once per checkout: mint a 
 uv run python tools/scratch_tenant.py status        # what is ambient here vs what `run` puts in force
 uv run python tools/scratch_tenant.py run -- …       # exercise the write path against it
 uv run python tools/scratch_tenant.py down           # remove the local credential
-uv run python tools/scratch_tenant.py down --delete-org   # …and delete the throwaway tenant
 ```
 
 `init` mints through the **product's** `tortoise signup` verb, not a second producer (`#3713`); the
@@ -173,5 +178,10 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
 - **Not test bloat.** Three behaviours, one test each, at the coarsest grain that proves them.
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
-- **No record data deleted.** `down` removes a local credential file; `down --delete-org` deletes only
-  the throwaway tenant this tool minted.
+- **No record data deleted.** `down` removes a local credential file and nothing else. There is no
+  org-delete: `DELETE /v1/organizations/{org_id}` depends on a signed-in SESSION
+  (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token` — an unreachable
+  destructive verb would be worse than none.
+- **Hosted write path only.** `run` removes the hosted credential/URL seams; `TORTOISE_DB_URI` and
+  friends are NOT touched, so a probe that writes to a FalkorDB directly is not redirected by this
+  tool (that lane's disposable target is `tools/test_lane.py`).

@@ -2,19 +2,24 @@
 
 The incident (`#15446`) was an ad-hoc capture probe, run outside pytest, that used the box's AMBIENT
 credential and appended synthetic claims to the live tenant's graph. The fix is that the credential
-is not ambient, so there is nothing to police. Three behaviours prove that end to end, each at the
-coarsest grain that demonstrates it:
+is not ambient, so there is nothing to police.
 
-1. **The tenant's memory is only writable by a credential that carries `graphs:write`.** A box whose
-   ambient credential is read-scoped cannot write — refused on the FIRST statement of the handler,
-   by a scope that already existed. No new gate, nothing to bypass, and it is not content
-   inspection (which `#15446` §2 established is the allowlist machinery the owner refuses).
-2. **A production credential is not a disposable target.** `run` refuses when the store it would put
-   in force carries the same team as the ambient credential — naming the tenant's own credential a
-   "scratch target" is exactly how the fixtures got in.
-3. **The disposable target is the credential in force under `run`.** The ambient names are removed,
-   because a single exported key shadows `./.tortoise` (`mcp_client.resolve_connection` reads the
-   environment first) — an inherited key that silently wins is the ambience this removes.
+The server-side half — a credential carrying only `graphs:read` gets `403 INSUFFICIENT_SCOPE` on
+`POST /v1/sessions` — is ALREADY pinned against a real minted key by
+`tests/test_tenancy_spine.py::test_read_only_key_write_denied_everywhere` (points, sessions, dream,
+ingest). It is not re-proved here: one behaviour, one test.
+
+What this file proves is the destination half, in two behaviours:
+
+1. **A production credential is not a disposable target.** `run` refuses when the store it would put
+   in force carries the same key or team as an ambient credential, and refuses a store this tool did
+   not plant. An env-sourced ambient key carries no team, so the KEY comparison is what catches the
+   shape every fleet box actually has.
+2. **`run` puts the disposable credential in force — and keeps it there for a child that `cd`s.**
+   The ambient names are removed. The disposable key is passed in the environment (which is what makes
+   the guarantee hold when the cwd-relative `./.tortoise` stops resolving), so the assertion is that
+   the resolved credential is the scratch one *after* a directory change — where the global store
+   would otherwise answer.
 """
 from __future__ import annotations
 
@@ -29,38 +34,8 @@ import pytest
 from tools import scratch_tenant
 
 
-def test_a_read_scoped_credential_cannot_write_the_tenants_memory(monkeypatch):
-    """The re-provisioned box's state: the write is refused by the scope, not by a gate.
-
-    `legacy_full_access` satisfies the scope check without a credential lookup, so this test needs
-    no key, no DB and no network: it drives the real handler through the real app.
-    """
-    from fastapi.testclient import TestClient
-
-    from tortoise.hosted_api import app, get_current_org_gated
-
-    app.dependency_overrides[get_current_org_gated] = lambda: {
-        "org_id": "org-15492-read-scoped", "key_id": "key-read-only",
-        "scopes": ["graphs:read"], "legacy_full_access": False,
-        "tier": "free", "max_points": 100000, "max_sessions": None,
-    }
-    try:
-        with TestClient(app) as client:
-            response = client.post(
-                "/v1/sessions",
-                json={"session_id": "scratch-15492",
-                      "conversation": [{"role": "user", "content": "Aldergate deploys to staging."}]})
-    finally:
-        app.dependency_overrides.pop(get_current_org_gated, None)
-
-    assert response.status_code == 403, response.text
-    detail = response.json()["detail"]
-    assert detail["error_code"] == "INSUFFICIENT_SCOPE"
-    assert "graphs:write" in detail["message"]
-
-
-def _scratch_store(path, *, org_id, minted=True):
-    payload = {"api_key": "tt_scratch_key", "api_url": "https://api.example.test",
+def _scratch_store(path, *, org_id, api_key="tt_scratch_key", minted=True):
+    payload = {"api_key": api_key, "api_url": "https://api.example.test",
                "org_id": org_id, "org_name": f"agent-{org_id}"}
     if minted:
         payload["minted_by"] = scratch_tenant.MINT_MARKER
@@ -70,46 +45,54 @@ def _scratch_store(path, *, org_id, minted=True):
 
 @pytest.fixture
 def clean_env(monkeypatch, tmp_path):
-    """A cwd with no store, and no ambient credential — each test sets only what it needs."""
+    """A checkout with no store and no ambient credential — each test sets only what it needs."""
     for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
         monkeypatch.delenv(name, raising=False)
+    (tmp_path / "home" / ".tortoise").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
 
 def test_run_refuses_a_store_that_is_not_a_disposable_target(clean_env, capsys):
-    """Two triggers, one behaviour: the credential in `./.tortoise` is the tenant, or not ours.
+    """Three triggers, one behaviour: the credential in `./.tortoise` is not a throwaway.
 
-    (a) the same team as the ambient credential — it IS the production credential;
-    (b) no `minted_by` marker — a key nobody's tool planted, e.g. a copy of the box's own.
+    (a) the same team as the ambient store — it IS the production credential;
+    (b) the same KEY as an env-sourced ambient credential — the shape `~/keys.env` produces, where
+        no team is attached to the env value at all;
+    (c) no `minted_by` marker — a store nobody's tool planted.
     """
-    (clean_env / "home" / ".tortoise").mkdir(parents=True, exist_ok=True)
     _scratch_store(clean_env / "home" / ".tortoise" / "credentials.json", org_id="org-production")
 
-    _scratch_store(clean_env / ".tortoise", org_id="org-production")
-    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
-    captured = capsys.readouterr()
-    assert "MUST NOT RUN" not in captured.out
-    assert "not a disposable target" in captured.err
-
-    _scratch_store(clean_env / ".tortoise", org_id="org-production", minted=False)
-    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
-    captured = capsys.readouterr()
-    assert "MUST NOT RUN" not in captured.out
-    assert "was not planted by this tool" in captured.err
+    for setup, expected in (
+        (lambda: _scratch_store(clean_env / ".tortoise", org_id="org-production"),
+         "not a disposable target"),
+        (lambda: (os.environ.__setitem__("TORTOISE_API_KEY", "tt_production"),
+                  _scratch_store(clean_env / ".tortoise", org_id="org-throwaway",
+                                 api_key="tt_production")),
+         "SAME key as the ambient credential"),
+        (lambda: _scratch_store(clean_env / ".tortoise", org_id="org-throwaway", minted=False),
+         "was not planted by this tool"),
+    ):
+        os.environ.pop("TORTOISE_API_KEY", None)
+        setup()
+        assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
+        captured = capsys.readouterr()
+        assert "MUST NOT RUN" not in captured.out, captured
+        assert expected in captured.err, captured.err
 
 
 def test_run_puts_the_disposable_credential_in_force(clean_env):
-    """The child inherits no ambient credential name, and resolves the scratch store instead."""
+    """The child resolves the scratch credential, and still does after changing directory."""
     _scratch_store(clean_env / ".tortoise", org_id="org-throwaway")
     child = (
-        "import os, json\n"
-        f"names = {list(scratch_tenant.AMBIENT_KEY_NAMES)} + {list(scratch_tenant.AMBIENT_URL_NAMES)}\n"
-        "leaked = sorted(n for n in names if os.environ.get(n))\n"
+        "import json, os, tempfile\n"
         "from tortoise import mcp_client\n"
+        "os.chdir(tempfile.mkdtemp())\n"  # a child that leaves the checkout must not fall through
         "conn = mcp_client.resolve_connection()\n"
-        "print(json.dumps({'leaked': leaked, 'key': conn.key, 'source': conn.source}))\n"
+        "print(json.dumps({'key': conn.key, 'source': conn.source,\n"
+        "                  'mcp_name': os.environ.get('TORTOISE_MCP_API_KEY'),\n"
+        "                  'url_seam': os.environ.get('TORTOISE_MCP_URL')}))\n"
     )
     completed = subprocess.run(
         [sys.executable, "-m", "tools.scratch_tenant", "run", "--", sys.executable, "-c", child],
@@ -117,9 +100,11 @@ def test_run_puts_the_disposable_credential_in_force(clean_env):
         env={"PATH": os.environ.get("PATH", ""), "HOME": str(clean_env / "home"),
              "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1]),
              "TORTOISE_API_KEY": "tt_ambient_must_not_reach_the_child",
-             "TORTOISE_MCP_API_KEY": "tt_ambient_must_not_reach_the_child"},
+             "TORTOISE_MCP_API_KEY": "tt_ambient_must_not_reach_the_child",
+             "TORTOISE_MCP_URL": "https://ambient.example.test"},
     )
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert payload["leaked"] == [], payload
     assert payload["key"] == "tt_scratch_key", payload
+    assert payload["mcp_name"] is None, payload
+    assert payload["url_seam"] is None, payload
