@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fix-mypy-1796650715-p2584768-a2a51898",
+  "_sha": "068a82f16266b2d1f09ca99b0c3391e97ad0efad",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-mypy.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/choice-sets-skipped-annotation"
+    },
+    {
+      "kind": "sha",
+      "value": "834ea3a8bbfff78f28ca087b028734b39d391d0b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-mypy"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2300,
+  "duration_s": 608,
+  "ended_at": 1796651323,
+  "exit_code": 0,
+  "heartbeat_at": 1796651323,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fix-mypy-1796650715-p2584768-a2a51898",
+  "lease_until": 1796653623,
+  "pid": 2584768,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796650715,
+  "state": "DONE",
+  "tag": "fix-mypy",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-mypy"
+}
