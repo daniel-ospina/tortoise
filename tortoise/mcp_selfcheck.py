@@ -1549,9 +1549,14 @@ class Verdict:
     #: can never supply (#14904).
     loader: str = ""
     #: #9494: what the SERVING PROCESS says about the code it is serving —
-    #: `code_freshness.check()` read back from a live call, i.e. the stamp the
-    #: process computed about ITSELF. `None` means the call was not made or was
-    #: refused, and `server_code_reason` says which; it never means "fresh".
+    #: `code_freshness.check()`'s dict read back from a live call, i.e. the stamp
+    #: the process computed about ITSELF. Which of the two cadences it came from
+    #: depends on the channel: `_meta.tortoise.server_code` carries
+    #: `code_freshness.stamp()` (the same dict, republished at most once per
+    #: `STAMP_TTL_S` on the hot door), while a payload channel read straight off
+    #: `tortoise_health` carries an exact `check()`. `None` means the call was not
+    #: made or was refused, and `server_code_reason` says which; it never means
+    #: "fresh".
     #:
     #: This is the ONLY staleness signal available to `mcp-status`: the command
     #: runs in a process that just started, so its own `code_freshness` baseline

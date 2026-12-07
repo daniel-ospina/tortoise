@@ -133,6 +133,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
 | `surface-guard` | 24 | 1.07 | 1.26 | 1.35 | 10 |
+| `ruff` (#15431 follow-up) | — | not yet measured | — | — | 10 |
 | `changes` | 27 | 0.38 | 0.58 | 1.25 | 5 |
 | `manifest-integrity` | 28 | 0.28 | 0.33 | 0.40 | 5 |
 | `workflow-lint` | 32 | 0.19 | 0.26 | 0.30 | 5 |

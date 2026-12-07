@@ -34,7 +34,6 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from tests._cite_resolution import locate_hint as _locate_hint  # noqa: E402
 from tools import capstone_verdict_check as cvc  # noqa: E402
 
 
@@ -57,11 +56,11 @@ def _fresh_git_memos():
 LOG = _REPO / "docs/evidence/7949-capstone/capstone.log"
 PROBE = _REPO / "docs/evidence/7949-capstone/probes/capstone_run.py"
 
-#: The bundle document the README/probe cite rules read. A MODULE-LEVEL name so the
-#: pin below can point the rules at a STALE COPY and require the resolved line in the
-#: message they raise (#13033 round-10 review, P2: the seven `_locate_hint` sites in
-#: this file were unpinned — a constant string in every one of them left the suite
-#: green).
+#: The bundle document this module reads as TEXT (content checks: the retired
+#: lookup, the shipped stamp). It is a module-level name because the address pins this
+#: branch DELETED (2026-12-06) used it: they drove the reads through `_locate_hint`
+#: (#13033 round-10 review, P2), and pointed them at a stale copy to prove the rule reds.
+#: With those pins gone it is only a name the content readers below share.
 _README = PROBE.parents[1] / "README.md"
 
 #: The ``_MEASUREMENT_RUN_KEYS`` members the emitter writes NESTED rather than at
@@ -2123,194 +2122,6 @@ def test_the_readme_does_not_describe_the_retired_extraction_lookup():
         "the README must name the binding the probe actually uses")
 
 
-def _cites_a_call(text: str, name: str) -> bool:
-    """Does `text` CALL `name`? A call, at a name boundary — not a mention.
-
-    ⛔ THE BOUNDARY IS THE WHOLE POINT (#14794 mutation pass, MEASURED). A bare
-    `name + "("` substring is satisfied by a SIBLING function whose name ENDS
-    with the cited one: `_collect_classify_items(embed_list)` contains
-    `classify_items(`, so the README's `classify_items` row stayed GREEN when
-    the cite was moved onto it — the exact counterexample the widening above
-    was written for. A call therefore has to start where a name starts:
-    `(?<![\w])` refuses a preceding WORD character — which is what
-    `_collect_classify_items(` has — while still admitting an ATTRIBUTE call
-    (`kind_classifier.classify_items(items)`), because the dot is a real call
-    form this bundle cites and refusing it would be the false-block twin.
-    """
-    return re.search(r"(?<![\w])" + re.escape(name) + r"\(", text) is not None
-
-
-def test_the_readmes_line_citations_resolve_to_the_symbols_they_name():
-    """A cite that says it was re-derived at the head must BE the head's line.
-
-    #9089 review finding 2: the README printed
-    `` `sdk._extract_session_v2` (`sdk.py:10341`; called at `:9358`) `` in the
-    same paragraph that claimed the numbers were "re-derived at the head" — the
-    def is at 10422 and the call site at 9439 at this head, so BOTH were 22
-    lines stale (they named a comment inside the function and an unrelated
-    line), carried from an earlier revision and repeated in the PR body. The
-    prose cannot be the only thing keeping a cite true; it is mechanical, so it
-    is pinned. `main` moved `sdk.py` under the cites again while this branch
-    was open, which is exactly the drift this test exists to catch.
-
-    Non-vacuity: at the pre-fix head `sdk.py:10341` is a comment line inside
-    `_extract_session_v2`, so the `startswith("def …")` assertion reds, and
-    `:9358` carries no call to it, so the call-site assertion reds too.
-    """
-    readme = _README.read_text()
-    sources = {
-        "sdk": (_REPO / "tortoise/sdk.py").read_text().splitlines(),
-        "extractor_v2": (_REPO / "tortoise/extractor_v2.py").read_text().splitlines(),
-    }
-
-    # (a) The entry-point cites: the def, the CALL site and the one-pass body.
-    sdk_cites = re.search(r"`sdk\.py:(\d+)`; called at `:(\d+)`", readme)
-    assert sdk_cites, "the sdk.py cite paragraph moved; re-derive it, do not drop the pin"
-    def_line, call_line = (int(n) for n in sdk_cites.groups())
-    assert sources["sdk"][def_line - 1].lstrip().startswith("def _extract_session_v2("), (
-        f"README cites the _extract_session_v2 def at sdk.py:{def_line}, which is "
-        f"{sources['sdk'][def_line - 1].strip()!r} — the line moved and the cite did "
-        f"not: `def _extract_session_v2(` "
-        f"{_locate_hint(sources['sdk'], 'def _extract_session_v2(', 'def', def_line)}")
-    assert "self._extract_session_v2(" in sources["sdk"][call_line - 1], (
-        f"README cites the call at sdk.py:{call_line}, which is "
-        f"{sources['sdk'][call_line - 1].strip()!r} — the line moved and the cite did "
-        f"not: `self._extract_session_v2(` "
-        f"{_locate_hint(sources['sdk'], 'self._extract_session_v2(', 'line', call_line)}")
-    # Anchored on the entry-point SENTENCE, not on the first backticked
-    # `extractor_v2.py:NNNN` anywhere in a 40 KB document: the bundle cites
-    # dozens of lines in that file (the flag reads, the gates, the surfaces),
-    # so "the first one" is whichever paragraph happens to come first — it
-    # pinned nothing about the entry point and red-ed the moment a cite was
-    # added above it.
-    entry = re.search(
-        r"`extractor_v2\.extract_session_v2` \(`extractor_v2\.py:(\d+)`\)",
-        readme)
-    assert entry, "the extractor_v2 entry-point cite is gone"
-    entry_line = int(entry.group(1))
-    assert sources["extractor_v2"][entry_line - 1].lstrip().startswith(
-        "def extract_session_v2("), (
-    f"README cites extract_session_v2 at extractor_v2.py:{entry_line}, which is "
-    f"{sources['extractor_v2'][entry_line - 1].strip()!r}")
-
-    # (b) The eight-row step table: `` `symbol` `:NNNN` `` into the same file.
-    #
-    # #10833 review (P1): the population is EXACT, not a floor. It read
-    # `>= 8`, so the loop below could pass while a re-chunk of the table hid a
-    # row from the regex — the same shape rule (c) already refuses on the
-    # probe (`== 9`), applied to the document that went stale in this PR: the
-    # fold's own `+33` moved every one of these eight numbers and this
-    # assertion was the thing that should have said so. A row added or removed
-    # on purpose updates this number deliberately; a row that stops matching
-    # reds instead of quietly shrinking the sweep.
-    pairs = re.findall(r"`([A-Za-z_][\w.]*)`\s*`:(\d+)`", readme)
-    assert len(pairs) == 8, (
-        f"the step table is eight rows (one per step; S6 COMMIT prints no "
-        f"number) — {len(pairs)} cites matched, so a row was added, removed or "
-        f"reformatted and the sweep below is not reading it: {pairs}")
-    for symbol, lineno in pairs:
-        text = sources["extractor_v2"][int(lineno) - 1]
-        # ⛔ THE CALL FORM, NOT A SUBSTRING (#14794 review, P2, MEASURED). This
-        # read `name in text`, which the SIBLING `_collect_classify_items` line
-        # satisfies for `classify_items` — so a re-derivation that moved the
-        # cite one line up onto `items = _collect_classify_items(embed_list)`
-        # passed here while naming a DIFFERENT function than the row claims.
-        # The table's column is "call site", so the citation is a call, and the
-        # test for a call is `name(`.
-        # ⛔ `name(` ALONE IS NOT ENOUGH, and the sentence above is why: the
-        # counterexample it names (`_collect_classify_items(`) CONTAINS
-        # `classify_items(`, so a bare substring still passed the first cut of
-        # this widening (measured in the mutation pass: the README cite moved to
-        # `:15690` stayed GREEN under it). The call must start at a NAME
-        # BOUNDARY — not preceded by a WORD CHARACTER, which is the `_` in
-        # `_collect_classify_items(`; a preceding DOT is deliberately ADMITTED,
-        # because `kind_classifier.classify_items(items)` is a real call form
-        # this bundle cites and refusing it would be the false-block twin. That
-        # boundary lives in `_cites_a_call()` above, and the mutation that
-        # reddens this assertion is that same one-line README edit.
-        assert _cites_a_call(text, symbol.split(".")[-1]), (
-            f"README cites `{symbol}` at extractor_v2.py:{lineno}, which reads "
-            f"{text.strip()!r} — the line moved and the cite did not: "
-            f"`{symbol.split('.')[-1]}` "
-            f"{_locate_hint(sources['extractor_v2'], symbol.split('.')[-1], 'line', int(lineno))}")
-    # (c) The probe's nine bare step cites (#10211). They name a SYMBOL and a
-    # bare `:NNNN` with no filename, so rule (b) cannot see them (it reads the
-    # README) and the bundle's own sweep cannot either (`_BUNDLE_CITE` requires
-    # `file.py:line`). Nothing watched them: `#10243` moved `extractor_v2.py` by
-    # +88 and every cite went stale while both pin files stayed green. Same rule
-    # as (b), applied to the file that carries them.
-    #
-    # #10214 review (blocking): this sweep accepted the cite if EITHER symbol of
-    # a `a`/`b` PAIR appeared on the line (`any`), so the S2.3 pair
-    # (`classify_items`/`_apply_classify_kinds` at `:8700`) passed here on
-    # `classify_items` alone while `_apply_classify_kinds` sat on `:8701`. A pair
-    # cite claims BOTH symbols are on that line, so the test for it is `all` —
-    # and the probe now carries one cite per symbol anyway, which is the shape
-    # the README's step table already had. Non-vacuity: restoring the pair at
-    # `:8700` reds both this rule (all → False on `_apply_classify_kinds`) and
-    # the population assert below (8 vs 9).
-    probe = re.sub(r"`{2}", "`", PROBE.read_text())
-    step_pairs = re.findall(
-        r"`([A-Za-z_][\w.]*)`(?:\s*/\s*`([A-Za-z_][\w.]*)`)?"
-        r"\s*\((?:S[\d.]+(?:\+S\d+)?|the gap filler),[^`]*`:(\d+)`",
-        probe)
-    assert len(step_pairs) >= 9, (
-        f"the probe's step list is gone or was reformatted: {step_pairs}")
-    for first, second, lineno in step_pairs:
-        text = sources["extractor_v2"][int(lineno) - 1]
-        named = [s.split(".")[-1] for s in (first, second) if s]
-        # ⛔ Same call-form rule as (b), for the same measured reason: a bare
-        # substring is satisfied by a DIFFERENT function whose name contains
-        # the cited one (`_collect_classify_items` for `classify_items`, which
-        # is exactly what the re-derivation landed on) — which is why (b) needs
-        # the NAME BOUNDARY this delegates to and not a plain `name(`.
-        assert all(_cites_a_call(text, sym) for sym in named), (
-            f"the probe cites `{first}`"
-            + (f" / `{second}`" if second else "")
-            + f" at extractor_v2.py:{lineno}, which reads {text.strip()!r} — "
-            "the line moved and the cite did not: "
-            + "; ".join(f"`{sym}` {_locate_hint(sources['extractor_v2'], sym, 'line', int(lineno))}"
-                        for sym in named))
-    # (d) The probe's ENTRY-POINT sentence, the same (def, call) pair rule (a)
-    # pins in the README (#10021 review). Rule (c) covers only the probe's nine
-    # bare STEP cites, so this sentence — the one that names the entry point a
-    # reader reproduces from — was the ONLY cite in the bundle that nothing
-    # re-checked. It rotted exactly as rule (a)'s README twin did: the
-    # re-derivation moved the `def` half and left the `called at` half
-    # untouched, so the probe and the README each stated a different, both-wrong
-    # call site for one fact (the numbers are not repeated here — see the preamble
-    # above), and both pin files stayed
-    # green. Two documents stating one fact is a claim that can only be pinned
-    # where each one states it. (The numbers are deliberately NOT quoted here:
-    # this paragraph outlived two heads, and a quoted line number is the very
-    # drift it describes — this paragraph's own earlier revision quoted both
-    # halves, and the merge that brought `origin/main` in moved them.)
-    #
-    # Non-vacuity: at the pre-fix head the probe named the def and left the
-    # call site at a line carrying NO call to `_extract_session_v2` — measured on
-    # CI, not reasoned: `tests/test_7949_capstone_verdict_check.py::
-    # test_the_probes_line_citations_resolve_too` was the dispatched red, with
-    # `assert 'self._extract_session_v2(' in <that line>` failing. So the
-    # call-site assertion reds on the stale cite. It is the assertion that was
-    # already red in the README before this round; the pin now covers the second
-    # site too.
-    probe_entry = re.search(r"`sdk\.py:(\d+)`, called at `:(\d+)`", probe)
-    assert probe_entry, (
-        "the probe's entry-point cite moved or was reformatted; re-derive it, "
-        "do not drop the pin")
-    p_def, p_call = (int(n) for n in probe_entry.groups())
-    assert sources["sdk"][p_def - 1].lstrip().startswith("def _extract_session_v2("), (
-        f"the probe cites the _extract_session_v2 def at sdk.py:{p_def}, which "
-        f"is {sources['sdk'][p_def - 1].strip()!r} — the line moved and the "
-        "cite did not: `def _extract_session_v2(` "
-        f"{_locate_hint(sources['sdk'], 'def _extract_session_v2(', 'def', p_def)}")
-    assert "self._extract_session_v2(" in sources["sdk"][p_call - 1], (
-        f"the probe cites the call at sdk.py:{p_call}, which is "
-        f"{sources['sdk'][p_call - 1].strip()!r} — the line moved and the cite did "
-        f"not: `self._extract_session_v2(` "
-        f"{_locate_hint(sources['sdk'], 'self._extract_session_v2(', 'line', p_call)}")
-
-
 def test_the_readme_stamps_the_shipped_log_at_the_logs_own_head():
     """ONE head for the shipped measurement (#9089 review finding 3).
 
@@ -3023,176 +2834,6 @@ def test_a_row_that_blames_the_landed_pre_registration_says_it_landed():
         assert blamed, (prereg_ok, rows)
         for row in blamed:
             assert "#9075 LANDED (#9507)" in row["note"], (prereg_ok, row["note"])
-
-
-def test_the_probes_line_citations_resolve_too():
-    """The README is pinned; the PROBE carried the same numbers with no pin at all.
-
-    #9089 review P2: the probe docstring cites the same entry point and the same step call sites
-    (nine cites over the eight steps, after the S2.3 pair was split — see below), and
-    `test_the_readmes_line_citations_resolve_to_the_symbols_they_name` reads only
-    `README.md` — so a merge-up that moves `sdk.py` re-stales the probe silently, which is exactly
-    how the earlier rounds went stale. Same check, other file.
-
-    #10214 review P2 (round 8): that same failure had ALREADY recurred one layer down. The eight
-    BARE step cites (`` ``run_s1`` (S1, ``:8540``) ``) were never read by anything — the README's
-    twin check pins only the README's copy — so a merge of `main` that added 88 lines to
-    `extractor_v2.py` re-staled all eight by exactly +88 and every gate stayed green. The paragraph
-    below the list even claimed they were "pinned only where the README's step table repeats the same
-    numbers", which nothing compared. The README's own step-table check is the right shape, so this
-    test now applies it here too: each `` ``symbol`` (LABEL, ``:NNNN``) `` in the header must name a
-    line that CARRIES that symbol. The claim of coverage is now true rather than asserted.
-
-    Non-vacuity: at the pre-fix head every one of the eight cited +88 lines is unrelated code
-    (`:8507` is `extract_session_v2`'s docstring prose, `:8646` is a blank line, `:8845` a comment
-    about `aboutObject`), so all eight assertions red; `sdk.py:11611` is a comment inside an
-    unrelated M2 paragraph, so the call-site assertion reds as well.
-
-    #10214 review (blocking): the cites were previously carried as a PAIR —
-    `` ``kind_classifier.classify_items``/``_apply_classify_kinds`` (S2.3, ``:8700``) `` — and one
-    line number cannot be right for two symbols on two different lines. This loop reads the LAST
-    symbol of a pair, so it asserted `_apply_classify_kinds` against `classify_items`' line and the
-    pin red-ed in CI while the README's one-symbol row (`:8701`) stayed right. The pair is now two
-    cites on their own lines, so BOTH symbols are pinned, and the population is 9 (eight steps;
-    S2.3 makes two calls). Non-vacuity of the fix: restoring the pair at `:8700` reds this loop on
-    both counts — the population assert (8 vs 9) and `_apply_classify_kinds` against `:8700`.
-    """
-    probe = PROBE.read_text()
-    sdk = (_REPO / "tortoise/sdk.py").read_text().splitlines()
-    extractor = (_REPO / "tortoise/extractor_v2.py").read_text().splitlines()
-
-    entry = re.search(r"``sdk\.py:(\d+)``, called at ``:(\d+)``", probe)
-    assert entry, "the probe's sdk.py cite moved; re-derive it, do not drop the pin"
-    def_line, call_line = (int(n) for n in entry.groups())
-    assert sdk[def_line - 1].lstrip().startswith("def _extract_session_v2("), (
-        f"probe cites the def at sdk.py:{def_line}, which is {sdk[def_line - 1].strip()!r}")
-    assert "self._extract_session_v2(" in sdk[call_line - 1], (
-        f"probe cites the call at sdk.py:{call_line}, which is {sdk[call_line - 1].strip()!r}")
-
-    module_cite = re.search(r"``extractor_v2\.py:(\d+)``", probe)
-    assert module_cite, "the probe's extractor_v2 entry cite is gone"
-    module_line = int(module_cite.group(1))
-    assert extractor[module_line - 1].lstrip().startswith("def extract_session_v2("), (
-        f"probe cites the entry point at extractor_v2.py:{module_line}, which is "
-        f"{extractor[module_line - 1].strip()!r}")
-
-    # (b) The nine step call cites: `` ``symbol`` (LABEL, ``:NNNN``) `` into the same file, ONE
-    # cite per symbol on the line that symbol is on. The
-    # line WRAPS (`run_s4` and `_apply_classify_kinds` split their paren group), so the text is
-    # whitespace-normalised before matching — the unit is the cite, not the physical line.
-    flat = re.sub(r"\s+", " ", probe)
-    # The entry-point cite is FILE-NAMED and asserted above; a bare step cite has no file name inside
-    # the parenthesis, which is how the two shapes are told apart here.
-    steps = [
-        (symbol, int(lineno))
-        for symbol, inner, lineno in re.findall(
-            r"``([A-Za-z_][\w.]*)``\s*\(([^()]*?)``:(\d+)``\)", flat)
-        if ".py:" not in inner
-    ]
-    assert len(steps) == 9, (
-        f"the probe's nine step cites are gone (eight steps; S2.3 makes two calls): {steps}")
-    for symbol, lineno in steps:
-        text = extractor[lineno - 1]
-        assert symbol.split(".")[-1] in text, (
-            f"probe cites `{symbol}` at extractor_v2.py:{lineno}, which reads "
-            f"{text.strip()!r} — the line moved and the cite did not: "
-            f"`{symbol.split('.')[-1]}` "
-            f"{_locate_hint(extractor, symbol.split('.')[-1], 'line', lineno)}")
-
-
-def test_a_stale_cite_in_the_readme_or_probe_names_the_resolved_line(tmp_path, monkeypatch):
-    """ALL SEVEN `_locate_hint` sites in this file are pinned BY MESSAGE CONTENT.
-
-    ⛔ MEASURED (#13033 round-10 review, P2): replacing every `_locate_hint` site with a
-    constant left the whole suite green (1106 passed, 1 skipped — identical to the
-    unmutated run), so the README/probe rules — the half of the deliverable that lives
-    HERE — could go back to naming only what the cited line *reads*. ⛔ AND MEASURED
-    AGAIN (#13033 round-11 review, P2): the first cut of THIS test drove three sites and
-    left four open — each `(def, call)` pair was pinned on one half only — so a constant
-    at `README`'s call half, the step table, the probe step loop, or the probe `def` half
-    still passed the whole suite. There is now one arm per site.
-
-    Each arm drives the REAL rule with a document whose number is wrong and requires the
-    resolved line in the message the rule raises. Deleting the `_locate_hint` call from
-    the site an arm drives reds that arm; the documents are copied to `tmp_path`, so
-    nothing here mutates the tree.
-
-    Arms, in site order: 1 README entry def, 2 README entry call, 3 README step table,
-    4 probe step loop (inside the README test), 5 probe entry def, 6 probe entry call,
-    7 the probe-step test's own loop.
-    """
-    module = sys.modules[__name__]
-    real_readme, real_probe = _README, PROBE
-    readme = real_readme.read_text()
-    raw_probe = real_probe.read_text()
-    # the probe rules normalise the doubled backticks before matching, so every arm that
-    # drives them does the same or it would mutate a shape the rule never sees
-    probe = re.sub(r"`{2}", "`", raw_probe)
-
-    def stale(name: str, text: str) -> Path:
-        path = tmp_path / name
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def bump(text: str, number: str) -> str:
-        return text.replace(":" + number, ":" + str(int(number) + 1), 1)
-
-    def drive_readme_test(exc_message: str) -> None:
-        with pytest.raises(AssertionError) as exc:
-            test_the_readmes_line_citations_resolve_to_the_symbols_they_name()
-        assert "is at line" in str(exc.value), exc_message + f": {exc.value}"
-
-    readme_cites = re.search(r"`sdk\.py:(\d+)`; called at `:(\d+)`", readme)
-    assert readme_cites, ("the README's entry-point cite moved — the arms below cannot "
-                          "drive rule (a); re-derive it, do not drop the pin")
-    probe_cites = re.search(r"`sdk\.py:(\d+)`, called at `:(\d+)`", probe)
-    assert probe_cites, ("the probe's entry-point cite moved — the arms below cannot "
-                         "drive rule (d)")
-
-    # ── arm 1: rule (a), the README's entry-point DEF half ──────────────────
-    monkeypatch.setattr(module, "_README", stale("readme-def.md", bump(
-        readme, readme_cites.group(1))))
-    drive_readme_test("the README rule's DEF message must name the resolved line")
-
-    # ── arm 2: rule (a), the README's entry-point CALL half ─────────────────
-    monkeypatch.setattr(module, "_README", stale("readme-call.md", bump(
-        readme, readme_cites.group(2))))
-    drive_readme_test("the README rule's CALL message must name the resolved line")
-
-    # ── arm 3: rule (b), the README's eight-row step table ──────────────────
-    rows = re.search(r"`([A-Za-z_][\w.]*)`\s*`:(\d+)`", readme)
-    assert rows, "the README's step table moved — arm 3 cannot drive rule (b)"
-    monkeypatch.setattr(module, "_README", stale("readme-table.md", bump(
-        readme, rows.group(2))))
-    drive_readme_test("the README step table's message must name the resolved line")
-
-    # ── arm 4: rule (c), the probe's bare step cites, inside the README test ─
-    step = next((mm for mm in re.finditer(r"``:(\d+)``\)", raw_probe)
-                 if "called at" not in raw_probe[max(0, mm.start() - 30):mm.start()]), None)
-    assert step, "the probe's step cites moved — arm 4 cannot drive rule (c)"
-    monkeypatch.setattr(module, "_README", real_readme)
-    monkeypatch.setattr(module, "PROBE", stale("probe-rule-c.md", bump(
-        raw_probe, step.group(1))))
-    drive_readme_test("the probe step loop's message must name the resolved line")
-
-    # ── arm 5: rule (d), the probe's entry-point DEF half ───────────────────
-    monkeypatch.setattr(module, "PROBE", stale("probe-def.md", bump(
-        probe, probe_cites.group(1))))
-    drive_readme_test("the probe DEF message must name the resolved line")
-
-    # ── arm 6: rule (d), the probe's entry-point CALL half ──────────────────
-    monkeypatch.setattr(module, "PROBE", stale("probe-call.md", bump(
-        probe, probe_cites.group(2))))
-    drive_readme_test("the probe CALL message must name the resolved line")
-
-    # ── arm 7: the probe-step test's own loop ───────────────────────────────
-    monkeypatch.setattr(module, "PROBE", stale("probe-steps.md", bump(
-        raw_probe, step.group(1))))
-    with pytest.raises(AssertionError) as step_exc:
-        test_the_probes_line_citations_resolve_too()
-    assert "is at line" in str(step_exc.value), (
-        "the probe step-cite rule's stale-cite message must name the resolved line: "
-        f"{step_exc.value}")
 
 
 # ── V7 across a multi-artifact table (the capstone's own rows) ────────────
@@ -4039,8 +3680,9 @@ def test_every_MEASUREMENT_key_the_emitter_writes_is_in_the_exemption_set():
 #: carry the claim (a markdown/code comment WRAPS, so the fragment is matched on any one line —
 #: the symbols and their order are what the assertion holds).
 #:
-#: ⛔ WHY A PIN AT ALL: `_BUNDLE_CITE` resolves `sdk|edges|extractor_v2` only, so the BUNDLE
-#: sweep never reads a `capstone_measure.py:<n>` cite — but that is NOT "nothing reads them":
+#: ⛔ WHY A PIN AT ALL: the BUNDLE's cite sweep is GONE (deleted 2026-12-06 with the rest of the
+#: `file:line` pins, AGENTS.md) and `_BUNDLE_CITE` survives only as a span COLLECTOR, so nothing
+#: RE-DERIVES a `capstone_measure.py:<n>` cite from the tree — but that is NOT "nothing reads them":
 #: `tests/test_7949_capstone_measure.py`'s `_CROSS_FILE_PROBE_CITES` reads both paragraphs OUT of
 #: `tools/capstone_verdict_check.py` (a cite TARGET) and asserts the pair number → symbol on that
 #: line of the probe. What it never does is RE-DERIVE the number, so the pair stays green only
