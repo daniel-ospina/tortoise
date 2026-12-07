@@ -1,0 +1,165 @@
+---
+title: "#15492 — a box must not hold a production write credential: the disposable-tenant destination"
+type: decision
+domain: platform
+doc_status: live
+created: 2026-12-07
+ownedBy: epistemic-team
+aboutSubjects: ambient credential, tenant isolation, credential scopes, disposable tenant, hosted capture path
+aboutObjects: "#15492, #15446, #15138, #3713, tools/scratch_tenant.py"
+---
+
+# `#15492` — the credential must not be ambient
+
+## The fact
+
+`#15446` found synthetic `det-*`/`ctrl-*` claims inside the dogfood tenant's live graph. The writer
+was an ad-hoc capture probe, run **outside** pytest, using the credential the box already had:
+
+```text
+python (inline) → POST https://api.premiselabs.co/v1/sessions
+                   Authorization: Bearer $TORTOISE_API_KEY     ← the box's ambient credential
+```
+
+Measured on this box (2026-12-07), the credential is graph-scoped (`GET /v1/team` →
+`403 GRAPH_SCOPED_TEAM_SURFACE`) **and bound to the production graph**: a read of the surviving
+fixture session with it answers `200`.
+
+```text
+GET /v1/team                                    -> 403 GRAPH_SCOPED_TEAM_SURFACE
+GET /v1/sessions/ctrl-Kubernetes-a-1796573569   -> 200   (the tenant's graph, with the box's key)
+```
+
+So the defect is not a missing guard on the write path. It is that **the credential a lane reaches
+for is the tenant's own credential**, and nothing in the box's default environment says "this is an
+experiment".
+
+## Decision — a separate target plus a credential that cannot reach the tenant
+
+**Chosen: the disposable-tenant destination (`tools/scratch_tenant.py`), on top of the scope
+enforcement the server already ships.** A lane that wants to exercise the write path gets a throwaway
+tenant, and the production credential is never the path of least resistance.
+
+**Why the other two lose — on evidence, not taste:**
+
+| shape | why it loses |
+|---|---|
+| `TORTOISE_ALLOW_PROD_WRITE=1`-style gate, default off | The observed writer was **raw HTTP with a bearer token from the environment**. No client code was in the path, so a client-side flag polices only the callers that already behave — `curl` walks past it. Enforcing it server-side is a **new gate on the write path**, the machinery the owner's ruling refuses. |
+| a per-write "is this target disposable?" assertion | `POST /v1/sessions` carries **no graph selector** (`SessionRequest`); **the credential decides the tenant**, and the handler's own docstring says the graph is the tenant's. The question cannot be answered where the write happens — and answering it from content is the allowlist machinery `#15446` §2 already refused. |
+| a separate tenant + scoped credential (**chosen**) | Nothing new to police: a credential that is not the tenant's **cannot** address the tenant. That is a scope, and it is already enforced (`_require_scope(org, "graphs:write", …)` on every write door; `GRAPH_SCOPED_KEY_CROSS_GRAPH` for a graph-bound key naming another graph). |
+
+## What makes it true
+
+1. **The write is refused by a scope that already exists.** A credential without `graphs:write` gets
+   `403 INSUFFICIENT_SCOPE` on `POST /v1/sessions`, on the handler's first statement — proven by a
+   test through the real app, not on the exception object. Re-provisioning a box's ambient credential
+   as read-scoped therefore makes the box **unable** to write a tenant's memory, with no new
+   machinery.
+2. **The sanctioned destination exists and is the easier path.**
+   `uv run python tools/scratch_tenant.py init` mints a throwaway tenant through the product's own
+   `tortoise signup` producer (in an isolated `HOME`, through a scrubbed environment), and plants its
+   credential in the **project-local** `./.tortoise` — the one store `mcp_client.resolve_connection`
+   reads per-lane, per-checkout, and which is gitignored.
+3. **It is not ambient.** `resolve_connection` reads the environment **first**, so an exported key
+   shadows `./.tortoise`. `scratch_tenant.py run -- <cmd>` executes the child with
+   `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed**,
+   so the disposable credential is the only one resolvable — a deliberate act by the lane, which is
+   the whole point.
+4. **A production credential is refused as a target.** `run` refuses when the store it would put in
+   force carries the same `org_id` as the ambient credential. Naming the tenant's own credential a
+   "scratch target" is precisely how the fixtures got in.
+
+## Evidence (measured 2026-12-07, this box)
+
+Throwaway tenant minted: `agent-59a88b`; ambient tenant: `agent-a28284`.
+
+```text
+$ uv run python tools/scratch_tenant.py status
+ambient (what a bare `python -c` on this box resolves):
+  key    tt_e7db…(35 chars)  via ~/.tortoise/credentials.json
+  org    agent-a28284
+scratch target (…/.worktrees/15492-key/.tortoise):
+  key    tt_9d75…(35 chars)
+  org    agent-59a88b
+  isolated from the ambient tenant: yes
+```
+
+The `#15446` writer shape, run under the disposable target — the write is **accepted at the
+credential boundary** (it reaches the capacity gate, which is a server-load condition, not a scope
+refusal), and it lands in the throwaway tenant:
+
+```text
+$ uv run python tools/scratch_tenant.py run -- python probe.py
+credential in force: …/15492-key/.tortoise  (tt_9d75…35 chars)
+POST /v1/sessions -> HTTP 429 {"detail":{"code":"capture_capacity_saturated", …}}
+```
+
+And the property that matters — the disposable credential **cannot reach the production tenant**:
+
+```text
+$ uv run python tools/scratch_tenant.py run -- python isolation.py
+credential in force: …/15492-key/.tortoise (tt_9d75…)
+read  prod session    (404, '{"detail":"Session not found"}')
+write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph
+                      'live-v4' in this organization that this credential may write", …}}')
+```
+
+Read with the ambient credential, the same session answers `200` — that is the difference the whole
+issue is about.
+
+The box-side half, proven where the write is refused rather than by a flag:
+
+```text
+$ env -u TORTOISE_API_KEY -u TORTOISE_MCP_API_KEY TORTOISE_TEST_CARVE_OUT=1 \
+    uv run python -m pytest tests/test_scratch_tenant.py -v
+tests/test_scratch_tenant.py::test_a_read_scoped_credential_cannot_write_the_tenants_memory PASSED
+tests/test_scratch_tenant.py::test_run_refuses_the_production_credential_as_a_target PASSED
+tests/test_scratch_tenant.py::test_run_puts_the_disposable_credential_in_force PASSED
+3 passed
+```
+
+## Using it
+
+```bash
+uv run python tools/scratch_tenant.py init          # once per checkout: mint a throwaway tenant
+uv run python tools/scratch_tenant.py status        # what is ambient here vs what `run` puts in force
+uv run python tools/scratch_tenant.py run -- …       # exercise the write path against it
+uv run python tools/scratch_tenant.py down           # remove the local credential
+uv run python tools/scratch_tenant.py down --delete-org   # …and delete the throwaway tenant
+```
+
+`init` mints through the **product's** `tortoise signup` verb, not a second producer (`#3713`); the
+signup rate limit is 2 teams/IP/24h, so `init` is idempotent — it reuses a planted credential unless
+`--force` asks for a new tenant. `tortoise signup` itself writes `~/.tortoise/credentials.json`, which
+is why the mint runs under an isolated `HOME`: a shared one would overwrite **the box's own
+credential** with the throwaway one.
+
+## Residual — the half this repo cannot do (escalation, not a gap in the mechanism)
+
+Making a box's **ambient** credential non-writable is a credential re-provisioning, and it needs a
+`keys:manage` / full-access credential, which a graph-scoped key does not hold (measured: `GET
+/v1/team` → `403`). With one, the change is:
+
+```bash
+# 1. mint a READ-scoped key for the tenant graph (owner class: graphs:read only)
+POST /v1/team/keys   Authorization: Bearer <full-access key>
+                     {"scopes": ["graphs:read"], "graph_id": "<tenant graph id>", "name": "ambient-read"}
+# 2. place it where the box's environment exports it, replacing the write key:
+#    ~/keys.env  ->  export TORTOISE_MCP_API_KEY="<the read-scoped key>"
+# 3. put the tenant's WRITE key only where the capture seam reads it, and nowhere inherited.
+```
+
+Until that lands, a box still holds the tenant's credential ambiently, and the destination above is
+what makes not-using-it the easier path. `#15138` owns the tenancy topology this interlocks with
+(which graph the fleet's own writes belong to).
+
+## What this is not
+
+- **Not a gate.** No flag guards the write path; the refusal is a credential scope that already
+  existed, and `scratch_tenant.py`'s one check decides only whether the tool may *call* a target
+  disposable — it is not on any write path.
+- **Not test bloat.** Three behaviours, one test each, at the coarsest grain that proves them.
+- **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
+  was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
+- **No record data deleted.** `down` removes a local credential file; `down --delete-org` deletes only
+  the throwaway tenant this tool minted.
