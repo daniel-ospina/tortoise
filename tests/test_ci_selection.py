@@ -23168,10 +23168,15 @@ _SAFE_WORKFLOW_ENV = frozenset(
     {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
 )
 
-#: Writes that reach every LATER step in the job: `$GITHUB_ENV` sets variables for the rest of the
-#: job, `$GITHUB_PATH` prepends to `PATH`. Either one, written by a SIBLING step, puts a hook in
+#: Writes that reach every LATER step in the job: `GITHUB_ENV` sets variables for the rest of the
+#: job, `GITHUB_PATH` prepends to `PATH`. Either one, written by a SIBLING step, puts a hook in
 #: front of the gate without the gate step itself changing.
-_ENV_AND_PATH_SINKS = ("$GITHUB_ENV", "$GITHUB_PATH")
+#:
+#: ⛔ GRADE THE NAME, NOT THE SPELLING. A substring test over `"$GITHUB_ENV"` is defeated by the
+#: BRACED form (`${GITHUB_ENV}`), which is not a substring of it — measured on this very class in
+#: `tests/test_website_static.py`, where one added `${GITHUB_ENV}` writer left all ten pins green.
+#: The bare name matches `$X`, `${X}` and `"$X"` alike.
+_ENV_AND_PATH_SINKS = ("GITHUB_ENV", "GITHUB_PATH")
 
 
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
@@ -23205,10 +23210,15 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
     costs a visible binary write in review.
 
-    Non-vacuity is measured, not claimed; 20 mutations were run against this test (each of the
-    operators, `continue-on-error`, `if: false` on both, `shell:`, step/job/workflow `env:` hooks,
-    `container:`, `fetch-depth: 1`, a deleted `--base-ref`, a sibling `$GITHUB_ENV` writer, and a
-    second invoking step) — every one RED, the unmutated workflow GREEN (`/tmp/nonvac.py` shape).
+    Non-vacuity is measured, not claimed: 31 mutations were run against this test (all five
+    operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
+    gate step / aggregate step / job, `shell:`, `env:` hooks at step/job/workflow scope including
+    a `BASH_FUNC_` key, `container:` at both scopes, `fetch-depth: 1`, a deleted `--base-ref`, a
+    sibling writer to `$GITHUB_ENV` AND to `${GITHUB_ENV}`/`${GITHUB_PATH}`, a checkout retargeted
+    by `repository:` or pinned by `ref:`, the gate's job dropped from the aggregate's `needs:`, a
+    second invoking step, an extra aggregate step, `defaults.run.shell`) — every one RED, and four
+    LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle) all
+    GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23244,11 +23254,26 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "the gate step may carry NO silencing key (`env:`, `shell:`, `working-directory:`, "
         f"`continue-on-error:`): {sorted(gate_step)}")
 
+    assert gate_job_id in (jobs["python-ci-gate"].get("needs") or []), (
+        f"the gate runs in `{gate_job_id}`, which `python-ci-gate` does not `needs:` — a job the "
+        "required check cannot block is a job whose red cannot stop a merge, however red the run "
+        f"is: needs={jobs['python-ci-gate'].get('needs')}")
+
     checkouts = [s for s in (gate_job.get("steps") or [])
                  if str(s.get("uses") or "").startswith("actions/checkout")]
-    assert any(str((s.get("with") or {}).get("fetch-depth")) == "0" for s in checkouts), (
+    full = [s for s in checkouts if str((s.get("with") or {}).get("fetch-depth")) == "0"]
+    assert full, (
         f"`{gate_job_id}` must check out at `fetch-depth: 0` — on a shallow clone the ordering "
         f"half reports UNPROVABLE instead of evaluating: {[s.get('with') for s in checkouts]}")
+    for s in checkouts:
+        with_ = s.get("with") or {}
+        assert not with_.get("repository"), (
+            f"`{gate_job_id}`'s checkout must not RETARGET the repo — `repository:` measures another "
+            f"tree's history and reports clean: {with_}")
+        ref = str(with_.get("ref") or "")
+        assert not ref or "github." in ref, (
+            f"`{gate_job_id}`'s checkout must not pin an ARBITRARY `ref:` — the ordering half is "
+            f"about THIS commit's ancestry: {with_}")
 
     assert not gate_job.get("continue-on-error"), (
         f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
@@ -23269,8 +23294,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
 
     aggregate = jobs["python-ci-gate"]
     assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
-        "the required aggregate must stay ONE step (see the count assertion in "
-        f"`test_drift_gate_cannot_skip_the_test_matrix`): {[s.get('name') for s in aggregate.get('steps') or []]}")
+        "the required aggregate must stay ONE step (the `len(gate['steps']) == 1` arm lives in "
+        f"`test_no_required_check_names_a_fast_leg`): {[s.get('name') for s in aggregate.get('steps') or []]}")
     step = aggregate["steps"][0]
     assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
         f"the aggregate step may carry NO silencing key: {sorted(step)}")
