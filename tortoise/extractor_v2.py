@@ -3092,7 +3092,11 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     if not ids:
         return None
     try:
-        rows = proj.g.query(
+        # ⛔ `ro_query`, not `query`: this is a pure READ, and `query` is
+        # GRAPH.QUERY — the verb that CREATES the named graph. Same rule the
+        # traversal statement follows (#15456); a minting verb on a read path is a
+        # graph-minting defect waiting for an empty projection.
+        rows = proj.g.ro_query(
             "MATCH (p:Point) WHERE p.id IN $ids "
             "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
             "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
@@ -3211,7 +3215,16 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     the FTS point leg produces (``{id, content, kind}`` + the enrichment fields),
     because they land in the same list.
     """
-    report: dict = {"entities": sum(len(v) for v in seeds.values()),
+    #: `entities` counts the seeds this leg will ACTUALLY traverse: the binder
+    #: applies `_STRUCTURAL_PRIOR_MAX_SEEDS` per label, so counting the raw buckets
+    #: would report coverage the run did not have — a capture with 75 attached
+    #: objects would say `entities: 75` while traversing 60, and the 15 it never
+    #: looked at would read as "traversed, nothing attached", the very inversion
+    #: this key exists to prevent. One `_bound` dict feeds both the count and the
+    #: loop below, so the record and the read cannot disagree.
+    _bound = {label: (ids or [])[:_STRUCTURAL_PRIOR_MAX_SEEDS]
+              for label, ids in seeds.items()}
+    report: dict = {"entities": sum(len(v) for v in _bound.values()),
                     "rows": 0, "error": None, "ran": False}
     if enrich_error:
         # The point-side seeds were never read, so a missing attachment below is NOT
@@ -3251,7 +3264,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     #: see `test_the_leg_is_bounded_per_entity`).
     per_seed: dict[str, list[tuple[tuple[str, str], str]]] = {}
     for label, rel in _STRUCTURAL_REL_BY_LABEL:
-        ids = (seeds.get(label) or [])[:_STRUCTURAL_PRIOR_MAX_SEEDS]
+        ids = _bound.get(label) or []
         if not ids:
             continue
         cypher = (
@@ -3332,8 +3345,18 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                     continue
                 row = {"id": rid,
                        "content": str(r[1] or ""),
-                       "kind": "" if r[2] is None else str(r[2]),
-                       "about_entities": [n for n in (r[5] or []) if n]}
+                       "kind": "" if r[2] is None else str(r[2])}
+                # ⛔ `about_entities` is NOT set from a Subject row. The key is
+                # documented as the ``aboutObject`` names (`_enrich_point_priors`
+                # keeps the traversal ids OFF it "so the entity gate's documented
+                # meaning does not widen silently"), and `_attachments_preserved`
+                # reads it as the prior's attachment set (#5006's fold guard). A
+                # Subject name under that key would make it mean two different
+                # things depending on which producer wrote the row, so the Subject
+                # name is not carried at all: the row's ID is what the traversal
+                # proves, and the prior is reached either way.
+                if label == "Object":
+                    row["about_entities"] = [n for n in (r[5] or []) if n]
                 if r[3]:
                     row["when"] = r[3]
                 if r[4]:
@@ -3949,6 +3972,21 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     structural = _structural_prior_rows(
         sdk, _structural_prior_seeds(results, entity_labels),
         session_id=session_id, enrich_error=_enrich_error)
+    if not structural["report"].get("entities") and failed_keys:
+        # ⛔ The OTHER zero-row inversion, and it is not the enrichment one. This leg
+        # had no seed entity at all — but "no entity resolved" is itself a RESULT of
+        # the legs above: each of their failures is non-fatal (the run continues on
+        # the remaining legs), so a capture whose entity queries all failed arrives
+        # here with empty seeds and would otherwise report `entities: 0, rows: 0,
+        # error: None` — which this leg's own contract reads as "traversed, nothing
+        # attached". It traversed NOTHING because nothing supplied it a seed. The
+        # degraded exit below covers the degraded path only; this is the live one.
+        structural["report"]["error"] = (
+            "the legs that supply seed entities FAILED "
+            f"({', '.join(sorted(set(failed_keys))[:4])}"
+            f"{'…' if len(set(failed_keys)) > 4 else ''}) — the attachment "
+            "traversal had nothing to start from, so whether a candidate already "
+            "exists on an attachment edge is UNMEASURED")
     _present_point_ids = {str(pid) for pid in results["points"]}
     _structural_ids: list[str] = []
     for _row in structural["rows"]:

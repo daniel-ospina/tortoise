@@ -119,13 +119,23 @@ class _EnrichBrokenGraph:
     def __init__(self, graph):
         self._graph = graph
 
+    #: The injection is scoped to the enrichment STATEMENT, but it must not hinge on
+    #: which verb the leg uses: pinning one verb's literal text meant a correct
+    #: `query` -> `ro_query` fix (enrichment is a pure READ; `query` is the minting
+    #: verb) made the injection silently stop firing, so the arm went red for a
+    #: reason it does not name. Both verbs are intercepted.
+    def _fails(self, cypher):
+        return "collect(DISTINCT o.name)" in str(cypher)
+
     def query(self, cypher, *args, **kwargs):
-        if "collect(DISTINCT o.name)" in str(cypher):
+        if self._fails(cypher):
             raise RuntimeError("enrichment read timed out")
         return self._graph.query(cypher, *args, **kwargs)
 
-    def ro_query(self, *args, **kwargs):
-        return self._graph.ro_query(*args, **kwargs)
+    def ro_query(self, cypher, *args, **kwargs):
+        if self._fails(cypher):
+            raise RuntimeError("enrichment read timed out")
+        return self._graph.ro_query(cypher, *args, **kwargs)
 
     def _query(self, *args, **kwargs):
         return self._graph._query(*args, **kwargs)
@@ -841,3 +851,46 @@ def test_a_starved_run_with_zero_rows_says_partial_not_did_not_run(
     assert "ATTACHMENT TRAVERSAL did not run" not in rendered, (
         "the absolute wording contradicts `entities >= 1` in the same report:\n"
         + rendered)
+
+
+def test_the_seed_bound_is_what_the_report_counts():
+    """`entities` must count the seeds TRAVERSED, not the buckets handed in.
+
+    The binder applies `_STRUCTURAL_PRIOR_MAX_SEEDS` per label, so a capture with
+    more attached ids than the bound reads only the bound — and a report that
+    counted the raw buckets would claim coverage the run did not have, with the
+    untraversed remainder reading as "traversed, nothing attached" (the inversion
+    this leg's `error`/`ran` keys exist to close).
+
+    FALSIFIER — value: `report["entities"]` and the ids actually bound into the
+    statement, on a seeds dict larger than the caps. Count the raw buckets and the
+    first reds; drop the cap and the second does.
+    """
+    seen: list[int] = []
+
+    class _NoRows:
+        def ro_query(self, _cypher, params=None, **_kw):
+            seen.append(len((params or {}).get("ids") or []))
+
+            class _R:
+                def __init__(self):
+                    self.result_set: list = []
+            return _R()
+
+    class _Sdk:
+        @staticmethod
+        def _get_proj():
+            from types import SimpleNamespace
+            return SimpleNamespace(g=_NoRows())
+
+    seeds = {"Object": [f"o{i}" for i in range(75)],
+             "Subject": [f"s{i}" for i in range(75)]}
+    out = v2._structural_prior_rows(_Sdk(), seeds)
+
+    assert out["report"]["entities"] == 2 * v2._STRUCTURAL_PRIOR_MAX_SEEDS, (
+        "the report counts what the binder will traverse, not the raw buckets "
+        f"({out['report']!r} over {len(seen)} reads)")
+    assert seen and max(seen) == v2._STRUCTURAL_PRIOR_MAX_SEEDS, (
+        f"the read is bounded too — got per-label id counts {seen}")
+    assert out["report"]["ran"] is True, (
+        "a bound that answered IS a run: `rows: 0` here is a measured absence")
