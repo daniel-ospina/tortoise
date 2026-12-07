@@ -25144,22 +25144,30 @@ class TestCssDesktopReachAndSpecificity:
     def test_the_growth_reader_separates_a_growing_cta_from_a_sized_one(self):
         """`_sizing_takes_the_slack` must red GROWTH and permit a definite size.
 
-        COLLAPSED to one representative per DECISION CLASS (#14948). This row
-        used to drive 25 declaration spellings through 3 selector templates —
-        75 cases, each re-reading and re-parsing the whole page — which pinned
-        the reader's entire CSS-spelling taxonomy rather than the decision the
-        reader exists to make, and measured 946 s wall against this file's own
-        300 s budget (#14690). The spellings are the reader's design; a
-        spelling it gets wrong shows up as a page that renders three baselines,
-        which the rows of `TestProductTeamsPricingCardCtaBaseline` red on the
-        shipped page. What the BEHAVIOUR needs is the three classes the reader
-        must tell apart: `height: 100%` (the size is derived from the card, so
-        the CTA's top moves to the card's content bottom and the baselines
-        split) must be REFUSED, growth (`flex: 1`) must be REFUSED, and a
-        definite size (`height: 3rem` — the same box on all four cards, so the
-        tops stay equal) must be PERMITTED. A reader that refused all three
-        would red a correct page, and one that refused none is the fail-open
-        found at `bc6525269cba`.
+        COLLAPSED to one case per MEMBER OF THE READER'S DECLARED SETS (#14948).
+        This row used to drive 25 declaration spellings through 3 selector
+        templates — 75 cases, each re-reading and re-parsing the whole page,
+        which pinned the reader's entire CSS-spelling taxonomy rather than the
+        decision it exists to make, and measured 946 s wall against this file's
+        own 300 s budget (#14690). What the BEHAVIOUR is: the two property sets
+        the reader declares (`GROW_PROPS`, `CONTAINER_RELATIVE_BLOCK_SIZE_PROPS`)
+        must each be refused through EVERY member, and the measured-equivalent
+        declarations must still be permitted. The grain is deliberately the
+        member, not the family: a narrowing that drops `min-block-size` from the
+        tuple is a real regression (a page writing `.btn { min-block-size: 100% }
+        renders the three-baseline split #13645 reported) and only a per-member
+        case can see it. What is NOT pinned any more is the cross-product with
+        selector templates, or a second spelling of a member that is already
+        covered by its tuple entry.
+
+        ⛔ NOT COVERED ELSEWHERE, stated because an earlier draft of this
+        docstring claimed otherwise (review P2): `TestProductTeamsPricingCardCtaBaseline`
+        does NOT red on these mutants. Its slack row asserts only that the SHIPPED
+        page has no offender (`_cta_takes_the_slack_by_sizing(page) == []`), and its
+        own docstring records that ALL NINE of its rows stayed GREEN on exactly the
+        mutations below. The browser measurements quoted here were taken out of
+        band (1440x900, headless Chromium, page restored byte-identically) and no
+        browser runs in CI — so this row IS the guard for the reader's decision.
 
         Both arms are non-vacuous by construction: every case is first shown
         to really reach the CTA through `_css_reaching_decls` with the property
@@ -25168,11 +25176,25 @@ class TestCssDesktopReachAndSpecificity:
         """
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
-            # are the three-baseline split, the permitted row leaves all four
+            # are the three-baseline split, the permitted rows leave all four
             # CTA tops equal (see `_cta_takes_the_slack_by_sizing`).
-            ("flex: 1", True),          # growth
-            ("height: 100%", True),     # sized as a share of the card
-            ("height: 3rem", False),    # a definite size: all four tops equal
+            # One per member of each declared set, so the sets are pinned whole.
+            ("flex: 1", True),                 # GROW_PROPS: flex
+            ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
+            ("flex-basis: 100%", True),        # CONTAINER_RELATIVE: flex-basis
+            ("height: 100%", True),            # CONTAINER_RELATIVE: height
+            ("block-size: 100%", True),        # CONTAINER_RELATIVE: block-size
+            ("min-height: 100%", True),        # CONTAINER_RELATIVE: min-height
+            ("min-block-size: 100%", True),    # CONTAINER_RELATIVE: min-block-size
+            # The other direction: an over-refusal reds a correct page, so each
+            # measured-equivalent spelling keeps an arm.
+            ("flex: none", False),
+            ("flex-grow: 0", False),
+            ("flex-basis: 0%", False),         # the inert zero basis
+            ("height: 3rem", False),
+            ("height: 50vh", False),
+            ("max-height: 100%", False),       # not the CTA's own box size
+            ("inline-size: 100%", False),
         )
         for declaration, refused in cases:
             prop, _sep, value = declaration.partition(":")

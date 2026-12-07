@@ -26117,14 +26117,19 @@ def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
     #
     # ⛔ A FIXTURE TREE, NOT `tests/` ITSELF (#14948 / #14775). This row used to
     # call `surface_audit(load_manifest())` with the REAL manifest and the REAL
-    # tests tree, so it AST-scanned 1,694 test files on every run: 363 s against
-    # this item's own 300 s budget, a permanent false red on whichever lane ran
-    # it. The cost was recomputed on every unrelated landing too — the audit walks
-    # the tree, so a new test file anywhere raised it. The two CLAIMS are about
-    # classification, not about the size of the tree, so they ride the same
-    # synthetic repo the rest of this family uses (`_audit_repo`) with the REAL
-    # manifest: the lane file is classified into the lane and never into drift,
-    # and the renderer names the lane.
+    # tests tree, so every run AST-scanned the whole population the audit walks
+    # (`tests_dir.rglob("test_*.py")` minus `tests/e2e/` = 1,553 files at
+    # `b3d19b63e4`; not the 1,694 that the whole `*.py` tree holds, which is the
+    # count an earlier draft of this comment quoted — corrected by review P2).
+    # Measured cost: 50.18 s call + 4.21 s setup here (16-core, quiet) and 363 s
+    # on the box that reported #14775 — against this item's own 300 s budget on
+    # that box, i.e. a permanent false red on whichever lane ran it. The cost was
+    # recomputed on every unrelated landing too — the audit walks the tree, so a
+    # new test file anywhere raised it. The two CLAIMS are about classification,
+    # not about the size of the tree, so they ride the same synthetic repo the
+    # rest of this family uses (`_audit_repo`) with the REAL manifest: the lane
+    # file is classified into the lane and never into drift, and the renderer
+    # names the lane.
     repo = _audit_repo(tmp_path, {
         f"tests/{THE_EXPENSIVE_EVAL}": "import os\n",
         "tests/test_unregistered.py": "import os\n",
