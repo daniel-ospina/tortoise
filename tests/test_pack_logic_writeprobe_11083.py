@@ -196,9 +196,10 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     ⛔ The per-class COUNTS are deliberately NOT restated here: they move with
     every pack declaration, and a remembered figure is what reddened main behind
     #15195's charged-set decision. The distribution is the artifact's cell; what
-    is graded is that every declared row carries exactly one `written` cell, and
-    that the two claims above hold ON THE CELLS — a key-set check alone would
-    stay green if the direct path died and every `direct` row became `mediated`.
+    is graded is that every declared row carries exactly one `written` cell AND that the two
+    claims above hold ON THE CELLS — the published `written_counts` is compared against the
+    rows themselves, so a key-set check alone, a transposed aggregate, or a flattening where
+    every `direct` row became `mediated` all red rather than shipping beside correct rows.
     """
     committed = json.loads(ARTIFACT.read_text())
     counts = committed["written_counts"]
