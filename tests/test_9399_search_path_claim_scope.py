@@ -44,13 +44,22 @@ below: one entry per document, every arm runs over all of them.
 
 WHAT THIS PINS
 --------------
-1. `test_the_quoted_command_is_true_over_the_files_it_names` — the claim is not
-   merely asserted: the file list is parsed OUT of each document's sentence, it
-   must still contain the three modules the prose calls "the whole of what was
-   measured" (`EXPECTED_FILES`), each file must exist, and the scan is re-run over
-   exactly those files (zero matches, case-insensitive). A widened list reds here
-   (a module that does read the edge) and a NARROWED one reds too (the sentence
-   would then claim the lane over a smaller measurement than the one it states).
+1. `test_the_claim_names_the_module_it_excludes` — the file list is parsed OUT of
+   each document's sentence, it must still contain the three modules the prose
+   calls "the whole of what was measured" (`EXPECTED_FILES`), each file must
+   exist, the excluded module must be named OUTSIDE that list, and the list must
+   not have been widened to include it. A widened list reds here (a module that
+   does read the edge) and a NARROWED one reds too (the sentence would then claim
+   the lane over a smaller measurement than the one it states).
+   ⛔ The RE-RUN arm that lived here (`test_the_quoted_command_is_true_over_the_
+   files_it_names`) was DELETED: it asserted that a quoted `rg -n 'aboutObject'`
+   returns zero matches, and that made the TEST's subject the documents' prose —
+   two `#:`-comment/string mentions added by #15454 reddened it without any read
+   site changing, and its only repair was to keep re-cutting a doc claim. That is
+   the documentation-measuring class `AGENTS.md` deletes (`#15350` family). Nothing
+   about the RULING is lost: it is the read sites that decide it, and those are
+   graded by `tests/test_7948_about_object_read_sites.py`, which resolves each row
+   against the tree.
 2. `test_the_claim_names_the_module_it_excludes` — each sentence must state the
    scope it was measured over: `ranking.py` named as OUTSIDE the file list, the
    recall door named as the reading path, and the LANE named. This is the arm
@@ -230,11 +239,21 @@ def _measured_files_include_excluded(files: list[str]) -> bool:
     return any(Path(f).name == EXCLUDED_MODULE for f in files)
 
 
-def test_the_quoted_command_is_true_over_the_files_it_names() -> None:
-    """Re-run each document's quoted measurement, over exactly the files it names."""
+def test_the_claim_names_the_module_it_excludes() -> None:
+    """Each sentence must scope itself, not read as a whole-product claim.
+
+    RED before the fix: the pre-#9399 sentences name neither the module outside
+    the measurement nor the door that reads through it, so a reader takes "the
+    primary search path" to cover `recall` — which is false.
+
+    Also carries the file-list integrity the deleted re-run arm used to own: the
+    quoted list is the SCOPE the sentence claims, so it must still contain
+    `EXPECTED_FILES` and every file it names must exist. Neither asserts anything
+    about a document's PROSE — both are claims about the measurement's scope.
+    """
     for claim in CLAIMS:
-        files = _quoted_files(claim, _claim_line(claim))
-        assert files, f"{claim.label}: the claim quotes a command with no file list"
+        claim_text = _claim_line(claim)
+        files = _quoted_files(claim, claim_text)
 
         missing = [rel for rel in EXPECTED_FILES if rel not in files]
         assert not missing, (
@@ -245,37 +264,11 @@ def test_the_quoted_command_is_true_over_the_files_it_names() -> None:
             "its own measurement (#9399)"
         )
 
-        hits: list[str] = []
         for rel in files:
-            path = ROOT / rel
-            assert path.is_file(), (
+            assert (ROOT / rel).is_file(), (
                 f"{claim.label} greps {rel!r}, which does not exist — the "
                 "measurement can no longer be re-run by a reader"
             )
-            for lineno, line in enumerate(
-                path.read_text(encoding="utf-8").splitlines(), 1
-            ):
-                if "aboutobject" in line.lower():
-                    hits.append(f"{rel}:{lineno}: {line.strip()}")
-
-        assert not hits, (
-            f"{claim.label} claims the quoted grep returns zero matches, but it "
-            "now matches:\n  " + "\n  ".join(hits) + "\nEither the claim's file "
-            "list is wrong or the lane does read the edge — both change the "
-            "ruling's evidence and neither may land silently (#9399)."
-        )
-
-
-def test_the_claim_names_the_module_it_excludes() -> None:
-    """Each sentence must scope itself, not read as a whole-product claim.
-
-    RED before the fix: the pre-#9399 sentences name neither the module outside
-    the measurement nor the door that reads through it, so a reader takes "the
-    primary search path" to cover `recall` — which is false.
-    """
-    for claim in CLAIMS:
-        claim_text = _claim_line(claim)
-        files = _quoted_files(claim, claim_text)
 
         assert not _measured_files_include_excluded(files), (
             f"{claim.label}: the claim's measured file list now contains "
