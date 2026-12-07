@@ -25198,7 +25198,7 @@ class TestCssDesktopReachAndSpecificity:
         )
         for declaration, refused in cases:
             prop, _sep, value = declaration.partition(":")
-            rule = ".pricing-card .btn { %s }" % declaration
+            rule = f".pricing-card .btn {{ {declaration} }}"
             mutated = self._page_with(rule)
             seen = _css_reaching_decls(mutated, prop.strip(), ".btn")
             assert (".pricing-card .btn", value.strip()) in seen, (

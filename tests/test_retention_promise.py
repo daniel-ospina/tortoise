@@ -176,12 +176,6 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     "website/apps/dashboard/src/graphsBackupColumnTripwire.test.js": "'retained' in a backup-list assertion — not a window",
     "docs/scoping-432-subscriptions-claim-lifecycle.md": "event-store (30-day) retention — a different axis, not a deletion promise",
     "supabase/migrations/20260906000001_graphs_deleted_at.sql": "additive schema-history migration comment",
-    # #15446's fixture census. The windows it quotes (Datadog 15 vs 30 days,
-    # Stripe 3 vs 7 days) are the DELIBERATE CONTRADICTIONS inside hand-built
-    # conversations — that is what makes them contradictions — and none of them
-    # is a statement about this product's retention. The bundle states no
-    # promise of its own, so there is nothing to link.
-    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence bundle — quotes vendor windows as the fixture's deliberate contradictions, states no retention promise",
     # #7435: the docs-lint baseline snapshot. Machine-generated data — every
     # "claim" it appears to make is a linter finding's quoted context, copied
     # verbatim from whichever file the finding is in (e.g. an MD032 context line
@@ -192,10 +186,16 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     "config/docs-lint-baseline.json": "generated linter snapshot — its only claims are quotations of other files' findings",
     # #15446/#15474: the fixtures-in-prod evidence record. Its `turns` row states
     # the CONTRADICTION each `ctrl-` pair is built to carry — "Datadog retention 15
-    # vs 30 days", and three sibling pairs over other VENDORS' numbers. Those are
-    # the fixture's payload, not a promise this product makes, and the file states
-    # none of its own: every window it names belongs to a third party. Exempting the
-    # row's file beats rewording a quoted observation to satisfy a lint.
+    # vs 30 days", "Stripe 3 vs 7 days", and three sibling pairs over other VENDORS'
+    # numbers. Those are the fixture's payload, not a promise this product makes, and
+    # the file states none of its own: every window it names belongs to a third
+    # party. Exempting the row's file beats rewording a quoted observation to satisfy
+    # a lint.
+    #
+    # ⛔ ONE row, not two: this file was listed twice (#15446's census row and
+    # #15474's evidence row) with equivalent reasons. A duplicate dict key is
+    # SILENT — the last one won — so the second was live and the first was dead
+    # prose, which is why ruff's F601 reddened main at `b3d19b63e4`.
     "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — quotes third-party vendors' retention numbers as the contradiction fixtures, states no promise of ours",
 }
 
