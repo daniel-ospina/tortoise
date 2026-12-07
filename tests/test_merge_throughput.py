@@ -3973,10 +3973,16 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     # It printed `=skipped` inside the sentence "has a failing check" for exactly this payload, so
     # the exit code was right while the stated cause was the opposite of the verdict (#15480
     # cycle 7). Nothing pinned the sentence before this arm.
+    # ⛔ DRAIN FIRST (cycle 8): `capsys.readouterr()` returns everything printed SINCE THE LAST
+    # READ, and the arms above already print `...={ctx}=failure` under the CORRECT code — so
+    # without this drain the assertion below passed even with the newest-token bug restored
+    # (measured by reinstating `hard.append(f"{name}={token}")`: the suite still went green).
+    # An arm that cannot fail is worse than no arm: it reads as coverage.
+    capsys.readouterr()
     masked_rc = run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True)
     masked_out = capsys.readouterr().out
     assert masked_rc == 1
-    assert f"{ctx}=failure" in masked_out, masked_out
+    assert masked_out.strip() == f"1: required gate has a failing check: {ctx}=failure", masked_out
 
 
 def test_ci_yml_declares_the_main_health_workflow_call_input():

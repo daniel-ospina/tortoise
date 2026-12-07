@@ -239,7 +239,14 @@ def parse_config(text: str) -> QueueConfig:
         # `check-required-set.py` does not see the line at all (it requires the exact
         # prefix), and this reader raises `ConfigError`. That disagreement is
         # pre-existing and is not widened here; the repo writes no such spelling.
-        cond_kind, cond_sep, cond_value = str(raw).partition("=")
+        # ⚠️ The KIND is taken from the left-stripped raw and the VALUE from the unstripped
+        # partition. Those are two different questions and they need two different answers: a
+        # leading-padded `" check-success=docs"` (reachable through a quoted YAML scalar) must
+        # still PARSE — reading the kind from the unstripped raw made it raise `ConfigError`
+        # instead, and a reader that RAISES refuses to queue every PR (review cycle 8) — while
+        # the NAME must keep whatever follows the `=`, or the two guards and this reader disagree
+        # again. `lstrip()` on the kind alone squares both.
+        cond_kind, cond_sep, cond_value = str(raw).lstrip().partition("=")
         if cond_sep and cond_kind == "check-success" and cond_value:
             checks.append(cond_value)
             continue

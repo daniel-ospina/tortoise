@@ -207,9 +207,14 @@ class TestConfig(unittest.TestCase):
         unsatisfiable `"docs "`. That is the PERMISSIVE direction: this sweep would have
         queued a PR past a condition the rest of the system treats as unmet. Both guards
         keep whatever follows the `=`, so this reader must too. Measured against the real
-        guards rather than a restatement of the rule.
+        guard rather than a restatement of the rule (a restatement is how the two halves
+        drifted apart in the first place).
+
+        `import mergify_config_guard` bare, NOT `from tools import ...`: this file's preamble
+        puts only `ROOT/tools` on `sys.path`, so the dotted form raised ModuleNotFoundError
+        under the standalone command the module docstring advertises (review cycle 8).
         """
-        from tools import mergify_config_guard as mcg
+        import mergify_config_guard as mcg
 
         padded = FIXTURE_CONFIG.replace(
             "      - check-success=docs", '      - "check-success=docs "')
