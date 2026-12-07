@@ -23,9 +23,10 @@ produced the same way: asserted from a partial reading instead of re-measured.
 The assertions below read `packs/*/manifest.yaml` directly (offline: no graph, no SDK construction, no
 network; the pack registry is loaded from `packs/`), so the SHAPE they grade — the mechanism set, the
 routing, the kind/axis map — reds here rather than rotting in prose. ⛔ The population TOTALS
-(declared / kind-bearing / per-axis partition) are not
-restated: they move with every pack declaration, and their graded home is
-`docs/evidence/11083/pack-relation-census.json` (held to a live re-derivation). What reds here is the
+(declared / kind-bearing) are not restated: they move with every pack declaration, and their graded
+home is `docs/evidence/11083/pack-relation-census.json` (held to a live re-derivation). ⛔ The PER-AXIS
+PARTITION is graded by NOTHING — the artifact carries no axis cell and `_diff_hermetic` computes none,
+so it must be re-measured by hand (plan §1 and §10 say the same). What reds here is the
 SHAPE — which includes enumerating WHICH declarations are involved (the 6 shipped hierarchies, the
 predicates that repeat), because that identity is the shape. This is the "dogfood the
 repo's own declared relations" pin the brief's CI shape asks for.
