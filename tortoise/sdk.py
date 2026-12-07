@@ -11456,6 +11456,104 @@ def _gate_counts(surface) -> dict:
 #: nesting marker of the VET shape.
 _NON_COUNT_GATE_KEYS = frozenset({"stats", "batch", "decisions"})
 
+#: The consolidation row's FORWARDED fields (#15428). ⛔ The list is an
+#: allow-list, not a filter: `search_graph` and the extractor's own trail may
+#: grow keys later, and a pass-through would put whatever they grow onto a receipt
+#: that is serialized on the hosted lane. Everything here is a decision, a reason
+#: code, a similarity, or an id — never the candidate's or the prior's text.
+_CONSOLIDATION_ROW_KEYS = ("surface", "decision", "reason", "overlap",
+                           "prior_id")
+
+
+def _capture_query_coverage(coverage) -> dict:
+    """The per-leg query split (``derived``/``ran``/``failed``), ints only.
+
+    #15428: ``search_graph`` computes this (``extractor_v2.py``'s Returns block)
+    and, until this seam, nothing stored it — the point leg's share of the shared
+    query budget had to be INFERRED from the map's ordering
+    (``docs/evidence/14691-noise-validation/remeasure-0187bd5791/REPORT.md``).
+    A leg map that is not a dict of counts degrades to ``{}``, so a foreign shape
+    cannot put non-counts on the receipt; a leg whose count is not an int is
+    dropped for the same reason.
+    """
+    if not isinstance(coverage, dict):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for bucket in ("derived", "ran", "failed"):
+        legs = coverage.get(bucket)
+        if not isinstance(legs, dict):
+            continue
+        counts = {str(leg): n for leg, n in legs.items()
+                  if isinstance(n, int) and not isinstance(n, bool)}
+        if counts:
+            out[bucket] = counts
+    return out
+
+
+def _capture_query_result_counts(results) -> dict:
+    """``query_results`` by COUNT (``ran``/``failed``), never by key.
+
+    #15428: the producer's lists hold ``<leg>:<normalised query text>`` keys, so
+    forwarding them would copy search-derived text of the extraction's own output
+    onto the receipt — the bound this seam holds. What a diagnostic needs from
+    them is how much of the lookup completed, which the counts give.
+    """
+    if not isinstance(results, dict):
+        return {}
+    return {name: len(results[name]) for name in ("ran", "failed")
+            if isinstance(results.get(name), list)}
+
+
+def _capture_consolidation_witness(block) -> dict:
+    """The consolidation trail (#15428), projected onto what a receipt may carry.
+
+    The two states a silent contradiction pair leaves behind are IDENTICAL from
+    outside — two live points, ``relationships: []`` on both — whether the prior
+    was never retrieved or was retrieved and the value test declined. Answering
+    which one it was needs two things from the SAME run: the size of the prior
+    set the classifier was handed, and the decision it took per candidate. Both
+    were computed on every capture and thrown away.
+
+    Shapes, and none of them fabricates a zero:
+
+    * no ``consolidation`` on ``out`` (a replayed capture, the M2 lane, a stub
+      extractor, a keyless branch) → ``{"priors": {}, "decisions": {},
+      "candidates": []}``. Empty, NOT zeroed: ``priors == {}`` reads "not
+      reported", ``priors == {"points": 0}`` reads "reported, and there were
+      none", and a diagnostic that confused the two would send the next lane
+      after a retrieval defect on a receipt that never ran retrieval.
+    * a real block → the prior counts, a per-decision HISTOGRAM (a reader's first
+      question is "how many ADDed over how many priors", and a histogram answers
+      it without reading every row) and the rows themselves.
+
+    Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the decision,
+    its reason code, the overlap and the matched id. A row that is not a dict is
+    dropped rather than guessed at.
+    """
+    empty = {"priors": {}, "decisions": {}, "candidates": []}
+    if not isinstance(block, dict):
+        return empty
+    priors = block.get("priors")
+    priors = ({str(k): n for k, n in priors.items()
+               if isinstance(n, int) and not isinstance(n, bool)}
+              if isinstance(priors, dict) else {})
+    candidates = []
+    decisions: dict[str, int] = {}
+    for row in block.get("candidates") or []:
+        if not isinstance(row, dict):
+            continue
+        kept = {key: row[key] for key in _CONSOLIDATION_ROW_KEYS if key in row}
+        if not kept:
+            continue
+        candidates.append(kept)
+        name = str(kept.get("decision") or "")
+        if name:
+            decisions[name] = decisions.get(name, 0) + 1
+    if not priors and not candidates:
+        return empty
+    return {"priors": priors, "decisions": decisions,
+            "candidates": candidates}
+
 
 def _capture_step_witness(out: dict, *, committed: int) -> dict:
     """#9116: the facts that let a caller witness each extractor step in ONE pass.
@@ -11487,6 +11585,15 @@ def _capture_step_witness(out: dict, *, committed: int) -> dict:
     through :func:`_gate_counts` — never ``payload``, ``embed_list``, the
     search rows, or a gate's per-candidate ``decisions`` (which carries the
     candidates' own text).
+
+    ⛔ **The ONE per-candidate surface it does forward is the consolidation
+    trail (#15428), and the bound is the same bound, applied per field**: a
+    decision, its reason code, its overlap and the id it matched — never the
+    candidate's text, which is what keeps this row serializable on the hosted
+    lane. It is forwarded rather than counted because counts CANNOT answer the
+    question it exists for ("was the prior never retrieved, or retrieved and
+    declined?"): the answer is the SHAPE of one row beside the prior count, and
+    a histogram of reasons loses which candidate produced which.
     """
     stats = out.get("stats") or {}
     llm = stats.get("llm") or {}
@@ -11531,12 +11638,34 @@ def _capture_step_witness(out: dict, *, committed: int) -> dict:
         # backend is absent or embedded — a state the capstone's own G2 refuses
         # before the pass runs) and ``degraded`` says an ATTEMPTED search failed
         # rather than resolved.
+        #
+        # ⛔ ``query_coverage``/``query_results`` ARE the per-leg split (#15428),
+        # and until this block carried them it was INFERRED rather than
+        # persisted: `docs/evidence/14691-noise-validation/remeasure-0187bd5791/
+        # REPORT.md` had to infer the point leg's share of the shared query
+        # budget from `map.items` ordering, because ``search_graph`` computes
+        # both counters and nothing downstream stored them. `query_coverage` is
+        # per-leg ints (``derived``/``ran``/``failed``) and rides whole;
+        # ``query_results`` is a list of ``<leg>:<query text>`` KEYS, so only its
+        # COUNTS ride — the keys would put search-derived text on a receipt that
+        # is serialized on the hosted lane.
         "search": {"mode": search.get("mode"),
                    "degraded": search.get("degraded"),
                    "reason": search.get("reason"),
                    "queries_run": search.get("queries_run"),
                    "hits": {k: len(search.get(k) or [])
-                            for k in ("entities", "points", "events")}},
+                            for k in ("entities", "points", "events")},
+                   "query_coverage": _capture_query_coverage(
+                       search.get("query_coverage")),
+                   "query_results": _capture_query_result_counts(
+                       search.get("query_results"))},
+        # S3/S5 — the consolidation DIAGNOSTIC (#15428): the prior set the
+        # classifier was handed, a per-decision count, and one row per adjudicated
+        # candidate. This is what makes a silent contradiction pair answerable
+        # after the fact — without it, "the prior was never retrieved" and "the
+        # prior was retrieved and the value test declined" are the same receipt.
+        "consolidation": _capture_consolidation_witness(
+            out.get("consolidation")),
         # S5 — the merge's item accounting (the same numbers E4 reads).
         "merge": {"merged_items": s4.get("merged_items"),
                   "s2_items": s4.get("s2_items"),

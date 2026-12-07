@@ -193,6 +193,13 @@ version: 1
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`, reverse `[]`; on the base this delta was
 # measured against the forward set was `['test_mcp_surface_eval.py']` and the reverse `[]`),
 # so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
+# and is re-attributed here — beside THIS delta's own ONE added member,
+# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
+# at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # and is re-attributed here — beside the ONE added member THIS delta carried on the base it was
 # measured against (at this head that delta is `[]`, per the supersession note above),
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
@@ -4081,6 +4088,17 @@ surfaces:
   # Hermetic: a fake cursor/connection pair, no files at all; no DB, no
   # graph, no docker, no network, no model call, no provider key.
   - test_15170_record_tenant_count.py
+  # #15428: the capture receipt must say WHY two contradictory claims were not
+  # related — the prior set `classify_consolidation` was handed, the per-leg
+  # query split, and one `DecisionRecord` row per adjudicated candidate — because
+  # "the prior was never retrieved" and "the prior was retrieved and the value
+  # test declined" are otherwise the SAME observable (two live points,
+  # `relationships: []` on both). Registered `core`: the subject is the capture
+  # write path (`tortoise/extractor_v2.py` selects it; `tortoise/sdk.py` is a
+  # SHARED_MODULE, full matrix). Hermetic: embedded SDK + canned extraction, no
+  # network, no model call; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
+  # carve_out-registered (this fixture is embedded-native, not one of the 17).
+  - test_15428_capture_consolidation_diagnostic.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
