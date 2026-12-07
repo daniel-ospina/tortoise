@@ -391,7 +391,7 @@ gate rows and this file's own population is the reader-and-doc pins the review c
 summary that reported "18 pins" was reporting this
 table's row count against that file, and was stale on both.
 
-**Do not** assert on `create_edge` only — it covers 2 of 35 and leaves **33** untested. **Do not** gate one
+**Do not** assert on `create_edge` only — at this head it covers 3 of 40 and leaves **37** untested. **Do not** gate one
 replay fold: there are **two** (pins 15, 15b), and each covers a different door. **No** extractor call counts
 as evidence for the prevention half: `extractor_v2.py` has **0** `create_edge` / **0** `create_operator` calls
 today, so pin 17 is a **unit/contract** test. Pin 18 is what makes pins 1–17's *population* trustworthy: it

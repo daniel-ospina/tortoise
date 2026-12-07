@@ -27,10 +27,11 @@ that must be settled before a scope can converge.
 > **Citations are by SYMBOL, not by line number** — `path.py::symbol` for code, and a YAML **key path**
 > (`packs/product-strategy/manifest.yaml::ontology.subclassOf.requirement`) for a manifest — per this repo's
 > recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME — never by line number"*).
-> The COUNTS below were first measured at `e809803e` and re-measured at this head. ⚠️ They are **not**
-> re-derived on every run: the pin that derived them (`tests/test_11656_endpoint_kind_binding_scope.py`)
-> was retired with the remembered-figure family, so these are a MEASUREMENT AT A HEAD — re-derive from
-> `packs/*/manifest.yaml` rather than trusting them. See the scope's §1 note and §10 errata for the count
+> The COUNTS below were first measured at `e809803e`; §1's and §2.4's are re-measured at this head, and
+> each section that quotes a count names the head it was taken at. ⚠️ Nothing here is **re-derived on
+> every run**: the pin that derived them (`tests/test_11656_endpoint_kind_binding_scope.py`)
+> was retired with the remembered-figure family, so every figure is a MEASUREMENT AT A NAMED HEAD — re-derive from
+> `packs/*/manifest.yaml` rather than trusting it. See the scope's §1 note and §10 errata for the count
 > revisions `main`'s pack edits forced. A line number would rot on
 > the next `main` merge, which is why none is carried here — and that is now **enforced, not asserted**:
 > `test_neither_doc_cites_a_line_keyed_reference` scans both documents for a `.<ext>:<line>` suffix on `.py`,
@@ -78,13 +79,15 @@ carrying `fromKind`+`toKind`.** ⚠️ **All 35 carry a CORE mechanism** — 34 
 **operator** path on `mechanism ∈ CORE_PREDICATES`. That includes `hasPart` and `dependsOn`, which also
 declare `mechanism: IMPL`; they are the only two that **additionally** bind the structural path.
 
-| write path | what it writes | declared relations that use it |
+| write path | what it writes | declared relations that use it (at that merge) |
 |---|---|---|
 | **operator** — `create_operator(op_type, source, targets, label)` | `(source)-[:INPUT]->(op:Point)-[:IMPL\|:NAND]->(target)` | **35 of 35** |
 | **structural** — `create_edge` / `create_about_edge` | a plain edge `(a)-[:pred]->(b)` | **2 of 35**, *in addition* — `hasPart`, `dependsOn` |
 
 ⇒ **A gate at `create_edge` alone binds at most 2 of 35 declared relations — 6 % — while `create_operator`
-and `create_direct_edge` together reach all 35.** The issue's target ("zero declared relations writable on
+and `create_direct_edge` together reach all 35** (figures at THAT merge; at this head it is **3 of 40 —
+8 %**, because `dev:ownedBy` joined `hasPart`/`dependsOn` as a structural-binding declaration and
+`#15195` retired `competesWith` from the kind-bearing population). The issue's target ("zero declared relations writable on
 mismatched endpoint kinds") would be satisfiable on paper and false in practice. The epic plan §5.3a point 3
 — **carried by `#11685`, not by this PR** — already states this routing; this is its consequence for #11656.
 
@@ -459,13 +462,14 @@ review): `graph_census.kind_prop_for` (label → kind property), `StatusFoldInde
   a reason naming predicate + declared kinds + actual kinds; matched pair → accepted; unknown kind → the
   decided behaviour; subclass accepted; equivalent kind accepted; bare vs namespaced spelling accepted;
   a pack not installed cannot authorise its own relations; **deleting the check reds a test**.
-- **CI, dogfooded on the repo's own declarations:** the 7 shipped packs' 35 kind-bearing relations, so a
+- **CI, dogfooded on the repo's own declarations:** the 7 shipped packs' **40** kind-bearing relations, so a
   manifest edit that makes a declaration unsatisfiable reds rather than rots.
 - **Tier E (#11454):** on a real corpus, a declared relation reaches the graph only between the declared
   kinds — and the read-side census reports the pre-existing population.
 
-**Known false-green to avoid:** asserting on `create_edge` only. **35 of 35** declarations ride the operator
-path, so a `create_edge`-only pin leaves **33** of them untested.
+**Known false-green to avoid:** asserting on `create_edge` only. **40 of 40** declarations ride the operator
+path, so a `create_edge`-only pin — which reaches only the **3** that ALSO bind the structural path
+(`hasPart`, `dependsOn`, and `ownedBy` since `#11001`) — leaves **37** of them untested.
 
 ---
 
