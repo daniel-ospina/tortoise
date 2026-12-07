@@ -23197,7 +23197,8 @@ _GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
 
-    ⛔ THIS REPLACES A 992-LINE DIGEST PIN (#15489). Until 2026-12-06
+    ⛔ THIS REPLACES A 1,026-LINE DIGEST PIN (#15489; measured by `git diff --numstat` at this
+    head, not hand-typed). Until 2026-12-06
     `tests/test_capstone_preregistration_9075.py` compared a sha256 of every step's whole
     DEFINITION against an allow-list, and so had to be hand re-cut on every legitimate workflow
     edit: eight re-cuts, two of them only after the allow-list had already left `main` red
@@ -23220,10 +23221,18 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         `container:` each let it report success without running — and `python-ci-gate` is the ONE
         required check, so a silenced aggregate certifies a red leg.
 
-    Scope, stated honestly: a sibling step that writes an `exit 0` stub into `/usr/local/bin` is
-    NOT caught here — refusing it needs the whole-definition digest this file exists to retire. The
-    `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
-    costs a visible binary write in review.
+    Scope, stated honestly: a SIBLING STEP is the one class this guard cannot reach. The digest
+    this replaces graded every step's whole definition, so it refused a sibling that rewrote the
+    tool or restored the `docs/evidence/` corpus from another ref; a property guard cannot see
+    that, and getting it back needs the digest. A sibling step can therefore `sed`
+    `capstone_preregistration_check.py`'s return value or `cp -r` a ref's evidence bundle and this
+    test stays GREEN — the gate step's own shape IS clean. (`$GITHUB_ENV`/`$GITHUB_PATH` are
+    refused below, but that is one route of that class, not the class.) What this guard buys is
+    that every route INSIDE the gate step, its job scope and its checkout is closed; what it
+    cannot buy is a hostile sibling, which is a deliberate edit visible in the PR's own workflow
+    diff — the same limit every test has against a deliberate silencing edit, including the digest
+    this replaces (whose failure message told the reader how to re-cut the allow-list, in the same
+    diff).
 
     Non-vacuity is measured, not claimed: 46 mutations were run against this test (all five
     operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
