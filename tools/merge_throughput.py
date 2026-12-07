@@ -931,9 +931,13 @@ MAIN_HEALTH_JOB_ID_TO_CONTEXT = {
 #: fail-closed improvement.
 #:
 #: ⛔ DECLARING A NAME HERE IS THE ONLY THING THAT EXCLUDES IT, and the exclusion is narrow on
-#: purpose: the context is dropped ONLY when its newest conclusion is `skipped` — the structural
-#: state this map asserts. A `RED` for a listed name is still reported (a PR-only job that fails
-#: cannot be a pre-existing red), and an UNLISTED name that is `skipped` still reds the gate.
+#: purpose: the context is dropped ONLY when **EVERY** `(app, workflow, name)` group of it has a
+#: newest attempt of `skipped` AND no group is `RED` — the structural state this map asserts. (A
+#: name can span several groups: a second workflow publishing the same check, or an unresolvable
+#: workflow on one attempt. Keying on the whole-list newest let a `skipped` attempt mask a
+#: `failure` attempt in another group and returned GREEN over a red context — review cycle 3.)
+#: A `RED` for a listed name is still reported (a PR-only job that fails cannot be a pre-existing
+#: red), and an UNLISTED name that is `skipped` still reds the gate.
 #: Widening `skipped` → excluded globally would drain the misconfigured-check case S1 exists for,
 #: which is why this is a declared map and not a polarity change.
 #:
@@ -1318,10 +1322,15 @@ def _strict_main_gate(runs, required) -> int:
     the token named; a RED ⇒ 1; at least one OBSERVED `success` among the
     REQUIRED contexts is the non-vacuity guard. A required context with no
     check-run is `NO_MAIN_SIGNAL` — REPORTED and EXCLUDED (S1 cycle 7), never
-    counted green. A name in `PR_ONLY_CONTEXTS` whose newest conclusion is
-    `skipped` is `PR_ONLY` — REPORTED and EXCLUDED for the same reason: it can
-    never report on `main` by design (#15291). Every OTHER conclusion for such a
-    name is judged normally, and an UNLISTED `skipped` stays `soft`.
+    counted green. A name in `PR_ONLY_CONTEXTS` is `PR_ONLY` — REPORTED and
+    EXCLUDED for the same reason (it can never report on `main` by design,
+    #15291) — but ONLY when **EVERY** group of that name has a newest attempt of
+    `skipped` and no group is `RED`. Every other shape is judged normally: an
+    UNLISTED `skipped`, an in-flight or `cancelled` group, an unorderable group,
+    and a `RED` in ANY group all fall through to hard/soft. The per-GROUP test is
+    load-bearing: a name can span several `(app, workflow, name)` groups, and
+    keying on the whole-list newest let a `skipped` attempt mask a `failure`
+    attempt in another group (review cycle 3).
     """
     if not required:
         print("2: required context set is empty/unreadable (nothing to assert)")
