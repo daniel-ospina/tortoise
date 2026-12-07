@@ -2155,10 +2155,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4870` is the `# prop named "error"` comment, the prose is at `:4978`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
-    (`9b4e18787d153`, +12/−4), and then `+239` from `main`'s landings between this branch's last
+    (`9b4e18787d153`, +12/−4), and then `+268` from `main`'s landings between this branch's last
     fold base `1d3d4413` and the folded `origin/main` — `git diff --numstat 1d3d4413 origin/main --
-    tortoise/mcp_server.py` prints `278 42`, and the SIX hunks of it that sit above both anchors
-    net exactly `+239` (its other three hunks are below them and net `−3`), while this branch's own
+    tortoise/mcp_server.py` prints `307 42`, and the SIX hunks of it that sit above both anchors
+    net exactly `+268` (its other three hunks are below them and net `−3`), while this branch's own
     `9 0` insert sits at `:10611`/`:10727`, BELOW them, so it moves them 0; re-derived BY CONTENT
     rather than by adding a constant);
     the two `:Document` docstring lines are `:38686` / `:38728` — ⛔ and these four

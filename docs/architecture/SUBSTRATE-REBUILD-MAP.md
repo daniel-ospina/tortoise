@@ -329,11 +329,11 @@ DELETED, re-measured at this head: `mcp_server.py:4870` is the `# prop named "er
 must not suppress the onboarding observation.` comment and the
 `:Document` retirement prose is at `:4978` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
-`#15348` (`9b4e18787d153`, +12/−4), and then `+239` from `main`'s landings between this branch's
+`#15348` (`9b4e18787d153`, +12/−4), and then `+268` from `main`'s landings between this branch's
 last fold base (`1d3d4413`) and the folded `origin/main`, whose
-`git diff --numstat 1d3d4413 origin/main -- tortoise/mcp_server.py` prints as `278 42`; its SIX
-hunks above both anchors net exactly `+239` (the other three sit below them and net `−3`, so the
-commit's own net is `+236`, NOT the offset). ⛔ This branch's OWN `tortoise/mcp_server.py` insert is `9 0`
+`git diff --numstat 1d3d4413 origin/main -- tortoise/mcp_server.py` prints as `307 42`; its SIX
+hunks above both anchors net exactly `+268` (the other three sit below them and net `−3`, so the
+commit's own net is `+265`, NOT the offset). ⛔ This branch's OWN `tortoise/mcp_server.py` insert is `9 0`
 (hunks at `:10611` and `:10727`) and sits BELOW both anchors, so it moves them 0 — measured, and
 stated because an earlier revision of this sentence credited a `+34` to it, which was neither its
 size nor its direction; re-derived BY CONTENT at
