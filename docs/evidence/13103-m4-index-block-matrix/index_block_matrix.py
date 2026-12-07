@@ -1,0 +1,448 @@
+"""M4 (#13103) — does a KEPT index block a restore? A FOUR-ARM matrix on ONE payload.
+
+``docs/architecture/SEARCH-ARCHITECTURE.md`` §7 removes the VECTOR index from the graph
+(§12.1c moves it to Postgres) and **KEEPS** the fulltext index (decision item 2, §6.2).
+It then says, of itself, that the block was *"measured for the VECTOR index; whether a
+fulltext or range index blocks a restore the same way is not measured in that record"*,
+and hands that leg to M4.
+
+``docs/evidence/12766-fulltext-restore/`` settled the fulltext leg and found that it
+**does** block (0.405 s restore / 358.9 ms bystander at 20 000 nodes, against a 0.011 s /
+8.8 ms index-free floor) but ~7x cheaper than the vector index was. That record names two
+things it could **not** do, and this harness exists for exactly those:
+
+1. **Its vector comparison row is cross-engine and cross-payload.** #7846 measured the
+   vector index on graph module **42201 over a 9.66 MB payload**; #12766 measured fulltext
+   on module **42006 over 1.11 MiB**. That record therefore refuses to quote a ratio and
+   says the comparison *"supports the direction ... not the multiplier"*. Here all four
+   arms run on **one engine and one payload**, so a ratio is a ratio.
+2. **It never measured an arm carrying BOTH indexes** — the brief's variant D, and the
+   arm that decides whether the kept fulltext cost *adds to* the removed vector cost or is
+   *dominated by* it. Nothing anywhere has measured it.
+3. **Its bystander does not measure *another tenant's query*.** #12766 §10 states the
+   residual itself: its single ``PING`` poller *"does not measure other graphs
+   specifically"*. A ``PING`` measures serving-ness; the brief's question is whether a
+   **query on a different graph** stalls. This bystander issues a real Cypher query
+   against a separate graph on its own connection, and reports that latency.
+
+The four arms, all KEPT across ``DUMP -> DEL -> RESTORE``:
+
+    A  noindex          no index at all — the floor
+    B  vector-kept      CREATE VECTOR INDEX (the index §7/§12.1c REMOVES)
+    C  fulltext-kept    CREATE FULLTEXT INDEX (the index §7 decision item 2 KEEPS)
+    D  both-kept        both — the arm nobody has measured
+
+⛔ **The payload carries prose, search keys AND a 384-dim ``vecf32`` embedding in every
+arm, including the floor.** That is what makes A/B/C/D like-for-like, and it is also the
+realistic Point shape (a real Point has text fields *and* an embedding). It is deliberately
+NOT the #12766 payload — those nodes carry no embedding — so **these seconds are not
+comparable to that record's seconds**, and both documents say so. What is comparable
+across the two is the *shape* of the answer, not the absolute number.
+
+⛔ ``vecf32`` is required, not style: #7846 §1 measured that a plain float-list
+``embedding`` is **not indexed at all** (``OPERATIONAL`` index, 0 KNN rows). Every vector
+arm gates on a live KNN probe before any timer starts, and refuses (exit 2) otherwise.
+
+Usage::
+
+    python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py <port> <nodes> \
+        [--arms noindex,vector-kept,fulltext-kept,both-kept]
+
+Exit codes: **2** INVALID HARNESS (an index was not populated, or did not come back
+populated after the restore) — a missing reading is a REFUSAL, never a proceed.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "12766-fulltext-restore"))
+
+import fulltext_restore_cost as h
+import redis
+
+#: Which index kinds each arm carries, and the label each kind is declared on.
+ARMS: dict[str, tuple[tuple[str, str], ...]] = {
+    "noindex": (),
+    "vector-kept": (("VECTOR", "Doc"),),
+    "fulltext-kept": (("FULLTEXT", "Doc"),),
+    "both-kept": (("VECTOR", "Doc"), ("FULLTEXT", "Doc")),
+}
+ARM_ORDER = ("noindex", "vector-kept", "fulltext-kept", "both-kept")
+
+#: The bystander's separate tenant graph — deliberately a DIFFERENT graph in the same
+#: instance, because "another tenant is stalled" is the thing at stake.
+OTHER_GRAPH = "t_13103_other_tenant"
+OTHER_NODES = 1_000
+
+#: Idle-baseline window, seconds. Long enough to cover several 50 ms samples.
+IDLE_SECONDS = 1.5
+
+
+class TenantBystander:
+    """Another tenant's **query** (and a ``PING``) on its own connection, sampled through
+    a whole cycle.
+
+    ⛔ ``socket_timeout`` is far ABOVE any block this harness can measure, so ONE probe
+    spans the block and its latency IS the outage (#12766 §4, copied from #7846 §3a for
+    the same reason). With a shorter timeout, ``redis-py``'s default ``Retry`` lists
+    ``TimeoutError`` in ``supported_errors``, so a blocked probe is silently retried and
+    the call RETURNS with the retry-SUMMED wall time — a true number that cannot tell one
+    1.5 s stall from four 0.4 s ones. ``socket_connect_timeout`` stays short: a REFUSED
+    port is a different diagnosis (the process died, #8270) and must not be read as a block.
+
+    Two independent probes run in parallel on their own connections — a ``PING`` and a
+    real Cypher query against a DIFFERENT graph — so one sample set answers both "is the
+    instance serving" and "is the other tenant's query being served".
+    """
+
+    def __init__(self, port: int):
+        self.client = redis.Redis(
+            host="127.0.0.1", port=port, decode_responses=True,
+            socket_timeout=h.BYSTANDER_TIMEOUT_S, socket_connect_timeout=5.0,
+        )
+        # ⛔ TWO connections, TWO threads, because the probes must be independently in
+        # flight. A single loop that PINGs then QUERYs is a sampling artifact: the PING is
+        # the probe that spans the block, so the query issued after it always starts after
+        # the block ended and reports ~1 ms — "the other tenant was never stalled" —
+        # while the instance was in fact answering nothing. Measured, not reasoned: the
+        # first cut of this harness produced exactly that (ping 192.6 ms / query 1.2 ms in
+        # the same window) and the query arm was measuring nothing.
+        self.client_query = redis.Redis(
+            host="127.0.0.1", port=port, decode_responses=True,
+            socket_timeout=h.BYSTANDER_TIMEOUT_S, socket_connect_timeout=5.0,
+        )
+        self.ping_samples: list[tuple[float, float]] = []
+        self.query_samples: list[tuple[float, float]] = []
+        self.failures = 0
+        self._stop = threading.Event()
+        self._ping_thread = threading.Thread(target=self._loop_ping, daemon=True)
+        self._query_thread = threading.Thread(target=self._loop_query, daemon=True)
+
+    def _loop_ping(self) -> None:
+        while not self._stop.is_set():
+            started = time.perf_counter()
+            try:
+                self.client.ping()
+            except Exception:
+                self.failures += 1
+            else:
+                self.ping_samples.append(
+                    (started, (time.perf_counter() - started) * 1000)
+                )
+            time.sleep(0.05)
+
+    def _loop_query(self) -> None:
+        cypher = (
+            f"MATCH (n:Other) WHERE n.k >= 0 AND n.k < {OTHER_NODES} RETURN count(n)"
+        )
+        while not self._stop.is_set():
+            started = time.perf_counter()
+            try:
+                self.client_query.execute_command("GRAPH.QUERY", OTHER_GRAPH, cypher)
+            except Exception:
+                self.failures += 1
+            else:
+                self.query_samples.append(
+                    (started, (time.perf_counter() - started) * 1000)
+                )
+            time.sleep(0.05)
+
+    def __enter__(self) -> TenantBystander:
+        self._ping_thread.start()
+        self._query_thread.start()
+        time.sleep(0.3)
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self._stop.set()
+        self._ping_thread.join(timeout=h.BYSTANDER_TIMEOUT_S + 30)
+        self._query_thread.join(timeout=h.BYSTANDER_TIMEOUT_S + 30)
+        self.client.close()
+        self.client_query.close()
+        return False
+
+    @staticmethod
+    def _stats(samples: list[tuple[float, float]], window=None) -> dict:
+        """Latency stats over samples whose SPAN overlaps ``window`` (if given).
+
+        ⚠️ Attribution is by OVERLAP, not by start time: the probe that spans a block
+        started BEFORE the block and returns after it, so a start-time filter would
+        discard exactly the sample that measured the stall.
+        """
+        values = [
+            latency for started, latency in samples
+            if window is None
+            or (started <= window[1] and started + latency / 1000 >= window[0])
+        ]
+        if not values:
+            return {"worst": None, "p50": None, "samples": 0}
+        ordered = sorted(values)
+        return {
+            "worst": round(ordered[-1], 1),
+            "p50": round(ordered[len(ordered) // 2], 1),
+            "samples": len(ordered),
+        }
+
+    def summary(self) -> dict:
+        ping = self._stats(self.ping_samples)
+        query = self._stats(self.query_samples)
+        return {
+            "bystander_ping_worst_ms": ping["worst"],
+            "bystander_ping_p50_ms": ping["p50"],
+            "bystander_ping_samples": ping["samples"],
+            "bystander_query_worst_ms": query["worst"],
+            "bystander_query_p50_ms": query["p50"],
+            "bystander_query_samples": query["samples"],
+            "bystander_failed_samples": self.failures,
+        }
+
+    def phase(self, window) -> dict:
+        """What the other tenant saw while ONE phase was in flight."""
+        return {
+            "ping_worst_ms": self._stats(self.ping_samples, window)["worst"],
+            "query_worst_ms": self._stats(self.query_samples, window)["worst"],
+            "query_samples": self._stats(self.query_samples, window)["samples"],
+        }
+
+
+def idle_baseline() -> dict:
+    """What the bystander sees when the instance has NOTHING in flight — the baseline.
+
+    Taken before every arm, so a busy reading is always read against a same-run baseline
+    rather than a number carried from another box or another day.
+    """
+    with TenantBystander(h.PORT) as bystander:
+        time.sleep(IDLE_SECONDS)
+    summary = bystander.summary()
+    summary["baseline_seconds"] = IDLE_SECONDS
+    return summary
+
+
+def _rows_count(client, graph: str, cypher: str):
+    rows = h._rows(client, graph, cypher)
+    return rows[0][0] if rows else None
+
+
+def build_other_tenant(client) -> None:
+    """The bystander's own graph, on a DIFFERENT graph in the same instance."""
+    from falkordb import FalkorDB
+
+    writer = FalkorDB(host="127.0.0.1", port=h.PORT).select_graph(OTHER_GRAPH)
+    writer.query("MATCH (n) DETACH DELETE n")
+    for start in range(0, OTHER_NODES, h.BATCH):
+        rows = [{"k": i} for i in range(start, min(start + h.BATCH, OTHER_NODES))]
+        writer.query("UNWIND $rows AS r CREATE (n:Other {k: r.k})", {"rows": rows})
+
+
+# ── index gates ─────────────────────────────────────────────────────────────
+
+def probe_for(kind: str, client, graph: str, probe_vector: list[float]):
+    """The LIVE question each index kind must answer, or the arm refuses.
+
+    Presence is not population: an index can be ``OPERATIONAL`` and answer nothing, which
+    is a run that measures no index at all (#7846 §1, #12766 §6).
+    """
+    if kind == "FULLTEXT":
+        return h.fts_hits(client, graph)
+    if kind == "VECTOR":
+        return h.knn_rows(client, graph, probe_vector)
+    return _rows_count(client, graph, "MATCH (n:Num) RETURN count(n)")
+
+
+def assert_indexes_populated(client, graph: str, kinds, nodes: int, probe_vector, when: str):
+    """Every declared index is OPERATIONAL, carries ``nodes`` documents, and ANSWERS."""
+    for kind, label in kinds:
+        row, _ = h.await_index(client, graph, label, kind, nodes)
+        hits = probe_for(kind, client, graph, probe_vector)
+        if not hits:
+            h._invalid_harness(
+                f"{when}: the {kind} index on :{label} is OPERATIONAL with "
+                f"{row['numDocuments']} documents but answers NO rows — the index is "
+                f"present and not populated, so this arm measures no index"
+            )
+
+
+# ── the cycle ───────────────────────────────────────────────────────────────
+
+def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
+    """``DUMP -> DEL -> RESTORE`` with the arm's index(es) KEPT across it, timed.
+
+    Unlike #12766's ``cycle`` there is no drop/re-create path here: the brief's table is
+    four KEPT variants. The drop-first mitigation is that record's, already measured for
+    fulltext and range, and is not re-derived.
+    """
+    result = {"arm": arm, "nodes": nodes, "kinds": [k for k, _ in kinds], "engine": h.ENGINE}
+
+    with TenantBystander(h.PORT) as bystander:
+        time.sleep(0.2)
+        started = time.perf_counter()
+        payload, result["dump_s"] = h._timed(client.execute_command, "DUMP", graph)
+        dump_window = (started, time.perf_counter())
+        result["dump_mb"] = round(len(payload) / (1024 * 1024), 2)
+        _, result["del_s"] = h._timed(client.execute_command, "DEL", graph)
+        restore_started = time.perf_counter()
+        _, result["restore_s"] = h._timed(
+            client.execute_command, "RESTORE", graph, 0, payload, "REPLACE"
+        )
+        restore_window = (restore_started, time.perf_counter())
+        result["cycle_s"] = round(time.perf_counter() - started, 3)
+    # ⚠️ Read the bystander AFTER its thread is joined: the one probe that spans the
+    # block is still in flight when the restore returns (#12766 §4).
+    result.update(bystander.summary())
+    # ⛔ PHASE ATTRIBUTION, because the cycle contains TWO operations that block — DUMP
+    # and RESTORE — and a whole-cycle number credits neither. Measured here: the floor
+    # arm (no index at all) shows a ~109 ms stall in a cycle whose RESTORE is 67 ms;
+    # that stall is the DUMP of a 10.5 MB payload, not the restore. Without this split
+    # the floor would read as a restore block it does not have, and every index cost
+    # would be inflated by it.
+    result["during_dump"] = bystander.phase(dump_window)
+    result["during_restore"] = bystander.phase(restore_window)
+    if not bystander.ping_samples or not bystander.query_samples:
+        # ⛔ A vacuous reading is a REFUSAL. `worst` returns 0.0 for an empty sample set,
+        # which would report "no block" — the opposite of what an empty set means.
+        h._invalid_harness(
+            f"the bystander took no successful samples in arm {arm!r} "
+            f"({bystander.failures} failed) — an empty set would read as 0.0 ms, "
+            f"i.e. as no block"
+        )
+
+    result["nodes_after"] = h.node_count(client, graph)
+    if result["nodes_after"] != nodes:
+        h._invalid_harness(
+            f"arm {arm!r} restored {result['nodes_after']} of {nodes} nodes — the payload "
+            f"did not come back whole, so the timings are not about an index rebuild"
+        )
+    # ⛔ Post-restore population, per index: an index that comes back ABSENT or EMPTY
+    # would make the arm's silent assumption ("the index was kept across the restore")
+    # false while the timings still printed.
+    assert_indexes_populated(client, graph, kinds, nodes, probe_vector, f"after restore, {arm!r}")
+    result["indexes_after"] = {}
+    for kind, label in kinds:
+        row = h._index_of(client, graph, label, kind)
+        result["indexes_after"][kind] = {
+            "status": row["status"] if row else None,
+            "documents": row["numDocuments"] if row else None,
+            "terms": row["numTerms"] if row else None,
+            "hits": probe_for(kind, client, graph, probe_vector),
+        }
+    return result
+
+
+# ── harness ─────────────────────────────────────────────────────────────────
+
+def main(argv) -> int:
+    port = int(argv[1])
+    nodes = int(argv[2])
+    arms = list(ARM_ORDER)
+    if "--arms" in argv:
+        arms = argv[argv.index("--arms") + 1].split(",")
+
+    h.PORT = port
+    client = redis.Redis(
+        host="127.0.0.1", port=port, decode_responses=False,
+        socket_timeout=h.CLIENT_TIMEOUT_S, socket_connect_timeout=10.0,
+    )
+    header = h.engine_header(client)
+    h.ENGINE.update(header["start"])
+    header["start"]["payload"] = {
+        "embedding_dim": h.EMBEDDING_DIM,
+        "text_fields": ["content", "search_keys"],
+        "numeric": ["score"],
+        "note": "prose + 384-d vecf32 embedding on every node, every arm",
+    }
+    print(json.dumps(header), flush=True)
+    if h.ENGINE.get("graph_module") is None:
+        print("no graph module on this server", file=sys.stderr)
+        return 2
+
+    build_other_tenant(client)
+    # The KNN probe vector is a REAL document's embedding: under cosine similarity its
+    # nearest neighbour is that document, so a populated index cannot answer nothing.
+    probe_vector = [
+        float((0 * 7919 + d * 104729) % 1000) / 1000.0 for d in range(h.EMBEDDING_DIM)
+    ]
+
+    results = []
+    for arm in arms:
+        kinds = ARMS[arm]
+        graph = h.prepare(client, nodes, f"m4_{arm.replace('-', '_')}", with_embeddings=True)
+        try:
+            for kind, _label in kinds:
+                h.create_index(client, graph, kind)
+            assert_indexes_populated(
+                client, graph, kinds, nodes, probe_vector, f"before the restore, {arm!r}"
+            )
+            # Baseline taken with the graph fully built and indexed but NOTHING in
+            # flight, so the busy reading is always read against a same-run baseline.
+            baseline = idle_baseline()
+            result = kept_cycle(client, graph, arm, kinds, nodes, probe_vector)
+            result["idle_baseline"] = baseline
+        finally:
+            h._cleanup(client, graph)
+        results.append(result)
+        print(json.dumps(result), flush=True)
+
+    _summary(results, nodes)
+    return 0
+
+
+def _fmt(value, suffix=""):
+    return "—" if value is None else f"{value:.1f}{suffix}"
+
+
+def _summary(results, nodes: int) -> None:
+    by_arm = {r["arm"]: r for r in results}
+    floor = by_arm.get("noindex")
+    baseline = results[0]["idle_baseline"] if results else {}
+    print(f"\n=== {nodes} nodes · engine graph module {h.ENGINE.get('graph_module')} "
+          f"· payload {results[0]['dump_mb'] if results else '?'} MB ===")
+    print(f"idle baseline (nothing in flight): ping {baseline.get('bystander_ping_p50_ms')} ms p50 / "
+          f"{baseline.get('bystander_ping_worst_ms')} ms worst · "
+          f"other-tenant query {baseline.get('bystander_query_p50_ms')} ms p50 / "
+          f"{baseline.get('bystander_query_worst_ms')} ms worst")
+    print()
+    header = (
+        f"{'arm':15s} {'DUMP':>8s} {'RESTORE':>9s} {'cycle':>8s} "
+        f"{'DUMP blk':>9s} {'RESTORE blk':>12s} {'PING blk':>9s} {'samples':>8s}"
+    )
+    print(header)
+    print("-" * len(header))
+    for arm in ARM_ORDER:
+        r = by_arm.get(arm)
+        if not r:
+            continue
+        print(
+            f"{arm:15s} {r['dump_s']:7.3f}s {r['restore_s']:8.3f}s {r['cycle_s']:7.3f}s "
+            f"{_fmt(r['during_dump']['query_worst_ms']):>9s} "
+            f"{_fmt(r['during_restore']['query_worst_ms']):>12s} "
+            f"{_fmt(r['during_restore']['ping_worst_ms']):>9s} "
+            f"{r['bystander_query_samples']:8d}"
+        )
+    print()
+    print("'DUMP blk' / 'RESTORE blk' = worst OTHER-TENANT QUERY latency (ms) whose probe")
+    print("overlapped that phase; 'PING blk' = the same for PING in the RESTORE phase.")
+    print()
+    for arm in ARM_ORDER:
+        r = by_arm.get(arm)
+        if not r or not floor or arm == "noindex":
+            continue
+        floor_blk = floor["during_restore"]["query_worst_ms"]
+        blk = r["during_restore"]["query_worst_ms"]
+        ratio = (blk / floor_blk) if (blk and floor_blk) else None
+        print(
+            f"{arm}: restore {r['restore_s']:.3f}s vs floor {floor['restore_s']:.3f}s "
+            f"({r['restore_s'] / max(floor['restore_s'], 1e-9):.1f}x); "
+            f"other-tenant query blocked {_fmt(blk)}ms during RESTORE vs floor "
+            f"{_fmt(floor_blk)}ms" + (f" ({ratio:.1f}x)" if ratio else "") +
+            f"; {_fmt(r['during_restore']['query_worst_ms'])}ms of a "
+            f"{r['restore_s'] * 1000:.0f}ms restore"
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

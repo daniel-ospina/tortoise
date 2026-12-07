@@ -17,6 +17,12 @@ So this harness measures exactly that, in the #7846 record's shape
     range-kept         the same question for a RANGE index (§7 names both)
     range-dropped      its mitigation
 
+``VECTOR`` is supported as an index KIND by ``create_index``/``drop_index`` so a
+like-for-like same-engine comparison can be built on top of this module
+(``docs/evidence/13103-m4-index-block-matrix/``); this harness's own arms stay
+text-only, because ``build()`` writes no embedding unless ``with_embeddings`` is asked
+for — the committed logs in §3 are unchanged by that keyword.
+
 Every arm reports: DUMP / DEL / RESTORE step timings, the WHOLE cycle wall time, the worst
 bystander ``PING`` sampled on a second socket throughout, the post-restore index status and
 document count, and a post-restore QUERY that must return hits.
@@ -87,6 +93,10 @@ _WORDS = [
 ]
 SEARCH_KEY_TOKENS = 4
 BATCH = 500
+
+#: The production embedding width (``tortoise/embeddings.py::EMBEDDING_DIM``, the pinned
+#: ``BAAI/bge-small-en-v1.5`` encoder). Only used when ``build(with_embeddings=True)``.
+EMBEDDING_DIM = 384
 
 
 # ── engine plumbing ──────────────────────────────────────────────────────────
@@ -183,7 +193,7 @@ def doc_text(i):
     return f"{phrase} docmark{i}"
 
 
-def build(client, graph, nodes):
+def build(client, graph, nodes, with_embeddings=False):
     """``nodes`` ``:Doc:Num`` rows carrying prose, flat search keys and a numeric score.
 
     Written through the ``falkordb`` writer rather than the raw client: parameterised
@@ -192,6 +202,13 @@ def build(client, graph, nodes):
     literal-interpolated ``UNWIND`` of 90 000 rows would be a different measurement
     entirely. The DUMP/RESTORE path below still uses the RAW client, because it must be
     binary-safe (``decode_responses=False``) — the #7846 record's first trap.
+
+    ``with_embeddings`` adds a ``vecf32``-cast ``embedding`` of ``EMBEDDING_DIM`` width.
+    ⛔ The cast is load-bearing and is not a style choice: #7846 §1 measured that a node
+    whose ``embedding`` is a PLAIN float list is **not indexed at all** —
+    ``db.idx.vector.queryNodes`` returns 0 rows with the index ``OPERATIONAL``. A vector
+    arm built without ``vecf32`` measures nothing, so it is written here once rather than
+    re-derived per caller.
     """
     from falkordb import FalkorDB
 
@@ -203,15 +220,34 @@ def build(client, graph, nodes):
              "score": i}
             for i in range(start, min(start + BATCH, nodes))
         ]
-        writer.query(
-            "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
-            "search_keys: r.keys, score: r.score})",
-            {"rows": rows},
-        )
+        if with_embeddings:
+            for row in rows:
+                row["emb"] = [
+                    float((row["i"] * 7919 + d * 104729) % 1000) / 1000.0
+                    for d in range(EMBEDDING_DIM)
+                ]
+            writer.query(
+                "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
+                "search_keys: r.keys, score: r.score}) SET p.embedding = vecf32(r.emb)",
+                {"rows": rows},
+            )
+        else:
+            writer.query(
+                "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
+                "search_keys: r.keys, score: r.score})",
+                {"rows": rows},
+            )
 
 
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
 RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
+#: The form ``projection/__init__.py`` emits (#7846 §1, ``_ensure_vector_index_api``),
+#: minus the fixed options: same engine, same options, so a timing is comparable.
+VECTOR_DDL = (
+    "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
+    f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "
+    "M: 4, efConstruction: 200}"
+)
 
 
 def create_index(client, graph, kind):
@@ -227,6 +263,7 @@ def create_index(client, graph, kind):
         "FULLTEXT": (FULLTEXT_DDL,
                      'CALL db.idx.fulltext.createNodeIndex("Doc", "content", "search_keys")'),
         "RANGE": (RANGE_DDL, None),
+        "VECTOR": (VECTOR_DDL, None),
     }[kind]
     errors = []
     for form in forms:
@@ -244,6 +281,10 @@ def drop_index(client, graph, kind):
     """Drop the index under test, by the form that engine actually registers."""
     if kind == "FULLTEXT":
         _rows(client, graph, 'CALL db.idx.fulltext.drop("Doc")')
+    elif kind == "VECTOR":
+        # The statement ``graph_key_restore`` re-emits and removes (#13320):
+        # ``DROP VECTOR INDEX FOR (p:Point) ON (p.embedding)``.
+        _rows(client, graph, "DROP VECTOR INDEX FOR (n:Doc) ON (n.embedding)")
     else:
         _rows(client, graph, "DROP INDEX ON :Num(score)")
 
@@ -267,6 +308,23 @@ def range_hits(client, graph, nodes):
         "RETURN count(n)",
     )
     return rows[0][0] if rows else 0
+
+
+def knn_rows(client, graph, probe_vector, k=3):
+    """Rows a KNN probe returns — the H3 detector for a VECTOR index.
+
+    ⛔ Presence is not population, and for a vector index this is the ONLY probe that
+distinguishes them: #7846 §1 measured an ``OPERATIONAL`` index answering 0 rows over a
+    graph whose embeddings were plain float lists. The query vector is a REAL document's
+    embedding, so under cosine similarity the nearest neighbour is that document and a
+    populated index cannot answer with nothing.
+    """
+    literal = ",".join(f"{v:.6f}" for v in probe_vector)
+    rows = _rows(
+        client, graph,
+        f"CALL db.idx.vector.queryNodes('Doc','embedding',{k},vecf32([{literal}]))",
+    )
+    return len(rows or [])
 
 
 def node_count(client, graph):
@@ -506,10 +564,10 @@ def engine_header(client):
     }
 
 
-def prepare(client, nodes, tag):
+def prepare(client, nodes, tag, with_embeddings=False):
     """A unique graph built and gated on a POPULATED index (or none, for the floor arm)."""
     graph = f"t_12766_{tag}_{uuid.uuid4().hex[:10]}"
-    build(client, graph, nodes)
+    build(client, graph, nodes, with_embeddings=with_embeddings)
     return graph
 
 
