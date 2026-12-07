@@ -544,10 +544,12 @@ def _summary(results, nodes: int) -> None:
     print("overlapped that phase; 'PING blk' = the same for PING in the RESTORE phase.")
     # ⛔ 'cycle samples' IS NOT THE COUNT THE BLOCK COLUMNS REST ON, and the unlabelled `samples`
     # let a log-only reader pair 1870.3 ms with "samples 12" when that row's RESTORE reading came
-    # from ONE overlapping probe. §3 says this in prose; the table a reader actually reads did not.
+    # from ONE overlapping probe. This record's README §3 says this in prose; the table a reader
+    # actually reads did not.
     print("'cycle samples' = the WHOLE-CYCLE bystander set; the block columns rest on")
     print("`during_restore`'s own query_samples (0-2, this record's README §3) and")
-    print("`during_dump`'s (1-3 in every committed arm; §3 states no bound for it), never this.")
+    print("`during_dump`'s (1-3 in every committed arm; the README §3 states no bound for it),"
+          " never this.")
     print()
     for arm in ARM_ORDER:
         r = by_arm.get(arm)
