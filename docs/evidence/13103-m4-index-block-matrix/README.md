@@ -21,19 +21,23 @@ off (`save ""`, `appendonly no`). ⛔ No production graph, no `live-v5`, no cust
 > committed log's `start` line.
 
 **Verdict — a kept fulltext index DOES block the restore, and it blocks other tenants' queries:
-319.0 ms at 20 000 nodes against a 2.4 ms idle baseline, and 1 566.5 ms at 90 000.** On
+319.0 ms at 20 000 nodes against a 2.4–3.0 ms idle baseline, and 1 566.5 ms at 90 000.** On
 one engine and one payload it is **5.5×** cheaper than the vector index it was generalised from
 (**0.346 s** vs **1.887 s** at 20 000), and the two costs **add** (both = **2.308 s**, ≈ 1.887 +
 0.346 − 0.069). So the window's fault-in has a **real cross-tenant stall** — it is a tail-latency
 event, not an outage, and it is the cheaper of the two index costs rather than the expensive one.**
 
-| 20 000 nodes, 10.5 MB | RESTORE | other-tenant query blocked | vs idle |
+| 20 000 nodes, 10.5 MB | RESTORE | other-tenant query blocked | vs that arm's own idle |
 |---|---|---|---|
-| **A** no index | 0.069 s | **62.8 ms** | 26× |
-| **B** vector only | 1.887 s | **1 870.3 ms** | 779× |
-| **C** fulltext only | 0.346 s | **319.0 ms** | 133× |
-| **D** both | 2.308 s | **2 300.0 ms** | 958× |
-| *idle baseline (nothing in flight)* | — | *2.4 ms* | *1×* |
+| **A** no index | 0.069 s | **62.8 ms** | 26× (idle 2.4 ms) |
+| **B** vector only | 1.887 s | **1 870.3 ms** | 623× (idle 3.0 ms) |
+| **C** fulltext only | 0.346 s | **319.0 ms** | 118× (idle 2.7 ms) |
+| **D** both | 2.308 s | **2 300.0 ms** | 767× (idle 3.0 ms) |
+| *idle baseline (nothing in flight)* | — | *2.4–3.0 ms across the four arms* | *1×* |
+
+⚠️ **The multiplier uses each arm's OWN idle baseline**, measured in the same run before that
+arm's cycle — not one baseline stretched across all four. The per-arm values are 2.4 / 3.0 / 2.7 /
+3.0 ms, so a single denominator would move B between 623× and 779×; the arm's own is the honest one.
 
 ---
 
@@ -84,7 +88,7 @@ is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the
 | **C** block | 32.6 ms ⚠️ | 319.0 ms | 1 566.5 ms |
 | **D** both — RESTORE | 0.541 s | 2.308 s | 14.270 s |
 | **D** block | 503.4 ms | 2 300.0 ms | 14 219.1 ms |
-| *idle baseline (query)* | *2.4 ms* | *2.4 ms* | *3.6 ms* |
+| *idle baseline (query, worst)* | *2.4 ms* | *2.4–3.0 ms* | *2.0–3.6 ms* |
 | DUMP | 0.022–0.039 s | 0.115–0.163 s | 0.587–0.655 s |
 
 "block" is the worst **other-tenant query** latency whose probe overlapped the RESTORE phase, in
@@ -93,7 +97,8 @@ milliseconds. Every arm's count of successful samples is in its JSON line (11–
 Four readings:
 
 1. **The block IS the restore.** In every index arm the other tenant's worst query tracks the
-   restore duration (1 870.3 / 1 887 = 0.99; 319.0 / 346 = 0.92; 1 566.5 / 1 616 = 0.97). A restore
+   restore duration (B 1 870.3 / 1 887 = **0.99**; C 319.0 / 346 = **0.92**; D 2 300.0 / 2 308 =
+   **1.00**; and at 90 000, C 1 566.5 / 1 616 = **0.97**, B 11 897.6 / 11 946 = **1.00**). A restore
    that were merely *slow* would leave the other tenant answering at its 2.4–3.6 ms baseline
    throughout; it answers **nothing** for the duration instead. Zero failed samples in any arm: the
    instance is **blocked, never dead**, and it recovers the moment the restore returns.
@@ -108,7 +113,8 @@ Four readings:
    vector index costs, and removing the vector index (as §12.1c does) leaves the fulltext cost
    standing rather than absorbing it.
 4. **The cost is real at the top of the range.** 319 ms is a tail-latency event for every other
-   tenant; **1.57 s at 90 000 nodes is not small**, and it is ~435× the idle baseline. This is the
+   tenant; **1.57 s at 90 000 nodes is not small**, and at that size the fulltext arm's own idle
+   baseline is **3.6 ms**, so the pause is **435×** it (and the vector arm's is 5 949×). This is the
    same conclusion #12766 reached for fulltext alone, now with the vector arm and D measured.
 
 ⚠️ **The 5 000-node fulltext block (32.6 ms) is UNDERSAMPLED, not absent.** The bystander samples
