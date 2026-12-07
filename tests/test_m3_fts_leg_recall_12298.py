@@ -1337,191 +1337,43 @@ _HEADLINE_ROWS: tuple[tuple[str, tuple[str, str] | None], ...] = (
 #: duplicated here ON PURPOSE — the brief's number and the code's real number are the
 #: two halves this pin compares, so sharing one source would make the comparison
 #: vacuous.
-_S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sparse.py", 793, "def build_or_query(",
-     "`tortoise/sparse.py:793`"),
-    ("tortoise/sparse.py", 67, "_SPLIT_RE", "`:67`"),
-    ("tortoise/sparse.py", 662, "def tokenize_sparse_query(",
-     "`tortoise/sparse.py:662`"),
-    ("tortoise/sparse.py", 72, "DEFAULT_MAX_OR_TERMS = 12",
-     "`tortoise/sparse.py:72`"),
-    # ⛔ The degenerate branch is the branch, NOT the `max_terms < 1` guard that
-    # shares its `return` and NOT the enclosing `def`: the row cited 505 (the
-    # function header) for a statement 85 lines below it, and then 931 — the
-    # `max_terms < 1` return — which is a DIFFERENT branch whose behaviour the row
-    # does not describe (#12368 review, P2). The symbol is the `if`, because two
+#: §1's rows: (the file the row names, the SYMBOL that row rests on).
+#:
+#: ⛔ SYMBOL, NOT LINE — and that IS the repair this table needed. Every row used
+#: to carry a LINE NUMBER, the arm below held the brief's number EQUAL to it, and
+#: the comment history that lived here was eleven recorded rounds of "+4 / +22 /
+#: +293, re-derived per row": a locator rotated by every insert ABOVE its symbol,
+#: each rotation a two-carrier edit (this tuple AND §1 of the brief together) that
+#: could be done wrong in either half. That is the re-pin treadmill the OWNER
+#: RULING in `AGENTS.md` -> "Tests prove the product works" (2026-12-03) names and
+#: forbids — "a test that reads a doc, a citation, a line number ... reddens on any
+#: unrelated commit, so its only repair is extending it ... Delete it" — with the
+#: measured cost in #15323 (17 of 60 merges were citation re-pins) and the deleted
+#: doc-pin family in #15330 / #15350.
+#:
+#: What survives is what the rows actually CLAIM: this mechanism rests on these
+#: SYMBOLS in these files. A renamed or deleted symbol still reds (that IS a change
+#: to what §1 describes, and the brief has to be rewritten); an insert above one
+#: does not, because no line is asserted anywhere. §1 keeps line numbers as
+#: illustrative prose whose ONE owner is the document, and no test re-derives them.
+_S1_LOCATORS: tuple[tuple[str, str], ...] = (
+    ("tortoise/sparse.py", "build_or_query"),
+    ("tortoise/sparse.py", "_SPLIT_RE"),
+    ("tortoise/sparse.py", "tokenize_sparse_query"),
+    ("tortoise/sparse.py", "DEFAULT_MAX_OR_TERMS = 12"),
+    # ⛔ The degenerate BRANCH — not the `max_terms < 1` guard two lines above (its
+    # `return` is byte-identical) and not the enclosing `def`. Two
     # `return escape_redisearch_literal(query)` lines exist and `next()` takes the
-    # FIRST; pinning the guard makes the lookup unique and still reds if the branch
-    # moves or is deleted. It reads 943 because the two #12368 comment repairs above
-    # the branch added eleven lines in total (932 -> 937 -> 943) — this pin is exactly
-    # what caught each of them, so move
-    # BOTH this locator and the brief's §3.1 row together, never one alone.
-    ("tortoise/sparse.py", 943, "if degenerate and not composites:",
-     "`sparse.py:943`"),
-    # #12360: the four `search_engine.py` rows below were uniformly +30 behind the
-    # tree when this branch picked them up — the drift is ALREADY ON `main` (its
-    # `run_fts_query` sits at 2830, its brief cited 2800), and this branch's own
-    # #12360 insert inside `run_fts_query` moves the two LATE rows a further +22.
-    # Re-derived against the live file, not nudged by a constant.
-    #
-    # #11691 (PR #13133) inserted `search_engine.remaining_read_ms` and its arm in
-    # `run_vector_query`, which moves every row below: +25 for the rows above that
-    # function's body, +55 for the rows after it. Re-derived against the live file
-    # again — the pin caught it, which is what it is for.
-    #
-    # #13399/#13363/#13395 moved both files below and the drift is NOT one
-    # constant — measured across the seven rows, +20 for the three EARLY
-    # `search_engine.py` rows, +197 for the rank loop below them, and +421/+436
-    # across `projection/__init__.py`. That is why every row here is re-derived
-    # from the live file (`sed -n "<n>p" <file>`) and never nudged by a delta:
-    # a constant copied off the row above is wrong for four of these seven.
-    #
-    # Main's own drift, re-derived here after a forward-merge of `origin/main`
-    # reddened this pin for EVERY lane (the shard's last-failed cache then
-    # re-ran this one test to the exclusion of the rest, so one stale locator
-    # made the required matrix red repo-wide). Re-derived against the live
-    # file, not nudged by a constant, and the brief's §1 row moved with it.
-    # ⛔ AND AGAIN AT #14721: its 4-line `SearchResult.superseded_by` hunk at `:2034` sits ABOVE
-    # every row in this group, so all four move **+4** together — re-derived with
-    # `sed -n "<n>p"` on the live file (2949/3161/2791/5078), never by adding 4 to the old number,
-    # and §1 of the brief was re-cut to the same four values.
-    # ⛔ AND ONCE MORE AT #14796 (review round 8, F1): that fix adds 22 lines to
-    # `tortoise/search_engine.py` at `:2043` (`SearchResult`'s two POSITION fields) and `:2183`
-    # (`to_dict`'s additive emit), both ABOVE every row in this group, so all four move **+22**
-    # together — 2949/3161/2791/5078 → 2971/3183/2813/5100, and the in-row Cypher span
-    # `:3161-3170` → `:3183-3192`. Re-derived by `grep -n` on each row's OWN fragment at this
-    # head, never by adding 22 to the old number; §1 of the brief was re-cut to the same four
-    # values in the same commit. ⛔ THEN +7 MORE IN THE SAME ROUND, when the review's comment
-    # corrections were applied to the same two blocks above these rows: the four now read
-    # 2978/3190/2820/5107 and the Cypher span `:3190-3199` — **+29 cumulative over `5fc92e3`**.
-    # Re-grepped per row at the final tree rather than nudged; the lesson is that a comment
-    # rewrite above a pin rotates every pin under it just as surely as a code change does. ⛔ This table and §1 must move TOGETHER: rotating one alone reds
-    # this suite (measured — it did, and the review caught it), which is the whole point of the pin.
-    # ⛔ AND `#15136` (`7fb3b0a913`) moved ALL FOUR AGAIN — its `search_engine.py` hunk sits above
-    # every one of them — and re-derived none, so this suite was RED on `main` at that head while
-    # §1 had already been moved. Re-grepped per row at this head, per the rule above.
-    ("tortoise/search_engine.py", 2999, "def run_fts_query(",
-     "`tortoise/search_engine.py:2999`"),
-    # #11609 Phase 2 (PR #12951) repaired two comments inside this file, which
-    # moves the two LATE rows and only them: the FTS call +1 and the rank loop
-    # +2. Re-derived against the live file after the forward-merge, not nudged
-    # by a constant. ⛔ Name NO line number in THIS comment (#12731): a number
-    # here drifts with every edit and reads as authoritative, and the tuples
-    # below are the only place this block may state one — the historical
-    # numbers in the rows ABOVE are the record of a drift, not a locator to
-    # trust.
-    ("tortoise/search_engine.py", 3211, "CALL db.idx.fulltext.queryNodes",
-     "`:3211-3220`"),
-    ("tortoise/search_engine.py", 2841, "def recency_tie_clause(",
-     "`search_engine.py:2841`"),
-    ("tortoise/search_engine.py", 5272,
-     "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5272`"),
-    # The three `projection/__init__.py` rows were stale on `main` too (both the
-    # brief and this pin still named the pre-#13290 lines), and this branch's own
-    # seam work moves them a further +23. Re-derived against the live file, so
-    # the pin and §1 of the brief name the same lines as the code.
-    #
-    # ⛔ RE-DERIVED AGAIN (main-red, un-red lane): #13808 (`6238dde72a`) inserted
-    # +14 net lines (21+/7-) into `tortoise/projection/__init__.py`, ABOVE all
-    # three rows, so this pin and §1 of the brief both had to move by +14.
-    # Nothing about the mechanism moved — the SYMBOLS are identical, only the line
-    # numbers — which is exactly the drift this pin exists to make visible, and it
-    # is why the remedy is to re-derive the numbers rather than to relax the
-    # equality. A peer lane reached the same +14 on `main` independently
-    # (#13807), so these values are no longer a delta against `main`; the rows
-    # stay because the re-derivation is the pin's own documented remedy either
-    # way, and the note records WHY the numbers are where they are.
-    # Both sides ALREADY agree: the §1 table in
-    # `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` and the pin below
-    # both carry the +14, put there by #13807 (`9cd31e8227`) — so this commit changes
-    # NO locator, it only records WHY the numbers are where they are. The pin asserts
-    # the brief's own number, so the two cannot drift apart.
-    #
-    # ⛔ RE-DERIVED ONCE MORE (main-red, the lane that owns no projection change):
-    # #13994 (`e0accb8fe63`) inserted lines ABOVE all three rows of
-    # `tortoise/projection/__init__.py`, so the pin and §1 of the brief were uniformly
-    # +24 behind the tree and `test (a)` reddened repo-wide. Re-derived against the
-    # live file with `sed -n "<n>p"`, never nudged by a constant — the three rows did
-    # move by the same delta this time, which is a measurement, not an assumption.
-    # The SYMBOLS are unchanged; only the numbers moved.
-    #
-    # ⛔ AND AGAIN, the SAME way (#14639): two merges grew the same module above all
-    # three rows and neither re-derived them — `3bbe5567df24` (#14596) +25, then
-    # `939e37f664e5` (#14567) +124, so the pin sat 149 lines behind `main` and shard
-    # `test (c)` reddened on every head. Measured per hop, not by adding a delta to
-    # the previous number: the same three symbols were located at 21042/21485/21927
-    # (`e0accb8fe63`), 21067/21510/21952 (`3bbe5567df24`) and 21191/21634/22076
-    # (`939e37f664e5`). Uniform shift per hop is a MEASUREMENT here, not an
-    # assumption — the symbol text is what moved the number, and neither changed.
-    #
-    # ⛔ AND ONCE MORE, from this branch (the #14592 read-parity seam): its own
-    # `tortoise/projection/__init__.py` change (`+25/-8`, all four hunks at
-    # 21061–21124, i.e. ABOVE all three rows) is a net **+17**, so `origin/main`'s
-    # 21191/21634/22076 are 21208/21651/22093 here. Re-derived with
-    # `sed -n "<n>p"` on the live file, not by adding 17 to the old number, and
-    # the SYMBOLS are unchanged — only the lines. The rows are therefore no longer
-    # a delta against `main`; that is expected on a branch that edits this module,
-    # and the re-derivation is still the pin's own documented remedy.
-    #
-    # ⛔ AND A THIRD TIME, from #12943: its `tortoise/projection/__init__.py` edits
-    # (the `note_live_write_target` docstring and `_apply_event._skip`'s summary,
-    # both ABOVE all three rows) are a net **+15**, so the previous hop's
-    # 21208/21651/22093 are 21223/21666/22108 here. Measured per row on the live
-    # file (`grep -n`), and the pin's fourth fragment — the `# Ensure pointKind is
-    # present` comment the capstone probe cites — moved 14805 -> 14820 by the same
-    # +15, re-derived by CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`.
-    # The rows below and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md`
-    # §1 are ONE fact in TWO carriers: a repair that moves only one side leaves the
-    # other citing a line that holds different text, and the arm below compares them.
-    # ⛔ AND A FOURTH TIME, from #8722: its `rebuild_all` pass-2b
-    # change interleaves the two direct-edge replay legs into ONE seq-ordered
-    # stream, which is a net **+49** lines in `tortoise/projection/__init__.py`,
-    # ALL of it ABOVE the three rows. Re-derived per row on the live file
-    # (`grep -nF`), never by adding 49 to the previous number — the three rows
-    # moved by the same delta this time, which is a measurement, not an
-    # assumption, and the SYMBOLS are unchanged. As before, the rows below and
-    # `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE
-    # fact in TWO carriers: a repair that moves only one side leaves the other
-    # citing a line that holds different text.
-    # ⛔ AND A FIFTH TIME, from this follow-up: its comment rewordings are a net
-    # **+17** ABOVE all three rows (on top of the #8722 +49 above), so
-    # `21272`/`21715`/`22157` became `21289`/`21732`/`22174`.
-    # ⛔ AND A SIXTH, from this branch's OWN `projection` edit: the `fork`-mutability
-    # sentence in `_rebuild_all_replay`'s `# ── Onboarding state snapshot (#4641) ──`
-    # block (the one containing "a lost change is a wrong checklist"), rewritten for
-    # #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
-    # so `21289`/`21732`/`22174` are `21292`/`21735`/`22177` here — the rows below
-    # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 moved
-    # together, which is the two-carriers rule the #8722 hop above states. Still
-    # re-derived per row on the live file with `grep -nF`, never by adding to a
-    # previous number — the SYMBOLS are unchanged, only the lines.
-    # ⛔ AND A SEVENTH, from #10893 (this branch): its `shared_server_client` seam, its
-    # comment block and the shared-client skip in `register_gc_close` are a net **+293**
-    # lines ABOVE all three rows (a further +9 lands BELOW them, in `close()`), so the
-    # rows moved +293 while the file total moved +302 (24149 -> 24451 — measured with
-    # `git diff --numstat origin/main..HEAD -- tortoise/projection/__init__.py` -> `310 8`);
-    # ⛔ AND AN EIGHTH, from the follow-up single-read + fork-safety fix: resolving the
-    # socket bounds ONCE replaced the 10-line "spread the call" comment with a longer one, the
-    # `after_in_child` hook added its own block, and a reviewer then forced that hook's
-    # justification to be REPLACED rather than merely extended (its "closing would close the
-    # parent's" sentence was measured false) — a net **+62** above all three rows
-    # (measured: `git diff --numstat origin/main -- tortoise/projection/__init__.py` -> `74 12`,
-    # and `wc -l` 24451 -> 24513), so they currently read `21647`/`22090`/`22532`.
-    # `21292`/`21735`/`22177` are
-    # `21647`/`22090`/`22532` here. Re-derived per row on the live file with `grep -nF`,
-    # never by adding 293 to a previous number — the SYMBOLS are unchanged, only the
-    # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15175 by the same insertion, re-derived by
-    # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
-    # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
-    # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21647, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21647`"),
-    ("tortoise/projection/__init__.py", 22090, "def _create_fulltext_index(",
-     "`:22090`"),
-    ("tortoise/projection/__init__.py", 22532,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22532`"),
+    # FIRST, so pinning the `if` keeps the lookup unique (#12368 review, P2).
+    ("tortoise/sparse.py", "if degenerate and not composites:"),
+    ("tortoise/search_engine.py", "run_fts_query"),
+    ("tortoise/search_engine.py", "CALL db.idx.fulltext.queryNodes"),
+    ("tortoise/search_engine.py", "recency_tie_clause"),
+    ("tortoise/search_engine.py",
+     "for rank, (pid, _score) in enumerate(ranked)"),
+    ("tortoise/projection/__init__.py", '("Object", "name", "FULLTEXT")'),
+    ("tortoise/projection/__init__.py", "_create_fulltext_index"),
+    ("tortoise/projection/__init__.py", "_FULLTEXT_INDEX_LABEL_FIELDS"),
 )
 
 
@@ -1627,44 +1479,22 @@ def test_brief_headline_table_pins_every_column_and_the_subset_row(
 
 
 def test_section_1_locators_still_point_at_the_code_they_name(brief: str) -> None:
-    """§1's "pinned read of the code" must POINT AT the code it names.
+    """§1's "pinned read of the code" must name code that is still THERE.
 
-    ⛔ The table exists BECAUSE "§6.2's own have drifted twice", and it had
-    already drifted itself (#12349 review, P2): at the head this PR merges, the
-    three `projection/__init__.py` locators were uniformly +13 (main's #12348
-    inserted lines above them), the declared head `c17e3c5f78` was not the head
-    the numbers came from (at `c17e3c5f78` they are a further 6 lower), and the
-    degenerate-branch row cited `` `sparse.py:505` `` for a `return` that is at
-    line 590. Nothing read the numbers, so all of it was prose.
+    ⛔ What this arm does NOT do any more, and why (#15323, the owner ruling in
+    `AGENTS.md` -> "Tests prove the product works"): it used to pin a LINE NUMBER
+    per row and hold the brief's number equal to it. That is the re-pin treadmill —
+    the number rotates on every insert above the symbol, the only repair is to
+    re-cut it in two carriers, and a 60-PR window measured **17 citation re-pins**.
+    The line equality and the brief's-number equality are therefore GONE, and so
+    are the numbers in `_S1_LOCATORS`; what is asserted is the CLAIM each row makes
+    — the symbol exists in the file the row names, and §1 still names it.
 
-    The pin is (file, line the brief cites, text that line must hold). `line`
-    is here only so a DELETED citation is caught; the code side is resolved
-    from the file at test time, so a `main` that moves the code reds this and
-    the brief gets updated rather than silently dating. `cited` is the form the
-    brief must still carry — a bare `:N` for a row that continues the previous
-    row's path (`:58`, `:20774`), the full `path:N` otherwise.
-
-    ⛔ Do NOT reintroduce a declared HEAD here (#12349 review round 2, P2): the
-    table used to name one, nothing read it, and reverting it to the stale
-    `c17e3c5f78` left every test green — while the merge rail SQUASHES, so any
-    sha it could name is one `main` will never contain. The table now claims
-    exactly what this test enforces: these locators point at their symbols.
-
-    ⛔ PRESENCE IS NOT AGREEMENT (owner review on #12633): a citation that the
-    table merely *contains* does not have to name the line this row pins, so a
-    repair that moves BOTH the tuple's `line` and the code — while leaving the
-    brief citing the old number — passes every assertion above. This pin
-    therefore reads the brief's OWN number out of the citation form and holds it
-    EQUAL to the pinned line, and holds a span's end after its start.
-    DECLARED RESIDUAL: a range cite is checked at its START (the line the row's
-    symbol names) plus `end > start` — the END's content stays prose, because
-    the brief names the span and not the text at its end.
-    ⛔ Name NO line number in THIS sentence (#12731): the version `#12368`
-    deleted named the span's end, and that number was stale the moment it was
-    restored — the same merge had re-derived the span. A prose number that can
-    drift is the defect class this pin exists to catch: the assertions above pin
-    the row's START and check only that the span's end comes after it, so naming
-    an end line here would reintroduce the drift the paragraph forbids.
+    ⛔ Do NOT reintroduce a line number here "so the doc stays accurate". The doc's
+    numbers are the DOCUMENT's business (one owner, one carrier); a test that
+    re-derives them reddens on unrelated commits and buys nothing this arm does not
+    already hold. The #12731 note stands either way: name no line number in THIS
+    prose, because a number written here reads as authoritative and drifts.
     """
     scope = _scope_slice(brief, "1")
     marker = "The pinned read of the code"
@@ -1672,44 +1502,26 @@ def test_section_1_locators_still_point_at_the_code_they_name(brief: str) -> Non
     # the raw slice made an interior bold a false red.
     assert marker in scope.replace("*", ""), (
         "§1 lost the 'pinned read of the code' table — the locators it carries "
-        "are the only record of which lines the mechanism claims rest on")
+        "are the only record of which code the mechanism claims rests on")
     # ⛔ The index must be measured on the SAME string it is applied to
     # (round-25 review, cycle 5): an index from the stripped copy applied to the
     # raw slice starts k characters early, and k grows with every emphasis edit.
     stripped = scope.replace("*", "")
     table = stripped[stripped.index(marker):]
 
-    for rel, line, symbol, cited in _S1_LOCATORS:
-        assert cited in table, (
-            f"§1 no longer cites {cited!r} for {symbol!r} in {rel} — the table "
-            "must name the line each claim rests on, and this test reads that "
-            "citation")
+    for rel, symbol in _S1_LOCATORS:
+        assert symbol in table, (
+            f"§1 no longer names {symbol!r} in the row that rests on it ({rel}) "
+            "— the table is the brief's record of which code the mechanism "
+            "claims, and a row that drops its symbol claims nothing")
         src = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
         actual = next((i + 1 for i, text in enumerate(src) if symbol in text),
                       None)
         assert actual is not None, (
             f"{rel} no longer contains {symbol!r}; §1's table names it — the "
-            "mechanism the brief describes has moved or gone")
-        assert line == actual, (
-            f"§1 cites {rel}:{line} for {symbol!r}, but that text is at line "
-            f"{actual} — update the brief's locator, do not relax this pin")
-        # ⛔ The brief's OWN number must be the same one. Presence is not
-        # agreement: without this, editing only the tuple (and the tree it
-        # pins) leaves the document citing a line that holds something else,
-        # and every check above still passes (#12604 review reproduction).
-        m = re.search(r":(\d+)(?:-(\d+))?`", cited)
-        assert m, (
-            f"§1's citation {cited!r} names no line number — a citation that "
-            "carries no line is not the locator this row pins")
-        assert int(m.group(1)) == line, (
-            f"§1's citation {cited!r} names line {m.group(1)}, but this pin "
-            f"holds {line} for {symbol!r} in {rel} — the brief and the pin must "
-            "name the SAME line, or a repair that updates one of them reports "
-            "GREEN over a document citing a line that holds something else")
-        if m.group(2) is not None:
-            assert int(m.group(2)) > int(m.group(1)), (
-                f"§1's citation {cited!r} is an empty or inverted range — the "
-                "row names a span, so its end must sit after its start")
+            "mechanism the brief describes has moved or gone, so rewrite the "
+            "brief rather than the pin")
+
 
 
 def test_the_scorer_control_is_a_tie_and_the_rule_says_fail(artifact, brief_text) -> None:

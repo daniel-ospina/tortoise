@@ -108,12 +108,16 @@ which is recorded here because it constrains where the option could ever run. Ti
 and VectorChord-BM25 were named as candidates; neither had a verifiable PG-16 artifact in the sources
 read, and one working option is what M3 requires.
 
-**The pinned read of the code** (locators named because §6.2's own have drifted twice — and every one
-of them is asserted against the code by
-`tests/test_m3_fts_leg_recall_12298.py::test_section_1_locators_still_point_at_the_code_they_name`, so a
-line number here that stops pointing at its symbol is a test failure, not stale prose; no head sha is
-named, because the merge rail SQUASHES and any sha this table could cite is one `main` will never
-contain):
+**The pinned read of the code** (locators named because §6.2's own have drifted twice). Each row is
+anchored on a SYMBOL, and
+`tests/test_m3_fts_leg_recall_12298.py::test_section_1_locators_still_point_at_the_code_they_name`
+asserts that each symbol is still present in the file its row names — so a RENAMED or DELETED symbol is
+a test failure. ⛔ Line numbers below are illustrative prose with ONE owner (this document): they are
+deliberately NOT pinned by any test. A citation keyed to a line reddens on any unrelated insert and its
+only repair is another re-cut of the number — the re-pin treadmill the owner ruling in `AGENTS.md` →
+"Tests prove the product works" ends (`#15323` measured 17 of 60 merges as citation re-pins; the
+doc-pin family went in `#15330`/`#15350`). No head sha is named either, because the merge rail
+SQUASHES and any sha this table could cite is one `main` will never contain.
 
 | what | where | what it decides |
 |---|---|---|
@@ -121,9 +125,9 @@ contain):
 | the tokenizer | `tortoise/sparse.py:662` `tokenize_sparse_query` | splits on **every** `[^a-z0-9]` (`_SPLIT_RE` at `:67`) — **including `_`** |
 | the query term cap | `tortoise/sparse.py:72` `DEFAULT_MAX_OR_TERMS = 12` | 12 terms, longest-first |
 | the degenerate branch | `sparse.py:943` — `if degenerate and not composites:` → `return escape_redisearch_literal(query)` | when ≤1 token survives, the whole query is the **escaped raw string** (⛔ NOT the `max_terms < 1` guard two lines above, whose `return` is byte-identical) |
-| the leg | `tortoise/search_engine.py:2999` `run_fts_query`, Cypher at `:3211-3220` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
-| the tie key | `search_engine.py:2841` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
-| the score discard | `tortoise/search_engine.py:5272` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
+| the leg | `tortoise/search_engine.py:3024` `run_fts_query`, Cypher at `:3348-3357` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
+| the tie key | `search_engine.py:2866` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
+| the score discard | `tortoise/search_engine.py:5409` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
 | the index | `tortoise/projection/__init__.py:21647` `("Object", "name", "FULLTEXT")` (declared in `_REQUIRED_FULLTEXT_INDEXES`), created by `_create_fulltext_index` (def at `:22090`) from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop at `:22532` | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
 
 ---

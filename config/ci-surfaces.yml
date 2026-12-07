@@ -187,10 +187,10 @@ version: 1
 # and is re-attributed here — beside THIS delta's own ONE added member,
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -217,13 +217,17 @@ version: 1
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints six shards at
-# 795.4 s and six at 795.3 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints exactly the
+# emission stated above — measured here, not read off another tree. ⛔ THE RE-PACK IS
 # ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
 # registrations and its one `durations` key) and re-packing reproduces the
 # ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
 # the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ `#13103` IS STACKED ON IT, attributed the same way:
+# deleting ITS two lines from this manifest (its ONE `core` registration and its ONE
+# `durations` key at 2.0 s) and re-packing reproduces exactly that `six at 795.3 / six at
+# 795.4` split — measured on THIS tree, not assumed from the arithmetic — so the move to
+# `ten at 795.5 / two at 795.6` IS `#13103`'s. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
 # while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
@@ -4291,6 +4295,14 @@ surfaces:
   # After the deletion the file keeps main's two rows; `--integrity` and
   # `duplicate_entries()` are both green here.
   - test_13100_planned_occurrences.py
+  # #13103 (this PR): the fault-in CONTENT pins — a search whose only match is
+  # record-only returns the node WITH its content and LABELLED faulted-in. `core`
+  # (not `api`) because the file is hermetic: every case stubs the graph handle
+  # (`_GraphHoldingNothing`) and the searcher, so nothing opens a store. Registered
+  # at all because an unlisted file is a `manifest-integrity` red —
+  # `integrity()` is EXACT membership over the surfaces, and an unregistered file is
+  # also selected by NO leg on any diff.
+  - test_13103_fault_in.py
   - test_13220_record_label_embeddings.py
   # #13418 (PR #13473): the source/document derivation pins. Registered BESIDE its
   # sibling above for the reason the sibling's own row states — `classify_test_file`
@@ -14606,6 +14618,7 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_13103_fault_in.py: 2.0  # new in #13103 (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight — which is why the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call — the graph handle is `_GraphHoldingNothing` and the searcher is an injected recorder): the CONTENT half of `#13103`'s acceptance — a search whose only match is record-only returns that node, with its content, LABELLED `faulted-in`; the tail is asked only when the graph came up short; the reason counter is incremented rather than merely labelled; and a record that answers nothing is not reported as absent. ⛔ The MEASUREMENT half is `tools/fault_in_13103.py`, which cannot run in CI and is recorded on the issue instead. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_11609_p12_query_destination.py: 0.2  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority.
   test_5058_provider_silent_cost.py: 2.0  # new in #5058 (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_15138_graph_topology.py: 2.0  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row

@@ -163,6 +163,13 @@ MIGRATIONS = [
     # it drives — and the capstone probe reds on exactly that (`#13094`'s own
     # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses`).
     "20261201000001_record_graph_event.sql",
+    # #13103 — the RECORD-SERVED LEXICAL SET read's expression indexes: two per table,
+    # no column, no refusal, no policy. Listed for the reason every entry above is —
+    # this list is `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550) — and
+    # because the file is what decides whether the fault-in read's tail is a GIN scan
+    # or a sequential scan over the tenant's whole population. The graph's
+    # `db.idx.fulltext` leg stays primary either way; this index is Postgres-side only.
+    "20261206000001_record_text_search_index.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

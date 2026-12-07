@@ -1290,6 +1290,162 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
         return None
 
 
+def _record_lexical_searcher(sdk=None, timeout_ms=None):
+    """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
+
+    The fault-in tail of :func:`search_engine.run_fts_query`. A
+    ``db.idx.fulltext`` index covers the nodes the GRAPH holds, so a node the
+    residency window demoted is unfindable by search and the index "cannot mint
+    an id for a node it does not index" (``SEARCH-ARCHITECTURE.md`` §9.1). This
+    resolves the record's own lexical reader for that tail.
+
+    ⛔ THREE PROPERTIES, each one a defect this function exists to avoid — they
+    are exactly ``_record_vector_searcher``'s, one module over:
+
+    * **Called on the REQUEST's thread, never the worker's.**
+      ``record_writer.record_tenant_effective`` reads a ContextVar, and a
+      ``ThreadPoolExecutor`` worker does not inherit ContextVars — resolving this
+      where the leg RUNS finds no tenant on EVERY request, leaves the leg
+      silently off, and reds nothing while cold data stays unsearchable. That is
+      the exact failure ``#11642`` round 2 caught for the dense leg.
+    * **``sdk`` IS PASSED, NOT OMITTED**, because the tenant arrives by TWO doors
+      (``#11642`` round-2 P1): the MCP lane installs it AMBIENTLY
+      (``record_writer.use_record_tenant``) while the hosted REST lane carries it
+      BY VALUE on the SDK it opens (``hosted_api._data_sdk`` →
+      ``_bind_record_tenant``). Reading only the ContextVar answers "no tenant"
+      on the hosted lane, so ``pg_text`` would be ``None`` on every
+      ``/v1/search`` — the endpoint whose customers are the ones with a windowed
+      graph.
+    * **``None`` is a NORMAL answer, not a failure.** Unarmed (the default), no
+      record DSN, no resolvable tenant, or an unimportable module all mean the
+      graph branch answers — which is CORRECT, because the payload is still in the
+      graph and the graph's index still covers it. A search must never become a
+      500 because a retrieval accelerator is missing.
+
+    ⛔ ``timeout_ms`` IS THE READ'S OWN BUDGET, and it is bound at CONSTRUCTION
+    rather than passed per call, for ``record_vector``'s stated reason: the
+    returned callable's FOUR-argument shape is what keeps both candidate
+    generators going through ONE ordering pass, and a per-call budget argument
+    would re-open that drift in a new position. ``record_lexical.text_search``
+    hands it to the door, which applies ``min(RECORD_STATEMENT_TIMEOUT_MS, it)``
+    — a caller can tighten the door and never loosen it (``#11691``).
+    """
+    try:
+        from .record_lexical import searcher
+    except Exception:  # noqa: BLE001, RUF100 — an unimportable accelerator is "unarmed"
+        return None
+    try:
+        return searcher(carried=getattr(sdk, "_record_tenant", None),
+                        timeout_ms=timeout_ms)
+    except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
+        _logger.debug("record lexical searcher unavailable — using the graph",
+                      exc_info=True)
+        return None
+
+
+def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
+    """The hits the GRAPH could not describe, read from the RECORD — the fault-in (#13103).
+
+    WHY THIS IS WHERE THE FAULT-IN LIVES. After the batch content fetch, a result
+    id with NO row is a node the graph does not hold. There are exactly two ways
+    that happens and they need the SAME repair:
+
+    * the residency window DEMOTED it (``#13989``'s usage-recency policy, armed),
+      so it left the graph and lives only in the record; or
+    * it was never projected into this cache at all.
+
+    Either way the answer is not in the graph and the RECORD is the source of
+    truth (``STORAGE-ARCHITECTURE.md`` §2.0), so reading it is the design rather
+    than a fallback. ⛔ Nothing is restored into the graph: a restore is what
+    prices at 0.03 s index-dropped / **1.585 s with the fulltext index kept, and
+    that one blocks other tenants** (``#13103``). Answering from the record pays
+    neither, and every comparable system does the same on a cold-tier miss.
+
+    ⛔ AN EMPTY CONTENT IS NOT A MISS. A point that genuinely holds ``""`` and a
+    point the graph could not describe are different, so this keys on the id being
+    ABSENT from ``entity_data`` — never on the content being falsy. Keying on
+    falsiness would relabel every empty point as faulted in.
+
+    Returns ``{id: entry}`` in the same shape the graph branches build, so the hit
+    builder downstream cannot tell the two stores apart by shape (it should not —
+    the field contract is the same), and it applies the label rather than the
+    shape.
+    """
+    from .record_serve import (
+        FALLBACK_NOT_RESIDENT,
+        note_fallback,
+        open_record,
+        read_node,
+    )
+
+    labels = {"point": "Point", "object": "Object", "subject": "Subject"}
+    record_label = labels.get(entity_type)
+    if record_label is None:
+        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only these
+        # three labels (its `LABEL_NOT_SERVED` says why for each of the rest), so
+        # no candidate for another label can have come from the record leg. An id
+        # the graph cannot describe on those labels is a real graph-record
+        # divergence, which is `record_reconcile`'s question and not a fault-in.
+        return {}
+    from .record_writer import record_tenant_effective
+
+    tenant = record_tenant_effective(
+        carried=getattr(sdk, "_record_tenant", None))
+    if not isinstance(tenant, tuple) or len(tenant) != 2:
+        return {}
+    org_id, graph_id = tenant
+    if not isinstance(org_id, str) or not isinstance(graph_id, str):
+        return {}
+
+    from .record_projection import scope_connection
+
+    out: dict = {}
+    try:
+        conn = open_record()
+    except Exception:  # noqa: BLE001, RUF100 — no record, no fault-in, no false label
+        _logger.debug("fault-in: the record door did not open — leaving the "
+                      "undescribed hits unlabelled", exc_info=True)
+        return {}
+    try:
+        cur = scope_connection(conn, org_id)
+        del cur  # the scope is installed; `read_node` opens its own cursor
+        for pid in missing_ids:
+            try:
+                props = read_node(conn, org_id=org_id, graph_id=graph_id,
+                                  label=record_label, key=pid)
+            except Exception:  # noqa: BLE001, RUF100 — one bad row must not cost the page
+                _logger.debug("fault-in: `%s` %s could not be read from the "
+                              "record", record_label, pid, exc_info=True)
+                continue
+            if not props:
+                # ⛔ ``None`` HERE IS NOT AN ABSENCE CLAIM (`#7952`'s whole rule):
+                # `read_node` returning no row only says the record does not hold
+                # this coordinate. It is NOT reported as faulted in, because
+                # nothing was faulted in — and it is NOT reported as absent
+                # either, because that is the one wrong answer that is
+                # indistinguishable from a right one.
+                continue
+            if entity_type == "point":
+                entry = {"content": props.get("content") or "",
+                         "kind": props.get("pointKind") or ""}
+            else:
+                entry = {"content": props.get("name") or "",
+                         "kind": props.get(f"{entity_type}Kind") or "",
+                         "status": props.get("status") or "",
+                         "superseded_by": props.get("supersededBy") or ""}
+            entry["residency"] = "faulted-in"
+            out[pid] = entry
+            # ⛔ COUNTED, not merely labelled. `record_serve` governs this reason
+            # tuple and its counter is the live half of the rate M5 sizes the
+            # window by: a faulted-in answer is latency + IOPS the resident path
+            # did not pay, and a rate nobody counts is a claim, not a measurement.
+            note_fallback(FALLBACK_NOT_RESIDENT)
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+    return out
+
+
 def _journal_write_failure_warning(count: int) -> str:
     """#4240 review F1: the additive warning a capture carries when a journal
     append failed on a CONFIGURED journal.
@@ -48564,6 +48720,15 @@ class TortoiseSDK:
             # installed) keeps the graph branches byte-identically.
             pg_vector=_record_vector_searcher(self, timeout_ms=_leg_budget_ms,
                                               projection=proj),
+            # #13103: the FTS leg's RECORD-SERVED FAULT-IN TAIL. Same threading
+            # rule and same reason as `pg_vector` directly above — resolved HERE,
+            # on the request thread, because `record_lexical.searcher` reads the
+            # tenant through `record_tenant_effective` (carried > ContextVar) and
+            # a ThreadPoolExecutor worker inherits neither. `None` (unarmed, no
+            # DSN, no tenant) keeps the graph branch byte-identically, which is
+            # correct: the payload is still in the graph and its index still
+            # covers it.
+            pg_text=_record_lexical_searcher(self, timeout_ms=_leg_budget_ms),
         )
 
         if _bm25_lexical and "vector" not in _floored_legs:
@@ -49903,6 +50068,8 @@ class TortoiseSDK:
 
         # 7. Fetch entity content in BATCH (not N+1)
         entity_data: dict[str, dict] = {}
+        # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
+        _graph_fetch_failed = False
         try:
             if entity_type == "point":
                 # D3 session identity: the point fetch carries the session
@@ -50214,6 +50381,34 @@ class TortoiseSDK:
             _logger.warning("Batch content fetch failed — returning results with minimal metadata")
             for pid in result_ids:
                 entity_data[pid] = {"content": "", "kind": ""}
+            # ⛔ A FAILED GRAPH FETCH IS NOT A FAULT-IN (#13103). Every id is now
+            # present with empty content, so the fault-in below would find nothing
+            # missing — which is the correct outcome, and it is *why* this flag
+            # exists: without it a future refactor that keyed the fault-in on
+            # "content is empty" would relabel a whole degraded page as served
+            # from the record. Nothing was served from the record here.
+            _graph_fetch_failed = True
+
+        # 7.2. THE FAULT-IN (#13103) — hits the window demoted, read back from the
+        #      RECORD. `SEARCH-ARCHITECTURE.md` §9.1: a `db.idx.fulltext` index
+        #      covers the nodes the GRAPH holds, so a demoted node is unfindable by
+        #      search and the index "cannot mint an id for a node it does not
+        #      index". The record can, it is the source of truth, and reading it is
+        #      the third of §9.1's three routes — the only one that is a build.
+        #
+        #      ⛔ THIS IS THE CUSTOMER-VISIBLE HALF. A record-only node must come
+        #      back WITH content, not as an id with a blank body: a hit whose content
+        #      is empty is `#5090`'s Q2 defect at the answer surface — "we served
+        #      this" and "we cannot see this" must not share a wire shape.
+        if not _graph_fetch_failed:
+            _missing = [pid for pid in result_ids if pid not in entity_data]
+            if _missing:
+                # `|=` rather than `.update(`: the union keeps this a plain dict
+                # merge at the call site (`_fault_in_missing` returns a mapping),
+                # and `update` is one of the retired-name receivers the SDK sweep
+                # ratchets — a dict here, but the sweep cannot tell it from an SDK
+                # handle, so the spelling that carries no ambiguity is the union.
+                entity_data |= _fault_in_missing(self, entity_type, _missing)
 
         # 7.5. Fetch relationships for result Points (Point only) — bounded,
         #      state-centric decoration (#1353 D2/D3/D4; D12 keeps the shared
@@ -50431,6 +50626,13 @@ class TortoiseSDK:
                 # ``to_dict``'s provenance block stays absent by default.
                 currency=pt.get("currency", ""),
                 outdated_sources=pt.get("outdated_sources") or [],
+                # #13103: the FAULT-IN label. Set only by `_fault_in_missing`, so a
+                # hit the graph described is byte-identical on the wire
+                # (`to_dict` emits `residency`/`servedFrom`/`fallbackReason`
+                # PRESENT-ONLY). It says where the answer came from, never that
+                # anything was lost: the record is the source of truth and this
+                # answer is COMPLETE.
+                residency=pt.get("residency", ""),
             )
             results.append(result)
 

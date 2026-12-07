@@ -16038,6 +16038,11 @@ ROWED_BY_THIS_FOLD = (
     # ⛔ The rebase onto #13144 earlier made this fold's own `durations:` copy a DUPLICATE
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
+    # #13103 (this PR) — the fault-in CONTENT pins. Hermetic (a stub graph handle
+    # and an injected searcher), registered on `core`, and shipped WITH its
+    # `durations:` row; listed here because the ENTRY-RULE pin iterates this
+    # EXPLICIT tuple, so a file nobody listed has no row and nothing reds.
+    "test_13103_fault_in.py",
     "test_13034_currency_rule_reads_position.py",
     # #7879 — the epic's acceptance-line guard. A file this PR ADDED and registered
     # on `core` because its subjects (`tortoise/record_writer.py`,

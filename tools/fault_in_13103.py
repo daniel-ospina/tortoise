@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""#13103 — FAULT-IN, measured end to end: a record-only match is found, has content, and is labelled.
+
+WHAT THIS ANSWSERS
+------------------
+The acceptance for `#13103` is a CUSTOMER-VISIBLE behaviour, not a unit
+assertion:
+
+> *a search whose only match is a record-only node returns that node (with
+> content), labelled as faulted in — and the graph stays inside the window.*
+
+So this tool builds that situation for real and reports what happened:
+
+* a REAL FalkorDB graph holding a resident population, and
+* a REAL Postgres record holding the tenant, the resident rows, and **one node
+  whose words occur in no graph node at all** (the "demoted" node — the shape the
+  residency window produces: `#13989`'s usage-recency policy evicts it and the
+  record still has it), and
+* the REAL code path: `search_engine.run_fts_query` with the REAL
+  `record_lexical` searcher, then `sdk._fault_in_missing`, then
+  `SearchResult.to_dict()`.
+
+Nothing in the fault-in path is stubbed. The only thing this tool does NOT do is
+drive `TortoiseSDK.search_knowledge` end to end, because that needs the full
+Supabase schema (auth, graphs, api_keys, …) which a measurement box has no reason
+to rebuild — the fusion and page-assembly it owns are UNCHANGED by this change,
+and the three seams this change adds are all exercised here.
+
+WHAT IT MEASURES
+----------------
+1. **The leg.** Query → does the record candidate generator return the needle?
+2. **The tail.** Did `run_fts_query` append it to the graph's (empty) answer?
+3. **The content.** Did `_fault_in_missing` get the needle's CONTENT back? A hit
+   with a blank body is `#5090`'s Q2 defect at the answer surface, so this is the
+   assertion that matters, not the id.
+4. **The label.** Does the wire dict carry `residency: "faulted-in"` /
+   `servedFrom: "record"` / `fallbackReason: "record-not-resident"`?
+5. **The counter.** Is the rate COUNTED (`record_serve.fallback_counts()`), and is
+   the reason NOT in `RECORD_ANSWERED_REASONS` (i.e. it can never be read as an
+   established absence)?
+6. **The cost, before/after.** The same statement with the GIN index present and
+   dropped, warm connection pool — because the index decision is part of the
+   design, not an optimisation (`#13103`: 0.03 s index-dropped vs 1.585 s with the
+   fulltext index kept, and the kept-index path blocks other tenants).
+
+USAGE
+-----
+    uv run python tools/fault_in_13103.py \\
+        --record-dsn "postgresql://tortoise_record_app:…@127.0.0.1:5432/tortoise_test" \\
+        --graph-host 127.0.0.1 --graph-port 16399 --graph-name g1 \\
+        --org org1 --graph-id g1
+
+Exit codes: ``0`` measured and consistent, ``3`` measured and INCONSISTENT (the
+verdict is in the report), ``2`` usage / environment (no verdict — the tool could
+not take its measurement, which is never a pass).
+
+⛔ It arms the leg itself (``TORTOISE_RECORD_TEXT_LEG``) because measuring the
+path is the whole point; it changes no product default and no window.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+#: The tenant + the needle, declared once so the seed and the assertions cannot
+#: drift apart (a measurement whose fixture and threshold disagree is not a
+#: measurement).
+NEEDLE_ID = "pNEEDLE-13103"
+NEEDLE_TEXT = "Zanzibari dhow charter departs at dawn from Nungwi"
+NEEDLE_QUERY = "zanzibari dhow charter"
+RESIDENT_COUNT = 400
+
+
+def _fail(msg: str) -> None:
+    print(f"fault_in_13103: {msg}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _seed_record(dsn: str, org: str, gid: str) -> dict:
+    """Create the record side: the schema this leg needs, resident rows, the needle.
+
+    ⛔ THE SCHEMA IS CREATED HERE ONLY SO THIS TOOL IS SELF-CONTAINED on a bare
+    Postgres. On a real deployment the migrations own it, and the two index
+    statements below are read from the committed migration rather than restated —
+    an instrument that re-spells the DDL proves something about its own spelling
+    (the `tools/vector_parity_13906.py` rule).
+    """
+    import psycopg2
+
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS public.node_identity (
+            org_id text NOT NULL, graph_id text NOT NULL,
+            node_label text NOT NULL, node_key text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (org_id, graph_id, node_label, node_key));
+        CREATE TABLE IF NOT EXISTS public.point (
+            org_id text NOT NULL, graph_id text NOT NULL,
+            node_key text NOT NULL, node_label text NOT NULL DEFAULT 'Point',
+            id text, content text, point_kind text, status text,
+            created_at text, updated_at text, outdated boolean,
+            search_keys text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
+            PRIMARY KEY (org_id, graph_id, node_key));
+        CREATE TABLE IF NOT EXISTS public.object (
+            org_id text NOT NULL, graph_id text NOT NULL, node_key text NOT NULL,
+            node_label text NOT NULL DEFAULT 'Object',
+            id text, name text, object_kind text, created_at text, title text,
+            canonical_name text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
+            PRIMARY KEY (org_id, graph_id, node_key));
+        CREATE TABLE IF NOT EXISTS public.subject (
+            org_id text NOT NULL, graph_id text NOT NULL, node_key text NOT NULL,
+            node_label text NOT NULL DEFAULT 'Subject',
+            id text, name text, subject_kind text, superseded_by text,
+            superseded_at text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
+            PRIMARY KEY (org_id, graph_id, node_key));
+    """)
+    # The GIN indexes, verbatim from the committed migration.
+    migration = (Path(__file__).resolve().parent.parent
+                 / "supabase/migrations/20261206000001_record_text_search_index.sql")
+    ddl = migration.read_text()
+    for statement in [s for s in ddl.split(";") if s.strip()]:
+        stripped = statement.strip()
+        if stripped.upper().startswith(("CREATE INDEX", "ANALYZE")):
+            cur.execute(stripped)
+
+    cur.execute("DELETE FROM public.point WHERE org_id=%s AND graph_id=%s",
+                (org, gid))
+    cur.execute("DELETE FROM public.node_identity WHERE org_id=%s AND graph_id=%s",
+                (org, gid))
+    for i in range(RESIDENT_COUNT):
+        cur.execute(
+            "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+            "VALUES (%s,%s,'Point',%s) ON CONFLICT DO NOTHING",
+            (org, gid, f"p{i}"))
+    cur.executemany(
+        "INSERT INTO public.point (org_id, graph_id, node_key, id, content, "
+        "point_kind, status, created_at, search_keys) "
+        "VALUES (%s,%s,%s,%s,%s,'fact','live','2026-01-01','kw') "
+        "ON CONFLICT DO NOTHING",
+        [(org, gid, f"p{i}", f"p{i}",
+          f"the quarterly review covered vendor invoices item {i}")
+         for i in range(RESIDENT_COUNT)])
+    # THE NEEDLE — record-only, and its words appear in NO resident row.
+    cur.execute(
+        "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+        "VALUES (%s,%s,'Point',%s) ON CONFLICT DO NOTHING", (org, gid, NEEDLE_ID))
+    cur.execute(
+        "INSERT INTO public.point (org_id, graph_id, node_key, id, content, "
+        "point_kind, status, created_at, search_keys) "
+        "VALUES (%s,%s,%s,%s,%s,'fact','live','2026-01-02','dhow zanzibari nungwi') "
+        "ON CONFLICT DO NOTHING",
+        (org, gid, NEEDLE_ID, NEEDLE_ID, NEEDLE_TEXT))
+    cur.execute("ANALYZE public.point")
+    cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s AND graph_id=%s",
+                (org, gid))
+    total = cur.fetchone()[0]
+    cur.close()
+    conn.close()
+    return {"record_points": total}
+
+
+def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
+    """Create the CACHE side: a resident population that does NOT hold the needle.
+
+    The window's shape, faithfully: the graph holds the resident rows, the record
+    holds everything, and the needle is on the record side only.
+    """
+    from types import SimpleNamespace
+
+    from falkordb import FalkorDB
+
+    from tools.projection_eviction_shadow import _unwind_create
+    from tortoise.projection import _bounded_server_socket_kwargs
+
+    # ⛔ THE CLIENT IS BOUNDED ON THE PRODUCT'S ONE RESOLVER (#3065/#8118):
+    # ``falkordb.FalkorDB`` defaults ``socket_timeout=None`` and hands it to
+    # redis-py explicitly, so a raw client is not "5 s by default" — it is
+    # UNBOUNDED, and a stalled engine parks this probe in ``recv()`` forever
+    # (alive, 0% CPU, no error, no log), which on a measurement tool reads as a
+    # hang rather than as a refusal. Re-spelling the literals here would be the
+    # #8118 defect this resolver exists to end.
+    g = FalkorDB(host=host, port=port,
+                 **_bounded_server_socket_kwargs()).select_graph(name)
+    # ⛔ THE WRITES GO THROUGH `_unwind_create` — the batching primitive
+    # `projection_eviction_shadow.build_graph` already uses for this exact fixture
+    # shape. Its contract is "a handle exposing `.g` as the statement door", which
+    # the raw `falkordb.Graph` satisfies through this one-line adapter, so this tool
+    # imports the primitive rather than spelling a second copy of the write — the
+    # `graph_topology_census` precedent (primitives are imported, not re-spelled).
+    # `_unwind_create` always binds `$rows`, and the wipe reads none of it: binding
+    # a parameter a statement does not reference is a no-op, which is why the row
+    # list is a single placeholder rather than a real population.
+    door = SimpleNamespace(g=g)
+    _unwind_create(door, "MATCH (n) DETACH DELETE n", [{}])
+    # ⛔ `p7` IS DELIBERATELY NOT WRITTEN. It is the "a key the policy chose"
+    # shape made concrete: zero reads (the coldest thing the usage-recency
+    # policy can be given), present in the record, ABSENT from the graph. The
+    # window's outcome, by construction, without needing a byte-budget sweeper
+    # to act on a fixture that measures 0 MB.
+    resident = [
+        {"id": f"p{i}",
+         "c": f"the quarterly review covered vendor invoices item {i}"}
+        for i in range(RESIDENT_COUNT) if i != 7
+    ]
+    _unwind_create(
+        door,
+        "UNWIND $rows AS r "
+        "CREATE (:Point {id: r.id, content: r.c, pointKind: 'fact'})",
+        resident)
+    counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
+    return {"graph_points": counted[0][0] if counted else 0,
+            "graph": g}
+
+
+def _measure_leg(scope, query: str, limit: int) -> dict:
+    """The record candidate generator alone — does it return the needle?"""
+    from tortoise import record_lexical as rt
+
+    t0 = time.perf_counter()
+    rows = rt.text_search(scope, "point", query, limit)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    return {"rows": rows, "count": len(rows), "cold_ms": elapsed_ms}
+
+
+def _measure_tail(graph, scope, query: str, limit: int) -> dict:
+    """`run_fts_query` WITH the fault-in tail — the leg a search actually calls."""
+    from tortoise import record_lexical as rt
+    from tortoise.search_engine import run_fts_query
+
+    pg_text = rt.searcher(carried=(scope.org_id, scope.graph_id))
+    if pg_text is None:
+        _fail("the lexical searcher resolved to None while armed — the leg would "
+              "be silently off on every read")
+    leg_trace: list[dict] = []
+    t0 = time.perf_counter()
+    rows = run_fts_query(graph, query, entity_type="point", limit=limit,
+                         timeout_ms=5000, leg_trace=leg_trace, pg_text=pg_text)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms}
+
+
+def _measure_fault_in(sdk_like, org: str, gid: str, ids: list[str]) -> dict:
+    """`_fault_in_missing` — the content + the label, from the record."""
+    from tortoise.sdk import _fault_in_missing
+
+    t0 = time.perf_counter()
+    entries = _fault_in_missing(sdk_like, "point", ids)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    return {"entries": entries, "warm_ms": elapsed_ms}
+
+
+def _measure_wire(entry: dict, pid: str) -> dict:
+    """What the CUSTOMER sees — `SearchResult.to_dict()` for a faulted-in hit."""
+    from tortoise.search_engine import SearchResult, SearchScores
+
+    result = SearchResult(
+        id=pid, content=entry["content"], point_kind=entry["kind"],
+        scores=SearchScores(rrf=0.5), residency=entry.get("residency", ""))
+    return result.to_dict()
+
+
+def _measure_index(scope, query: str, limit: int, seed_dsn: str,
+                   samples: int = 5) -> dict:
+    """Warm-pool latency WITH and WITHOUT the GIN index — the before/after.
+
+    ⛔ `ANALYZE` runs after the drop AND after the restore, because the planner's
+    estimate is what decides the plan: measured, the index WITHOUT statistics is
+    SLOWER than no index (146.8 ms vs 139.7 ms) because the planner prefers the
+    tenant-key index and filters the whole population while holding the GIN index
+    it should have used.
+    """
+    import psycopg2
+
+    from tortoise import record_lexical as rt
+
+    results: dict[str, object] = {}
+    conn = psycopg2.connect(seed_dsn)  # DDL + ANALYZE: the owner, not the read door
+    conn.autocommit = True
+    cur = conn.cursor()
+    for arm, statements in (
+        ("with_index", ["ANALYZE public.point"]),
+        ("no_index", ["DROP INDEX IF EXISTS public.point_text_fts_13103",
+                      "ANALYZE public.point"]),
+        ("restored", [
+            "CREATE INDEX IF NOT EXISTS point_text_fts_13103 ON public.point "
+            "USING gin (to_tsvector('simple', coalesce(content, '') || ' ' "
+            "|| coalesce(search_keys, '')))",
+            "ANALYZE public.point"]),
+    ):
+        for statement in statements:
+            cur.execute(statement)
+        _ = rt.text_search(scope, "point", "warm the pool", limit)
+        times = []
+        for _ in range(samples):
+            t0 = time.perf_counter()
+            rt.text_search(scope, "point", query, limit)
+            times.append((time.perf_counter() - t0) * 1000)
+        results[arm] = {
+            "median_ms": round(statistics.median(times), 2),
+            "min_ms": round(min(times), 2),
+            "samples": [round(t, 2) for t in times],
+        }
+    cur.execute("EXPLAIN SELECT coalesce(t.id, t.node_key) FROM public.point t WHERE "
+                "to_tsvector('simple', coalesce(t.content,'') || ' ' || "
+                "coalesce(t.search_keys,'')) @@ plainto_tsquery('simple', %s)",
+                (query,))
+    results["plan"] = [row[0] for row in cur.fetchall()][:6]
+    cur.close()
+    conn.close()
+    return results
+
+
+
+def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
+                    limit: int) -> dict:
+    """Close the window with `#13989`'s OWN policy, then search through it.
+
+    ⛔ THIS INVENT NO POLICY. `projection_eviction.make_room` is the merged
+    working-set sweeper (#13989: usage-recency + the `Object`/`Subject`/`Source`
+    booster) and `cache_evictor.evict` underneath it refuses unless the RECORD can
+    serve each node (`#10976`: *"Evicting a node whose only copy is the graph
+    destroys it"*). This arm runs it for real — `dry_run=False` — over a
+    one-pass, whole-population fold, and then asks the search the only question
+    that matters: a node that WAS resident and is now only in the record, can it
+    still be found?
+
+    Why the fold is built here rather than read: this fixture has no read ledger
+    (`#14011` forbids the tenant-wide ledger as a product input), so every key is
+    credited with zero reads — which is exactly "never served", i.e. the coldest
+    thing the policy can be given, and the same shape
+    `tools/projection_eviction_shadow.py` constructs for its one-key arm.
+    """
+    from tortoise.graph_storage import measure_projection_storage
+    from tortoise.projection_eviction import make_room
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    class _Proj:
+        # `measure_projection_storage` reads `proj.db` (the CLIENT) and
+        # `proj.graph_name`. `falkordb.Graph` carries its client on `.connection`
+        # in some versions and on `._falkordb`/`.client` in others, so resolve it
+        # rather than assume one — a measurement that cannot read its own bound is
+        # a refusal, not a zero (`graph_storage._failed_reading`).
+        db = getattr(graph, "connection", None) or getattr(
+            graph, "_falkordb", None) or getattr(graph, "client", None)
+        graph_name = name
+
+    rows = {}
+    for i in range(RESIDENT_COUNT):
+        rows[(None, "Point", f"p{i}")] = StockRow(
+            label="Point", key=f"p{i}", read_count=0, last_read_at=None,
+            first_written_at="2026-01-01T00:00:00Z")
+    fold = LedgerFold(rows=rows)
+
+    reading = measure_projection_storage(_Proj())
+    before = len(graph.ro_query("MATCH (n:Point) RETURN n").result_set)
+    # ⛔ `make_room` is a BYTE-budget sweeper: its exit condition is
+    # `before_mb <= target_mb`, so a fixture that measures 0 MB is inside ANY
+    # target and correctly evicts nothing. That is a NO-VERDICT for this arm, not
+    # a FAIL — so the target is derived from the reading (half of it) and the
+    # reading is published, and the arm says which of the two it got. (The owner's
+    # ruling is that the ENFORCED unit is ENTRIES, `TORTOISE_CACHE_MAX_NODES`, not
+    # bytes; this arm drives the byte side because that is the API the merged
+    # policy exposes.)
+    target = round(reading.total_mb * 0.5, 4)
+    report = make_room(
+        graph, target_mb=target,
+        measure=lambda: measure_projection_storage(_Proj()),
+        # The record gate: every resident node in this fixture HAS a record row (by
+        # construction — that is what makes it evictable at all).
+        record_probe=lambda candidate: True,
+        folded=fold, tenant=None, batch=500, max_passes=2, dry_run=False)
+    after = len(graph.ro_query("MATCH (n:Point) RETURN n").result_set)
+
+    # ⛔ THE QUESTION AFTER THE WINDOW CLOSED. `p7` was RESIDENT and the sweep just
+    # removed it; its words are now record-only. If the search cannot find it, the
+    # window deleted data from the customer's point of view.
+    from tortoise import record_lexical as rt
+    from tortoise.search_engine import run_fts_query
+
+    class _Scope:
+        org_id = org
+        graph_id = gid
+
+    pg_text = rt.searcher(carried=(org, gid))
+    after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
+                               limit=limit, timeout_ms=5000, pg_text=pg_text)
+    return {
+        "measured_mb": round(reading.total_mb, 4),
+        "target_mb": target,
+        "before_nodes": before, "after_nodes": after,
+        "removed": report.removed, "passes": report.passes,
+        "report_reason": report.reason,
+        "search_after_eviction": [r[0] for r in after_rows][:10],
+        # ⛔ NON-VACUOUS: `p7` is not in the graph at all (see `_seed_graph`), so
+        # this is only true if the record answered it.
+        "nonresident_key_still_found": any(r[0] == "p7" for r in after_rows),
+    }
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--record-dsn", default=os.environ.get("TORTOISE_RECORD_DSN"))
+    #: The DSN that may CREATE the fixture. ⛔ Separate on purpose: the READ door
+    #: refuses a role that can bypass RLS (`record_projection._apply_tenant_scope`,
+    #: the #15170 lesson), so a measurement that seeded and read through ONE
+    #: superuser DSN would be measuring a door the product cannot open. Seeding
+    #: takes the owner; reading takes `tortoise_record_app`.
+    parser.add_argument("--seed-dsn", default=None,
+                        help="owner DSN for the fixture (default: --record-dsn)")
+    parser.add_argument("--graph-host", default="127.0.0.1")
+    parser.add_argument("--graph-port", type=int, default=6379)
+    parser.add_argument("--graph-name", default="g1")
+    parser.add_argument("--org", default="org1")
+    parser.add_argument("--graph-id", default="g1")
+    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--skip-window-arm", action="store_true",
+                        help="skip the eviction arm (it DELETES graph nodes)")
+    parser.add_argument("--skip-index-arms", action="store_true",
+                        help="skip the DDL-taking latency arms (they DROP and "
+                             "recreate the index)")
+    parser.add_argument("--json-out")
+    args = parser.parse_args(argv)
+
+    if not args.record_dsn:
+        _fail("no --record-dsn (or TORTOISE_RECORD_DSN): this measures the "
+              "record-served leg, so there must be a record to serve it")
+    os.environ["TORTOISE_RECORD_DSN"] = args.record_dsn
+    # ⛔ The tool arms the leg because measuring it is the point. It changes no
+    # product default: the feature is default-OFF and this is a local process.
+    os.environ["TORTOISE_RECORD_TEXT_LEG"] = "1"
+
+    from tortoise import record_serve
+
+    record = _seed_record(args.seed_dsn or args.record_dsn, args.org, args.graph_id)
+    seeded = _seed_graph(args.graph_host, args.graph_port, args.graph_name,
+                         args.org, args.graph_id)
+    graph = seeded.pop("graph")
+
+    class _Scope:
+        org_id = args.org
+        graph_id = args.graph_id
+
+    scope = _Scope()
+
+    # The SDK shape `_fault_in_missing` needs: it reads the CARRIED tenant
+    # (`_record_tenant`), which is the hosted lane's door (#11642 round 2).
+    class _SdkLike:
+        _record_tenant = (args.org, args.graph_id)
+
+    record_serve.reset_fallback_counts()
+
+    leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
+    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit)
+    tail_ids = [row[0] for row in tail["rows"]]
+    missing = [pid for pid in tail_ids if pid not in
+               {f"p{i}" for i in range(RESIDENT_COUNT)}]
+    fault = _measure_fault_in(_SdkLike(), args.org, args.graph_id, missing)
+    entry = fault["entries"].get(NEEDLE_ID)
+    wire = _measure_wire(entry, NEEDLE_ID) if entry else {}
+    counts = record_serve.fallback_counts()
+
+    from tortoise.record_serve import (
+        FALLBACK_NOT_RESIDENT,
+        RECORD_ANSWERED_REASONS,
+    )
+
+    checks = {
+        "needle_id_in_leg": NEEDLE_ID in [r[0] for r in leg["rows"]],
+        "needle_id_in_fused_tail": NEEDLE_ID in tail_ids,
+        # ⛔ the CUSTOMER-VISIBLE assertion: the node came back WITH CONTENT.
+        "needle_content_returned": bool(
+            entry and NEEDLE_TEXT.split()[0].lower() in entry["content"].lower()),
+        "labelled_faulted_in": wire.get("residency") == "faulted-in",
+        "labelled_served_from_record": wire.get("servedFrom") == "record",
+        "labelled_reason": wire.get("fallbackReason") == FALLBACK_NOT_RESIDENT,
+        "rate_counted": counts.get(FALLBACK_NOT_RESIDENT, 0) >= 1,
+        # ⛔ can never be read as an established absence (#7952)
+        "reason_not_an_absence": FALLBACK_NOT_RESIDENT not in RECORD_ANSWERED_REASONS,
+        # ⛔ a resident hit must stay byte-identical (present-only label)
+        "resident_hit_unlabelled": "residency" not in _measure_wire(
+            {"content": "x", "kind": "fact"}, "p1"),
+        "graph_holds_no_needle": seeded["graph_points"] == RESIDENT_COUNT - 1,
+    }
+
+    window = {} if args.skip_window_arm else _measure_window(
+        graph, None, args.org, args.graph_id, args.graph_name, args.limit)
+    # ⛔ THREE STATES, never two (#7952's rule at a measurement): EVICTED is a
+    # result, NO-VERDICT is a fixture that cannot exercise the arm, and a FAIL is
+    # a sweep that ran and removed nothing. Folding the middle into either
+    # neighbour is how "no verdict" gets published as a pass.
+    if not window:
+        window_verdict = "SKIPPED"
+    elif window.get("after_nodes", 0) < window.get("before_nodes", 0):
+        window_verdict = "EVICTED"
+    elif not window.get("measured_mb"):
+        window_verdict = ("NO VERDICT — the fixture measures 0 MB, and `make_room` "
+                          "is a BYTE-budget sweeper: it is inside every target, so "
+                          "it cannot be made to act. The ENFORCED unit the owner "
+                          "ruled on is ENTRIES (TORTOISE_CACHE_MAX_NODES).")
+    else:
+        window_verdict = "FAIL — the pass ran and removed nothing"
+    if window_verdict.startswith("FAIL"):
+        checks["window_removed_nodes"] = False
+    checks["nonresident_key_still_found"] = bool(
+        window.get("nonresident_key_still_found"))
+
+    index = {} if args.skip_index_arms else _measure_index(
+        scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
+
+    report = {
+        "seed": {**record, **seeded},
+        "leg": {"count": leg["count"], "cold_ms": round(leg["cold_ms"], 2),
+                "top": [r[0] for r in leg["rows"][:5]]},
+        "tail": {"rows": [r[0] for r in tail["rows"]][:10],
+                 "warm_ms": round(tail["warm_ms"], 2),
+                 "leg_trace": tail["leg_trace"]},
+        "fault_in": {"ids": sorted(fault["entries"]),
+                     "content_chars": len(entry["content"]) if entry else 0,
+                     "warm_ms": round(fault["warm_ms"], 2)},
+        "wire": wire,
+        "fallback_counts": counts,
+        "window": {**window, "verdict": window_verdict},
+        "index": index,
+        "checks": checks,
+        "verdict": "CONSISTENT" if all(checks.values()) else "INCONSISTENT",
+    }
+    print(json.dumps(report, indent=2, default=str))
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(report, indent=2, default=str))
+    return 0 if all(checks.values()) else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
