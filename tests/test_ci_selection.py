@@ -23225,7 +23225,7 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
     costs a visible binary write in review.
 
-    Non-vacuity is measured, not claimed: 40 mutations were run against this test (all five
+    Non-vacuity is measured, not claimed: 44 mutations were run against this test (all five
     operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
     aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
@@ -23236,7 +23236,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
     `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
     leaves the hosted classes on either job, and the two flags that switch a half OFF
-    (`--no-git`, `--allow-atomic-disclosure`)) — every one RED, and four
+    (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
+    `${{ … }}` expression, and an `env`/`VAR=` command prefix) — every one RED, and four
     LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle) all
     GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
     """
@@ -23256,9 +23257,22 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     assert "\n" not in run and "\\" not in run, (
         "the capstone gate step must stay ONE command — a backslash continuation is a second "
         f"command whose exit code CI reads instead of the gate's: {run!r}")
+    # ⛔ THE COMMAND IS `python3 <tool>` AND NOTHING ELSE FIRST. An `env LD_PRELOAD=… python3 …`
+    # prefix or an inline `VAR=` assignment is a hook the operator scan cannot see, and it reads as
+    # an environment tweak rather than a silencing edit.
+    assert run.startswith("python3 tools/capstone_preregistration_check.py "), (
+        "the step must invoke the tool directly — an `env`/`VAR=` prefix hooks the interpreter: "
+        f"{run[:80]!r}")
     # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
     # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
-    # anything. Strip the spans, then look for a shell operator on the bare command.
+    # anything. BUT GITHUB RENDERS THEM INTO THE ARGV, so the spans are not free text: stripping
+    # them before the operator/flag scan let `${{ format('{0}', '--no-git') }}` or
+    # `${{ '|| true' }}` through (both measured GREEN before this assertion). The ONLY span this
+    # command may carry is the base fallback.
+    spans = re.findall(r"\$\{\{.*?\}\}", run)
+    assert spans == ["${{ github.base_ref || 'main' }}"], (
+        "the gate step may carry exactly ONE expression — the `--base-ref` fallback; any other "
+        f"`${{ … }}` renders into the argv unchecked: {spans}")
     bare = re.sub(r"\$\{\{.*?\}\}", "", run)
     ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
     assert not ops, (
