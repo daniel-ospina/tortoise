@@ -77,12 +77,24 @@ the tenant alive with its key removed from this checkout.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.12+-only construct would otherwise fail first, and it would fail with a
+# traceback instead of this message. The gate that enforces this shape is
+# tests/test_entry_point_python_guard.py, not a style rule.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/scratch_tenant.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/scratch_tenant.py`"
+    )
+
 import argparse
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import urllib.error
 import urllib.request

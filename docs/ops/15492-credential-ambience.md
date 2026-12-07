@@ -84,15 +84,25 @@ scratch target (…/.worktrees/15492-key/.tortoise):
   isolated from the ambient tenant: yes
 ```
 
-The `#15446` writer shape, run under the disposable target — the write is **accepted at the
-credential boundary** (it reaches the capacity gate, which is a server-load condition, not a scope
-refusal), and it lands in the throwaway tenant:
+A real write, run under the disposable target — `POST /v1/points` (same `graphs:write` door as the
+capture path), and the point is then searchable **in the throwaway tenant**:
 
 ```text
-$ uv run python tools/scratch_tenant.py run -- python probe.py
-credential in force: …/15492-key/.tortoise  (tt_9d75…35 chars)
-POST /v1/sessions -> HTTP 429 {"detail":{"code":"capture_capacity_saturated", …}}
+$ uv run python tools/scratch_tenant.py run -- python write.py
+write (disposable)   (200, '{"id":"1a24ecbb8ac-fa6bd0005334","content":"Scratch probe for #15492 — the
+                       Aldergate write path is disposable.","kind":"statement", …}')
+search (disposable)  (200, '{"results":[{"id":"1a24ecbb8ac-fa6bd0005334", …}]}')
+
+$ # the SAME content, searched with the box's ambient (production) credential:
+$ curl -G -H "Authorization: Bearer $TORTOISE_MCP_API_KEY" --data-urlencode \
+       "q=Scratch probe disposable write path" https://api.premiselabs.co/v1/search
+{"count": 10, …}          # 10 real knowledge hits; `leak: False` — the probe is not among them
 ```
+
+The capture path itself was attempted under the same credential and reached the **admission gate**
+(`429 capture_capacity_saturated`, `in_flight 16 / limit 16`) — i.e. past auth, scope, recording and
+quota, which is the credential question this issue is about. The 429 is a server-load condition, not
+a target problem; it is re-attemptable and writes nothing.
 
 And the property that matters — the disposable credential **cannot reach the production tenant**:
 
