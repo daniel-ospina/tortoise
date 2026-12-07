@@ -180,8 +180,10 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     # Stripe 3 vs 7 days) are the DELIBERATE CONTRADICTIONS inside hand-built
     # conversations — that is what makes them contradictions — and none of them
     # is a statement about this product's retention. The bundle states no
-    # promise of its own, so there is nothing to link.
-    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence bundle — quotes vendor windows as the fixture's deliberate contradictions, states no retention promise",
+    # promise of its own, so there is nothing to link. ⛔ ONE entry only: #15484
+    # and the #15474 merge each added this exemption at a different offset, which
+    # left the dict with a repeated key (`ruff` F601) — the merge's own red.
+    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — the `turns` row quotes THIRD-PARTY vendors' retention numbers as each `ctrl-` pair's deliberate contradiction, so it states no promise of ours; exempting the one file keeps the other evidence bundles scanned",
     # #7435: the docs-lint baseline snapshot. Machine-generated data — every
     # "claim" it appears to make is a linter finding's quoted context, copied
     # verbatim from whichever file the finding is in (e.g. an MD032 context line
@@ -190,13 +192,6 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     # is nothing to link; exempting the whole file beats allowlisting each
     # quoted line, which would drift every time the snapshot is regenerated.
     "config/docs-lint-baseline.json": "generated linter snapshot — its only claims are quotations of other files' findings",
-    # #15446/#15474: the fixtures-in-prod evidence record. Its `turns` row states
-    # the CONTRADICTION each `ctrl-` pair is built to carry — "Datadog retention 15
-    # vs 30 days", and three sibling pairs over other VENDORS' numbers. Those are
-    # the fixture's payload, not a promise this product makes, and the file states
-    # none of its own: every window it names belongs to a third party. Exempting the
-    # row's file beats rewording a quoted observation to satisfy a lint.
-    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — quotes third-party vendors' retention numbers as the contradiction fixtures, states no promise of ours",
 }
 
 # Files in the canonical-doc link gate (main commit). privacy.html/dpa.html are
