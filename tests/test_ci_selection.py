@@ -23273,7 +23273,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
 
     Non-vacuity is measured, not claimed: the mutation harness covers every class below — each one
     measured RED, not inferred from the code's shape (all five
-    operators, a shell `#` that truncates the argv, a backslash continuation,
+    operators, a shell `#` that truncates the argv, `$(…)`/`${…}`/`$VAR` and a backtick, a
+    backslash continuation,
     `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
     aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
@@ -23293,6 +23294,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     bump, step rename, a new unrelated job, an added `--dir` bundle, `python3 -u`, the `--dir=VALUE`
     spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
     expression), so the guard carries no re-cut obligation for ordinary maintenance.
+
+    The shell-EXPANSION family was measured separately — a `#` at two positions (which truncated the
+    executed argv while this test read the raw text and stayed GREEN), `$(printf -- '--no-git')`, a
+    backtick, `${IFS}`, `$X` and `${X}`: all seven now RED, and the legitimate edits above still
+    GREEN.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23345,6 +23351,19 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "no shell comment may sit in the gate command — bash drops the rest of the line, so every "
         "argument after the `#` is gone while this test still grades it: "
         f"{run!r}")
+    # ⛔ AND NO OTHER EXPANSION EITHER. `#` is not the only way bash builds an argv the text does
+    # not spell: `$(printf -- '--no-git')` hands the tool `--no-git` while this test reads a
+    # `$(…)` it cannot resolve, and `$X` / `${IFS}` do the same the moment such a variable exists
+    # in the runner's environment (measured: both spellings GREEN before this line). The one
+    # `${{ … }}` expression the command carries is RENDERED BY GITHUB before bash sees anything,
+    # and it is stripped into `bare` above, so refusing every remaining `$` (and a backtick, which
+    # needs no `$`) costs the legitimate command nothing and closes the class by construction
+    # instead of by enumerating the shells' expansions.
+    assert "$" not in bare and "`" not in bare, (
+        "the gate command may carry NO shell expansion — `$(…)`, `${…}`, `$VAR` and a backtick "
+        "each let bash execute an argv this test never grades (measured: `$(printf -- '--no-git')` "
+        "runs `--no-git`). The `${{ … }}` base fallback is GitHub-rendered and is stripped before "
+        f"this check: {run!r}")
     ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
     assert not ops, (
         "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
