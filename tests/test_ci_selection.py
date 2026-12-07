@@ -23178,6 +23178,16 @@ _SAFE_WORKFLOW_ENV = frozenset(
 #: The bare name matches `$X`, `${X}` and `"$X"` alike.
 _ENV_AND_PATH_SINKS = ("GITHUB_ENV", "GITHUB_PATH")
 
+#: The bundles the required step must keep reading. ADDING one is free; DELETING one silently stops
+#: that bundle's ordering half from running anywhere WITH history (the in-test arm passes
+#: `--no-git`), so the required set is asserted as a subset, not as an equality.
+_REQUIRED_BUNDLES = frozenset({"docs/evidence/7949-capstone", "docs/evidence/5087-hypothesis"})
+
+#: The runner classes the two load-bearing jobs may use. Both are GitHub-hosted today: a
+#: self-hosted/pool label on the only required check is a context that can sit queued (#10911) or
+#: a shell whose `python3` is a stub.
+_HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
+
 
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
@@ -23210,13 +23220,17 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
     costs a visible binary write in review.
 
-    Non-vacuity is measured, not claimed: 31 mutations were run against this test (all five
+    Non-vacuity is measured, not claimed: 37 mutations were run against this test (all five
     operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
-    gate step / aggregate step / job, `shell:`, `env:` hooks at step/job/workflow scope including
+    gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
+    aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
+    `changes|skipped|-` row), `shell:`, `env:` hooks at step/job/workflow scope including
     a `BASH_FUNC_` key, `container:` at both scopes, `fetch-depth: 1`, a deleted `--base-ref`, a
     sibling writer to `$GITHUB_ENV` AND to `${GITHUB_ENV}`/`${GITHUB_PATH}`, a checkout retargeted
     by `repository:` or pinned by `ref:`, the gate's job dropped from the aggregate's `needs:`, a
-    second invoking step, an extra aggregate step, `defaults.run.shell`) — every one RED, and four
+    second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
+    `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
+    leaves the hosted classes on either job) — every one RED, and four
     LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle) all
     GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
     """
@@ -23245,9 +23259,21 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
         f"replaces it, `| tee` hands it to the last stage (no `pipefail`), `&` backgrounds it: {ops} "
         f"in {run!r}")
-    assert "--base-ref" in run and "github.base_ref" in run, (
-        "the gate must be TOLD its base: without `--base-ref` it falls back to `origin/main`, so a "
-        f"PR against another branch is measured against the wrong epoch: {run!r}")
+    # ⛔ THE BASE IS GRADED BY VALUE, NOT BY TOKEN PRESENCE. `"--base-ref" in run` is satisfied by a
+    # SECOND occurrence appended after the real one, and argparse keeps the LAST — so
+    # `… --base-ref origin/main` would pin `origin/main` while the assertion still read green. The
+    # regex pins the one value that is correct: the PR's own base, with the fallback that makes a
+    # `push` event work (`github.base_ref` is empty there, and the bare form renders `origin/`,
+    # which resolves to nothing and exits 2 on every push to `main`).
+    base_args = re.findall(r"--base-ref\s+(\"[^\"]*\"|\S+)", run)
+    assert base_args == ['"origin/${{ github.base_ref || \'main\' }}"'], (
+        "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
+        f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
+        f"measures the wrong epoch: {base_args} in {run!r}")
+    assert set(re.findall(r"--dir\s+(\S+)", run)) >= _REQUIRED_BUNDLES, (
+        "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
+        f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
+        f"vs {re.findall(r'--dir\s+(\S+)', run)}")
     assert gate_step.get("if") in _ALWAYS_FORMS, (
         f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
     assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
@@ -23274,6 +23300,16 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         assert not ref or "github." in ref, (
             f"`{gate_job_id}`'s checkout must not pin an ARBITRARY `ref:` — the ordering half is "
             f"about THIS commit's ancestry: {with_}")
+
+    # The runner is the same knob `container:` is refused for (a runner whose `python3` is a stub
+    # exits 0 with the real check never running), plus the wedge one: a POOL
+    # label on the required aggregate is a context that can sit queued (#10911). Both jobs are
+    # GitHub-hosted today, and the allowance is those two labels — switching between them is free,
+    # leaving the hosted classes is the edit that needs a deliberate argument.
+    for jid in (gate_job_id, "python-ci-gate"):
+        assert jobs[jid].get("runs-on") in _HOSTED_RUNNERS, (
+            f"`{jid}` must stay on a GitHub-hosted runner — a self-hosted/pool label on the only "
+            f"required check is a context that can wedge, or a stub shell: {jobs[jid].get('runs-on')!r}")
 
     assert not gate_job.get("continue-on-error"), (
         f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
