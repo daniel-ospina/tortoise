@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15492-key-1796617617-p1227217-347ea014",
+  "_sha": "a915997a4a9022668afaff7148d37e229b7e8f6d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15492-key.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15492-no-ambient-prod-key"
+    },
+    {
+      "kind": "sha",
+      "value": "b2716eaf55bb56789c8e087475cb03618869902b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15492-key"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 21978,
+  "ended_at": 1796639595,
+  "exit_code": 0,
+  "heartbeat_at": 1796639595,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15492-key-1796617617-p1227217-347ea014",
+  "lease_until": 1796676195,
+  "pid": 1227217,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796617617,
+  "state": "DONE",
+  "tag": "15492-key",
+  "worktree": "/home/cmux/tortoise/.worktrees/15492-key"
+}
