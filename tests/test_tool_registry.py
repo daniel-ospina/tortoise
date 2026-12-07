@@ -234,7 +234,12 @@ class TestRegistryEquivalence:
         # BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
         # (`tools/curate_graph.py`) moved onto it. This is the owner's target count
         # reached: 27 MCP tools, 40 SDK methods.
-        assert len(TOOL_REGISTRY) == 27, f"Expected 27, got {len(TOOL_REGISTRY)}"
+        # ⛔ #15195 (2026-12-07, PR #15519): 27 -> 28 — the owner approved ONE new
+        # door, `tortoise_choices`, raising the target the way #3540 did. The
+        # amendment and its counts are recorded in
+        # `docs/product/canonical-mcp-tools.md`, and `high_water_counts` is raised
+        # explicitly in the same change — a re-cut cannot raise that pin alone.
+        assert len(TOOL_REGISTRY) == 28, f"Expected 28, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -2729,9 +2734,14 @@ class TestToolIdentity:
         # ⛔ #14919: the SERVED census 55 -> 54 and the LIVE write half 18 -> 17 —
         # `tortoise_ingest` is ARCHIVED, so it leaves BOTH: an archive has no forwarding
         # pointer, so unlike a retirement it does not swap a live writer for a shim.
-        assert len(WRITE_TOOL_NAMES) == 54, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        # #15195 (2026-12-07, PR #15519): SERVED 54 -> 55 and LIVE 17 -> 18 —
+        # `tortoise_choices` is a LIVE writer that arrives with no shim, so BOTH
+        # halves move by one (a retirement swaps a live writer for a shim and moves
+        # only LIVE). The capability is new: membership had no writer the fold could
+        # see before it (§8.0 of the design).
+        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 17, f"live write census moved: {len(live)}"
+        assert len(live) == 18, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2780,7 +2790,11 @@ class TestToolIdentity:
         # ⛔ #14919: 55 -> 54, the same archive (`tortoise_ingest`) — it was a WRITER, so
         # its departure leaves the derived case list one shorter; the loop below covers
         # every remaining writer, and this pin is what stops the loop covering nothing.
-        assert len(writers) == 54, writers
+        # ⛔ #15195 (2026-12-07, PR #15519): 54 -> 55 — `tortoise_choices` is a LIVE
+        # writer arriving with no shim, so the derived case list below covers one
+        # more writer. The sibling census arm above states the same pair from the
+        # other direction.
+        assert len(writers) == 55, writers
         for name in ("tortoise_index_files", "tortoise_dream",
                      "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"

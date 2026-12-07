@@ -2113,6 +2113,62 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         http_policy=False,
         sdk_method="mine_knowledge_from_directory",
     ),
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────────
+    #
+    # ⛔ APPENDED, for the same reason the #4282 batch above is: every entry
+    # keeps its line number, so the files that cite `tool_registry.py:NNNN` are
+    # not re-staled by a feature.
+    #
+    # WHY A DOOR AND NOT A `link_entities` ARM. `hasMember` is in the structural
+    # vocabulary, so `tortoise_link_entities` used to mint a membership edge with
+    # NO journal record — a set that has edges, prices nothing and never appears
+    # in `browse`. That arm now REFUSES (see `link_entities`'s `hasMember`
+    # guard) and this door is the one writer. It is also the shape the recorded
+    # consolidation decision (#4282) requires: ONE door per question, selected by
+    # a parameter — not four tools, and not an overloaded `link_entities`.
+    ToolDefinition(
+        name="tortoise_choices",
+        id="surface.choices",
+        description=(
+            "Record and edit a SET of things that are alternatives, "
+            "collaborators, or members of one arena. A set has a SOURCE (the "
+            "thing they are alternatives FOR) and a WORD that says what the "
+            "relationship is; the word alone decides how much belief the set "
+            "carries, so there is no charge parameter.\n\n"
+            "operation (default \"add\"): add | retire | merge. add records "
+            "members (re-adding one changes nothing); retire ends memberships "
+            "and DELETES the couplings and mitigation history that set recorded "
+            "for them — the reply counts both; merge retires `retire` and adds "
+            "`members` in one call — use it when two things became one.\n\n"
+            "word: competesWith (these are rivals, pick one), options (the "
+            "alternatives on a decision, pick one), hasPart (the source is made "
+            "of these), participants (these take part in the source arena — "
+            "candidates, NOT rivals), partner (these collaborate with the "
+            "source), chosen (the source settled on these). The same pair may "
+            "be rivals in one set and partners in another: that is co-opetition, "
+            "not a contradiction.\n\n"
+            "members accepts ids or names. source may be omitted to mean \"us\" "
+            "(the seeded organisation) — except for options/chosen, whose source "
+            "is the decision. `set` addresses one set by id (the id "
+            "graph_overview(section=\"choices\") prints) and is only accepted "
+            "on retire.\n\n"
+            "USE THIS, NOT tortoise_link_entities, for membership: a bare "
+            "`hasMember` edge carries no set record and is refused. USE THIS, "
+            "NOT tortoise_write_question, when a decision's options must be "
+            "mutually EXCLUSIVE: write_question records IMPL support edges, this "
+            "records the pick-one belief.\n\n"
+            "To READ a landscape — our competitors, which sets a member shares "
+            "with us, a decision's options and what it settled — call "
+            "graph_overview(section=\"choices\")."
+        ),
+        risk="write",
+        http_policy=True,
+        # Served by the SDK's PRIVATE `_choice_set_write` seam on purpose: the
+        # surface freeze counts TOOLS and PUBLIC methods, and the owner approved
+        # the tool (27 -> 28), not a 40th public method.
+        sdk_method="",
+    ),
+
     ToolDefinition(
         name="tortoise_check_connection",
         id="surface.check_connection",

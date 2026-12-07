@@ -22,6 +22,19 @@ reachable on a fresh graph (see `ARM_GAPS` in `tests/test_13036_capstone_v2.py`)
 
 CASES = [
     {
+        "tool": "tortoise_choices",
+        "args": {"operation": "add", "word": "competesWith", "members": ["@claim@"]},
+        "expect": {
+            "ok": False,
+            "receipt": "journal unavailable: this build cannot record the set's "
+                       "membership \u2014 no event log is armed, so nothing could "
+                       "survive a rebuild \u2014 arm the event log "
+                       "(`TORTOISE_EVENT_LOG_BASE_DIR`) or use a hosted graph, "
+                       "then retry",
+        },
+        "why": "§6.4/§9 `journal-less build`: this fixture's org SDK has NO event log armed, so the door REFUSES instead of writing a set that could not survive a rebuild — the third part names both remedies (arm `TORTOISE_EVENT_LOG_BASE_DIR`, or use a hosted graph). The success arm (`set created`) is not reachable on this seed for that reason, and is covered by `tests/test_15195_choice_sets.py` against a private lane whose SDK carries an event log (ARM_GAPS shape).",
+    },
+    {
         "tool": "tortoise_approve_merge",
         "args": {"candidate_id": "@claim@", "action": "reject"},
         "expect": {"error": "Point '@claim@' is not a dedup/temporal candidate"},
@@ -109,8 +122,27 @@ CASES = [
     {
         "tool": "tortoise_review_link_candidates",
         "args": {"kind": "connections"},
-        "expect": {"add.#": 1, "add.0.similarity": 1.0, "prune": []},
-        "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
+        # ⛔ NO `add.#` HERE (#15482). A COUNT over the whole queue is not this
+        # tool's contract and not a property of this seed: the queue also holds
+        # whatever ELSE clears the 0.72 band, and the seed's `calibrated` Point
+        # (`tests/test_13036_capstone_v2.py` `s["calibrated"]`) sits at 0.747
+        # under the dense bge-small cosine while the
+        # TF-IDF fallback puts it below the band — so the same tree answered
+        # `add.# = 3` on a CI runner that loads the model and `1` on a
+        # keyword-only box. The number graded WHICH SIMILARITY ARM LOADED, not
+        # the tool. What the arm must answer is arm-independent and is asserted
+        # below: the engineered pair is verbatim-identical, so it scores 1.000
+        # under either scorer, which `add.0.similarity` pins. (`add.0` is the
+        # MOST-SIMILAR row — `_review_add` sorts most-similar-first — so on a
+        # keyword-only box, where the queue holds one row, it is first vacuously;
+        # the ORDER itself is a dense-arm observation, not something this line
+        # exercises on both.) The depth row for this behaviour — the pair is
+        # proposed, its payload, the ordering, and that the CONNECTED pair is
+        # skipped — is `tests/test_13036_capstone_v2.py`'s
+        # `test_review_link_candidates_answers_both_directions`, where it is
+        # asserted over the pair itself rather than over a corpus total.
+        "expect": {"add.0.similarity": 1.0, "prune": []},
+        "why": "the engineered unconnected pair is proposed at full similarity (verbatim ⇒ 1.000 under the embedding cosine AND the TF-IDF fallback) — arm-independent — and `prune` is the empty list a crash would break. ⛔ LIMIT — the queue's LENGTH is not asserted: it is a function of the seeded corpus and of which similarity scorer loaded (#15482), not of this tool's contract; and `add.0` heading the queue is only meaningful on an arm whose queue holds more than one row (dense measured 3, keyword-only 1). The per-arm depth row in `tests/test_13036_capstone_v2.py` asserts the connected pair is skipped.",
     },
     {
         "tool": "tortoise_update_knowledge",
