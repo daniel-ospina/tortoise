@@ -291,15 +291,17 @@ _TOKEN_LESS_BY_DESIGN = {
     ("tests/test_projection.py",
      "test_inmemory_rebuild"): (
         1, "InMemoryProjection — no graph to wipe"),
-    # #15195's choice-set tests drive the wipe through this file's OWN fixture
-    # helper (`Lane.rebuild`, defined at the top of the file), whose token is one
-    # hop away: the helper calls
-    # `rebuild_all(str(self.events), confirm_destructive=True)` on a REAL
-    # embedded SDK, and the wipe it performs is documented by the sibling test
-    # below (`the :GraphEvent store is wiped by a rebuild`). The AST rule
-    # matches the caller by ATTRIBUTE NAME (`rebuild`), so it cannot see the
-    # token in the helper — the false block this records. Dropping the helper's
-    # token still REDS (its enclosing function is not allowlisted).
+    # #15195's choice-set tests drive the wipe through the keyed file's OWN
+    # fixture helper (`Lane.rebuild`, defined at the top of
+    # `tests/test_15195_choice_sets.py`), whose token is one hop away: the helper
+    # calls `rebuild_all(str(self.events), confirm_destructive=True)` on a REAL
+    # embedded SDK. That the call IS the whole-graph wipe is stated by the THIRD
+    # row below, whose own docstring reads "the `:GraphEvent` store is wiped by a
+    # rebuild" — a docstring in the KEYED file, not in this one, so it is not a
+    # sibling of these rows. The AST rule matches the caller by ATTRIBUTE NAME
+    # (`rebuild`), so it cannot see the token in the helper — the false block
+    # this records. Dropping the helper's token still REDS (its enclosing
+    # function, `rebuild`, is not allowlisted).
     ("tests/test_15195_choice_sets.py",
      "test_a_rebuild_reproduces_membership_liveness_and_charge"): (
         1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
