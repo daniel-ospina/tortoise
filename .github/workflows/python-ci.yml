@@ -231,9 +231,9 @@ jobs:
     # an earlier cut of #10186 did exactly that, but this job also owns the
     # capstone pre-registration gate step: any `env:` key at job scope sits
     # ABOVE that gate and can hook its interpreter or shell, so
-    # `tests/test_capstone_preregistration_9075.py::_SAFE_JOB_ENV` is empty for
-    # every job and a job-scope lever reds a required fast shard (measured: 44
-    # reds in that pin at head `3eaf43fda`). Step scope on BOTH emitters is the
+    # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
+    # refuses a job-scope `env:` outright (measured: 44
+    # reds in that rule at head `3eaf43fda`). Step scope on BOTH emitters is the
     # shape that keeps the gate clean AND the lever live;
     # `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`
     # discovers the emitters from their `run:` commands, so a third one added
@@ -5381,11 +5381,11 @@ jobs:
   # IT IS A SEPARATE JOB, NOT A STEP ON THE AGGREGATE, for two structural reasons:
   #   * the aggregate's whole design is that its `needs:`+LEGS table IS its claim, and
   #     it carries NO checkout and NO tooling — a step that runs repo code there would
-  #     be the first, which is why its step list is digest-pinned by
-  #     tests/test_capstone_preregistration_9075.py (a step in that job can export
-  #     `BASH_ENV` and make the required check exit 0 over a red leg);
+  #     be the first — that is why a step list was ever pinned (a step there can export
+  #     `BASH_ENV` and make the required check exit 0 over a red leg). The byte-digest copy
+  #     was deleted as a treadmill; `test_ci_selection.py`'s ONE-step assertion remains;
   #   * the verdict needs a checkout of THIS repo and of a PINNED agent-infra, and
-  #     giving the aggregate those steps is exactly the surface that pin refuses.
+  #     giving the aggregate those steps is exactly the surface that rule refuses.
   # So the aggregate consumes this job as one more need, and treats ITS result as the
   # one failure that can never be deferred (a verdict cannot ask itself).
   #

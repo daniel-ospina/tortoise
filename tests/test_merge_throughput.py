@@ -4359,9 +4359,10 @@ def test_the_allowance_value_is_the_spelling_the_pip_gate_accepts():
     """#15284: the docs guard's pinned value is the spelling the pip gate's OWNER accepts.
 
     `.github/scripts/pip-constraints-check.py` decides the one accepted spelling and refuses a
-    workflow that stops exporting the file. The same value is stated in three places by necessity
-    (that gate, `tests/_docs_drift_step.py`, and the capstone pin for `python-ci.yml`), so a change
-    to the spelling has to move all three — and this arm makes the coupling mechanical: the gate's
+    workflow that stops exporting the file. The same value is stated in two places by necessity
+    (that gate and `tests/_docs_drift_step.py` — the third, the capstone pin for `python-ci.yml`,
+    went with the CI-shape pin this repo deleted), so a change
+    to the spelling has to move both — and this arm makes the coupling mechanical: the gate's
     own `_accepted_value()` is fed this constant, so a spelling this guard pins but the gate would
     refuse reds HERE, at the guard that would have false-blocked the tree.
     """
