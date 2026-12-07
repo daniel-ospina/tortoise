@@ -189,15 +189,6 @@ version: 1
 # pin; it held no `durations` entry when this clause was written — the sweeps since have measured it) and,
 # the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
-# own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S: it sits in BOTH pools (measured at this head:
-# `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`, reverse `[]`; on the base this delta was
-# measured against the forward set was `['test_mcp_surface_eval.py']` and the reverse `[]`),
-# so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
-# and is re-attributed here — beside the ONE added member THIS delta carried on the base it was
-# measured against (at this head that delta is `[]`, per the supersession note above),
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
-# which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
-# and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
 # own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S:
 # at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_15429_search_wire_shape.py']`,
@@ -206,10 +197,10 @@ version: 1
 # `tests/test_15429_search_wire_shape.py` (a `core` REGISTRATION and NOT a `durations` row, so it
 # packs at the flat `DEFAULT_FAST_WEIGHT`; `test_mcp_surface_eval.py` carries a row on BOTH sides
 # at this head, having landed with `#15434`) — the verb
-# packs seven shards at 946.7 s (a, b, c, d, f, i, j) and five at 946.6 s (e, g, h, k, l), so
-# `ceil(946.7/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs nine shards at 946.8 s (a, b, f, g, h, i, j, k, l) and three at 946.9 s (c, d, e), so
+# `ceil(946.9/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.7 = 2.0281) on every one of the twelve shards, so the two agree by construction
+# (1920 / 946.9 = 2.0277) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
