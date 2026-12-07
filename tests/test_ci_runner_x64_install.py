@@ -5633,8 +5633,16 @@ def test_the_runbooks_verify_it_read_refuses_on_this_tree(tmp_path: Path):
     `#13098`, `#13596`, `#14559`, `#14585`, `#14733`, `#15287` — two of which did not re-derive
     it at all) and its sibling figure had rotted twice. A dated prose
     figure measures the TREE, not the product: nothing about the tool got safer when the number
-    matched, and every legitimate CI edit bought a hand re-cut. Both figures were corrected to
-    the measured values in the same change; keeping them true is now the document's own business.
+    matched, and every legitimate CI edit bought a hand re-cut. ⛔ This change did NOT correct
+    those figures — they were ALREADY the measured values at the base (`b3d19b63e4`), and this
+    diff does not touch either line. Keeping them true is the document's own business.
+
+    ⛔ AND THE DOC↔BEHAVIOUR HALF WENT WITH THEM, which is a REAL loss and is stated here rather
+    than left silent: the old test also asserted that the runbook's *Verify it* section tells the
+    operator this read REFUSES (`exit 4`, `STATIC label set`, no per-label rows). No test reads
+    `docs/ops/ci-runner-x64.md` for that any more, because asserting what a page SAYS is measuring
+    the artifact about the product — the class this PR deletes. The BEHAVIOUR is still graded
+    below, on this tree, which is the half that can be wrong in the tool.
 
     What is KEPT is behaviour — the read the page instructs the operator to run, on the tree it
     ships in, must refuse (4) with `STATIC label set` and print NO per-label answer rows, because
@@ -5648,7 +5656,7 @@ def test_the_runbooks_verify_it_read_refuses_on_this_tree(tmp_path: Path):
     )
     assert r.returncode == 4, (
         "`--status` on THIS tree must refuse (4) rather than report coverage over the blocks it "
-        f"could not read — the runbook says so; got {r.returncode}: {r.stderr}"
+        f"could not read; got {r.returncode}: {r.stderr}"
     )
     assert "STATIC label set" in r.stderr, r.stderr
     assert "online runner(s)" not in r.stderr, (
