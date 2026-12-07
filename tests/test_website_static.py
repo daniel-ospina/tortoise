@@ -25192,12 +25192,15 @@ class TestCssDesktopReachAndSpecificity:
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
             ("flex-basis: 100%", True),        # CONTAINER_RELATIVE: flex-basis
             ("height: 100%", True),            # CONTAINER_RELATIVE: height
-            # The value is a FUNCTION, not a bare percentage: `_is_nonzero_percentage`
-            # documents `calc(100% - 2rem)` by name (it keeps the call whole and
-            # reads the percentage INSIDE it), and nothing else in this row or in
-            # the baseline class reaches that scan. A mutant that treats any value
-            # carrying `(` as inert stayed GREEN on the 14-case row — the arm the
-            # collapse dropped and had to put back (#14948 review P1).
+            # The value carries a FUNCTION. `_is_nonzero_percentage` is an
+            # unanchored `_PERCENT_RE.finditer` over the RAW value, and its own
+            # docstring claims exactly this spelling (`calc(100% - 2rem)`
+            # included) — a claim that holds only while that scan stays
+            # unanchored. `height: 100%` reaches the same scan, so what this arm
+            # adds is the only case in the row whose value carries `(`: measured,
+            # a mutant that treats such a value as inert flips EXACTLY this case
+            # and no other (#14948 review P1). Drop it and a reader that stops
+            # seeing a percentage inside a function loses its only guard.
             ("height: calc(100% - 2rem)", True),
             ("block-size: 100%", True),        # CONTAINER_RELATIVE: block-size
             ("min-height: 100%", True),        # CONTAINER_RELATIVE: min-height
