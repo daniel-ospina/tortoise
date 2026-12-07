@@ -259,7 +259,7 @@ failure is false negatives on a minority class.
 
 Append-only ledger. Entries are timestamped and source-tagged.
 
-- **2026-12-01 · code · `tortoise/extractor_v2.py`** — S1 composed-prompt render measured: `S1_TMPL` 2,699 chars, `_granularity_text` 4,132 chars; `{memory_granularity}` at 16.0 %, `OPERATIONAL KNOWLEDGE` at 37.1 %, `De-emphasize process` at 57.6 % — **these three are percentages OF `S1_TMPL` (2,699 chars), not of the rendered prompt**; the rendered-prompt figures are in §"Position matters" (75.1 % / 83.2 %) (553 chars after the durable slot). Command in `docs/evidence/14936/s1-composed-prompt.md`.
+- **2026-12-01 · code · `tortoise/extractor_v2.py`** — S1 composed-prompt render measured: `S1_TMPL` 2,699 chars, `_granularity_text` 4,132 chars; `{memory_granularity}` at 16.0 %, `OPERATIONAL KNOWLEDGE` at 37.1 %, `De-emphasize process` at 57.6 % — **these three are percentages OF `S1_TMPL` (2,699 chars), not of the rendered prompt**; the rendered-prompt figures are in §"Position matters" (75.1 % / 83.2 %) — and **the prohibition begins 552 chars after `OPERATIONAL KNOWLEDGE`** (offsets 5106 → 5658), which is invariant even though the pack offsets are not. Command in `docs/evidence/14936/s1-composed-prompt.md`.
 - **2026-12-01 · code · `tortoise/extractor_v2.py`** — `_granularity_text()` does **not** contain the prohibition; it injects pack prose + `STATE_VALUE_CARVE_OUT` + `SHORT_SESSION_FACT_RULE` + `_pack_hints_text`. The prohibition is a literal in `S1_TMPL`. A second, narrower token list lives in `S2_TMPL` with a strip-don't-drop clause; the class-level S2/S4 filter is `ANTI_ROUTINE_EXCLUSION`, whose header records that S1 deliberately does not get it.
 - **2026-12-01 · code · `packs/*/manifest.yaml`** — all seven packs declare `ontology.memory_granularity`. Five declare a durable operating-model fragment (`dev` delivery-flow shape; `venture` action-item ownership; `portfolio` "by whom"; `product-strategy` delivery chain; `agent-ops` rule + reasoning). Four declare coordination steps as **Ephemeral logistics** (`product-strategy` meeting, `pm` assignment, `agent-ops` approval, `venture` meeting), with `marketing` adjacent (*"scheduling logistics"*).
 - **2026-12-01 · code · `tortoise/batch_ingest.py`** — the production per-file indexer *"spends no model tokens — it embeds and files"*; *"wiring extraction DOES need a second change"* (`#14431` P3). A2b therefore FALSE at this head.
@@ -385,3 +385,12 @@ comment `7484407697` *at 2026-12-01*; that comment is the **2026-12-07** DECISIO
 07 Dec relay). A lane chasing a "2026-12-01" comment would land on nothing. The entry now names all four
 with their real dates and states the conclusion they support: the per-pack axis and the loss statement are
 **recorded on the issue**, not merely relayed.
+
+## Review — fourth post-hoc cycle at the PR's head (fresh context), 1 clarification
+
+The cycle found no new defect in this brief and verified its citations (`#14936`'s four comment ids at their
+real dates, the `OVERRIDES:` marker, the ladder recount, the S1 render, the code citations, markdownlint).
+It flagged one figure as **unre-derivable**: *"(553 chars after the durable slot)"* named no origin. Replaced
+with a derivation a reader can re-run and that is invariant: **the prohibition begins 552 chars after
+`OPERATIONAL KNOWLEDGE`** (offsets 5106 → 5658). An unexplained number is not evidence, however close to
+right it is.

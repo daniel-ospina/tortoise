@@ -34,7 +34,8 @@ an owner decision at the Scope gate (§11).
 > not evidence; it is a report.
 >
 > ⚠️ **Stale as of 2026-12-07, and the relay it asked for has been posted.** `#14936` now carries **four**
-> comments, two of them DECISION RELAYs (comment `7484407697` and its correction). Read the "zero comments"
+> comments: two are headed DECISION RELAY (`7334491349`, `7484407697`), one is the correction to the second
+> (`7484525921`), and the 2026-12-01 status comment carries the first relay (`7328560624`). Read the "zero comments"
 > finding above as the **2026-12-01 state it was measured in**, not as the issue's present state — the
 > per-pack axis has since been relayed onto the issue and is no longer "relayed, not recorded".
 
@@ -227,8 +228,9 @@ Three owner statements are load-bearing here and **none is recorded in the repo*
 framing (§1), the over-filtering loss statement (§7), and the axis question — *"we can organise per
 document source but perhaps is more per-pack? (core+packs)"* — which is quoted **here** because this is
 where the axis question is argued (§3.2 states the recorded scope it bears on). `#14936` had **zero
-comments** when this was written (**verified 2026-12-01**; it now carries four, two of them DECISION
-RELAYs — see the ⚠️ note in the header). All three come from **this lane's dispatch**.
+comments** when this was written (**verified 2026-12-01**; it now carries four, with the relay posted as
+`7328560624` and carried by the two DECISION RELAY comments — see the ⚠️ note in the header). All three come
+from **this lane's dispatch**.
 
 **DECISION RELAY applies: they must be posted onto `#14936`** so the next lane reads them from the issue
 rather than re-deriving them from a session. Until that comment exists, the per-pack axis is a *question*,
@@ -445,8 +447,10 @@ until surface 2 rules**, since B′ without B is alternative E.
 1. **Locate the cause (A1).** Read one real S1 narrative for a business document with a business pack
    installed; compare against the source. Instruction, cap (`_S1_MAX_TOKENS`), layer order, or
    `ANTI_ROUTINE`?
-2. **The 8,000-char transcript cap.** Quantify the share of the target source class that falls over it
-   (already 9/50 in `14343`; extend to the class we intend to serve).
+2. **The 8,000-char transcript cap.** Quantify the share of the target source class that falls over it.
+   ⚠️ **Do not reuse 9/50 as that share:** the 9/50 measured in `14343` are the **under-cap** documents that
+   *carry* the `SOURCE TRANSCRIPT` block — the other ~41 are over-cap and carry none. The number to produce
+   is the over-cap share of the class we intend to serve.
 3. **The composed prompt (A3 — the minimal experiment).** Render S1 with `product-strategy` installed and
    show the pack block and the prohibition co-occurring. **The pack block renders *before* the
    prohibition**, so ordering is arguable and must be observed, not assumed.
@@ -584,3 +588,14 @@ default in `40-60`; no suite covers these docs) are unchanged.
 | # | finding | fix |
 |---|---|---|
 | 1 | P2 — the Cycle-7 row 1 fixed a stale count with **another count** (*"the report records four runs"*), which went stale the moment a fifth run was appended | the count is **removed** from all three sites (this row, Cycle-4 row 2, and the ladder sentence): the report itself is the record, and any total restated in prose re-stales on the next append |
+
+### Cycle 9 — fourth post-hoc review at the PR's head (fresh context), 2 findings, both fixed
+
+| # | finding | fix |
+|---|---|---|
+| 1 | **P2 — the Research hand-off inverted the one direction correction this epic rests on.** Item 2 said *"Quantify the share of the target source class that falls over it (already 9/50 in `14343`)"* — but the 9/50 are the **under-cap** documents that *carry* the `SOURCE TRANSCRIPT` block; the other ~41 are over-cap and carry none. This is the last live site where the inverted direction survived (Scope §7.1 and the S1 evidence both state it correctly) | item 2 now forbids reusing 9/50 as the over-cap share and names what the number must measure |
+| 2 | P2 — the staleness note called the **correction** one of the two DECISION RELAYs. By its own headings, the DECISION RELAY comments are `7334491349` and `7484407697`; `7484525921` is *"CORRECTION to the relay above"*, and `7328560624` is the 2026-12-01 status comment that carries the first relay | both sites name the four comments by id and by their real role |
+
+**Both are the same class as cycles 6–8 — a claim left standing in a section a correction did not revisit —
+and finding 1 is the one that mattered:** it is the only place where the direction of the measured defect was
+still stated backwards, in the *hand-off* rather than in the argument.
