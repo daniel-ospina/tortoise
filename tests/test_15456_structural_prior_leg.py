@@ -190,10 +190,20 @@ class _MintingRefusedGraph:
         self._read = graph._query
 
     def query(self, cypher, *args, **kwargs):
-        if "collect(DISTINCT o.name)" in str(cypher):
+        # ⛔ TWO statements on this leg's read path, and the guard must see BOTH:
+        # the point-SEED enrichment (`collect(DISTINCT o.name)`) AND the traversal
+        # itself (the correlated `CALL { WITH e … }` window). Guarding only the
+        # first left the invariant this double exists for UNTESTED on the
+        # statement the leg is named after — measured: `graph.ro_query(` →
+        # `graph.query(` at the traversal site reddened four arms whose doubles
+        # lack `.query`, and `test_the_enrichment_read_uses_the_read_verb` — the
+        # arm whose whole subject it is — stayed GREEN.
+        if ("collect(DISTINCT o.name)" in str(cypher)
+                or "CALL {" in str(cypher)):
             raise AssertionError(
-                "the enrichment read used the MINTING verb (`query`, GRAPH.QUERY) — "
-                "it is a pure read and must go through `ro_query`")
+                "a read on the structural-prior leg used the MINTING verb "
+                "(`query`, GRAPH.QUERY) — both the point-SEED enrichment and the "
+                "attachment traversal are pure reads and must go through `ro_query`")
         return self._write(cypher, *args, **kwargs)
 
     def ro_query(self, *args, **kwargs):
