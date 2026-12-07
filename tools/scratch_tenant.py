@@ -230,10 +230,6 @@ def ambient_credentials() -> list[dict]:
     return found
 
 
-def scratch_store() -> dict | None:
-    return read_store(_repo_root() / SCRATCH_STORE)
-
-
 def _presence(value: object) -> str:
     """`present` / `<none>` — the key ITSELF never reaches a stream, not even a prefix.
 
@@ -573,6 +569,11 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(f"✔ a scratch credential is already planted at {target} "
                   f"(org {existing.get('org_name') or existing.get('org_id')}) — reuse it, or pass "
                   "--force to mint a new tenant.")
+            # ⛔ The SAME trap the mint path names: the store resolves against the CWD, so a lane
+            # that reuses it from a subdirectory and then runs a bare CLI/SDK call falls through to
+            # the GLOBAL (production) store — the #15446 path. Announcing a reusable target without
+            # that warning is the one branch where `init` would say ✔ and stay silent about it.
+            _note_cwd_store_gap()
             return 0
         raise Refused(
             f"{target} holds a credential that is NOT a disposable target — {conflict}. Nothing "
@@ -633,17 +634,6 @@ _NON_KEY_STATE_LINE = {
                "a recovery token (the recoverable state `tortoise signup` handles); it is NOT "
                "absent."),
 }
-
-
-def _unreadable_store(target: Path) -> bool:
-    """A store that is THERE but cannot be read — the state `read_store` folds into `None`.
-
-    ⛔ `read_store` returns `None` for both "missing" and "corrupt", and the difference is the one
-    that matters: `down`/`init` already separate them (`target.exists() or target.is_symlink()`), and
-    a verb that reports a present store as ABSENT tells the operator the local store is empty while
-    key material sits on disk. Every reader of a store goes through this.
-    """
-    return read_store(target) is None and (target.exists() or target.is_symlink())
 
 
 def cmd_status(args: argparse.Namespace) -> int:
