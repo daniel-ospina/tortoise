@@ -323,16 +323,26 @@ refuses rather than printing `—` or a non-elevated block.
 
 ## 9. What is NOT measured (residuals, stated rather than assumed)
 
-- ⛔ **The vector arm's HNSW parameters are NOT production's, and this understates the vector
-  cost — so it does not weaken the verdict.** `VECTOR_DDL` pins `M: 4, efConstruction: 200`,
-  which is `#7846`'s own measured harness form; `tortoise/projection/__init__.py`'s
-  `_ensure_vector_index_api` emits `OPTIONS {dimension: 384, similarityFunction: 'cosine'}` and
-  sets **neither** knob, so production runs the engine defaults (16/200/10). `M` is
-  load-bearing for exactly the rebuild a restore performs — measured elsewhere at **436.5 s
-  (M=16/efC=200) vs 191.8 s (M=4)** for 20 000 x 384-d — and M=4 builds **cheaper**, so arm B/D
-  here are if anything *faster* than production would be. The "fulltext is 5.5× cheaper than
-  vector" direction therefore holds **a fortiori**; only the multiplier is a harness-M figure.
-  A later lane that needs the production number must re-measure with the projection's DDL.
+- ⛔ **The vector arm's HNSW parameters are NOT production's, and that direction UNDERSTATES the
+  vector cost — so it does not weaken the verdict.** `VECTOR_DDL` pins `M: 4,
+  efConstruction: 200`, which is `#7846`'s own measured harness form, not the production index.
+  The projection resolves its API through `_ensure_vector_index_api` (a RESOLVER, no DDL) and
+  creates through `_create_vector_index_api`, which tries the PROCEDURE form
+  (`CALL db.idx.vector.createNodeIndex('Point','embedding',384,'HNSW')`) first and the cypher
+  `OPTIONS {dimension: 384, similarityFunction: 'cosine'}` form only as a fallback — and **neither
+  pins `M` or `efConstruction`**, so production runs the engine defaults (16/200/10; see
+  `tests/test_7846_index_safe_restore_guard.py`).
+
+  ⛔ **Do NOT cite a restore time from this.** `M` is load-bearing for HNSW **BUILD** cost:
+  `tortoise/graph_storage.py`'s 2026-10-08 table — a **standalone build**, graph module **60001**,
+  20 000 x 384-d, `used_memory` delta with persistence off — puts **191.8 s at M=4 against 436.5 s
+  at M=16/efC=200**, about 2.3x. Those absolute seconds are **another engine's build**, and they
+  are ~65–10x off the operation this record measures: arm B's 20 000-node M=4 **restore** is
+  **1.887 s** here, and `#7846`'s own 20 000-node vector restore is **2.955 s**. So the carried fact
+  is the **M-effect** (cheaper at M=4), not the seconds — which is why arm B/D here are if anything
+  *faster* than production would be, making "fulltext is the cheaper index" hold **a fortiori** and
+  the 5.5x a harness-M figure rather than an inflated one. A later lane that needs the production
+  number must re-measure against the projection's DDL.
 - **There is no `RANGE` arm, so the range half of the §7 leg is NOT settled here.** The leg this
   record answers is stated in `SEARCH-ARCHITECTURE.md` §7 as *"if a kept `db.idx.fulltext` — **or a
   range** — index blocks a restore the way the vector index did"*, and `ARMS` carries four arms over

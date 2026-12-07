@@ -56,9 +56,10 @@ Usage::
 Exit codes: **2** INVALID HARNESS, on any of these — a count word kept against a list
 just drifts, so there is none: the server reports no graph module; an index was not
 populated before the restore; it did not come back populated after it; the payload did
-not come back whole; the bystander took no successful samples at all; or, on an INDEX
-arm, either no bystander query overlapped the restore window **or** that arm's worst
-overlapping query was not above its OWN idle baseline — which is fail-closed for BOTH
+not come back whole; either bystander probe (QUERY or PING — two INDEPENDENT refusals,
+not one) took no successful samples at all; or, on an INDEX arm, either no bystander
+query overlapped the restore window **or** that arm's worst overlapping query was not
+above its OWN idle baseline — which is fail-closed for BOTH
 "the instrument missed the block" and "the restore was shorter than the 50 ms poll",
 i.e. below this instrument's own resolution.
 
@@ -72,8 +73,11 @@ must show elevation over its own baseline or refuse.
 
 A missing reading on the cell a row's verdict rests on — the overlapping QUERY sample,
 and on an index arm its elevation over that arm's own idle — is a REFUSAL, never a
-proceed. The PING column is reported OPPORTUNISTICALLY: it prints "—" when no ping
-overlapped, and no row's verdict rests on it.
+proceed. The PING column is reported OPPORTUNISTICALLY in the sense that no row's verdict
+rests on it: it prints "—" whenever no ping overlapped a phase. ⚠️ That is NOT licence to
+run without it — an EMPTY PING sample set is its own exit-2 refusal (see the exit codes
+above), because a column of "—" from a probe that collected nothing is a missing reading,
+not a quiet one.
 """
 
 from __future__ import annotations
@@ -142,6 +146,13 @@ class TenantBystander:
         )
         self.ping_samples: list[tuple[float, float]] = []
         self.query_samples: list[tuple[float, float]] = []
+        # ⛔ TWO PROBES, TWO COUNTERS. These run on independent connections in independent threads
+        # and the two empty-sample refusals are SEPARATE branches, so one shared counter makes each
+        # branch report the other probe's failures too (measured: 6 query + 6 ping printed "12 failed"
+        # on the QUERY branch). `failures` stays the SUM, because `bystander_failed_samples` is a
+        # committed JSON key in every log and must not change.
+        self.ping_failures = 0
+        self.query_failures = 0
         self.failures = 0
         self._stop = threading.Event()
         self._ping_thread = threading.Thread(target=self._loop_ping, daemon=True)
@@ -153,6 +164,7 @@ class TenantBystander:
             try:
                 self.client.ping()
             except Exception:
+                self.ping_failures += 1
                 self.failures += 1
             else:
                 self.ping_samples.append(
@@ -169,6 +181,7 @@ class TenantBystander:
             try:
                 self.client_query.execute_command("GRAPH.QUERY", OTHER_GRAPH, cypher)
             except Exception:
+                self.query_failures += 1
                 self.failures += 1
             else:
                 self.query_samples.append(
@@ -385,7 +398,7 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
     if not bystander.query_samples:
         h._invalid_harness(
             f"the other-tenant QUERY probe took no successful samples in arm {arm!r} "
-            f"({bystander.failures} failed) — the DUMP and RESTORE block columns are the ones that "
+            f"({bystander.query_failures} failed) — the DUMP and RESTORE block columns are the ones that "
             f"rest on it, they would render `—`, and the arm would exit 0 with no reading on the "
             f"cell the verdict rests on"
         )
@@ -395,7 +408,7 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
         # missing reading is a refusal, never a proceed.
         h._invalid_harness(
             f"the bystander PING probe took no successful samples in arm {arm!r} "
-            f"({bystander.failures} failed) — the PING column would render `—` while the arm "
+            f"({bystander.ping_failures} failed) — the PING column would render `—` while the arm "
             f"exited 0"
         )
 
