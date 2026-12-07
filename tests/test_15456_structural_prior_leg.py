@@ -52,6 +52,7 @@ from __future__ import annotations
 import sys
 import uuid
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -79,7 +80,7 @@ class _NoProjectionSDK:
 class _MintResult:
     """What the WRITE verb hands back here: no rows, and no error either."""
 
-    result_set: list = []
+    result_set: ClassVar[list] = []
 
 
 class _BrokenGraph:
