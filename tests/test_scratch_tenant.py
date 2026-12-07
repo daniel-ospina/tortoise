@@ -910,7 +910,7 @@ def test_git_reads_do_not_inherit_an_ambient_git_dir(clean_env, monkeypatch):
         "the git read inherited GIT_DIR and answered about a different checkout")
 
 
-def test_a_nul_in_the_store_is_a_refusal_not_a_traceback(clean_env):
+def test_a_nul_in_the_store_is_a_refusal_not_a_traceback(clean_env, capsys):
     """A NUL makes `subprocess.run` raise `ValueError`, which `main()` does not catch.
 
     `main()` catches only `Refused`, so an unguarded exec turns this into a raw traceback — the
@@ -919,3 +919,46 @@ def test_a_nul_in_the_store_is_a_refusal_not_a_traceback(clean_env):
     _store(clean_env / ".tortoise", org_id="org-throwaway", api_key="tt_a\x00b")
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", "pass"]) == 1, (
         "a NUL-bearing key raised out of main() instead of refusing")
+    # ⛔ Name the VALUE, not merely "it refused": both the pre-check and the widened handler produce
+    # a refusal, so asserting only the exit code pins neither half. The pre-check is what tells the
+    # operator WHICH value is bad.
+    captured = capsys.readouterr()
+    assert "NUL" in captured.err and "TORTOISE_API_KEY" in captured.err, captured.err
+
+
+def test_a_padded_copy_of_the_ambient_key_is_refused(clean_env, monkeypatch):
+    """A hand-copied ambient key with surrounding whitespace is the SAME credential.
+
+    `mcp_client.resolve_connection` returns `value.strip()`, so `"tt_live "` and `"tt_live"` are one
+    key to the client this tool aims. Comparing raw spellings let a store holding the production key
+    plus a trailing space read as a DIFFERENT tenant — so `run` announced the disposable tenant while
+    the child resolved the PRODUCTION key. `~/keys.env` is exactly how a padded value arrives
+    (`$(cat key)`, a pasted line), which is the shape the key comparison exists for.
+    """
+    _store(clean_env / ".tortoise", org_id="org-whoever", api_key="tt_production_key ")
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_production_key")  # no org_id: the keys.env shape
+    sentinel = clean_env / "child-ran"
+
+    assert scratch_tenant.main(
+        ["run", "--", sys.executable, "-c", f"open({str(sentinel)!r}, 'w').write('x')"]) == 1, (
+        "a store carrying the ambient production key plus whitespace was accepted as disposable")
+    assert not sentinel.exists(), "the child LAUNCHED and would resolve the production key"
+    assert scratch_tenant.main(["status"]) == 0  # a reporting verb still answers
+
+
+def test_a_non_string_key_is_corrupt_not_usable(clean_env, monkeypatch):
+    """The product's rule has a second half: a non-`str` `api_key` is CORRUPT, not a credential.
+
+    `tortoise/__main__.py::_resolve_config_path` raises `_ConfigError` for it and `mcp_client` skips
+    the candidate as "no config here", so calling such a store usable is the same
+    two-stories-about-one-file class — a ✔ for a store the CLI refuses with `Invalid config`.
+    """
+    (clean_env / ".tortoise").write_text(json.dumps({
+        "minted_by": "tools/scratch_tenant.py", "api_key": 12345, "org_id": "org-x",
+        "org_name": "agent-x"}))
+    sentinel = clean_env / "child-ran"
+
+    assert scratch_tenant.main(
+        ["run", "--", sys.executable, "-c", f"open({str(sentinel)!r}, 'w').write('x')"]) == 1, (
+        "a non-string api_key was treated as a usable credential")
+    assert not sentinel.exists(), "the child LAUNCHED with a non-string key"
