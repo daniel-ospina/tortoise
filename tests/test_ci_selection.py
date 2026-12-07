@@ -23397,11 +23397,14 @@ def _sibling_write_targets(text: str) -> list[str]:
     same false-PASS shape this PR exists to remove. What is graded: a REDIRECT (`>`, `>>`, `>|`,
     with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
     followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
-    long option (`--outp=`) — git 2.43.0 REFUSES that spelling for every read-only subcommand this
-    arm grades, though not with one message: `log`/`show` print `fatal: unrecognized argument`
-    (rc 128) while `diff` prints its `usage:` block (rc 129), because `--output` is a diff option
-    handled outside `parse_options`, so no abbreviation is expanded at all. Either way the arm's
-    lack of abbreviation support is a HEDGE here, not a measured hole
+    long option (`--outp=`) — and the property that makes that harmless is MEASURED rather than
+    inferred from a message catalogue: on git 2.43.0, across every read-only subcommand this arm
+    grades, NO spelling of that abbreviation creates the file, while the full `--output` does. The
+    refusals differ per subcommand (`fatal: unrecognized argument`, a `usage:` block, `error: unknown
+    option`, and `rev-parse` — which owns no `--output` — echoes the token and exits 0 writing
+    nothing), so this paragraph states the property and not a census of diagnostics; `--output` is
+    handled outside `parse_options`, so no abbreviation is expanded at all. The arm's lack of
+    abbreviation support is therefore a HEDGE here, not a measured hole
     — and any program that writes
     the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
     sibling arms' disclosed residual as a whole.
