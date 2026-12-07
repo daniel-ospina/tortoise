@@ -1044,7 +1044,7 @@ def _site_fact_text(rel: str, line: int) -> str:
 
     The statement span, plus — ONE level, no recursion — the body of every
     module-level constant that span NAMES. The second half is load-bearing and
-    was measured, not assumed: two of the TWELVE entries keep their Cypher in a query
+    was measured, not assumed: two of the FOURTEEN entries keep their Cypher in a query
     CONSTANT their statement executes — three constants between them
     (`session_source_migration._DEGREE` behind `_degree`, `_OUT_TYPES`/`_IN_TYPES`
     behind `_rel_types`), and the
