@@ -83,11 +83,23 @@ _NAME_ID_REFETCH = re.compile(
 
 
 
-def _about_decision(sdk, content: str, object_id: str) -> str:
-    """A decision Point aboutObject-linked to ``object_id`` (id-keyed write)."""
-    pid = sdk._create_point("decision", content)["id"]
-    sdk._get_proj().create_about_edge(pid, object_id, "aboutObject")
-    return pid
+def _about_decision(sdk, content: str, object_id: str,
+                    ended_at: str = "2026-12-01T00:00:00Z") -> str:
+    """A CONCLUDED decision about ``object_id`` (id-keyed write).
+
+    ⛔ #15147 S7 — this was a `pointKind: 'decision'` Point, and
+    `belief_timeline`'s population is concluded decision **Events** now
+    (`eventKind` naming a decision + `endedAt` + an outcome, design §1). This
+    file's subject is the NAME-KEYED IDENTITY READ (which carrier a coordinate
+    resolves to, and the refusal when it resolves to none or two), so the
+    fixture follows the served population rather than pinning the retired shape.
+    ``ended_at`` is explicit because the chain is ordered by it.
+    """
+    node = sdk.create_entity(
+        "event", content, eventKind="decision", startedAt=ended_at,
+        endedAt=ended_at, outcome="none", status="live",
+        aboutObject=object_id)["node"]
+    return node.get("eventId") or node.get("id")
 
 
 class TestThe12120UnaddressableTimelineFallback:
@@ -109,10 +121,13 @@ class TestThe12120UnaddressableTimelineFallback:
         # An id-less stub whose name IS the folded spelling ("widget"), asked for
         # as "The Widget": the resolver admits it (fold-equal), the raw arms miss.
         g.query("CREATE (o:Object {name:'widget', objectKind:'company'})")
-        pid = sdk._create_point("decision", "the widget should ship in Q1")["id"]
+        # ⛔ A raw writer, so the record is written raw too — and it is an
+        # `:Event` because that is `belief_timeline`'s population (#15147 S7).
         g.query(
-            "MATCH (p:Point {id:$pid}), (o:Object {name:'widget'}) "
-            "MERGE (p)-[:aboutObject]->(o)", params={"pid": pid})
+            "MATCH (o:Object {name:'widget'}) "
+            "CREATE (e:Event {id:'dec-widget', name:'the widget should ship in "
+            "Q1', eventKind:'decision', endedAt:'2026-12-01T00:00:00Z', "
+            "outcome:'none', status:'live'})-[:aboutObject]->(o)")
 
         ts = sdk._belief_timeline("The Widget")
         assert [e.get("content") for e in ts] == [
@@ -129,10 +144,11 @@ class TestThe12120UnaddressableTimelineFallback:
         g.query(
             "CREATE (o:Object {name:'zeta', objectKind:'company', "
             "aliases:['omega corp']})")
-        pid = sdk._create_point("decision", "omega should ship in Q2")["id"]
         g.query(
-            "MATCH (p:Point {id:$pid}), (o:Object {name:'zeta'}) "
-            "MERGE (p)-[:aboutObject]->(o)", params={"pid": pid})
+            "MATCH (o:Object {name:'zeta'}) "
+            "CREATE (e:Event {id:'dec-omega', name:'omega should ship in Q2', "
+            "eventKind:'decision', endedAt:'2026-12-01T00:00:00Z', "
+            "outcome:'none', status:'live'})-[:aboutObject]->(o)")
 
         ts = sdk._belief_timeline("The Omega Corp")
         assert [e.get("content") for e in ts] == [
@@ -200,8 +216,10 @@ class TestBeliefTimelineIdentityRead:
         """
         sdk = sdk_factory()
         obj = sdk._create_object("Acme", "company")
-        _about_decision(sdk, "Acme should ship in Q1", obj["id"])
-        _about_decision(sdk, "Acme should ship in Q2", obj["id"])
+        _about_decision(sdk, "Acme should ship in Q1", obj["id"],
+                        ended_at="2026-12-01T00:00:00Z")
+        _about_decision(sdk, "Acme should ship in Q2", obj["id"],
+                        ended_at="2026-12-02T00:00:00Z")
         timeline = sdk._belief_timeline("Acme")
         assert [t["content"] for t in timeline] == [
             "Acme should ship in Q1", "Acme should ship in Q2"]

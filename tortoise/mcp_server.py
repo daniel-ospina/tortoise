@@ -5913,21 +5913,30 @@ def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
-                           choice: int) -> dict:
+                           choice: int,
+                           option_entities: Any = None) -> dict:
     """File a simple decision directly to the graph.
 
-    Creates decision + options + evidence + IMPL edges atomically.
-    For low-stakes decisions where the answer is clear — no EP,
-    no calibration, no research cycles. Under 5 graph operations.
+    Writes the decision as an ``:Event {eventKind: decision}`` concluded at the
+    chosen option (an ``endedAt``, the ``outcome`` slot and the lifecycle word),
+    one ``consideredIn`` participation edge per option, one ``WorkItem`` entity
+    per option description (or — when ``option_entities`` is passed — no new
+    option node at all), and one ``statement`` Point per evidence string with an
+    IMPL edge to the chosen option. No ``pointKind: option`` is minted (#15147
+    S6). Under 5 graph writes per option.
 
     options: list of option descriptions (e.g. ["JSON", "YAML", "TOML"])
     evidence: list of evidence statements supporting the choice
     choice: 0-indexed option index (e.g. 0 = JSON)
+    option_entities: ids of EXISTING entities to use as the options; when this is
+        passed the option lists are read positionally and nothing is created
 
-    Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+    Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
     """
     options = _parse(options)
     evidence = _parse(evidence)
+    if option_entities is not None:
+        option_entities = _parse(option_entities)
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
     if isinstance(options, list) and len(options) > MAX_FILE_DECISION_OPTIONS:
@@ -5939,7 +5948,10 @@ def tortoise_file_decision(options: Any, evidence: Any,
                                     f"({MAX_FILE_DECISION_EVIDENCE})",
                            "code": ERR_QUOTA})
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
-                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])), options, evidence, choice)
+                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])),
+                   options, evidence, choice, **(
+                       {} if option_entities is None
+                       else {"option_entities": option_entities}))
     # #3926: gate on the typed failure result, never on key presence.
     if not isinstance(result, _SafeError):
         # #3784: this call IS the observation — a decision was filed.
@@ -5953,17 +5965,17 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     """File a human approval of a planning artifact to the graph (#531).
 
     Records an Event (eventKind: humanApproval) with full provenance
-    (approver, artifact, approved claims), creates a decision Point
-    (pointKind: humanApproval) that seeds grounding and carries an EP
-    evidence prior, and fans out unidirectional IMPL edges (label
-    approvedBy) from the approval Point to the approved claim Points so
-    dependent claims strengthen.
+    (approver, artifact, approved claims), carries the EP evidence prior on that
+    Event, and fans out unidirectional IMPL edges (label approvedBy) from it to
+    the approved claim Points so dependent claims strengthen. ⛔ No decision
+    Point is created any more (#15147 S7: a decision IS an Event), so
+    `decision_point_id` in the reply is always null.
 
     approver_id: Subject id of the human approving
     artifact_id: Object id, or the url of the document Source, of the artifact
         being approved
     point_ids: claim Point ids being approved
-    decision_content: optional content override for the decision Point
+    decision_content: optional content override for the approval record
 
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
@@ -9199,28 +9211,62 @@ def tortoise_refresh_confidence(scope: str | None = None,
     return tortoise_set_point_baseline(point_id, alpha, beta)
 
 
-def tortoise_write_question(options: Any, evidence: Any, choice: int) -> dict:
+def tortoise_write_question(options: Any, evidence: Any, choice: int,
+                            option_entities: Any = None) -> dict:
     """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
     Was `tortoise_file_decision` — it was filing a *question* and calling it a
-    decision (`beta-sdk-surface.md`). The body is that handler, unchanged: a
-    question Point, one Point per option, one per evidence statement, and the IMPL
-    edges between them, written atomically.
+    decision (`beta-sdk-surface.md`). The body is that handler, and since #15147
+    S6 it writes the decision MODEL rather than the retired one: the decision is
+    an `:Event {eventKind: decision}` concluded at the chosen option, each option
+    is an ENTITY joined by a `consideredIn` participation edge (one draft
+    `WorkItem` per description, or the existing ids in `option_entities`), and the
+    evidence statements are `statement` Points IMPL'd to the CHOSEN OPTION —
+    reasons never hang off the decision (`ONTOLOGY.md` §2). No `pointKind: option`
+    is written.
+
+    Returns {decision_id, outcome, option_ids, evidence_ids}.
     """
-    return tortoise_file_decision(options, evidence, choice)
+    if option_entities is None:
+        return tortoise_file_decision(options, evidence, choice)
+    return tortoise_file_decision(options, evidence, choice,
+                                  option_entities=option_entities)
 
 
 def tortoise_record_decision(approver_id: str, artifact_id: str, point_ids: Any,
                              decision_content: str | None = None) -> dict:
     """Record that a question was resolved — the human-approval record (#4282 row 21).
 
-    Was `tortoise_file_human_approval`. The body is that handler, unchanged: an
-    Event (eventKind humanApproval) with full provenance, a decision Point that
-    carries an EP evidence prior, and unidirectional IMPL (approvedBy) edges to
-    the approved claims.
+    Was `tortoise_file_human_approval`. The body is that handler: an Event
+    (eventKind humanApproval) with full provenance, the EP evidence prior carried
+    on that Event, and unidirectional IMPL (approvedBy) edges to the approved
+    claims. ⛔ It no longer creates a decision Point (#15147 S7), so
+    `decision_point_id` in the reply is null.
     """
     return tortoise_file_human_approval(approver_id, artifact_id, point_ids,
                                         decision_content)
+
+
+def tortoise_rank_options(decision: str) -> dict:
+    """Rank the options one decision is weighing, against each other (#15147 S9).
+
+    Read-only: a what-if scenario over the decision's committed neighbourhood plus
+    its own drafts, boundary held still, writing no posterior, no edge message, no
+    journal record and no dirty flag. Each row is
+    {option_id, rank, confidence, role, basis}, and `basis` is mandatory — it says
+    the number came from a `scenario`, which per-node basis it stood on, and the
+    `ep_version` it stood on, so a what-if number can never be read as this
+    graph's belief. `role` (considered / selected / rejected) is DERIVED from the
+    decision's `outcome` slot, never stored.
+
+    `decision` takes a decision Event's id (or eventId). Anything that is not
+    `eventKind: decision` is refused — including a retired `pointKind: decision`
+    Point, which is named as such rather than silently ranked.
+
+    Returns {decision_id, outcome, options, menu, basis, boundary, scope,
+    non_participating, unresolved}.
+    """
+    return _safe(_get_org_sdk()._rank_options, decision)
 
 
 _GET_TYPES = ("point", "operator", "entity", "event", "session",
@@ -9436,11 +9482,17 @@ def tortoise_promote_point(point_id: str) -> dict:
 
 
 def tortoise_belief_timeline(topic: str, limit: int = 50) -> dict:
-    """Dated, ordered belief chain for a topic (J-4, #786/#787).
+    """Dated, ordered chain of DECISIONS about a topic (J-4, #786/#787).
 
-    Decision Points aboutObject-connected to the topic entity, validFrom-
-    ordered (superseded priors kept visible via the CORRECTS chain), each
-    with {content, pointKind, validFrom, status, linked_by, related}.
+    Concluded decision Events (`eventKind: decision`, `endedAt` set and an outcome
+    recorded) aboutObject-connected to the topic entity, oldest first, each with
+    {decision_id, content, eventKind, endedAt, outcome, status}. Since #15147 S7
+    the population is decision EVENTS, not Decision Points — a decision is an
+    Event now, so a Point-shaped read silently stopped matching new decisions.
+    `status` lets a concluded-then-replaced decision read as replaced, which is
+    how "which superseded which" is answered; a decision that ended WITHOUT an
+    outcome (called off, or replaced before concluding) did not conclude and is
+    not in the chain. `limit` is a newest-end window.
 
     ⛔ The rows are returned INSIDE ``{"result": [...]}``, and the annotation
     stays ``-> dict``, because `TortoiseSDK.belief_timeline` returns a LIST

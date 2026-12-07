@@ -203,10 +203,22 @@ def _digest_contents(sdk) -> list[str]:
 
 
 class TestDigestKeepsSdkDecisionShapes:
-    def test_file_decision_surfaces_decision_and_options(self, sdk):
-        """A file_decision() call leaves its 'Decision: …' point AND its
-        'Option N: …' rows in session recent_points (pre-fix the decision
-        point was filtered as rule noise; only options/evidence survived)."""
+    """⛔ #15147 S6/S7 — THE TWO WRITERS NO LONGER MINT POINTS, so the digest
+    carries them on the surface it already has for non-Point records.
+
+    `write_question` and `record_decision` used to leave a `pointKind: 'decision'`
+    Point (plus `option` Points) behind, and these two tests asserted those rows
+    survived the #2207 noise filter. Both writers file decision **Events** now
+    (design §1), so the record is in `recent_events`, and the only Points they
+    still mint are the evidence statements. The product claim of #2225 — a graph
+    full of decisions must not read as "no prior sessions" — is unaffected:
+    `no_prior_sessions` counts `recent_events` too (`sdk._session_context`), and
+    the third test below still proves the filter on the label-led Point shapes
+    that DO exist (a decide flow files them through `create_point`).
+    """
+
+    def test_write_question_surfaces_the_event_and_its_evidence_claims(self, sdk):
+        """The decision is an Event; its evidence is a Point — both in the digest."""
         res = sdk.write_question(
             ["adopt FalkorDB as the primary graph store",
              "keep the current store"],
@@ -214,20 +226,21 @@ class TestDigestKeepsSdkDecisionShapes:
              "the current store times out on write bursts"],
             choice=0,
         )
-        contents = _digest_contents(sdk)
-        assert any(c.startswith("Decision: adopt FalkorDB") for c in contents), (
-            f"decision point missing from digest: {contents}")
-        assert any("Option 1: adopt FalkorDB" in c for c in contents), contents
-        assert any("Option 2: keep the current store" in c for c in contents), \
-            contents
-        # The decision point itself is the point file_decision created.
+        ctx = sdk._session_context()
+        contents = [p.get("content", "") for p in ctx["recent_points"]]
+        assert any("FalkorDB survives the 10k-node benchmark" in c
+                   for c in contents), (
+            f"the evidence claim is a Point and must reach the digest: {contents}")
         assert any(
-            p.get("id") == res["decision_id"]
-            for p in sdk._session_context()["recent_points"]), contents
+            e.get("id") == res["decision_id"] or e.get("eventId") == res["decision_id"]
+            for e in ctx["recent_events"]), (
+            f"the decision Event is missing from the digest: {ctx['recent_events']}")
+        assert not any(p.get("id") == res["decision_id"]
+                       for p in ctx["recent_points"]), (
+            "the decision is still filed as a Point")
 
-    def test_human_approval_surfaces_approved_point(self, sdk):
-        """file_human_approval()'s default 'Approved: <artifact>' decision
-        point appears in recent_points (pre-fix: filtered as rule noise)."""
+    def test_record_decision_surfaces_the_approval_event(self, sdk):
+        """The approval is an Event carrying the artifact; no Point is minted."""
         claim = sdk._create_point("decision", "ship the scanner build to internal testing")
         subj = sdk._create_subject("daniel", "engineer")
         doc = sdk._create_document("scanner-release-2.4.1", "artifact")
@@ -236,12 +249,17 @@ class TestDigestKeepsSdkDecisionShapes:
             artifact_id=doc["id"],
             point_ids=[claim["id"]],
         )
-        contents = _digest_contents(sdk)
-        assert any(c.startswith("Approved: ") and doc["id"] in c
-                   for c in contents), (
-            f"approval point missing from digest: {contents}")
-        assert any(p.get("id") == res["decision_point_id"]
-                   for p in sdk._session_context()["recent_points"]), contents
+        assert res["decision_point_id"] is None, res
+        ctx = sdk._session_context()
+        approval = [e for e in ctx["recent_events"]
+                    if e.get("id") == res["event_id"]
+                    or e.get("eventId") == res["event_id"]]
+        assert approval, (
+            f"the approval Event is missing from the digest: {ctx['recent_events']}")
+        assert approval[0].get("eventKind") == "humanApproval", approval[0]
+        assert not any(p.get("id") == res["event_id"]
+                       for p in ctx["recent_points"]), (
+            "the approval is still filed as a Point")
 
     def test_decisions_only_graph_is_not_no_prior_sessions(self, sdk):
         """Second-order regression (#2225): a graph whose recent points are
@@ -272,7 +290,11 @@ class TestDigestKeepsSdkDecisionShapes:
     def test_rule_noise_still_filtered_beside_decision_shapes(self, sdk):
         """The #2207 filter keeps working: rule/config residue created in
         the SAME graph as decision shapes never reaches the digest."""
-        sdk.write_question(["adopt YAML"], ["schemas validate"], choice=0)
+        # ⛔ The label-led Point shape is written DIRECTLY: `write_question` files
+        # an Event now (#15147 S6), and the shape this test guards — a Point whose
+        # content leads with a decision label — is what a decide flow and any
+        # legacy writer still produce through `create_point`.
+        sdk._create_point("decision", "Decision: adopt YAML")
         for content in ("---", "*Gate: filed as child issue via `issue-creation`.",
                         "| Trigger | Must invoke |", "model: gpt-5",
                         "TORTOISE_DB_URI: docker://:x@localhost:6379/t",
