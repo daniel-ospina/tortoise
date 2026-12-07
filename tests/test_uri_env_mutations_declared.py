@@ -663,6 +663,18 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # run embedded-green), and neither the probe's `finally` nor the fixture's
     # restore lets the lane leak into a later docker-lane test.
     "test_13722_projection_open_round_trips.py": [r'os\.environ\["TORTOISE_DB_URI"]\s*=', r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"'],
+    # #15138: the filing-quality measurement's live half. `test_15138_filing_quality.py`
+    # is the same 8933/12360/12184/13722 shape a fifth time — a module-level live
+    # probe (set to `_PROBE_URI`, restore the previous value in a `finally`, pop when
+    # it was unset: 3 sites) plus the `proj` fixture, which re-points the lane at
+    # THIS test's own throwaway graph and restores it (3 more). DELIBERATE_URI is the
+    # point: the subject is what a REAL FalkorDB graph's `:Point`-only shape looks
+    # like — the six classes the capture receipt reports are derived from counts a
+    # server answers, so an embedded or URI-less run would classify nothing and
+    # prove nothing. An unreachable lane degrades to `LIVE = False` (the arms
+    # `skipif`, they never run embedded-green), and neither the probe's `finally`
+    # nor the fixture's restore lets the lane leak into a later docker-lane test.
+    "test_15138_filing_quality.py": [r'os\.environ\["TORTOISE_DB_URI"]\s*=', r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"'],
     # #13903: the reachable-reads module's live half. `test_13557_13558_reachable_reads.py`
     # landed with an undeclared `sdk` fixture that re-points the lane at the store
     # the module itself probed (`monkeypatch.setenv("TORTOISE_DB_URI", _uri())`),
