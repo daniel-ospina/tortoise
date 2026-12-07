@@ -64,15 +64,15 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 
 | # | Current tool | Source | SDK binding | Read-only | Destination |
 |---|---|---|---|---|---|
-| 1 | `tortoise_adjust_relationship` | `tool_registry.py:1853` | **none declared** | no | `adjust_relationship` |
+| 1 | `tortoise_adjust_relationship` | `tool_registry.py:1854` | **none declared** | no | `adjust_relationship` |
 | 2 | `tortoise_annotate_operator` | `tool_registry.py:740` | `_annotate_operator` | no | `adjust_relationship` |
 | 3 | `tortoise_approve_merge` | `tool_registry.py:577` | `approve_merge` | no | `approve_merge` |
 | 4 | `tortoise_assess_source` | `tool_registry.py:1338` | `assess_source` ⚠️ **does not resolve** | no | `manage_source_trust` |
 | 5 | `tortoise_audit` | `tool_registry.py:356` | `_audit__svc` | yes | `graph_overview` |
 | 6 | `tortoise_belief_timeline` | `tool_registry.py:609` | `_belief_timeline` | yes | `check_confidence` |
 | 7 | `tortoise_calibrate_summary` | `tool_registry.py:663` | `_calibrate_summary` | yes | `check_confidence` |
-| 8 | `tortoise_check_confidence` | `tool_registry.py:1679` | `check_confidence` | no | `check_confidence` |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2116` | `check_connection` | yes | `check_connection` |
+| 8 | `tortoise_check_confidence` | `tool_registry.py:1680` | `check_confidence` | no | `check_confidence` |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2117` | `check_connection` | yes | `check_connection` |
 | 10 | `tortoise_check_structure` | `tool_registry.py:323` | `_check_structure` | yes | `graph_overview` |
 | 11 | `tortoise_checkpoint` | `tool_registry.py:943` | `checkpoint` ⚠️ **does not resolve** | no | `mine_knowledge_from_session` |
 | 12 | `tortoise_compute_confidence` | `tool_registry.py:621` | `_compute_confidence` | no | `check_confidence` |
@@ -96,11 +96,11 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 30 | `tortoise_entity_profile` | `tool_registry.py:917` | **none declared** | yes | `explore_connections` |
 | 31 | `tortoise_events_poll` | `tool_registry.py:895` | `poll_events` | yes | `poll_events` |
 | 32 | `tortoise_expand_relationships` | `tool_registry.py:514` | **none declared** | yes | `explore_connections` |
-| 33 | `tortoise_explore_connections` | `tool_registry.py:1723` | `explore_connections` | yes | `explore_connections` |
+| 33 | `tortoise_explore_connections` | `tool_registry.py:1724` | `explore_connections` | yes | `explore_connections` |
 | 34 | `tortoise_file_decision` | `tool_registry.py:778` | `write_question` | no | `write_question` |
 | 35 | `tortoise_file_human_approval` | `tool_registry.py:787` | `record_decision` | no | `record_decision` |
 | 36 | `tortoise_find_cross_lens_candidates` | `tool_registry.py:1148` | `_get_cross_lens_candidates` | yes | `review_link_candidates` |
-| 37 | `tortoise_get` | `tool_registry.py:1771` | **none declared** | yes | `get_entity` |
+| 37 | `tortoise_get` | `tool_registry.py:1772` | **none declared** | yes | `get_entity` |
 | 38 | `tortoise_get_confidence` | `tool_registry.py:652` | `_get_confidence` | no | `check_confidence` |
 | 39 | `tortoise_get_entity` | `tool_registry.py:1357` | `get_entity` | yes | `get_entity` |
 | 40 | `tortoise_get_events` | `tool_registry.py:1229` | `_get_events` | yes | `get_entity` |
@@ -115,7 +115,7 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 49 | `tortoise_health` | `tool_registry.py:987` | `health` ⚠️ **does not resolve** | yes | `graph_overview` |
 | 50 | `tortoise_index_files` | `tool_registry.py:1258` | `index_directory` ⚠️ **does not resolve** | no | `index_sources_from_directory` |
 | 51 | `tortoise_index_sessions` | `tool_registry.py:1245` | `index_sessions` ⚠️ **does not resolve** | no | `index_sources_from_directory` |
-| 52 | `tortoise_index_sources_from_directory` | `tool_registry.py:2055` | `index_sources_from_directory` | no | `index_sources_from_directory` |
+| 52 | `tortoise_index_sources_from_directory` | `tool_registry.py:2056` | `index_sources_from_directory` | no | `index_sources_from_directory` |
 | 53 | `tortoise_ingest_corpus` | `tool_registry.py:1066` | `_ingest_corpus` | no | `index_sources_from_directory` |
 | 54 | `tortoise_invalidate` | `tool_registry.py:809` | `_invalidate_point` | no | `supersede_knowledge` |
 | 55 | `tortoise_issue_insight` | `tool_registry.py:1052` | `_issue_insight` | yes | `search_knowledge` |
@@ -124,34 +124,34 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 58 | `tortoise_list_batches` | `tool_registry.py:412` | `_list_batches` | yes | `list_knowledge` |
 | 59 | `tortoise_list_dedup_candidates` | `tool_registry.py:566` | **none declared** | yes | `review_link_candidates` |
 | 60 | `tortoise_list_graphs` | `tool_registry.py:970` | `_list_graphs` | yes | `graph_overview` |
-| 61 | `tortoise_list_knowledge` | `tool_registry.py:1654` | `list_knowledge` | no | `list_knowledge` |
+| 61 | `tortoise_list_knowledge` | `tool_registry.py:1655` | `list_knowledge` | no | `list_knowledge` |
 | 62 | `tortoise_list_namespaces` | `tool_registry.py:391` | **none declared** | yes | `list_knowledge` |
 | 63 | `tortoise_list_pointkinds` | `tool_registry.py:375` | **none declared** | yes | `graph_overview` |
 | 64 | `tortoise_list_sources` | `tool_registry.py:383` | **none declared** | yes | `graph_overview` |
 | 65 | `tortoise_list_tags` | `tool_registry.py:432` | **none declared** | yes | `graph_overview` |
 | 66 | `tortoise_list_topics` | `tool_registry.py:1090` | **none declared** | yes | `list_knowledge` |
-| 67 | `tortoise_manage_source_trust` | `tool_registry.py:2041` | `manage_source_trust` | no | `manage_source_trust` |
-| 68 | `tortoise_manage_sources` | `tool_registry.py:1963` | **none declared** | no | `manage_sources` |
+| 67 | `tortoise_manage_source_trust` | `tool_registry.py:2042` | `manage_source_trust` | no | `manage_source_trust` |
+| 68 | `tortoise_manage_sources` | `tool_registry.py:1964` | **none declared** | no | `manage_sources` |
 | 69 | `tortoise_mine_conversations` | `tool_registry.py:553` | `mine_corpus` ⚠️ **does not resolve** | no | `mine_knowledge_from_directory` |
-| 70 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2103` | `mine_knowledge_from_directory` | no | `mine_knowledge_from_directory` |
-| 71 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2077` | `mine_knowledge_from_session` | no | `mine_knowledge_from_session` |
+| 70 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2104` | `mine_knowledge_from_directory` | no | `mine_knowledge_from_directory` |
+| 71 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2078` | `mine_knowledge_from_session` | no | `mine_knowledge_from_session` |
 | 72 | `tortoise_mitigate_operator` | `tool_registry.py:758` | `_mitigate_operator` | no | `adjust_relationship` |
-| 73 | `tortoise_onboarding_github_index` | `tool_registry.py:2004` | **none declared** | no | `manage_sources` |
-| 74 | `tortoise_onboarding_session_recording` | `tool_registry.py:1995` | **none declared** | no | `manage_sources` |
+| 73 | `tortoise_onboarding_github_index` | `tool_registry.py:2005` | **none declared** | no | `manage_sources` |
+| 74 | `tortoise_onboarding_session_recording` | `tool_registry.py:1996` | **none declared** | no | `manage_sources` |
 | 75 | `tortoise_operator_action` | `tool_registry.py:1506` | **none declared** | no | `adjust_relationship` |
-| 76 | `tortoise_overview` | `tool_registry.py:1760` | **none declared** | yes | `graph_overview` |
+| 76 | `tortoise_overview` | `tool_registry.py:1761` | **none declared** | yes | `graph_overview` |
 | 77 | `tortoise_paginated_query` | `tool_registry.py:313` | `_paginated_query` | yes | `search_knowledge` |
 | 78 | `tortoise_poll_events` | `tool_registry.py:840` | `poll_events` | yes | `poll_events` |
 | 79 | `tortoise_promote_point` | `tool_registry.py:598` | `_promote_point` | no | `refresh_confidence` ⚠️ |
 | 80 | `tortoise_provenance` | `tool_registry.py:1166` | **none declared** | no | `check_confidence` |
 | 81 | `tortoise_query_points_by_tag` | `tool_registry.py:440` | `_query_points_by_tag` | yes | `search_knowledge` |
 | 82 | `tortoise_recall` | `tool_registry.py:525` | `_recall_state` | yes | `check_confidence` |
-| 83 | `tortoise_record_decision` | `tool_registry.py:1921` | `record_decision` | no | `record_decision` |
-| 84 | `tortoise_refresh_confidence` | `tool_registry.py:1879` | **none declared** | no | `refresh_confidence` |
-| 85 | `tortoise_register_source` | `tool_registry.py:2028` | `register_source` | no | `register_source` |
+| 83 | `tortoise_record_decision` | `tool_registry.py:1922` | `record_decision` | no | `record_decision` |
+| 84 | `tortoise_refresh_confidence` | `tool_registry.py:1880` | **none declared** | no | `refresh_confidence` |
+| 85 | `tortoise_register_source` | `tool_registry.py:2029` | `register_source` | no | `register_source` |
 | 86 | `tortoise_retract_point` | `tool_registry.py:905` | `_retract_point` | no | `update_knowledge` |
 | 87 | `tortoise_review_connections` | `tool_registry.py:1125` | `_review_connections` | yes | `review_link_candidates` |
-| 88 | `tortoise_review_link_candidates` | `tool_registry.py:1745` | `review_link_candidates` | yes | `review_link_candidates` |
+| 88 | `tortoise_review_link_candidates` | `tool_registry.py:1746` | `review_link_candidates` | yes | `review_link_candidates` |
 | 89 | `tortoise_search` | `tool_registry.py:495` | `_tortoise_fts_query` | yes | `search_knowledge` |
 | 90 | `tortoise_search_knowledge` | `tool_registry.py:1614` | `search_knowledge` | no | `search_knowledge` |
 | 91 | `tortoise_search_sessions` | `tool_registry.py:1274` | **none declared** | yes | `search_knowledge` |
@@ -164,15 +164,15 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 98 | `tortoise_suggest_entry_points` | `tool_registry.py:484` | **none declared** | yes | `search_knowledge` |
 | 99 | `tortoise_summarize_structure` | `tool_registry.py:343` | `_summarize_structure` | yes | `graph_overview` |
 | 100 | `tortoise_supersede` | `tool_registry.py:818` | `supersede_knowledge` | no | `supersede_knowledge` |
-| 101 | `tortoise_supersede_knowledge` | `tool_registry.py:1833` | `supersede_knowledge` | no | `supersede_knowledge` |
+| 101 | `tortoise_supersede_knowledge` | `tool_registry.py:1834` | `supersede_knowledge` | no | `supersede_knowledge` |
 | 102 | `tortoise_taxonomy` | `tool_registry.py:1080` | **none declared** | yes | `graph_overview` |
 | 103 | `tortoise_traverse` | `tool_registry.py:933` | **none declared** | yes | `explore_connections` |
 | 104 | `tortoise_update` | `tool_registry.py:1440` | `update_knowledge` | no | `update_knowledge` |
 | 105 | `tortoise_update_entity` | `tool_registry.py:1376` | `update_knowledge` | no | `update_knowledge` |
-| 106 | `tortoise_update_knowledge` | `tool_registry.py:1802` | **none declared** | no | `update_knowledge` |
+| 106 | `tortoise_update_knowledge` | `tool_registry.py:1803` | **none declared** | no | `update_knowledge` |
 | 107 | `tortoise_update_point` | `tool_registry.py:700` | `update_knowledge` | no | `update_knowledge` |
 | 108 | `tortoise_validate_domain` | `tool_registry.py:331` | **none declared** | yes | `graph_overview` |
-| 109 | `tortoise_write_question` | `tool_registry.py:1909` | `write_question` | no | `write_question` |
+| 109 | `tortoise_write_question` | `tool_registry.py:1910` | `write_question` | no | `write_question` |
 
 **82** of these are RETIRED names (#3883): off the advertised surface, but they
 still answer through the warning shim, and each one's `Destination` is the destination of
