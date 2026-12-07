@@ -92,7 +92,12 @@ is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the
 | DUMP | 0.022–0.039 s | 0.115–0.163 s | 0.587–0.655 s |
 
 "block" is the worst **other-tenant query** latency whose probe overlapped the RESTORE phase, in
-milliseconds. Every arm's count of successful samples is in its JSON line (11–14 per phase).
+milliseconds. ⚠️ **That figure rests on 1–2 samples per arm, not a distribution** — which is the
+design working, not a defect: the poll is 50 ms and `socket_timeout` is far above any block, so ONE
+probe is in flight across the whole restore and its latency **is** the outage. The 11–14 samples per
+arm in the JSON are the WHOLE-CYCLE set; `during_restore.query_samples` is 1–2 and is printed
+precisely so this is not read as a distribution. A single sample cannot give a p99 — what it gives
+is the outage's duration, and the consistency across three sizes and four arms is the check on it.
 
 Four readings:
 
@@ -103,10 +108,14 @@ Four readings:
    throughout; it answers **nothing** for the duration instead. Zero failed samples in any arm: the
    instance is **blocked, never dead**, and it recovers the moment the restore returns.
 2. **Fulltext is 5.5–7.4× cheaper than vector on the same engine and payload** — 6.1× at 5 000,
-   **5.5× at 20 000**, 7.4× at 90 000. This is the like-for-like ratio #12766 could not produce,
-   and it is **consistent with, and narrower than**, that record's cross-engine 7.30×: the real
-   ratio is *smaller* than the cross-engine comparison suggested, because part of that 7.30× was
-   engine and payload, not index type.
+   **5.5× at 20 000**, 7.4× at 90 000. This is the like-for-like ratio #12766 could not produce.
+   ✅ **At the same node count its cross-engine figure was inflated:** that record put the
+   20 000-node difference at **7.30×**, measured across two graph modules and payloads of 9.66 MB
+   vs 1.11 MiB; on one engine and one payload the same comparison is **5.45×**. So part of that
+   7.30× was engine and payload, not index type — the direction stood, the multiplier did not.
+   ⚠️ The ratio is **not** monotonic in size (6.1× → 5.5× → 7.4×), so "5.5×" is a 20 000-node
+   figure and quoting it as the general one would repeat the same over-read in the other
+   direction. What holds at all three sizes is the **direction**, not a constant.
 3. **The two costs ADD.** D ≈ B + C − A: predicted 0.527 / 2.164 / 13.276 s against measured
    0.541 / 2.308 / 14.270 s — **+2.7 % / +6.7 % / +7.5 %**, mildly super-additive at the larger
    sizes and never multiplicative. So keeping the fulltext index costs *on top of* whatever the
@@ -241,6 +250,9 @@ the summary table, engine header on line 1, so each log names its own provenance
 
 - **The 5 000-node fulltext block is undersampled** — see the ⚠️ in §3. The 50 ms poll bounds
   resolution, so blocks under ~100 ms are caught only by luck.
+- **The during-restore block is 1–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the
+  block by construction, so the figure is the outage's **duration**, not a latency distribution, and
+  it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line).
 - **One bystander query shape.** `MATCH … RETURN count(n)` over 1 000 nodes measures *serving-ness
   of the instance*, not a realistic mixed workload. A query that is itself expensive would respond
   differently; what is measured is that the instance serves **nothing** while it rebuilds.
