@@ -5887,8 +5887,13 @@ jobs:
   # a skipped check as a pass (its own comment: "a skipped or neutral check must
   # not read as a pass"). Naming it required would therefore deadlock the queue
   # on exactly the docs PRs this repo merges most often. So the gate has to be a
-  # leg that ALWAYS runs, which is this job: no `if:`, no paths filter, because
-  # ruff reads the whole tree and any tree can redden it.
+  # leg that ALWAYS runs, which is this job: no paths filter, and the ONE `if:` it
+  # carries is the fork-PR SKIP (#15267/#15408) — never a selector over the diff —
+  # because ruff reads the whole tree and any tree can redden it. On a fork PR the
+  # aggregate's `skipped` arm takes its fork branch and `continue`s, so the skip
+  # does not red the required check; on a member PR the condition is true and the
+  # leg runs. Removing the `if:` to "restore" an always-on leg re-opens outsider
+  # code on the pool: `tests/test_fork_pr_pool_guard.py` is what refuses that.
   #
   # WHY IT DUPLICATES NOTHING: `ci.yml`'s `agent-infra-ci` no longer runs a lint
   # command at all (`lint-command: ''`), so ruff runs EXACTLY ONCE per PR — here,

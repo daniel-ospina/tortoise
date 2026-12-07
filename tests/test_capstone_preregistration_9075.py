@@ -3774,9 +3774,16 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           Verified by diffing the step's `run:` at the last re-cut (`1f5e3499e5`) against this
 #:           head, NOT by reading the patch: exactly one added line, the row above, and nothing
 #:           else. The row is a STRENGTHENING one and it is reachable — `ruff` is a declared job in
-#:           `needs:`, carries no job-scope `if:` (so it always reports a conclusion), and its
-#:           result now decides the aggregate the way every other leg does. Key set is still
-#:           `{name, run}`, still exactly ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH`
+#:           `needs:`, and it is NOT deferrable — so a lint-red PR blocks the merge by name.
+#:           ⛔ An earlier revision of this entry said the job "carries no job-scope `if:`".
+#:           That was true when #15475 shipped it and is FALSE now: the job carries exactly ONE
+#:           `if:` and it is the fork-PR SKIP (#15267/#15408), because `ubuntu-latest` is
+#:           pool-eligible and a fork PR's checked-out tree must not be linted on a fleet box.
+#:           The `-` selector is still the honest row: the skip is not a diff selector, and the
+#:           aggregate's `skipped` arm takes its fork branch and `continue`s before the
+#:           lost-shard `::error::` (which is what `tests/test_fork_pr_pool_guard.py` and the
+#:           fork arm of this very pin both grade) — the result decides the aggregate the way every
+#:           other leg does. Key set is still `{name, run}`, still exactly ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH`
 #:           write, no exit-code swallowing, no early return; the sweep's marker words are
 #:           unchanged, which is why every other check in this pin stays quiet.
 _GATE_SENTINEL = "<the gate step — pinned by its own allow-list>"
