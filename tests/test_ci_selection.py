@@ -23213,6 +23213,39 @@ def _code_only(run: str) -> str:
     """
     return "\n".join(re.split(r"(?:^|\s)#", line, maxsplit=1)[0] for line in run.splitlines())
 
+#: git GLOBAL options that take a SEPARATE value token (`git -C . status`). Every other `-…` token is
+#: self-contained: `-p`, `-P`, `--paginate`, or an ATTACHED value (`-C.`, `-cgc.auto=0`,
+#: `--git-dir=.git`). Used only to skip the value when locating the SUBCOMMAND; see
+#: `_git_subcommands`.
+_VALUED_GIT_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+
+
+def _git_subcommands(text: str) -> list[tuple[str, str]]:
+    """`(subcommand, remainder-of-that-line)` for every `git …` invocation in `text`.
+
+    ⛔ SPELLING-INDEPENDENT ON PURPOSE — THE SUBCOMMAND IS FOUND, NOT RECOGNISED BY A PATTERN.
+    An earlier form consumed only `-c`/`-C` and required whitespace between `git` and the verb, so
+    every OTHER global option escaped BOTH scans: `git -p restore --source=origin/main …`,
+    `git -P checkout -- docs/evidence/`, `git -C. reset --hard`, `git -cgc.auto=0 restore …` and
+    `git -p fetch --depth=1 origin main` were all measured GREEN while each is the same declared
+    bypass behind a different option. Enumerating option spellings is the same treadmill as
+    enumerating step labels, so the rule is positional: after `git`, skip `-…` tokens (and the
+    value token of an option that takes one), and the first token left IS the subcommand.
+
+    Read per LINE on purpose: `text.split()` would join two lines, so a `git` on one line and a
+    verb on the next would be graded as one invocation.
+    """
+    found = []
+    for line in text.splitlines():
+        for m in re.finditer(r"\bgit\b", line):
+            toks = line[m.end():].split()
+            i = 0
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 2 if toks[i] in _VALUED_GIT_OPTS else 1
+            if i < len(toks):
+                found.append((toks[i], " ".join(toks[i:])))
+    return found
+
 #: …and the same prohibition as a REDIRECT: no step of the gate's job may write into the paths the
 #: gate reads. `$GITHUB_OUTPUT`/`$GITHUB_STEP_SUMMARY` are how a step legitimately reports, so they
 #: are not subjects; the tool's own file and the evidence corpus are.
@@ -23505,7 +23538,13 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         f"is: needs={jobs['python-ci-gate'].get('needs')}")
 
     checkouts = [s for s in (gate_job.get("steps") or [])
-                 if str(s.get("uses") or "").startswith("actions/checkout")]
+                 # ⛔ CASE-INSENSITIVE: GitHub resolves `owner/repo` case-insensitively
+                 # (`actions/runner#3731`), so `Actions/Checkout@v4` IS `actions/checkout@v4` — a
+                 # SECOND, shallow checkout spelled that way was measured GREEN, because the
+                 # case-sensitive test never put it in `checkouts` and the full-depth `all(...)`
+                 # then graded only the canonical one. Matched by spelling, so the spelling is
+                 # normalised rather than the enumeration widened.
+                 if str(s.get("uses") or "").lower().startswith("actions/checkout")]
     # ⛔ EVERY checkout in the job, not ONE of them. `actions/checkout` at the default depth is
     # `git fetch --depth=1` into the SAME `$GITHUB_WORKSPACE`, so a SECOND, shallower checkout
     # re-shallows a full one — and on a shallow clone the tool folds `HistoryUnavailable` into
@@ -23548,7 +23587,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         sibling_run = str(step.get("run") or "")
         uses = str(step.get("uses") or "")
         if uses:
-            assert uses.startswith(_ALLOWED_ACTION_USES), (
+            # ⛔ CASE-INSENSITIVE, because GitHub resolves `owner/repo` case-insensitively
+            # (`actions/runner#3731`) — `Actions/Checkout@v4` IS `actions/checkout@v4`. Matched by
+            # spelling, so normalise the spelling rather than widening the enumeration; a
+            # case-sensitive form false-BLOCKED an identical action (measured).
+            assert uses.lower().startswith(_ALLOWED_ACTION_USES), (
                 f"`{gate_job_id}` step {step.get('name')!r} uses {uses!r} — a `uses:` sibling is "
                 "code this guard cannot read: a composite action writes `$GITHUB_ENV`/"
                 "`$GITHUB_PATH` from inside its own body (so the sink scan above never sees it), "
@@ -23559,12 +23602,15 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # ref, re-shallow the clone, or overwrite the tool. The retired digest refused these by
         # grading every step's whole definition; the ALLOW-LIST below keeps that refusal without
         # pinning labels, so a timeout bump or a step rename stays free.
-        # ⛔ EVERY GIT GLOBAL OPTION IS TOLERATED, not just `-C`: `git -C . fetch`, `git -c k=v
-        # restore` and `git --no-pager checkout` all escaped the `-C`-only form (measured), so the
-        # options run is consumed explicitly before the subcommand is read.
-        git_subcommands = re.findall(
-            r"\bgit(?:\s+(?:-[cC]\s+\S+|--[a-z-]+(?:=\S+)?|-\w))*\s+([a-z][a-z-]*)", sibling_run)
-        mutated = sorted({sub for sub in git_subcommands if sub not in _READ_ONLY_GIT})
+        # ⛔ THE SUBCOMMAND IS FOUND POSITIONALLY, NOT BY A SPELLING PATTERN — see
+        # `_git_subcommands`. `git -p restore`, `git -C. fetch --depth=1` and `git -cgc.auto=0
+        # restore` all escaped a `-c`/`-C`-only prefix, and a regex alternation of option SPELLINGS
+        # (`-\w`, `--[a-z-]+`) escaped the attached-value forms (all measured GREEN) — the same
+        # treadmill as enumerating step labels, one level down. The allow-list below is what makes
+        # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
+        # unable to hide one.
+        subs = _git_subcommands(sibling_run)
+        mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
         assert not mutated, (
             f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not "
             f"read-only ({mutated}): a sibling can restore `docs/evidence/` from another ref, "
