@@ -376,8 +376,8 @@ def test_one_accepted_spelling_and_a_scoped_restatement_of_it_is_inert(tmp_path,
     """POSITIVE: re-stating the accepted value at job/step scope is not an override.
 
     ⛔ ONE SPELLING, NOT TWO (#15284 review round 3). The gate used to bless the bare
-    relative path as an alternative; `tests/test_capstone_preregistration_9075.py`
-    (`_SAFE_ENV_VALUES`, guarding the workflow-`env:` allow-list) refused it. Two pins
+    relative path as an alternative, and the capstone's `_SAFE_ENV_VALUES` (the
+    workflow-`env:` allow-list, since deleted with the CI-shape pin) refused it. Two pins
     with two truths meant a maintainer taking THIS gate's documented alternative got a
     green gate and a red REQUIRED shard, so the alternative is gone and the accepting
     arm's message names the one value. What this test still pins is the other half: a

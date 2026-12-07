@@ -1033,10 +1033,10 @@ the emitters from their `run:` commands and requires each to carry it, so a thir
 
 ⛔ **Not job scope, and that is a pin, not a preference.** An earlier cut of this lever sat on the
 `changes` JOB; that job also owns the capstone pre-registration gate step, and
-`tests/test_capstone_preregistration_9075.py` allow-lists the `env:` keys above that step with an
-EMPTY job allow-list (any key there can hook the gate's interpreter — `BASH_ENV`, a `PYTHONPATH`
-`sitecustomize.py`, `LD_PRELOAD`, `PATH` — so `python3` exits 0 with the real check never running).
-Measured at head `3eaf43fda`, job scope returned one `ci_ordering_half_violations` finding and red
+`tests/test_ci_selection.py`'s job-scope rule refuses ANY `env:` key above that gate, because one
+there can hook the gate's interpreter — `BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`,
+`LD_PRELOAD`, `PATH` — so `python3` exits 0 with the real check never running. Measured at
+head `3eaf43fda`, the job-scope form red
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.
 
