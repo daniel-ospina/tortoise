@@ -23237,7 +23237,15 @@ def _git_subcommands(text: str) -> list[tuple[str, str]]:
     """
     found = []
     for line in text.splitlines():
-        for m in re.finditer(r"\bgit\b", line):
+        # ⛔ `\bgit\b` MATCHES INSIDE THE WORDS THIS GUARD MUST TOLERATE: `--git-dir`, and the
+        # `.git/…` path in `ls .git/hooks` or `test -f .git/shallow`. It then reads the NEXT token
+        # as the subcommand — `.git`, `/hooks`, `/shallow` — and REFUSES a step that runs no git at
+        # all, with a message calling `.git` a subcommand (measured, review pass 16: three false
+        # blocks, all GREEN at the parent commit, while the `--git-dir` entry in
+        # `_VALUED_GIT_OPTS` became dead because its spelling could never pass). The lookbehind
+        # allows the token only at a word start that is not inside a path or an option name; every
+        # option-prefixed bypass the positional rule closed stays RED.
+        for m in re.finditer(r"(?<![\w./-])git\b", line):
             toks = line[m.end():].split()
             i = 0
             while i < len(toks) and toks[i].startswith("-"):
