@@ -326,8 +326,10 @@ refuses rather than printing `—` or a non-elevated block.
 - ⛔ **The vector arm's HNSW parameters are NOT production's, and that direction UNDERSTATES the
   vector cost — so it does not weaken the verdict.** `VECTOR_DDL` pins `M: 4,
   efConstruction: 200`, which is `#7846`'s own measured harness form, not the production index.
-  The projection resolves its API through `_ensure_vector_index_api` (a RESOLVER, no DDL) and
-  creates through `_create_vector_index_api`, which tries the PROCEDURE form
+  The projection resolves its API through `_ensure_vector_index_api` — which **creates
+  nothing** (on a store whose replacement is armed it *drops* a `VECTOR` index it finds, via
+  `vector_index_drop_statements`); creation is delegated to `_create_vector_index_api`, which
+  tries the PROCEDURE form
   (`CALL db.idx.vector.createNodeIndex('Point','embedding',384,'HNSW')`) first and the cypher
   `OPTIONS {dimension: 384, similarityFunction: 'cosine'}` form only as a fallback — and **neither
   pins `M` or `efConstruction`**, so production runs the engine defaults (16/200/10; see
@@ -336,9 +338,10 @@ refuses rather than printing `—` or a non-elevated block.
   ⛔ **Do NOT cite a restore time from this.** `M` is load-bearing for HNSW **BUILD** cost:
   `tortoise/graph_storage.py`'s 2026-10-08 table — a **standalone build**, graph module **60001**,
   20 000 x 384-d, `used_memory` delta with persistence off — puts **191.8 s at M=4 against 436.5 s
-  at M=16/efC=200**, about 2.3x. Those absolute seconds are **another engine's build**, and they
-  are ~65–10x off the operation this record measures: arm B's 20 000-node M=4 **restore** is
-  **1.887 s** here, and `#7846`'s own 20 000-node vector restore is **2.955 s**. So the carried fact
+  at M=16/efC=200**, about 2.3x. Those absolute seconds are **another engine's BUILD**, and they are
+  **~65–230x** off the operation this record measures: arm B's 20 000-node M=4 **restore** is
+  **1.887 s** here and `#7846`'s own 20 000-node vector restore is **2.955 s**, so 191.8 s is
+  65x/102x and 436.5 s is 148x/231x those two. So the carried fact
   is the **M-effect** (cheaper at M=4), not the seconds — which is why arm B/D here are if anything
   *faster* than production would be, making "fulltext is the cheaper index" hold **a fortiori** and
   the 5.5x a harness-M figure rather than an inflated one. A later lane that needs the production

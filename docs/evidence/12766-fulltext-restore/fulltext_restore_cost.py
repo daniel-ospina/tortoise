@@ -243,9 +243,10 @@ def build(client, graph, nodes, with_embeddings=False):
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
 RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
 #: ⛔ NOT the form ``projection/__init__.py`` emits, and an earlier comment here said it
-#: was (#13103 review, cycles 7-8). The projection RESOLVES its API through
-#: ``_ensure_vector_index_api`` (a resolver — its body contains no DDL) and CREATES through
-#: ``_create_vector_index_api``, which tries the PROCEDURE form
+#: was (#13103 review, cycles 7-9). The projection RESOLVES its API through
+#: ``_ensure_vector_index_api``, which CREATES nothing — on a store whose replacement is armed
+#: it DROPS a ``VECTOR`` index it finds (``vector_index_drop_statements``) — and CREATES
+#: through ``_create_vector_index_api``, which tries the PROCEDURE form
 #: (``CALL db.idx.vector.createNodeIndex(...)``) first and the cypher
 #: ``OPTIONS {dimension: ..., similarityFunction: 'cosine'}`` form only as a fallback. NEITHER
 #: pins ``M`` or ``efConstruction``, so the engine defaults (16/200/10 — see
@@ -253,12 +254,16 @@ RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
 #: #7846's own measured harness form (``docs/evidence/7846-indexed-graph-restore/``), not the
 #: production index.
 #: ⚠️ M is LOAD-BEARING for HNSW BUILD cost, and M=4 builds CHEAPER — so the vector arm's
-#: restore here is if anything understated against production, which makes this file's
-#: "fulltext is the cheaper index" verdict conservative, not inflated.
-#: ⛔ BUT DO NOT CITE A RESTORE TIME FROM THE BUILD TABLE. ``tortoise/graph_storage.py``'s
+#: restore is if anything understated against production, which makes "fulltext is the cheaper
+#: index" conservative, not inflated.
+#: ⛔ BUT DO NOT CITE A RESTORE TIME FROM THE BUILD TABLE, and do not read the next sentence as
+#: one this module measures — NO arm in this file carries a VECTOR index (its arms are noindex /
+#: fulltext-kept / fulltext-dropped / range-kept / range-dropped). ``tortoise/graph_storage.py``'s
 #: 2026-10-08 numbers (191.8 s at M=4 vs 436.5 s at M=16/efC=200, 20k x 384-d) are a STANDALONE
-#: BUILD on graph module 60001 — not this engine, and not a restore. The restore this file
-#: measures at 20 000 nodes with M=4 is ~1.9 s. Carry the M-effect, never the seconds.
+#: BUILD on graph module 60001 — not this engine, and not a restore. The M=4 vector RESTORE is
+#: measured in the sibling record: 1.887 s, ``docs/evidence/13103-m4-index-block-matrix/``
+#: ``matrix-42006-20000.log`` arm ``vector-kept`` (~65x/102x/148x/231x away from those build
+#: seconds). Carry the M-effect, never the seconds.
 VECTOR_DDL = (
     "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
     f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "
