@@ -2168,9 +2168,12 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
     the numbers the document carried and missed `#15136`'s `+4` `sdk.py` insert (and
     never re-derived the `live.py` pair at all).
-    `test_the_move_lists_second_copy_cites_the_lines_that_carry_document` pins all
-    four by content AND by address, so this copy can no longer rot silently while
-    the document's copy stays graded), the eighth, whose `Args:` block for
+    ⛔ NO TEST GRADES THIS COPY ANY MORE. The pin that did
+    (`test_the_move_lists_second_copy_cites_the_lines_that_carry_document`) asserted
+    ABSOLUTE LINE NUMBERS, so it reddened on `main` commits that never touched this
+    file and its only repair was to re-anchor a number — the class `AGENTS.md`
+    deletes (`#15350` family, and `#15471` one day earlier). The addresses above are
+    prose, re-derived by content when someone reads them, like the document's), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
@@ -2402,124 +2405,20 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     )
 
 
-#: The four `:Document` lines §5's move list names, as
-#: `(file, line, fragment, statement)`.
+#: ⛔ DELETED: `test_the_move_lists_second_copy_cites_the_lines_that_carry_document`
+#: and its `_MOVE_LIST_DOCUMENT_CITES` table.
 #:
-#: The move-list docstring above is §5's hand-maintained SECOND COPY — its own words —
-#: and, unlike the document's copy, no row graded it. That is how it shipped citing
-#: `sdk.py:38311`/`:38353` (both `Args:` lines, four lines above the `:Document` ones)
-#: and `live.py:1371,1381` (nineteen lines above), while `test_12184_shifted_cites`
-#: was green over the document's correct `:38443`/`:38485`/`:1506`/`:1516`. Pinned BY
-#: CONTENT, the way that table grades the document's copy: the number is a claim about
-#: a line, so what is checked is the line.
+#: That pin asserted an ABSOLUTE LINE NUMBER in a docstring — the subject of the test
+#: was `tortoise/sdk.py:38680`, not any behaviour — so it reddened on a `main` commit
+#: that never touched this file, and its only repair was to re-anchor the number.
+#: That is the re-pin treadmill (`AGENTS.md`, owner ruling 2026-12-03; the `#15350`
+#: family), and `#15471` deleted the same class from the capstone bundles one day
+#: earlier.
 #:
-#: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
-#: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38797` and `:38839` each occur TWICE in that paragraph (the move-list sentence and
-#: the "re-measured" recap), so reverting the move-list mention to its predecessor while
-#: leaving the recap intact kept the first version of this pin GREEN. The statement
-#: names the mention that belongs to the move, by its owner where the address is
-#: abbreviated.
-#: ⛔ AND ONCE MORE AT `#15245` (`928ba823dd84`): its `sdk.py` change is `+111/−0`
-#: (hunks at `:11650`, `:19859`, `:19932`, `:20747`), so both `sdk.py` addresses in
-#: this copy moved by exactly that much — re-derived BY CONTENT at `#15109`'s landing,
-#: `:38632`/`:38674` → `:38743`/`:38785`, then re-derived again on the `main` fold (below).
-#: The `live.py` pair is UNMOVED by that insert, and
-#: the `+80` / `+131` / `+111` history above stays bound to the heads it was
-#: measured at. ⛔ AND THE FOLD OF `main` FORWARD GREW BOTH FILES ONE MORE TIME:
-#: on the merged tree the `:Document` docstring lines read `:38797` / `:38839`
-#: and the `live.py` pair reads `:1506` / `:1516` (this PR's own `live.py` growth
-#: moves that pair), each re-derived BY CONTENT on the merged tree — never by
-#: carrying either parent's number.
-_MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38797, "``:Document`` node).", "`tortoise/sdk.py:38797`"),
-    ("tortoise/sdk.py", 38839, "``:Document`` node).", "`_file_human_approval`'s `:38839`"),
-    ("tortoise/live.py", 1506, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1506`"),
-    ("tortoise/live.py", 1516, "for what a ``:Document``/", "`:1516`"),
-    # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
-    # rows above grade this copy's `sdk.py`/`live.py` addresses; the `:Document`
-    # retirement pair beside them was UNGRADED, and that is not a hypothetical: it
-    # was stale at `#15109`, and stale AGAIN at `#15326` (the merges between that
-    # cut and its head moved both anchors by one line, so the pair is `:4560` /
-    # `:4668`). ⛔ #15348's `_violates_wrap_envelope` docstring then inserted 8 lines
-    # above BOTH anchors, moving the pair to `:4568` / `:4676` — re-derived BY
-    # CONTENT at that head, not by adding a constant. ⛔ The pair moved a THIRD time at
-    # `#15141` (merged as `b0c304f4a9d6`), whose landing re-emitted the same comment
-    # block above both anchors; re-derived BY CONTENT at this merged head,
-    # `mcp_server.py:4870` is the `# prop named "error" must not suppress the
-    # onboarding observation.` comment and `tortoise/mcp_server.py:4978` is the
-    # `:Document` retirement prose, which is the same pair §5 of
-    # SUBSTRATE-REBUILD-MAP.md states. Measured, not assumed: reverting
-    # ONLY the docstring's `:4668` back
-    # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
-    # at 64 passed AT THAT HEAD — the exact stale state that commit repairs, green,
-    # because `test_12184_shifted_cites` then graded the DOCUMENT's copy and nothing
-    # graded this one. ⛔ That second file has since been DELETED by `#14924`, so the
-    # measurement is a record of that head, not a runnable recipe at this one; the
-    # rows above are now the only copy graded. Both statements occur exactly once in
-    # this docstring.
-    ("tortoise/mcp_server.py", 4870,
-     '# prop named "error" must not suppress the onboarding observation.',
-     "`mcp_server.py:4870` is the"),
-    ("tortoise/mcp_server.py", 4978, "D10 retires :Document —",
-     "`tortoise/mcp_server.py:4978`"),
-)
-
-
-def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> None:
-    """Fails if the move list above names a line that does not carry `:Document`.
-
-    Reachable — and it WAS the shipped state at `#15109`: the move list cited
-    `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
-    `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
-    are four below; that pair read `:38315` / `:38357` there and the ``:Document`` lines
-    read `:38632` / `:38674` at that tree, so that tree's `Args:` lines are `:38628` /
-    `:38670`), and
-    `tortoise/live.py:1371,1381`, which are
-    `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
-    that does not name the label (the two `:Document` lines are `:1506` and `:1516`).
-    Every suite was green: the document's copy WAS graded by
-    `test_12184_shifted_cites` (a document-shape pin deleted by `#14924`; nothing grades
-    it now), this file's copy by nothing, and this very docstring's
-    own text says the two "must state the same addresses".
-
-    The STATEMENT arm grades the mention, not just the number: a first cut asserted
-    only `f":{line}" in docstring` and stayed GREEN when the move-list mention was
-    reverted to `:38311`, because the recap below still carried `:38443` — the pair is
-    named twice by design. A review measured that, and the arm below closes it.
-
-    A reader re-examining the no-regex-check decision follows these pointers as the
-    evidence for the population it counts, so a wrong one sends them to prose that
-    does not mention the label at all — the `#14063` class, in the copy nobody read.
-    Re-derive by CONTENT (grep the fragment, re-anchor on the line that carries it),
-    never by adding a constant to the old number: that arithmetic is what produced
-    the four-line miss (this copy took `#15076`'s `+34` but not `#15136`'s `+4`).
-    """
-    docstring = test_the_document_label_prose_count_is_the_LINE_count.__doc__ or ""
-    assert "eighth" in docstring, (
-        "§5's move-list docstring is gone or was rewritten — this pin reads it; "
-        "re-state the move list rather than deleting it"
-    )
-    for path, line, fragment, statement in _MOVE_LIST_DOCUMENT_CITES:
-        mentions = docstring.count(f":{line}")
-        assert statement in docstring, (
-            f"the move list no longer states {statement} for `{path}:{line}` — the "
-            "ADDRESS the move belongs to must be named; a bare "
-            f"`:{line}` check cannot see this, because the paragraph names that "
-            f"number {mentions}x. Re-state the address rather than dropping it, or "
-            "move this table in the same commit"
-        )
-        text = (REPO / path).read_text(encoding="utf-8").splitlines()
-        assert line <= len(text), (
-            f"the move list cites `{path}:{line}`, but that file has only "
-            f"{len(text)} lines"
-        )
-        assert fragment in text[line - 1], (
-            f"the move list cites `{path}:{line}` for {fragment!r}, but that line is "
-            f"{text[line - 1].strip()[:90]!r} — re-measure the pointer by CONTENT and "
-            "fix BOTH copies (§5 and this docstring), never add a constant to the "
-            "old number"
-        )
+#: The document's own pointers are re-derived by CONTENT (grep the fragment, read the
+#: line that carries it) and §5's narrative is the record of that; no test grades them.
+#: What remains graded here are the measured FIGURES (§5's line/file counts), which
+#: are claims about the tree's content rather than about where a line happens to sit.
 
 
 #: The prefixes a second population has been measured in FRONT of the pinned span while the
