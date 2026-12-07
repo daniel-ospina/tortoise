@@ -148,7 +148,7 @@ assignedTo  2×, 2 pairs                     (pm, venture — both Object→Subj
 hasPart     1×                                   <- NOT a multiplicity case
 ```
 
-So one predicate legitimately carries six different declared pairs. Enforcing a declaration on the predicate
+So one predicate legitimately carries eight different declared pairs. Enforcing a declaration on the predicate
 **name** globally would refuse most of them — which is the modelling error RDFS names when it says multiple
 `rdfs:domain` values **conjoin**, and the reason `schema:domainIncludes` exists.
 
@@ -369,7 +369,7 @@ undeclared.
 | 8 | **no** `enforcement.relations` entry → `mismatch` **BLOCKS** (the kind-pair default) | the D1 ruling being unreachable (the §2.1 defect) |
 | 9 | an explicit `{predicate: warn}` → warns and writes; `{predicate: block}` → refuses | the override being unreachable |
 | 10 | **each of the 14 cross-universe declarations binds** — `portfolio:marks`, `dev:implements`, … (§5.2) | 35 % of declarations silently disabled |
-| 11 | `addresses` between two non-declared kind pairs → `unbound`, **not** `mismatch` | the predicate-name-global error (six pairs) |
+| 11 | `addresses` between two non-declared kind pairs → `unbound`, **not** `mismatch` | the predicate-name-global error (eight pairs) |
 | 12 | a layer-valued declaration (`toKind: Subject`) **binds** — `expand_kind('Subject')` carries the §6 subtypes (§5.3) | a regression of the §6 leg silently turning every layer-valued declaration `unbound` again |
 | 13 | **mutation**: deleting the binding test reds ≥1 pin | the guard asserted by prose |
 | 14 | **`create_direct_edge`** refuses a declared mismatched label — **both** the `link_entities` arm (including a **Point-bearing** pair: that route has no Point gate, §1.1) and the `ingest` arm | the P0 — an ungated third door |

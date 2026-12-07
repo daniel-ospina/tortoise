@@ -193,11 +193,12 @@ turned on.
 edges are the operator **part/whole shape** (`edge_type = "hasPart" if op_type not in ("IMPL","NAND")`),
 which is why the single declaration matches none of them.
 
-**The multiplicity case that actually carries this argument is `addresses` — declared 6 times, 6 distinct
+**The multiplicity case that actually carries this argument is `addresses` — declared 8 times, 8 distinct
 pairs**, four of them inside `product-strategy` alone:
 
 ```text
 addresses  dev:issue→dev:incident · dev:pullRequest→dev:issue
+           dev:epic→core:goal · dev:doraMetric→core:goal
            product-strategy:feature→product-strategy:customerSegment
            product-strategy:useCase→product-strategy:feature
            product-strategy:requirement→product-strategy:architecture
@@ -206,7 +207,7 @@ contains   2 declarations, 2 pairs      targets  2 declarations, 2 pairs
 ```
 
 `dependsOn` and `hasPart` are **core structural predicates** that a pack happens to *also* declare for one
-specific pair; `addresses` shows the same word carrying six. Keying a constraint on the **predicate name**
+specific pair; `addresses` shows the same word carrying eight. Keying a constraint on the **predicate name**
 therefore does not describe a rule — it describes one pack's use of a shared word, and enforcing it globally
 would refuse edges that were never about that pack. This is the sharpest finding and it is **not in the issue
 body**.
@@ -322,7 +323,7 @@ now works too, the direction has to be **pinned** rather than assumed in either 
 
 `rdfs:domain`/`rdfs:range` are stated **on the property, globally**, and multiple values **conjoin**.
 `schema:domainIncludes` / `rangeIncludes` were invented precisely to express union intent instead — and
-constraining `addresses` by its **name** would force an endpoint to satisfy all six declared pairs
+constraining `addresses` by its **name** would force an endpoint to satisfy all eight declared pairs
 simultaneously (nothing passes). This is the standard-semantics confirmation of §3.2: **the declaration must
 be scoped to the vocabulary it names, not to the predicate name.**
 
@@ -416,7 +417,7 @@ into D1 option C; recorded separately because it is a **scope-defining** decisio
 refuse/warn modifier:
 
 - **A. Predicate-keyed globally** — refuses the live `dependsOn`/`hasPart` edges and most of `addresses`'
-six pairs; needs a data migration.
+eight pairs; needs a data migration.
 - **B. Scoped to the vocabulary the declaration names** — binds when each endpoint kind resolves into the
   namespaces the declaration itself names (the declaring pack ∪ any it names explicitly).
 - **C. Predicate-keyed with core predicates exempt** — a core predicate is never constrained by a pack's
