@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -377,14 +378,19 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
     import os as _os
 
     target = clean_env / ".tortoise"
+    before = {p.name for p in clean_env.iterdir()}
     assert scratch_tenant._plant(
         {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
         ambient={}, root=clean_env) == 0
 
     assert target.is_file()
     assert (target.stat().st_mode & 0o777) == 0o600, oct(target.stat().st_mode)
-    assert not list(clean_env.glob(".tortoise.*")), (
-        "a second copy of the key was left beside the store — a plaintext credential at a "
+    # ⛔ The DIRECTORY, name-agnostically. A glob on `.tortoise.*` matches only THIS implementation's
+    # `mkstemp(prefix=".tortoise.")` family, so a plaintext copy left under any other name — a
+    # credential leak at a committable path, which is the class this PR exists for — passed it
+    # (measured: a `tt-leak.tmp` copy beside the store left all ten arms green).
+    assert {p.name for p in clean_env.iterdir()} - before == {".tortoise"}, (
+        "the plant left something else beside the store — a second copy of the key at a "
         "committable path")
 
     if _os.geteuid() == 0:
@@ -392,7 +398,7 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
 
     # No NEW file can be created here; the existing store stays writable, so a truncating plant
     # would happily proceed and destroy it.
-    before = target.read_bytes()
+    before_bytes = target.read_bytes()
     clean_env.chmod(0o500)
     try:
         # A failure is the EXPECTED outcome here (the directory cannot accept a replacement);
@@ -405,10 +411,58 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
     finally:
         clean_env.chmod(0o700)
 
-    assert after == before, (
+    assert after == before_bytes, (
         "a plant that could not create its replacement DESTROYED the working store — it modified "
         "the existing credential in place instead of replacing it")
-    assert not list(clean_env.glob(".tortoise.*")), "the failed plant's temp file survived"
+    assert {p.name for p in clean_env.iterdir()} - before == {".tortoise"}, (
+        "the failed plant left a copy of its payload beside the store")
+
+
+def test_an_unreadable_store_is_never_reported_as_absent(clean_env, capsys):
+    """`status` and `run` must not call a store they cannot parse "absent".
+
+    `read_store` folds "missing" and "corrupt" into `None`, and the difference is the one that
+    matters: reporting a PRESENT store as absent tells the operator the local store is empty while
+    key material sits on disk, and the advice it prints (`run init`) is a command that then refuses.
+    """
+    target = clean_env / ".tortoise"
+    target.write_text('{"api_key": "tt_trunc')  # the truncate-in-place shape, mid-write
+
+    assert scratch_tenant.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "absent — run `init`" not in out, out  # the advice a corrupt store must not get
+    assert "PRESENT but unreadable" in out, out
+
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN'"]) == 1
+    captured = capsys.readouterr()
+    assert "MUST NOT RUN" not in captured.out, captured
+    assert "could not be read as a credential store" in captured.err, captured.err
+
+
+def test_the_cwd_gap_is_named_from_a_subdirectory(clean_env, capsys):
+    """A store at the checkout root is invisible to a client whose cwd is a subdirectory.
+
+    The product resolves `Path.cwd()/.tortoise`, so a bare CLI/SDK call from a subdirectory falls
+    through to the global (production) store — the `#15446` path. The tool must say so.
+    """
+    sub = clean_env / "sub"
+    sub.mkdir()
+
+    # At the root: no note.
+    assert scratch_tenant.main(["status"]) == 0
+    assert "resolves against the CURRENT DIRECTORY" not in capsys.readouterr().err
+
+    # From a subdirectory: named, on the ABSENT branch too — "run `init`" printed from here is
+    # advice to mint a store this cwd cannot resolve.
+    sub.chmod(0o700)
+    os.chdir(sub)
+    try:
+        assert scratch_tenant.main(["status"]) == 0
+        err = capsys.readouterr().err
+        assert "resolves against the CURRENT DIRECTORY" in err, err
+    finally:
+        os.chdir(clean_env)
+
 
 
 def test_down_removes_the_credential_or_refuses_without_a_traceback(clean_env, monkeypatch, capsys):

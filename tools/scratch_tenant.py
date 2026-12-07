@@ -566,17 +566,41 @@ def cmd_init(args: argparse.Namespace) -> int:
     return rc
 
 
+def _unreadable_store(target: Path) -> bool:
+    """A store that is THERE but cannot be read — the state `read_store` folds into `None`.
+
+    ⛔ `read_store` returns `None` for both "missing" and "corrupt", and the difference is the one
+    that matters: `down`/`init` already separate them (`target.exists() or target.is_symlink()`), and
+    a verb that reports a present store as ABSENT tells the operator the local store is empty while
+    key material sits on disk. Every reader of a store goes through this.
+    """
+    return read_store(target) is None and (target.exists() or target.is_symlink())
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     ambient = ambient_identity() or {}
+    target = _repo_root() / SCRATCH_STORE
+    if _unreadable_store(target):
+        print("ambient (what a bare `python -c` on this box resolves):")
+        print(f"  key    {_presence(ambient.get('api_key'))}  via "
+              f"{ambient.get('source') or '~/.tortoise/credentials.json'}")
+        print(f"scratch target ({target}):")
+        print("  PRESENT but unreadable — this is not a credential store this tool can report on, and "
+              "it is NOT absent. Fix or remove it yourself.")
+        # ⛔ Named HERE too, not only on the success path: "absent, run `init`" printed from a
+        # subdirectory is advice to mint at a store the caller's own cwd cannot resolve.
+        _note_cwd_store_gap()
+        return 0
     scratch = scratch_store() or {}
     print("ambient (what a bare `python -c` on this box resolves):")
     print(f"  key    {_presence(ambient.get('api_key'))}  via "
           f"{ambient.get('source') or '~/.tortoise/credentials.json'}")
     print(f"  org    {ambient.get('org_name') or ambient.get('org_id') or '<unknown>'}")
     print(f"  url    {ambient.get('api_url') or '<default>'}")
-    print(f"scratch target ({_repo_root() / SCRATCH_STORE}):")
+    print(f"scratch target ({target}):")
     if not scratch.get("api_key"):
         print("  absent — run `init` to mint a disposable tenant")
+        _note_cwd_store_gap()
         return 0
     print(f"  key    {_presence(scratch.get('api_key'))}")
     print(f"  org    {scratch.get('org_name') or scratch.get('org_id') or '<unknown>'}")
@@ -645,6 +669,13 @@ def _ambient_conflict(scratch: dict) -> str | None:
 
 
 def _guard_scratch_is_disposable() -> dict:
+    target = _repo_root() / SCRATCH_STORE
+    if _unreadable_store(target):
+        # ⛔ Not "no credential": there IS something there. The pre-fix wording advised `init`,
+        # which then refuses to overwrite it — a loop with two different stories about one file.
+        raise Refused(
+            f"{target} exists but could not be read as a credential store — refusing to run "
+            "against it. Fix or remove it yourself (an unreadable store is not an absent one).")
     scratch = scratch_store() or {}
     conflict = _ambient_conflict(scratch)
     if conflict == "no credential":

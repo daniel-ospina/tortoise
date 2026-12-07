@@ -758,7 +758,9 @@ store `tortoise init --api-key` writes, which has no recovery token.
 the environment and `./.tortoise` — the session-start digest and the per-turn volunteer reflex
 (`include_env=False, global_only=True`) — still read the global store under `run` by design, and
 neither writes memory; the capture/upload verbs exclude only `./.tortoise`, so they do follow `run`'s
-environment key. Neither `init` nor `down` will overwrite or delete a store this tool did not plant.
+environment key. Neither `init` nor a bare `down` will overwrite or delete a store this tool did
+not plant; `down --force` is the deliberate override for a store it did not plant, and an
+unreadable store is refused even then.
 
 **Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
 evidence. The observed writer was raw HTTP with a bearer token from the environment, so a

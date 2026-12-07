@@ -152,11 +152,13 @@ tests/test_scratch_tenant.py::test_a_stranded_mint_keeps_its_token_and_a_refusal
 tests/test_scratch_tenant.py::test_init_agrees_with_run_about_what_is_disposable PASSED
 tests/test_scratch_tenant.py::test_status_never_prints_key_material PASSED
 tests/test_scratch_tenant.py::test_the_planted_store_is_private_and_never_modified_in_place PASSED
+tests/test_scratch_tenant.py::test_an_unreadable_store_is_never_reported_as_absent PASSED
+tests/test_scratch_tenant.py::test_the_cwd_gap_is_named_from_a_subdirectory PASSED
 tests/test_scratch_tenant.py::test_down_removes_the_credential_or_refuses_without_a_traceback PASSED
 tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin PASSED
 tests/test_scratch_tenant.py::test_down_removes_only_a_store_this_tool_planted PASSED
 tests/test_scratch_tenant.py::test_init_never_overwrites_a_store_it_did_not_plant PASSED
-10 passed
+12 passed
 ```
 
 The scope half is pinned once, against a **real minted key**, by
@@ -208,7 +210,10 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   `status` never renders key material; `down` removes only a store this tool planted, refuses one it
   did not, and refuses rather than tracebacking or reporting a live store as "no credential";
   **neither writer destroys a store it did not plant** (`down` refuses one it did not mint, `init`
-  refuses to overwrite one, and an unreadable store is never reported as absent); the plant is private
+  refuses to overwrite one, and an unreadable store is never reported as absent by ANY verb —
+  `status`, `run`, `init` and `down` all separate "missing" from "there but unreadable"); the cwd gap
+  is named (`./.tortoise` resolves against the caller's directory, so a store at the checkout root is
+  invisible from a subdirectory); the plant is private
   and never modifies an existing store in place; the one failure that may discard a minted tenant's
   token is the deliberate refusal (a data-loss invariant — a stranded, interrupted or non-zero-exit
   mint that wrote key material keeps the only copy of its recovery token, including the producer's own
