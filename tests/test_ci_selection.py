@@ -9025,10 +9025,12 @@ def test_shard_labels_are_a_superset_when_s_changes():
 #: above — re-derive them with that verb rather than trusting them", and the same block
 #: had gone stale before this guard existed (#11298 review cycle 5, #14015, #14296) —
 #: and it has been caught going stale AGAIN since (#14434's and #14220's registrations
-#: each re-packed the bins), which is what this guard is for. ⛔ No tally is carried here
+#: each re-packed the bins), which is what the emission guard was for until it was retired
+#: as an artifact pin under `AGENTS.md`'s artifact rule. ⛔ No tally is carried here
 #: on purpose: the number of times moves with every landing, so the instances are named
-#: and the count is left to whoever re-derives it. A promise in prose is not a
-#: guard, so the sentence is graded against the live emission here instead.
+#: and the count is left to whoever re-derives it. A promise in prose is not a guard, and
+#: the arm that graded that sentence against the live emission is gone — what survives
+#: here is the count-word arm below, which grades ONE carried figure about the block.
 #:
 #: The count may be a word (`nine`) as the surrounding prose prefers; a guard that
 #: only reads digits turns the word into an unread claim, which is how the sibling
@@ -9706,9 +9708,10 @@ def _splice_divergences(header: str) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm grades
-#: every number it can parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio — but "on
-#: every one of the TWELVE shards" sits in the same sentence and NOTHING read its word, so a re-pack
+#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm graded
+#: every number it could parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio (that
+#: arm is retired as an artifact pin; this one is not) — but "on every one of the TWELVE
+#: shards" sits in the same sentence and NOTHING read its word, so a re-pack
 #: that left `twelve` behind while `fast_shards: 13` packed thirteen shipped green (measured: the
 #: whole file passed with one word changed). `fast_shards` has moved 9→10→11→12 in this block's own
 #: history, which is exactly the edit during which the word is carried. The tool knows the answer,
@@ -9796,8 +9799,10 @@ def test_the_fast_shards_header_block_states_no_span_twice():
     two comment lines in the file, so a line-based `grep` finds its halves and neither the whole.
     Measured: THREE passages arrived twice on the `45dd35ba9a` fold while every arm stayed GREEN: the
     fold applies both parents' hunks, raises no conflict marker, and the duplicated span is prose
-    rather than a shard figure, so nothing redded: the clause-grading emission guard was
-    retired later as an artifact pin (`AGENTS.md`), and no surviving arm parses a figure here. The de-splice rounds used a rule of their own — "no
+    rather than a shard figure, so nothing redded: the one arm that compared this block's partition
+    to the live emission read the single shard figure it parsed and passed (it too is retired now,
+    as an artifact pin under `AGENTS.md`; no surviving arm compares the block's PARTITION to the
+    emission). The de-splice rounds used a rule of their own — "no
     duplicated non-trivial LINE in the header block" — and it MISSED ALL THREE (measured at that
     fold: 0 duplicate non-trivial lines against 10 repeated spans), because both copies re-wrap onto
     different lines; that rule is graded below instead of remembered.
@@ -15978,12 +15983,11 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — plus, until it
     was retired as an artifact pin, `test_the_fast_shards_header_block_states_the_measured_emission`
     (so a reader re-running this today sees one arm fewer) — while
-    `ci_selection.py --integrity` stays GREEN. ⛔ The six NAMES are the figure; the
-    pass/skip integers an earlier cut quoted (`6 failed, 505 passed, 1 skipped`) are
-    already stale by one skip-vs-pass split — the same run measures
-    `6 failed, 506 passed` — which is this file's own reason for not quoting counts.
-    A narrower `-k` selection shows five, which is where that cut got its `FIVE`; a
-    full-file run is the only one that sees the sixth. ⛔ THE EARLIER CUT ALSO SAID "every other
+    `ci_selection.py --integrity` stays GREEN. ⛔ The NAMED arms are the figure and no count is
+    quoted on purpose — an earlier cut quoted pass/skip integers that were stale by one
+    skip-vs-pass split, which is this file's own reason for not quoting counts — and a
+    narrower `-k` selection sees only a subset, so a full-file run is the one that sees every
+    arm named above. ⛔ THE EARLIER CUT ALSO SAID "every other
     arm stays GREEN … no other arm reads a value", and that was true only on the
     PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
     arm could not see it. The membership entry this same PR adds is what brings it into
