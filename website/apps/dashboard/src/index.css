@@ -652,17 +652,28 @@ html { scroll-padding-top: 24px; }
 /* the gap owns the spacing above the nav — `.wizard-nav`'s own margin-top would
    add to it (PR-gate UX: one step, three different rhythms between branches) */
 .harness-connect > .wizard-nav, .connect-build > .wizard-nav { margin-top: 0; }
-/* #14932: the live connection region must be mounted even while it is EMPTY — a
-   `role="status"` region that mounts WITH its content is committed in one paint
-   frame and is never announced (the #3428/#2937 note in main.jsx). So it is now
-   an unconditional flex item instead of living inside the picker gate, and an
-   EMPTY flex item still costs one gap: picker → [empty region] → nav would be
-   two gaps where the gated layout had one (25.6px of dead space above the nav on
-   the state every user sees first). Cancel exactly that one gap — `-0.8rem` on
-   each side against the 1.6rem rhythm — and drop the cancellation the moment the
-   region has a child, so the caption keeps the normal rhythm. `:empty` matches
-   because React commits no node at all for an untaken `{cond && <p/>}` arm. */
-.harness-connect > div[role="status"]:empty { margin: -0.8rem 0; }
+/* #14907 wave 3 (DECISION 12): the per-harness status STRIP under the numbered
+   blocks — the line, and the control that asks the server again.
+   ⛔ THE CLASS IS `harness-connect-status`, NOT `harness-status`: the latter is
+   already owned by the per-harness CARD rows (harnessStatusCard.jsx, styled
+   further down this file for the capture step and Settings → Memory sources), and
+   a bare `.harness-status { display: flex }` here would silently re-lay-out every
+   one of those rows — measured by the verifier as a real regression of that
+   surface (the head's `space-between` stops separating the name from the state
+   pill) that no test would have caught.
+   ⛔ It replaces the empty-mounted Organization-wide region whose gap this
+   stylesheet used to cancel (`.harness-connect > div[role="status"]:empty`). That
+   cancellation is DELETED with the premise: this region renders WITH its line (the
+   strip is gated on a picked harness and a read projection), so it is never
+   `:empty` and needs no negative margin. */
+.harness-connect-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+}
+.harness-connect-status > div[role="status"] { flex: 1 1 auto; }
+.harness-connect-status .wizard-caption { margin: 0; }
 .connect-build { display: flex; flex-direction: column; gap: 1.6rem; }
 .harness-chooser { display: flex; flex-direction: column; gap: 0.55rem; }
 .wizard-field-label {
@@ -1134,6 +1145,14 @@ input::placeholder, textarea::placeholder {
 .integration-demand-status p { margin: 0 0 4px; }
 .data-sources { display: flex; flex-direction: column; gap: 12px; }
 .harness-statuses { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+/* ⛔ THIS RULE IS THE PER-HARNESS CARD ROW (harnessStatusCard.jsx), NOT the
+   connect step's strip. It was briefly renamed to `.harness-connect-status` by a
+   blanket find/replace while splitting the two — which stripped the card's box
+   chrome (border/radius/padding/background) from the rows this file styles just
+   below (`.harness-status.current`, `-head`, `-name`, `.snippet`), and gave the
+   connect strip a card box on top of its own flex line. The verifier caught it;
+   both suites were green, because the pin asserted `.harness-connect-status {`
+   and could not tell WHICH rule had been renamed. Do not merge the two classes. */
 .harness-status {
   border: 1px solid var(--border, #1e293b);
   border-radius: 8px;

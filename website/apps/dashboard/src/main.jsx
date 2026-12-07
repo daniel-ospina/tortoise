@@ -6677,6 +6677,16 @@ function claimIntentInFlight() {
     setWizardPaused(false)
     setWizardStep(3)
   }
+  // #14907 wave 3 (DECISION 12): the status strip's control — "asks the server
+  // again". Same best-effort refresh the advance uses (it is the one read the
+  // projection has), and the same busy flag, so the strip and the advance button
+  // can never both be mid-flight.
+  async function wizardRecheckConnection() {
+    if (wizardConnectBusy) return
+    setWizardConnectBusy(true)
+    await refreshOnboarding().catch(() => {})
+    setWizardConnectBusy(false)
+  }
   // "Let me try again" — closes the dialog and STAYS on the step, re-reading the
   // server so the strip beside the blocks updates with the answer.
   function wizardAdvanceWarningRetry() {
@@ -10853,17 +10863,48 @@ function claimIntentInFlight() {
                               with an unpicked fork — note (b) above records that
                               same Back path) → no child renders at all. */}
                           </>)}
-                          <div role="status">
-                            {wizardHarness && serverHarnessConnected && (
-                              <p className="wizard-caption">
-                                {/* cycles 9-10: the subject is the ORGANIZATION's
-                                    observation, so it is the neutral one — see the
-                                    derivation above. Naming a harness here is the
-                                    per-harness upgrade the server cannot support. */}
-                                Success. Your agent called Tortoise.
-                              </p>
-                            )}
-                          </div>
+                          {/* #14907 WAVE 3 (DECISION 12) — THE LIVE STATUS STRIP.
+                              ⛔ It REPLACES the Organization-wide "Success. Your agent
+                              called Tortoise." line that used to sit here. That line
+                              had to be anonymous (it read the org-wide
+                              `harness-connected` edge, which records no harness —
+                              #14918 cycles 9-10), which is why it could not say which
+                              agent it meant. This one reads PER-HARNESS evidence
+                              (`harnessConnectionEvidence`: an install probe or a
+                              capture receipt for THIS harness, through its recorder
+                              seam), so it can finally name the harness the user
+                              picked — and `Re-check connection` re-reads the server
+                              on demand, because the user's next act after installing
+                              a recorder is to come back to this page and look.
+                              ⛔ NO STATUS when nothing is known: `onboarding === null`
+                              is "we have not read the Organization yet" (or the read
+                              failed), and printing "we haven't seen …" over an
+                              unread projection would be a claim about the user's
+                              machine drawn from our own missing data. No harness
+                              picked → nothing renders either (there is no subject).
+                              ⚠️ The region is not gated on the pick for the a11y
+                              reason cycles 6/22 record: a live region mounted WITH
+                              its content is committed in one paint frame and is not
+                              announced. Here the region and its child mount together
+                              with the pick, and what must be ANNOUNCED is the
+                              TRANSITION (not-seen → seen) while the user stays on
+                              the page — a text change inside a region that is
+                              already in the tree, which is exactly what fires. */}
+                          {wizardHarness && onboarding && (
+                            <div className="harness-connect-status">
+                              <div role="status">
+                                <p className="wizard-caption">
+                                  {harnessConnectionEvidence(onboarding, wizardConnectHarness)
+                                    ? harnessSeenLine(displayName)
+                                    : harnessNotSeenLine(displayName)}
+                                </p>
+                              </div>
+                              <button type="button" className="ghost small"
+                                onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
+                                {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
+                              </button>
+                            </div>
+                          )}
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>

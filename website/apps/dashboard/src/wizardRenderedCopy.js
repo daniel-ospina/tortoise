@@ -77,6 +77,14 @@ export const WORLD = Object.freeze({
   // finite limit with every slot used (`{ max_api_keys: 1 }` + one live row).
   team: ['null', '{ max_api_keys: 1 }'],
   keys: ['[]', "[{ id: 'a' }]"],
+  // #14907 wave 3: the harness step's status strip reads whether the SELECTED
+  // harness has been seen. `onboarding` is the projection the predicate reads
+  // (null = not read yet, and a projection carrying the per-harness evidence),
+  // and `wizardConnectHarness` is the leaf it is asked about. Both arms are live
+  // for a user on that page, so both are enumerated — the note that used to say
+  // "the wizard's default is 'claude', not 'pi'" is long gone.
+  onboarding: ['null', "{ install_probe_claude: true }"],
+  wizardConnectHarness: ["'claude'", 'null'],
   // The capture row's loop variable and the wizard's live harness selection.
   // Every harness the app offers is an arm — the copy is harness-specific, so a
   // single harness would leave the others unobserved.
@@ -124,6 +132,12 @@ export const IMPORTED_NAMES = Object.freeze([
   'HARNESS_SKILLS_IN_PROMPT',
   'HARNESS_SKILLS_IN_STEPS',
   'HARNESS_PERSIST',
+  // #14907 wave 3: the status strip's two sentences and the predicate behind
+  // them. Bound from their modules (never re-typed here), so the pinned rendered
+  // text IS the shipped copy.
+  'harnessConnectionEvidence',
+  'harnessSeenLine',
+  'harnessNotSeenLine',
   // #4915: `HARNESS_CAPTURE_INSTALL` was here. The per-harness status rows (and
   // with them the one node that rendered it — `<pre className="snippet">`) moved
   // out of main.jsx into its own module (`harnessStatusCard.jsx`), so this gate —

@@ -2415,3 +2415,62 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
     assert page.get_by_role("dialog").count() == 0, \
         "#14907: a harness the server HAS seen must never be warned about"
+
+def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -> None:
+    """#14907 WAVE 3 (DECISION 12): the live status strip under the numbered blocks.
+
+    It replaces the anonymous Organization-wide "Success. Your agent called
+    Tortoise." line, which could not say WHICH agent because it read an edge that
+    records no harness. This one reads per-harness evidence, so it names the
+    harness — and it prints nothing at all until there is both a subject (a picked
+    harness) and a read (the projection), because "we haven't seen X" over an
+    unread projection would be a claim about the user's machine drawn from our own
+    missing data."""
+    _seed_cookie(page, "u-w3-strip")
+    _wire(page, role="owner")  # GET unmocked → onboarding is null (nothing known)
+    _walk_to_fork(page)
+    page.get_by_role("button", name="For my internal setup").click()
+    expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+    # nothing picked → no strip, no status sentence
+    assert page.locator(".harness-connect-status").count() == 0, \
+        "#14907: no status before a harness is picked — there is no subject"
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+    # the pick now exists, but `_wire`'s default 401 leaves the projection UNREAD —
+    # and "nothing is known yet" must print nothing. Saying "we haven't seen Claude
+    # Code call Tortoise yet" over a projection we never received would be a claim
+    # about the user's machine drawn from our own missing data.
+    expect(page.locator(".wizard-prompt-card").first).to_be_visible(timeout=10_000)
+    assert page.locator(".harness-connect-status").count() == 0, \
+        "#14907: no status over an unread projection — nothing is known yet"
+
+    # now serve a projection with NO per-harness evidence: the strip states the
+    # missing observation and offers the re-check
+    _seed_cookie(page, "u-w3-strip-2")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True})
+    _walk_to_connect(page)
+    strip = page.locator(".harness-connect-status")
+    expect(strip).to_contain_text("We haven't seen Claude Code call Tortoise yet.", timeout=10_000)
+    expect(strip.get_by_role("button", name="Re-check connection")).to_be_visible()
+    # ⛔ and it is PER harness: evidence for ANOTHER harness must not turn this line
+    # green (the org-wide edge is not per-harness evidence — #14918 cycles 9-10).
+    _seed_cookie(page, "u-w3-strip-3")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named", "harness-connected"], "session_recording": True,
+        "install_probe_codex": True})
+    _walk_to_connect(page)  # picks Claude Code
+    expect(page.locator(".harness-connect-status")).to_contain_text(
+        "We haven't seen Claude Code call Tortoise yet.", timeout=10_000)
+
+    # …and THIS harness's evidence turns it green, by name
+    _seed_cookie(page, "u-w3-strip-4")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True,
+        "install_probe_claude": True})
+    _walk_to_connect(page)
+    expect(page.locator(".harness-connect-status")).to_contain_text(
+        "Success. Claude Code just called Tortoise.", timeout=10_000)
