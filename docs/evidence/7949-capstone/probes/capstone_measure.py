@@ -3370,7 +3370,7 @@ def _a4_pointkind(projection) -> dict:
     a **blank** `pointKind` (`''` is what the #548 rebuild SNAPSHOT synthesis writes for an operator
     with no kind — `tortoise/projection/__init__.py`, the `# Ensure pointKind is present
     (operators often lack it)` / `clean["pointKind"] = ""` block — cited by FRAGMENT, not by line; the live write is
-    `projection/entities.py:3125`, which leaves the property ABSENT instead) is ABSENT, not typed;
+    `projection/entities.py` (`n.pointKind=coalesce($pk, n.pointKind)`), which leaves it ABSENT instead), not typed;
     and **capture rows** are
     not claims — turn rows carry `pointKind='event'`: the row dict is written with `"k": "event"`
     and lands through the capture path's turn writer `_TURN_WRITE_CYPHER` (`tortoise/sdk.py:2924`)

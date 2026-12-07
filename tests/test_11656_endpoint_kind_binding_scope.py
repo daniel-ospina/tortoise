@@ -1442,10 +1442,11 @@ class TestTheInventoryTheScopeCites:
         `Action` and `Source` all landed on the wrong axis. Two consequences, both attributable to the pin:
 
           1. a pack spelling a layer bare (`fromKind: Object` is a documented manifest convention — `Subject`
-             is already spelled bare) is bucketed `subject`, so the partition the deleted direct-shape row
-             used to pin reds with "the partition moved" and points the next lane at the docs or the figures
-             instead of at the one line that needs changing — the same misleading-repair shape §1.1's errata
-             records;
+             is already spelled bare) is bucketed `subject`, so the deleted direct-shape row WOULD HAVE
+             reddened with "the partition moved" and pointed the next lane at the docs or the figures instead
+             of at the one line that needs changing — the same misleading-repair shape §1.1's errata records.
+             ⛔ That row is gone, so NOTHING asserts the real partition now; which is why this row drives the
+             map directly with a synthetic registry instead of relying on a shipped-pack assertion;
           2. the `assert a and b, "… names a kind whose axis is unknown"` guard is UNREACHABLE for those six
              names, because the map always answers for them, wrongly. That is the F3 class this file
              removes elsewhere: an assertion whose value cannot vary under any mutation.
