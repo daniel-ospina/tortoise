@@ -1785,6 +1785,18 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # tests/test_measure_4211_session_hierarchy.py::
              # test_a_tool_only_diff_selects_this_pin.
              "tools/measure_4211_session_hierarchy.py",
+             # #15492 review: the disposable-tenant tool. Same silent-drop class as the two rows
+             # above, and MEASURED before this entry —
+             # `select(["tools/scratch_tenant.py"], "pull_request", manifest)` -> `surfaces: []`,
+             # 99 test files, and `test_scratch_tenant.py` NOT among them, because `tools/` is in
+             # `NON_PYTHON_PREFIXES` so `_keep_changed` drops the path and `select()` takes its early
+             # return. So a PR touching the tool ALONE — the keep-the-mint invariant, the
+             # `init`/`run` agreement on what is disposable, the no-key-material status output —
+             # would have merged with every arm in this suite unrun: a FALSE PASS on exactly the diff
+             # that changes the guarded behaviour. With the entry: `surfaces=['core']` and the suite
+             # is selected. Pinned by
+             # tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/scratch_tenant.py",
              # #4211 / #13919 review (round 7): the instrument's COMMITTED RECEIPT.
              # Registering the tool and its suite left the ARTIFACT ungated, and MEASURED
              # before this entry: `select(["docs/scoping/receipts/2026-11-19-4211-

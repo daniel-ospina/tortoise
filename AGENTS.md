@@ -725,6 +725,70 @@ resolves for this checkout's push URL (normally the same token `gh` resolves, be
 `!gh auth git-credential`; a box whose helper is something else is the exception — and even for one
 token the grant is **per resource kind**, which is why the surfaces above stay unproven).
 
+### ⛔ HARD RULE: A production write credential is never ambient — experiments run against a disposable tenant
+
+**A lane that wants to exercise the hosted write path uses `tools/scratch_tenant.py`. The box's
+ambient credential is the tenant's credential, and using it for an experiment is `#15446`.**
+
+`#15446` found synthetic `det-*`/`ctrl-*` claims inside the dogfood tenant's live graph. The writer
+was not a suite — it was an ad-hoc capture probe run **outside** pytest with the box's ambient
+credential. Nothing on the box distinguished *experiment* from *product*: the credential decided, and
+it was always the production one.
+
+**The sanctioned destination — use it instead:**
+
+```bash
+uv run python tools/scratch_tenant.py init            # once per BOX (see the budget below)
+uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
+uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
+uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
+```
+
+⛔ **The signup budget is 2 teams per IP per 24 h, and the DEFAULT store is per CHECKOUT** —
+`_repo_root()` is `git rev-parse --show-toplevel`, which in a linked worktree is that worktree. A box
+with more than two fresh worktrees in a day therefore exhausts the budget and the destination goes
+away, which is what sends a lane back to the ambient credential. Mint **once** and share:
+`export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` before `init`; every verb then resolves that
+absolute path from any cwd, and `run` still puts the disposable key in the child's environment. (A
+store copied from another checkout also works — the `minted_by` marker travels with it.)
+
+`init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
+environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
+the key in the **project-local `./.tortoise`**, which is gitignored. `run` executes the child with
+`TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
+the *disposable* key in their place, because `resolve_connection` reads the environment first: one
+exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
+elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
+store `tortoise init --api-key` writes, which has no recovery token.
+
+**Scope:** this is the env-first resolution path every write probe uses. The surfaces that exclude BOTH
+the environment and `./.tortoise` — the session-start digest and the per-turn volunteer reflex
+(`include_env=False, global_only=True`) — still read the global store under `run` by design, and
+neither writes memory; the capture/upload verbs exclude only `./.tortoise`, so they do follow `run`'s
+environment key. Neither `init` nor a bare `down` will overwrite or delete a store this tool did
+not plant; `down --force` is the deliberate override for a store it did not plant, and an
+unreadable store is refused even then.
+
+**Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
+evidence. The observed writer was raw HTTP with a bearer token from the environment, so a
+`TORTOISE_ALLOW_PROD_WRITE=1`-style flag polices only the callers that already behave — `curl` walks
+past it, and enforcing it server-side would be the new gate the owner's ruling refuses. A per-write
+"is this target disposable?" assertion cannot be answered where the write happens: `POST
+/v1/sessions` carries no graph selector — **the credential decides the tenant**. What is already true
+is the useful part: the data-plane write handlers call `_require_scope(org, "graphs:write", …)` as
+their first statement (`tests/test_tenancy_spine.py` pins points, sessions, dream and ingest against a
+real minted key), so a credential that is not the tenant's **cannot address the tenant** (measured:
+read of a production fixture session with the disposable credential → `404`; write naming `live-v4` →
+`404 GRAPH_NOT_FOUND`), and the same read with the ambient credential → `200`.
+
+**Scope, stated so nobody over-reads it.** This is the destination half. Making a box's *ambient*
+credential non-writable is a credential re-provisioning that needs `keys:manage`, which a graph-scoped
+key does not hold (`GET /v1/team` → `403`) — mint a `graphs:read`-scoped key for the tenant graph,
+put it in `~/keys.env`, and keep the tenant's write key only where the capture seam reads it. Until
+that lands, `not using` the ambient credential is the thing this rule asks of you. Decision record:
+`docs/ops/15492-credential-ambience.md`. Tenancy topology: `#15138`.
+
 ### ⛔ HARD RULE: Confirm the Dispatch Landed — `cmux send` Success Is Not Delivery
 
 Never dispatch to a cmux pane with a bare `cmux send`. **Use `tools/cmux_dispatch.py`** — it is the
