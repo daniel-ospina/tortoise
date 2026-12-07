@@ -58,6 +58,42 @@ from typing import Any
 #: for a property the point doors never accept as `pointKind`; here the write
 #: door's own field name is `objectKind`/`subjectKind`, so a client writes and
 #: reads the same word (and `?kind=` filters the thing it names).
+#:
+#: ⛔ THAT SENTENCE HOLDS FOR EVERY ROW EXCEPT A REDACTED ONE, and the exception is
+#: the point of the paragraph rather than a footnote. The name rides the response
+#: only through the OPEN arm of the shared predicate —
+#: ``projection.entities.label_set_publishable`` — which ``publishable_payload``
+#: composes for the REST doors while ``sdk._get_entity`` and ``mcp_server``'s
+#: ``_get_auto_detect`` compose it INLINE (⛔ grep the PREDICATE, not
+#: ``publishable_payload``: that name occurs ZERO times in ``sdk.py`` or
+#: ``mcp_server.py``, so searching for the COMPOSER finds no guard where one
+#: exists and sends the reader looking for a filter that is not there). A node
+#: whose label set is not entirely publishable — ``(:Object:Source)``,
+#: ``(:Subject:Source)`` — takes the ``filter_source_props`` arm, whose allowlist
+#: (``_SOURCE_NODE_PROP_NAMES``) carries neither ``objectKind`` nor
+#: ``subjectKind``. So a hybrid Object answers ``GET /v1/objects`` (and its by-id
+#: route) WITHOUT its kind, while the same node's ``?kind=`` filter still SELECTS
+#: it: the row is redacted, never dropped (``list_layer``'s docstring), and a
+#: caller must not read the absence as "this row has no kind".
+#: ⛔ The withholding is the RECORDED DECISION, not an oversight, so it must not be
+#: "fixed" by re-attaching here: ``objectKind`` is **RETIRED** on the document
+#: surface (``docs/architecture/STORAGE-ARCHITECTURE.md`` §Q3 — *"a document is not
+#: an Object"*, D10/v3.15 §4.4), enforced on the WRITE side by
+#: ``_DOC_RETIRED_KEYS`` (#5135) and on the READ side by the allowlist above.
+#: ⚠️ Scoped honestly, because the sentence is easy to over-read: ``POST
+#: /v1/objects`` DOES write ``objectKind`` — on an ``:Object``, which is why a plain
+#: row echoes it. What no shipped door mints is the TWO-LABEL node, so the fixture
+#: that seeds one uses a raw write below the doors, and the SDK names the key as
+#: undeclared on the way out (its WARNING tells the reader to ``rebuild_all``).
+#: Re-attaching it would resurrect a retired field on a hybrid at every door at
+#: once. #14659 was filed as an MCP-vs-REST divergence on this field and measured
+#: as NO divergence on main: the echo it cites survives only on unmerged #14621
+#: review refs and never landed. ⚠️ WHICH refs those are CHURNS as lanes are reaped
+#: and worktrees are pruned, so it is a COMMAND's answer and never this sentence's
+#: — run ``git for-each-ref --contains 9c42c8ded470`` and read what it prints. A
+#: ref name typed here rots into an unfalsifiable claim, and a lane that cannot
+#: resolve it reads a live risk as retired. The parity pin lives in
+#: ``tests/test_14592_read_parity.py``.
 LAYER_KIND_PROP: dict[str, str] = {
     "Object": "objectKind",
     "Subject": "subjectKind",
