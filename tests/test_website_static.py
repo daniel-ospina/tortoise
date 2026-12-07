@@ -25172,8 +25172,9 @@ class TestCssDesktopReachAndSpecificity:
         own measurement table records the verdict of the NINE rows that class held
         at `bc6525269cba` on the mutations below, all GREEN — it holds eleven
         today, and the table's 11 mutations plus its 11 controls cover every case
-        in this row EXCEPT `height: calc(100% - 2rem)`, which has no recorded
-        browser verdict and is decided at the reader level only. Nor could the
+        in this row EXCEPT TWO, which have no recorded browser verdict at all and
+        are decided at the reader's documented rule instead: `height: calc(100% -
+        2rem)` and `flex-basis: 50%`. Nor could the
         class stand in: NO row in it applies a mutant at all
         (none calls `_page_with`), so every one of them reads the shipped page.
         The browser
@@ -25199,7 +25200,17 @@ class TestCssDesktopReachAndSpecificity:
             # One per member of each declared set, so the sets are pinned whole.
             ("flex: 1", True),                 # GROW_PROPS: flex
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
+            # The SUB-BOUNDARY representatives (#14948 review P1). The rule is
+            # "ANY non-zero value grows" (:7299) and "a NON-ZERO percentage"
+            # (:7275), and a table holding only 1 and 100% cannot see either
+            # narrowing: `> 0` -> `>= 1` and `!= 0.0` -> `== 100.0` both left the
+            # whole row GREEN. `flex-grow: 0.5` is browser-measured (it re-splits
+            # the tops, in `_cta_takes_the_slack_by_sizing`'s table);
+            # `flex-basis: 50%` carries NO browser verdict and is decided by the
+            # reader's documented percentage rule, like the `calc()` arm below.
+            ("flex-grow: 0.5", True),
             ("flex-basis: 100%", True),        # CONTAINER_RELATIVE: flex-basis
+            ("flex-basis: 50%", True),         # sub-100%: "any NON-ZERO percentage"
             ("height: 100%", True),            # CONTAINER_RELATIVE: height
             # The value carries a FUNCTION. `_is_nonzero_percentage` is an
             # unanchored `_PERCENT_RE.finditer` over the RAW value, and its own
