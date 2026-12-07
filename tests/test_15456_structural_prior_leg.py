@@ -157,8 +157,9 @@ class _Graph:
         return eid
 
     def claim(self, content: str, *, status: str = "live", attached_to: str | None = None,
-              rel: str = "aboutObject") -> str:
-        pid = f"{self.tag}-p{len(self.point_ids)}"
+              rel: str = "aboutObject", point_id: str | None = None,
+              kind: str = "statement") -> str:
+        pid = point_id or f"{self.tag}-p{len(self.point_ids)}"
         # ⛔ A distinct, MONOTONIC ISO timestamp per claim — the leg orders
         # newest-first on ``coalesce(p.createdAt, '')``, so this is the value the
         # ordering reads. An earlier cut KEPT the caller's date prefix and
@@ -168,10 +169,10 @@ class _Graph:
         # handed a fixture that lies about its own type.
         created = f"2026-01-{len(self.point_ids) + 1:02d}T00:00:00Z"
         self.proj.g._query(
-            "CREATE (p:Point {id:$id, content:$content, pointKind:'statement', "
+            "CREATE (p:Point {id:$id, content:$content, pointKind:$kind, "
             "status:$status, createdAt:$created})",
-            params={"id": pid, "content": content, "status": status,
-                    "created": created})
+            params={"id": pid, "content": content, "kind": kind,
+                    "status": status, "created": created})
         self.point_ids.append(pid)
         if attached_to:
             # The canonical attachment door, not a hand-rolled MERGE: it
@@ -594,3 +595,58 @@ def test_a_traversed_prior_is_rendered_even_when_the_point_groups_fill_the_cap(
     assert [str(g[-1]) for g in search["point_query_groups"] if g][-1] == attached, (
         "the traversal contributes its own render group, ending with its rows: "
         f"{search['point_query_groups']!r}")
+
+
+# ── 7. an echo-filled entity does not evict its genuine attached priors ────
+
+
+def test_a_newer_swarm_of_turn_echoes_does_not_evict_the_attached_prior(
+        monkeypatch, live_backend, graph):
+    """#15456 review P2 — the per-entity window must not be spent on TRANSCRIPT.
+
+    The graph-side slice (`collect(p)[0..$fetch]`) runs BEFORE the caller-side
+    turn-echo drop, and this capture's own turn Points are attached to the SAME
+    Objects a capture resolves (`sdk.session_link` wires
+    `(turn Point)-[:aboutObject]->(Object)`, #3664) while carrying `createdAt` —
+    so they sort NEWEST-first and, at a 1x fetch, eight of them fill every slot.
+    The drop then discards all eight and the report reads
+    `{"rows": 0, "error": None}`, which this leg's own contract defines as "the
+    leg RAN and found nothing" — a measured absence where the measurement was
+    starved, on exactly the entities a capture talks about most.
+
+    FALSIFIER — value: whether the genuine claim is in the prior set at all.
+    Set `_STRUCTURAL_ECHO_OVERFETCH = 1` (fetch == keep) and this reds while every
+    other arm in this file stays green: the echoes take the whole window and the
+    genuine prior is evicted before the drop can spare it.
+    """
+    session = f"{graph.tag}-sess"
+    acme = graph.entity("Object", "Acme", "company")
+    genuine = graph.claim("Acme deploy takes 10 minutes.", attached_to=acme)
+    # MORE echoes than the leg keeps per entity, all NEWER, all in the session's
+    # turn namespace and stamped with the production turn kind — i.e. the exact
+    # shape `retrieval.is_turn_echo_row` drops, seeded through the same edge the
+    # capture writes.
+    echoes = [
+        graph.claim(f"[user] Acme deploy takes {i} minutes.", attached_to=acme,
+                    point_id=f"{session}_t{i}", kind="event")
+        for i in range(v2._STRUCTURAL_PRIOR_PER_ENTITY + 2)
+    ]
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(
+        _SDK(graph.proj), {"entities": [{"name": "Acme"}]}, "",
+        session_id=session)
+
+    ids = _point_ids(search)
+    assert genuine in ids, (
+        "the attached GENUINE claim must survive a swarm of the session's own "
+        "turn echoes — they are transcript, not memory, and they sort newer, so "
+        "a window spent on them is a window the prior never gets")
+    assert not (set(echoes) & ids), (
+        "no turn echo may enter the S3 prior set — the claim being extracted "
+        "would NOOP-fold onto the wording it was extracted from (#2552/#4509)")
+    assert search["structural_prior"]["rows"] >= 1, (
+        "`rows: 0` beside `error: None` would report 'ran and found nothing' "
+        "over a prior the drop had just been starved of")
