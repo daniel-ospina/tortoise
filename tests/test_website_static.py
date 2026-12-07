@@ -25203,6 +25203,17 @@ class TestCssDesktopReachAndSpecificity:
             # One per member of each declared set, so the sets are pinned whole.
             ("flex: 1", True),                 # GROW_PROPS: flex
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
+            # The `flex-grow` family's OWN fail-closed arm (#14948 review P2):
+            # `_sizing_takes_the_slack` returns True on a value it cannot read
+            # (`float(bare)` -> ValueError), and that is the same direction the
+            # `flex` branch takes for `auto`. Without this case a mutant turning
+            # that `except ValueError: return True` into `return False` stays
+            # GREEN in this row and every other one — an unreadable grow value
+            # would be silently PERMITTED, the fail-open direction the reader's
+            # docstring (:7299, "any non-zero value grows") refuses. `auto` is
+            # not a legal `flex-grow` value; it is here because invalid CSS is
+            # exactly what the fail-closed arm exists for.
+            ("flex-grow: auto", True),
             # The SUB-BOUNDARY representatives (#14948 review P1). The rule is
             # "ANY non-zero value grows" (:7299) and "a NON-ZERO percentage"
             # (:7275), and a table holding only 1 and 100% cannot see either

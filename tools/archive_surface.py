@@ -487,13 +487,21 @@ def expected_block(
     `ast.parse` calls here — and 239 across the whole call, since `expected_block` asks
     once per archive entry (121 misses, one parse each) while the rest of the path parses
     too; the second and third call in the same process took **0.30 s**
-    with a content-keyed memo (121 entries). That is the whole reason
+    with the memo below (121 entries). That is the whole reason
     `tests/test_surface_manifest.py` measured 1 284.8 s on a 16-core box — 4.5x its
     committed `durations` weight and the single largest pole in the suite, already
     documented in that file as rows timing out inside THIS function. Keyed on the
-    content (sha256), never on the path: the same path holds different blobs across
-    commits, and a stale hit would compare a body against the wrong source. Bounded, and
+    content AND on the path, for two different reasons that must not be conflated:
+    the path is RESULT-AFFECTING (`_expected_block_uncached` branches on
+    `source_path == SOURCE_OF[MCP_TOOL]`, so identical source under two paths yields
+    two different blocks and must not share an entry), while the sha256 of the source
+    — never an mtime, a size, or the path on its own — is what makes a stale hit
+    impossible when the same path holds different blobs across commits. Bounded, and
     cleared wholesale at the bound — a miss costs one parse and nothing else.
+
+    ⛔ Do NOT "simplify" the key by dropping `source_path` on the strength of "it is
+    memoized on content": the path selects the rule, so dropping it returns the WRONG
+    block, not a slower one.
     """
     key = (
         kind,

@@ -667,6 +667,16 @@ def _fake_lane_argv(seconds: int = 120) -> list[str]:
     on the platforms where it does. (Review of #14506 measured both rows; the
     earlier comment here claimed the optimization was POSIX-mandated, which dash
     disproves.)
+
+    ⛔ AND IT IS NOT CURRENTLY FALSIFIABLE FROM THIS FILE (#14948 review P2). After
+    `_served_census_env` (#9983) the one in-process `pi_processes()` read here is
+    served from the fixture's row table, and the tool reads that same table through
+    `PS_STUB_ROWS` — so no arm in this file observes this argv through a REAL `ps`,
+    and deleting the tail would leave the file green on both shells. `test_fleet_state`
+    still pins the matcher (and the `-ww`) end-to-end, so the tail is kept as the true
+    shape of a real lane rather than as something this fixture proves. If a future arm
+    reads an UNSTUBBED census, this warning becomes load-bearing again — do not delete
+    the tail before then.
     """
     return ["pi", "-c", f"sleep {seconds}; :"]
 
@@ -10512,11 +10522,13 @@ class CollisionPreflightTest(unittest.TestCase):
         `tool_subprocess_env()` put the stub first on the `PATH` of every TOOL
         SUBPROCESS, but `_wait_for_pi_cwd` calls `fleet_state.pi_processes()` IN THE
         TEST PROCESS, where bare `ps` resolved to the HOST's — so this precondition's
-        answer depended on what else the box happened to be running. On a cell, or a CI
-        runner that shares its host with the fleet, that is the fail-closed
-        `INCOMPLETE … process-cwd-unreadable: N live pi process(es)` surface, and the
-        seven ids it reds are the claim-gate family — on a PR that touches neither this
-        file nor the tool (#9983, #14126).
+        answer depended on what else the box happened to be running (#9983, #14126).
+        ⛔ Name the RIGHT symptom: THIS helper fails with the assertion below ("the
+        process census never saw the fake pi lane"), never with the tool's
+        `INCOMPLETE … process-cwd-unreadable: N live pi process(es)` surface — that
+        string is emitted only by `tools/collision_preflight.py:8255`, from the census
+        the TOOL reads, which `tool_subprocess_env()` already serves. A triager sent
+        after the tool's census would be chasing an already-stubbed path.
 
         While this is entered, `ps` in THIS process is the same stub the tool reads, so
         the census this arm measures is the one the fixture SERVED (`setUp`'s own rule:
@@ -10545,10 +10557,12 @@ class CollisionPreflightTest(unittest.TestCase):
         `any(...)` and the precondition goes green without having measured the lane this
         test started. The POPULATION is now the SERVED table rather than the host's
         (`_served_census_env`, #9983) — an ambient census made this family red exactly
-        when its shard landed on a busy box. The old text here claimed an unattributable
-        lane could not make `any(...)` unreachable, which is true on the `/proc` path;
-        what it missed is the whole-census `INCOMPLETE` arm that a shared host produces,
-        which is the one that actually reds these seven ids.
+        when its shard landed on a busy box. The text this replaced was not wrong about
+        the diagnosis: it named the whole-census `cerr` arm explicitly and correctly
+        said that NARROWING cannot repair it (`process_cwds` skips an unreadable cwd
+        and `_pi_pids_from_ps` drops another uid's rows, so an unattributable lane is
+        simply absent). What was missing was the REPAIR, not the diagnosis — and the
+        repair is a different mechanism: serving the census, not narrowing it.
 
         `proc` is optional (a caller may have only a path). When it IS given, its exit
         status is read on failure: a fixture that DIED has no readable cwd, so no amount
