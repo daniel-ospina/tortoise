@@ -5,7 +5,7 @@ THE FAILURE MODE THIS EXISTS FOR (#8254)
 ----------------------------------------
 A PR's head sha can carry **no check run at all** for one or more of the required
 status contexts (`pricing-artifact`, `docs`, `test-isolation`, `license-surface`,
-`legal-e2e`, `python-ci-gate`, `ai-review-gate`). When that happens the required
+`legal-e2e`, `python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`). When that happens the required
 checks can NEVER appear, so the PR is not "pending" — it will never clear by
 waiting. GitHub reports `mergeStateStatus: BLOCKED` forever and nothing on the
 server side notices.

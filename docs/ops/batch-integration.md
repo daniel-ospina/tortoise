@@ -1183,7 +1183,8 @@ seen — the same class of failure this doctrine exists to remove, arriving thro
 **The landing rail still applies.** The ruling moves *what makes a constituent PR eligible*, never the
 protections on the branch the batch lands on. `main` keeps the required contexts declared in
 `.github/settings.yml` (`pricing-artifact`, `docs`, `test-isolation`, `license-surface`, `legal-e2e`,
-`python-ci-gate`, `ai-review-gate`; `.github/scripts/check-required-set.py --live` is the assertion that
+`python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`;
+`.github/scripts/check-required-set.py --live` is the assertion that
 the file and the live protection agree — and the LIST is that file's, never a count written here), and
 `.mergify.yml` re-checks `python-ci-gate` on the queue
 branch. The batch PR therefore still owes those contexts — the batch run is the *evidence* that they

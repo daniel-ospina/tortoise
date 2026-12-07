@@ -439,7 +439,7 @@ one-tree's-numbers-under-another-tree's-sha error this paragraph exists to recor
 emitted number (`grep -rn '721\.' tests/ tools/` finds no pin), so re-derive it with
 `--emit-push-matrix` at the sha the sentence names.
 
-**`ci.yml` — five of the seven required contexts had no cap at all**
+**`ci.yml` — five of the seven required contexts had no cap at all** — "seven" is an EPOCH, not the current cardinality: seven was the set when this was measured on 2026-10-27, and it is NINE since #15291 promoted `secrets (gitleaks)` and `dependencies (dependency-review)` (`docs/ci/required-contexts.json`). A denominator written into a heading outlives the set it divided; the five rows below are the measurement and are unaffected.
 
 | job (required context) | n | p50 | p95 | max | cap |
 | --- | --- | --- | --- | --- | --- |
