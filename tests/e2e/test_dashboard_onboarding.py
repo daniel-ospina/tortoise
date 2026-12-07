@@ -436,6 +436,35 @@ def _walk_to_connect(page: Page) -> None:
         "the connect step's picker arm must offer no 'Skip for now' (#14907)"
 
 
+def _take_advance_warning(page: Page) -> None:
+    """#14907 WAVE 3 (DECISION 13): take the advance warning if it is shown.
+
+    Advancing the harness step with nothing observed for a harness this product
+    CAN observe raises a warning dialog. It never blocks — "Continue anyway" is
+    always offered — so every journey takes that control and says so, instead of
+    the dialog being an invisible surprise for the assertions that follow.
+
+    The dialog is deliberately absent for a leaf with no recorder (Claude Web and
+    friends), which is pinned by its own test; here the helper is a no-op then.
+
+    ⛔ WAIT FOR THE OUTCOME, never sample it. The handler awaits its own projection
+    refresh before it decides, so right after the click the dialog is legitimately
+    not on screen yet and an immediate `.count()` reads "no warning" — the helper
+    then waits for the next page and finds it never came (measured: three journeys
+    failed exactly that way). So wait for EITHER outcome and act on the one that
+    arrived."""
+    page.wait_for_function(
+        """(expected) => !!document.querySelector("[role='dialog']")
+            || ((document.querySelector(".welcome-title") || {}).textContent || "").trim() === expected""",
+        arg="Additional data sources",
+        timeout=15_000,
+    )
+    warn = page.get_by_role("dialog")
+    if warn.count():
+        expect(warn).to_contain_text("Continue anyway", timeout=10_000)
+        warn.get_by_role("button", name="Continue anyway").click()
+
+
 def _advance_connect_to_data_sources(page: Page) -> None:
     """Take the connect step's ONLY forward control (#14907).
 
@@ -460,6 +489,7 @@ def _advance_connect_to_data_sources(page: Page) -> None:
     )
     if advance.count():
         advance.first.click()
+        _take_advance_warning(page)
     else:
         # ⛔ #14907 scoped "the advance is the only forward control" to the arm it
         # describes. The BUILD fork and the mint-cap remedy render NO advance
@@ -1299,6 +1329,7 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # #14907: and that advance is the connect step's ONLY forward control
     # ("Skip for now" is deleted), so it names the step it actually goes to.
     page.get_by_role("button", name="Done — continue to data sources").click()
+    _take_advance_warning(page)
     # #3513: the connect advance lands on the Data-sources step (index 3), so the
     # journey must take THAT step's advance before `div.done` exists at all
     # (`wizardStep === 4`). Dropping this line left the test red on the WALK, not
@@ -2329,3 +2360,58 @@ def test_done_page_names_no_harness_and_offers_no_remedy(page: Page) -> None:
         f"#14907 wave 3: no remedy renders on the last page: {text!r}"
 
 
+
+
+def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None:
+    """#14907 WAVE 3 (DECISION 13): leaving the harness step with nothing observed
+    for a harness this product CAN observe raises a warning dialog.
+
+    Three properties, all of them the owner's:
+      * it never blocks — "Continue anyway" is always offered and lands on the
+        data-sources step;
+      * "Let me try again" closes it and STAYS on the step;
+      * it carries a real diagnosis route — the prompt to hand the agent, which is
+        the only party that can see the tools, the config and the error.
+    ⛔ And it must NOT appear when a connection HAS been seen for the harness
+    (`harnessConnectionEvidence` — a per-harness install probe or capture receipt,
+    never the Organization-wide edge), which the second half asserts."""
+    _seed_cookie(page, "u-w3-warn")
+    _wire(page, role="owner")  # GET unmocked → nothing connected
+    _walk_to_connect(page)  # picks Claude Code (a recorder harness)
+    page.get_by_role("button", name="Done — continue to data sources").click()
+
+    warn = page.get_by_role("dialog")
+    expect(warn).to_be_visible(timeout=10_000)
+    expect(warn).to_contain_text("We haven't seen Claude Code call Tortoise yet.")
+    # the diagnosis route: the agent prompt, in a copyable block
+    expect(warn).to_contain_text("If it keeps failing, give your agent this to find out why:")
+    expect(warn.locator(".wizard-prompt-text")).to_contain_text(
+        "Tortoise isn't working yet. Find out why and tell me what to do.")
+    expect(warn.locator(".wizard-prompt-text")).to_contain_text(
+        'follow the section "Verify, then checkpoint harness-connected"')
+    expect(warn.get_by_role("button", name="Copy the prompt")).to_be_visible()
+
+    # (1) staying is a real outcome — the dialog closes and the step does not move
+    warn.get_by_role("button", name="Let me try again").click()
+    expect(page.locator("[role='dialog']")).to_have_count(0, timeout=5_000)
+    expect(page.locator(".welcome-title")).to_have_text("Connect your agent harness", timeout=5_000)
+
+    # (2) …and leaving is always possible
+    page.get_by_role("button", name="Done — continue to data sources").click()
+    expect(page.get_by_role("dialog")).to_be_visible(timeout=10_000)
+    page.get_by_role("dialog").get_by_role("button", name="Continue anyway").click()
+    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+
+    # (3) NO dialog once the harness has been observed. The projection carries a
+    # per-harness install probe, which is the evidence this page is allowed to
+    # read — and it is per-harness, so a probe for ANOTHER harness must not count.
+    _seed_cookie(page, "u-w3-warn-seen")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True,
+        "install_probe_claude": True})
+    _walk_to_connect(page)
+    page.get_by_role("button", name="Done — continue to data sources").click()
+    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    assert page.get_by_role("dialog").count() == 0, \
+        "#14907: a harness the server HAS seen must never be warned about"

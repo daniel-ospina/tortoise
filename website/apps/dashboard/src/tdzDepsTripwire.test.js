@@ -422,6 +422,14 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "sessionBooted",
   "team?.subscription_status",
   "",
+  // #14907 wave 3: the advance warning's inert/focus effect, keyed on the DERIVED
+  // boolean (not the object) so the background is released on close even though
+  // the dialog node is gone by then. It lives beside its STATE, which is why it
+  // appears here in file order rather than with the effects above: written up
+  // there it read `wizardAdvanceWarn` in its TDZ and blanked the whole dashboard
+  // (every Playwright journey failed on an empty <body>) — the #2426/#3728 class,
+  // and the reason the derivation sits next to the declaration it reads.
+  "wizardAdvanceWarnArmed",
   "welcomeMode, welcomeKey, wizardDurableKey",
   "wizardStep, wizardForkChosen, onboarding && onboarding.fork",
   "branchLists, docsScope",

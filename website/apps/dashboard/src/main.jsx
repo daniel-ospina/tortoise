@@ -20,7 +20,7 @@ import {
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { COPY_PROMPT_LABEL, DECIDE_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PROMPT, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -47,7 +47,7 @@ import { overviewConnection, overviewDigest, overviewNextAction } from './overvi
 // #4646: the ONE observed-connection predicate, shared with the Overview's
 // connection card (connectionObservation.js). The wizard and the card state the
 // same server fact and must not each re-decide it.
-import { harnessConnectionObserved } from './connectionObservation.js'
+import { harnessConnectionObserved, harnessNameList, harnessNotSeenLine, harnessSeenLine } from './connectionObservation.js'
 // #3890: the D5 empty state's ONE primary action (a real link to the live
 // home of the four source toggles — Settings → Memory sources), the
 // hash→tab deep-link resolver, and the focus mover. Extracted so the suite
@@ -2026,6 +2026,14 @@ function claimIntentInFlight() {
   // HAD applied). Every call takes a sequence number here; a response whose
   // request was superseded by a NEWER issued request is dropped, never applied.
   const onboardingRefreshSeqRef = React.useRef(0)
+  // #14907 wave 3: the last projection the server actually SERVED and we APPLIED.
+  // The advance handler must decide "is this harness connected?" from the refresh
+  // it just made, and `setOnboarding` does not update the `onboarding` closure
+  // under it — reading the state there would decide from the PREVIOUS projection
+  // and warn a user whose agent connected two seconds ago. A ref is the honest
+  // shape: it is the same value `setOnboarding` receives (written beside it, in
+  // the one place a projection may be applied), never a second source of truth.
+  const onboardingLatestRef = React.useRef(null)
   // #1893 (scope-verify P1): PER-KEY pre-hydration touch tracking — a touch
   // on ONE key must never suppress seeding of the OTHER, and must never
   // persist the other key's un-seeded default over its stored server value.
@@ -4236,6 +4244,7 @@ function claimIntentInFlight() {
         // did not move while the GET was in flight) — clear the switch-stale
         // flag so hydration can proceed.
         onboardingStaleRef.current = false
+        onboardingLatestRef.current = st.onboarding
         setOnboarding(st.onboarding)
         if (st.onboarding.onboarding_complete) setOnboardingComplete(true)
         applied = true
@@ -4321,6 +4330,32 @@ function claimIntentInFlight() {
   // deleted, so this flag covers the refresh that sharpens the done step's read
   // of the server projection.
   const [wizardConnectBusy, setWizardConnectBusy] = React.useState(false)
+  // #14907 wave 3 (DECISION 13): `{ names: [...] }` while the advance warning is
+  // open, `null` otherwise. The NAMES are captured when it opens, so the dialog's
+  // heading is stable while the user reads it even if the projection moves under
+  // them (a live-updating dialog heading is a thrash nobody asked for).
+  const [wizardAdvanceWarn, setWizardAdvanceWarn] = React.useState(null)
+  const wizardAdvanceWarnRef = React.useRef(null)
+  // #14907 wave 3: the advance warning is a real modal — the background goes
+  // inert and focus moves into it (#2392's set: `applyBackgroundInert` +
+  // `containTabFocus` + Escape + focus restore).
+  // ⛔ THE EFFECT LIVES HERE, beside the state, and NOT up with the poll effects
+  // (where it was first written): `wizardAdvanceWarn` is a `const` declared at
+  // this line, so a derivation up there reads it in its TDZ and the whole
+  // dashboard renders BLANK — the #2426/#3728 white-screen class, caught here by
+  // the Playwright journey (every test in the module failed on an empty <body>)
+  // rather than by any unit test. It is keyed on a DERIVED boolean so the release
+  // runs on close even though the dialog's own node is gone by then.
+  const wizardAdvanceWarnArmed = Boolean(wizardAdvanceWarn)
+  React.useEffect(() => {
+    if (!wizardAdvanceWarnArmed || typeof document === 'undefined') return undefined
+    const el = wizardAdvanceWarnRef.current
+    if (!el) return undefined
+    const release = applyBackgroundInert(el, document)
+    if (typeof el.focus === 'function'
+      && !(el.contains && el.contains(document.activeElement))) el.focus()
+    return () => { release() }
+  }, [wizardAdvanceWarnArmed])
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
   // universal command must embed a DURABLE key. #2246 (ADR-010): the browser
@@ -6591,15 +6626,69 @@ function claimIntentInFlight() {
   // user whose agent already checkpointed during the connect step (the normal
   // happy path) lands on the connected screen, because the refresh reads the
   // checkpoint the AGENT wrote.
+  // #14907 WAVE 3 (DECISION 13) — ADVANCING WITHOUT A VERIFIED CONNECTION WARNS.
+  //
+  // The popup exists to help the user DEBUG, not to gate them: "Continue anyway"
+  // is always offered, because a wizard that traps someone on a step whose
+  // evidence the product may simply not have is worse than a partial state, and
+  // an agent is often one restart away. The second route is the real point — a
+  // prompt to hand the agent, because the agent is the only party that can see
+  // the tools, the config and the error.
+  //
+  // The evidence is PER HARNESS (`harnessConnectionEvidence`), never the
+  // Organization-wide `harness-connected` edge: that edge is filed off any
+  // agent-credentialed write and records no harness, so using it here would
+  // credit the harness the user happened to click — the exact claim #14918
+  // spent eleven review cycles deleting.
+  //
+  // ⛔ ONE STATED DEPARTURE FROM THE LITERAL BRIEF, and why. The brief says the
+  // popup appears when "no connection has been verified for the selected
+  // harness"; for the three teach-human leaves (Claude Desktop, Claude Web,
+  // ChatGPT) NO evidence can ever be verified — they have no recorder, and the
+  // OAuth attribution that would give them one is explicitly the NEXT wave. A
+  // literal reading therefore fires this warning on EVERY advance for every
+  // those users, forever, including the ones whose connector works — an
+  // interruption that is always wrong is one people learn to dismiss, and it
+  // would be the page telling a user we cannot see them when the truth is that
+  // we cannot see anyone there yet. So the warning is scoped to the harnesses
+  // the product can actually observe (`HARNESS_RECORDER`), which is also the
+  // only population the diagnostic prompt can help: its questions are "the
+  // server entry, the key, or the restart", none of which a cloud connector
+  // has. The STATUS STRIP (below) still states the plain fact for every leaf,
+  // because a status line that is merely uninformative is not an interruption.
   async function wizardHarnessContinue() {
     setWizardConnectBusy(true)
     // Best-effort, matching every other refreshOnboarding call site: it only
-    // sharpens the done step's reading of the server projection, and the write
-    // that used to justify a blocking error is gone.
+    // sharpens the reading of the server projection, and the write that used to
+    // justify a blocking error is gone.
     await refreshOnboarding().catch(() => {})
+    setWizardConnectBusy(false)
+    const selected = wizardHarness ? [wizardHarness] : []
+    // The projection the refresh ABOVE applied, not the one this closure closed
+    // over — see `onboardingLatestRef`.
+    const latest = onboardingLatestRef.current || onboarding
+    const unseen = selected
+      .filter((h) => Boolean(HARNESS_RECORDER[h]))
+      .filter((h) => !harnessConnectionEvidence(latest, h))
+    if (unseen.length > 0) {
+      setWizardAdvanceWarn({ names: unseen.map((h) => harnessDisplayName(h)) })
+      return
+    }
     setWizardPaused(false)
     setWizardStep(3)
-    setWizardConnectBusy(false)
+  }
+  // "Let me try again" — closes the dialog and STAYS on the step, re-reading the
+  // server so the strip beside the blocks updates with the answer.
+  function wizardAdvanceWarningRetry() {
+    setWizardAdvanceWarn(null)
+    refreshOnboarding().catch(() => {})
+  }
+  // "Continue anyway" — closes the dialog and advances. Deliberately the same
+  // three statements the clean path runs, so the two arms cannot drift.
+  function wizardAdvanceWarningContinue() {
+    setWizardAdvanceWarn(null)
+    setWizardPaused(false)
+    setWizardStep(3)
   }
 
   // #1998 fold-in (PR #2161 finding): the connect step must source a DURABLE
@@ -10849,6 +10938,61 @@ function claimIntentInFlight() {
                       </div>
                     </div>
                   )))}
+
+                  {/* #14907 WAVE 3 (DECISION 13) — THE ADVANCE WARNING.
+                      Raised by `wizardHarnessContinue` when nothing has been
+                      observed for a harness this product CAN observe, so it never
+                      blocks: "Continue anyway" is always on offer, and the second
+                      route is the point — a prompt to hand the agent, because the
+                      agent is the only party that can see the tools, the config
+                      and the error. The heading is the same sentence the status
+                      strip prints, from the same helper, so the two cannot say
+                      different things about one fact.
+                      ⛔ It renders at the STEP level, outside the picker branch:
+                      the cap-remedy arm advances through the same handler and
+                      would otherwise get a dialog it could not dismiss. */}
+                  {wizardStep === 2 && wizardAdvanceWarn && (
+                    <div className="modal-backdrop" onClick={() => setWizardAdvanceWarn(null)}>
+                      <div
+                        className="modal wizard-advance-warn"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="wizard-advance-warn-title"
+                        ref={wizardAdvanceWarnRef}
+                        tabIndex={-1}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          // #2392: APG modal containment — Tab wraps inside the
+                          // dialog, Escape is the same "stay here" outcome as
+                          // "Let me try again" (it does not advance).
+                          if (e.key === 'Tab') {
+                            if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault()
+                          } else if (e.key === 'Escape') {
+                            setWizardAdvanceWarn(null)
+                          }
+                        }}
+                      >
+                        <h3 id="wizard-advance-warn-title">
+                          {harnessNotSeenLine(harnessNameList(wizardAdvanceWarn.names))}
+                        </h3>
+                        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', margin: '0.9rem 0 0' }}>
+                          {/* The two controls, in the owner's order: staying is
+                              the ghost, advancing is the primary — a warning the
+                              user asked to leave must not make leaving the
+                              quieter choice. */}
+                          <button type="button" className="ghost" onClick={wizardAdvanceWarningRetry}>Let me try again</button>
+                          <button type="button" className="btn-primary" onClick={wizardAdvanceWarningContinue}>Continue anyway</button>
+                        </div>
+                        <p className="dim" style={{ margin: '1.1rem 0 0.4rem' }}>
+                          If it keeps failing, give your agent this to find out why:
+                        </p>
+                        {/* Harness-AGNOSTIC on purpose (DECISION 13), so it carries
+                            no copy-attribution beacon — there is no per-harness
+                            pair to attribute it to. */}
+                        <WizardPromptCard text={HARNESS_DIAGNOSTIC_PROMPT} label={COPY_PROMPT_LABEL} />
+                      </div>
+                    </div>
+                  )}
 
                   {/* #3513 (epic #1714 R1): the Data-sources step. The grid is
                       the SAME MemorySources component Settings mounts — one

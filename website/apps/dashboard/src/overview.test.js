@@ -1182,3 +1182,19 @@ test('#3103 decision: the rescue panel keeps ENGINE terms (nodes / edges) — ar
     '#3103: a deliberate departure from #2361 needs its OVERRIDES line, so a future ' +
     'lane holding that rule does not tidy this away as drift')
 })
+
+// ── #14907 wave 3: the harness step's two sentences ────────────────────────
+test('#14907 w3: the harness sentences name the harness, and the list never invents a plural', async () => {
+  const mod = await import('./connectionObservation.js')
+  assert.equal(mod.harnessSeenLine('Claude Code'), 'Success. Claude Code just called Tortoise.')
+  assert.equal(mod.harnessNotSeenLine('Claude Code'), "We haven't seen Claude Code call Tortoise yet.")
+  assert.equal(mod.harnessNameList(['Claude Code']), 'Claude Code')
+  assert.equal(mod.harnessNameList(['Claude Code', 'Cursor']), 'Claude Code or Cursor')
+  assert.equal(mod.harnessNameList(['Claude Code', 'Cursor', 'Pi']), 'Claude Code, Cursor or Pi')
+  assert.equal(mod.harnessNameList([]), '')
+  assert.equal(mod.harnessNameList(null), '')
+  // …and the warning's heading is the SAME sentence the strip prints, so one
+  // fact cannot be stated two ways on one page.
+  assert.equal(mod.harnessNotSeenLine(mod.harnessNameList(['Claude Code', 'Cursor'])),
+    "We haven't seen Claude Code or Cursor call Tortoise yet.")
+})

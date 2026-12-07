@@ -1722,8 +1722,10 @@ const COPY_READ_CENSUS = Object.freeze({
   // `recordingCapable` gate and its per-leaf opt-in clause). The leaf→seam
   // resolution moved into `captureStatus.js::harnessConnectionEvidence`, which is
   // where the harness step's evidence now comes from — it is not a read in THIS
-  // module, so it is correctly outside this census.
-  HARNESS_RECORDER: [2, 0],
+  // module, so it is correctly outside this census. #14907 wave 3 adds the third
+  // live read: the advance warning's population filter (only a leaf whose install
+  // writes a recorder can ever have evidence), which is why the count is 3.
+  HARNESS_RECORDER: [3, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1737,7 +1739,9 @@ const COPY_READ_CENSUS = Object.freeze({
   CODEX_DESKTOP_COMMAND: [1, 0],
   WIZARD_CAPTIONS: [9, 0],
   analyticsHarnessOf: [1, 0],
-  harnessDisplayName: [1, 0],
+  // #14907 wave 3: 1 → 2 — the advance warning names the pending harness(es) in
+  // its heading, which is a second live read of the display-name map.
+  harnessDisplayName: [2, 0],
   harnessFamilyOf: [1, 0],
   // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports: its
   // only two readers were the done page's harness-name derivations
@@ -1750,7 +1754,12 @@ const COPY_READ_CENSUS = Object.freeze({
   // one control that copies it). Both are live reads of a rendered string — the
   // #3802 reason this census exists.
   DECIDE_PROMPT: [1, 0],
-  COPY_PROMPT_LABEL: [1, 0],
+  // #14907 wave 3 adds the advance warning's diagnosis prompt: ALSO a live read of
+  // a rendered string (the second copyable block), and also harness-agnostic.
+  HARNESS_DIAGNOSTIC_PROMPT: [1, 0],
+  // …and the label is now shared by BOTH blocks (the end page's and the warning's),
+  // which is why it reads twice.
+  COPY_PROMPT_LABEL: [2, 0],
   wizardPromptText: [3, 0],
   wizardWorkflowsText: [1, 0],
 })

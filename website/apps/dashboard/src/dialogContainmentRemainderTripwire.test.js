@@ -151,8 +151,11 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
   const surfaces = ariaModalSurfaces()
   // #2577's four (3 in main.jsx + ReauthDialog in profile.jsx) plus #8670's six.
   // A new dialog that declares modality lands here and must be wired + pinned.
-  assert.equal(surfaces.length, 10,
-    `expected 10 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670), found ${surfaces.length}: `
+  // #14907 wave 3: 10 → 11 — the wizard's advance warning is the eleventh
+  // aria-modal surface, and it lands here as a counted, wired dialog rather than
+  // as a new pattern.
+  assert.equal(surfaces.length, 11,
+    `expected 11 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + the #14907 advance warning), found ${surfaces.length}: `
     + surfaces.map((s) => `${s.file}@${s.index}`).join(', '))
   const files = [...new Set(surfaces.map((s) => s.file))].sort()
   assert.deepEqual(files, ['accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
@@ -493,7 +496,10 @@ test('#8670: existing Escape / busy wiring is preserved on every wired dialog', 
     /e\.key === 'Escape'/, 'integration coming-soon: Escape handler preserved')
   // …and the modals still announce themselves as modal: an inert-trapped dialog
   // that stopped claiming modality would be a silent a11y regression.
-  assert.equal(count(mainJsx, 'aria-modal="true"'), 7)
+  // #14907 wave 3: 7 → 8 (the wizard's advance warning).
+  assert.equal(count(mainJsx, 'aria-modal="true"'), 8)
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),
+    /e\.key === 'Escape'/, '#14907 advance warning: Escape closes it (and does NOT advance)')
   assert.equal(count(profileJsx, 'aria-modal="true"'), 1)
 })
 
