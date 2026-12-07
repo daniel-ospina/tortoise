@@ -125,7 +125,7 @@ And the property that matters — the disposable credential **cannot reach the p
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
 → running against the disposable tenant (agent-59a88b) at https://api.premiselabs.co with the
   ambient credential names removed: python isolation.py
-credential in force: TORTOISE_API_KEY (tt_9d75…)  url: https://api.premiselabs.co/mcp/
+credential in force: TORTOISE_API_KEY (present)  url: https://api.premiselabs.co/mcp/
 read  prod session    (404, '{"detail":"Session not found"}')
 write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph
                       'live-v4' in this organization that this credential may write", …}}')
