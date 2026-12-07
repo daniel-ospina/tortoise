@@ -22,10 +22,11 @@ like-for-like same-engine comparison can be built on top of this module
 (``docs/evidence/13103-m4-index-block-matrix/``); this harness's own arms stay
 text-only, because ``build()`` writes no embedding unless ``with_embeddings`` is asked
 for — the committed logs in ``docs/evidence/12766-fulltext-restore/README.md`` §9 are
-unchanged by that keyword. (⛔ Name the file, not just the section: a bare ``§N`` in this
-module means a ``SEARCH-ARCHITECTURE.md`` section elsewhere, and this paragraph has just
-named the 13103 directory — whose §3 IS a Results section and whose committed logs are
-the EMBEDDING runs, i.e. the opposite of keyword-neutral.)
+unchanged by that keyword. (⛔ Name the file, not just the section: the bare ``§N`` in
+THIS DOCSTRING means a ``SEARCH-ARCHITECTURE.md`` section — not so elsewhere in the module,
+see ``(§4)`` on the bystander join, which is this record's own README — and this paragraph
+has just named the 13103 directory, whose §3 IS a Results section and whose committed logs
+are the EMBEDDING runs, i.e. the opposite of keyword-neutral.)
 
 Every arm reports: DUMP / DEL / RESTORE step timings, the WHOLE cycle wall time, the worst
 bystander ``PING`` sampled on a second socket throughout, the post-restore index status and
