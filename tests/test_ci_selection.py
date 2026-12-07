@@ -23193,6 +23193,25 @@ _HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
 #: `ordering measured against: (this contribution — ... no base is consulted)`).
 _GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
 
+#: The only `ref:` values the gate job's checkout may name, whitespace-stripped (see below). The
+#: DEFAULT checkout already lands on the commit under test, so every entry here is just an explicit
+#: way of saying that — the PR's own head branch, the sha, or the merge ref. A BASE-side ref is
+#: refused on purpose: checking out the base measures the base's pre-registration against the base's
+#: own evidence logs, which agree by construction, so the PR's log edit is never evaluated and the
+#: required check goes green. ⛔ The rule was `"github." in ref`, and `github.base_ref` satisfied it
+#: (measured).
+#: ⛔ Whitespace is not part of any expression here, so every comparison is made on the
+#: whitespace-stripped form: `${{github.sha}}` is the same edit as the spaced spelling, and a
+#: reformat must never red — that is the treadmill this file exists to retire (measured: the
+#: spaced-only set redded the stripped spelling).
+_GATE_CHECKOUT_REFS = frozenset({
+    "${{github.head_ref}}",
+    "${{github.sha}}",
+    "${{github.ref}}",
+    "${{github.event.pull_request.head.sha}}",
+    "${{github.event.pull_request.head.ref}}",
+})
+
 
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
@@ -23235,7 +23254,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     this replaces (whose failure message told the reader how to re-cut the allow-list, in the same
     diff).
 
-    Non-vacuity is measured, not claimed: 47 mutations were run against this test (all five
+    Non-vacuity is measured, not claimed: the mutation harness covers every class below — each one
+    measured RED, not inferred from the code's shape (all five
     operators, a shell `#` that truncates the argv, a backslash continuation,
     `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
@@ -23243,16 +23263,19 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `changes|skipped|-` row), `shell:`, `env:` hooks at step/job/workflow scope including
     a `BASH_FUNC_` key, `container:` at both scopes, `fetch-depth: 1`, a deleted `--base-ref`, a
     sibling writer to `$GITHUB_ENV` AND to `${GITHUB_ENV}`/`${GITHUB_PATH}`, a checkout retargeted
-    by `repository:` or pinned by `ref:`, the gate's job dropped from the aggregate's `needs:`, a
+    by `repository:`, pinned by `ref:`, or pinned by the BASE-side ref (`github.base_ref`, which
+    checked the base out and measured it against itself), the gate's job dropped from the
+    aggregate's `needs:`, a
     second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
     `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
     leaves the hosted classes on either job, and the two flags that switch a half OFF
     (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
     `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
-    the job) — every one RED, and SIX
-    LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle,
-    `python3 -u`, and the `--dir=VALUE` spelling) all GREEN, so the guard carries no re-cut
-    obligation for ordinary maintenance.
+    the job). No total is quoted — it re-stales every round, and the CLASSES are what the harness
+    has to keep covered. Every LEGITIMATE edit tried against the same harness is GREEN (timeout
+    bump, step rename, a new unrelated job, an added `--dir` bundle, `python3 -u`, the `--dir=VALUE`
+    spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
+    expression), so the guard carries no re-cut obligation for ordinary maintenance.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23284,7 +23307,12 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     # `${{ '|| true' }}` through (both measured GREEN before this assertion). The ONLY span this
     # command may carry is the base fallback.
     spans = re.findall(r"\$\{\{.*?\}\}", run)
-    assert spans == ["${{ github.base_ref || 'main' }}"], (
+    # ⛔ Grade the EXPRESSIONS, not their formatting: a whitespace-only reformat of the one
+    # legitimate span is not a silencing edit, so it must not red (measured: the exact-string form
+    # redded `${{github.base_ref||'main'}}`, which is the same edit). The comparison still refuses
+    # any OTHER span, which is the property.
+    normalised_spans = [re.sub(r"\s+", "", s) for s in spans]
+    assert normalised_spans == ["${{github.base_ref||'main'}}"], (
         "the gate step may carry exactly ONE expression — the `--base-ref` fallback; any other "
         f"`${{ … }}` renders into the argv unchecked: {spans}")
     bare = re.sub(r"\$\{\{.*?\}\}", "", run)
@@ -23311,8 +23339,9 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     # regex pins the one value that is correct: the PR's own base, with the fallback that makes a
     # `push` event work (`github.base_ref` is empty there, and the bare form renders `origin/`,
     # which resolves to nothing and exits 2 on every push to `main`).
-    base_args = re.findall(r"--base-ref\s+(\"[^\"]*\"|\S+)", run)
-    assert base_args == ['"origin/${{ github.base_ref || \'main\' }}"'], (
+    base_args = [re.sub(r"\s+", "", a)
+                 for a in re.findall(r"--base-ref\s+(\"[^\"]*\"|\S+)", run)]
+    assert base_args == ['"origin/${{github.base_ref||\'main\'}}"'], (
         "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
         f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
         f"measures the wrong epoch: {base_args} in {run!r}")
@@ -23362,10 +23391,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         assert not with_.get("repository"), (
             f"`{gate_job_id}`'s checkout must not RETARGET the repo — `repository:` measures another "
             f"tree's history and reports clean: {with_}")
-        ref = str(with_.get("ref") or "")
-        assert not ref or "github." in ref, (
-            f"`{gate_job_id}`'s checkout must not pin an ARBITRARY `ref:` — the ordering half is "
-            f"about THIS commit's ancestry: {with_}")
+        ref = re.sub(r"\s+", "", str(with_.get("ref") or ""))
+        assert not ref or ref in _GATE_CHECKOUT_REFS, (
+            f"`{gate_job_id}`'s checkout may only name THIS commit's ancestry — the default "
+            f"checkout is already correct, and a base-side ref (`github.base_ref`) measures the "
+            f"base against itself: {with_}")
 
     # The runner is the same knob `container:` is refused for (a runner whose `python3` is a stub
     # exits 0 with the real check never running), plus the wedge one: a POOL
