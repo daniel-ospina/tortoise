@@ -23234,8 +23234,9 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     this replaces (whose failure message told the reader how to re-cut the allow-list, in the same
     diff).
 
-    Non-vacuity is measured, not claimed: 46 mutations were run against this test (all five
-    operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
+    Non-vacuity is measured, not claimed: 47 mutations were run against this test (all five
+    operators, a shell `#` that truncates the argv, a backslash continuation,
+    `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
     aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
     `changes|skipped|-` row), `shell:`, `env:` hooks at step/job/workflow scope including
@@ -23249,7 +23250,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
     the job) — every one RED, and SIX
     LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle,
-    `python3 -u`, and the `--dir=VALUE` spelling) all GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
+    `python3 -u`, and the `--dir=VALUE` spelling) all GREEN, so the guard carries no re-cut
+    obligation for ordinary maintenance.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23285,6 +23287,18 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "the gate step may carry exactly ONE expression — the `--base-ref` fallback; any other "
         f"`${{ … }}` renders into the argv unchecked: {spans}")
     bare = re.sub(r"\$\{\{.*?\}\}", "", run)
+    # ⛔ `#` IS AN OPERATOR TOO, and leaving it out made this very rule a false PASS. Bash drops
+    # everything from an unquoted `#` at the start of a WORD to the end of the line, so
+    # `… --no-corpus # --dir docs/evidence/5087-hypothesis --base-ref …` EXECUTES four arguments
+    # while every assertion below still reads the dropped ones out of the raw text: measured
+    # (review pass 9), the gate ran `--dir docs/evidence/7949-capstone --no-corpus` and this test
+    # stayed GREEN — losing the 5087 bundle's ordering half AND `--base-ref` (which forces
+    # `resolve_base_ref`'s `origin/main` fallback, the wrong epoch on a PR against another
+    # branch). Grading the TEXT is what `#` defeats, so it is refused on the text.
+    assert not re.search(r"(?:^|\s)#", bare), (
+        "no shell comment may sit in the gate command — bash drops the rest of the line, so every "
+        "argument after the `#` is gone while this test still grades it: "
+        f"{run!r}")
     ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
     assert not ops, (
         "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
