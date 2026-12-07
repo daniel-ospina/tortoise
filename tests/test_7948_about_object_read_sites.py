@@ -5818,7 +5818,21 @@ def test_the_module_filter_admits_a_split_traversal():
     # rather than an `EMPTY_PATTERN` entry for row 42's reason: the walk DOES read the
     # edge for a referent (the mechanism IS part of the answer), so the honest
     # declaration is a row, and the entry form would assert a fact that is not true.
-    assert (len(sites), sum(len(lines) for lines in sites.values())) == (30, 45), (
+    # ⚠️ 30/45 -> 32/47 at `#15245`'s head (`ca43b98319912`):
+    # `tortoise/filing_quality.py` arrived carrying TWO untyped COUNT-ONLY walks —
+    # `measure`'s `MATCH (p:Point)-[r]->(q) … RETURN count(r)` and
+    # `_count_neighbours`' bracket-less `MATCH (p:Point)-[]-(n:{label}) … RETURN
+    # count(DISTINCT n)` — one site each, so the corpus gains exactly TWO keys and
+    # TWO rows. Both are registered (`EMPTY_PATTERN`) rather than given a §13 row,
+    # and for the reason `resident_pin`'s two entries state: neither returns an
+    # edge, a `type(…)`, an edge property or a target — the first returns an
+    # integer count of relationships, the second a count of DISTINCT labelled
+    # neighbour nodes — so the ground is the pattern's USE, not its endpoints
+    # (both walks start at a `:Point`, which an `aboutObject` triple can start at,
+    # and `_count_neighbours`' `:Object` target is the SOURCE-side fact inverted,
+    # which the schema does not support). The move is re-derived from the tree, not
+    # retyped to match a hoped-for total.
+    assert (len(sites), sum(len(lines) for lines in sites.values())) == (32, 47), (
         "the empty-pattern derivation moved off 30 symbol keys / 45 site rows "
         f"({len(sites)} keys, "
         f"{sum(len(lines) for lines in sites.values())} rows). The register's "

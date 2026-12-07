@@ -409,6 +409,39 @@ EMPTY_PATTERN: tuple[tuple[str, str, str, tuple[str, ...], int], ...] = (
         1,
 
     ),
+    (
+        "tortoise/filing_quality.py",
+        "measure",
+        "the #15245 filing-quality EDGE COUNT: `MATCH (p:Point)-[r]->(q) WHERE "
+        "p.id IN $ids RETURN count(r)` returns ONE integer — how many "
+        "relationships leave the produced id set — and never an edge, a "
+        "`type(r)`, an edge property or a target. The ground is the pattern's "
+        "USE (a STRUCTURAL count), NOT its endpoints: its source IS a `:Point`, "
+        "which an `aboutObject` triple can start at, so no endpoint argument "
+        "holds here. Bounding it by type would defeat the measurement it exists "
+        "to take — the number's whole point is that it counts every outgoing "
+        "relation the ingest produced, `aboutObject` included",
+        ("MATCH (p:Point)-[r]->(q) WHERE p.id IN $ids RETURN count(r)",),
+        1,
+    ),
+    (
+        "tortoise/filing_quality.py",
+        "_count_neighbours",
+        "the second half of the #15245 filing-quality measurement: a "
+        "BRACKET-LESS degree count, `MATCH (p:Point)-[]-(n:{label}) WHERE "
+        "p.id IN $ids RETURN count(DISTINCT n)`. It returns a count of DISTINCT "
+        "neighbour NODES carrying one label — no edge, no relationship binding, "
+        "no `type(...)`, no referent — so the ground is the pattern's USE, not "
+        "its endpoints: called with `label='Object'` the TARGET is a `:Object`, "
+        "which the schema's source-side exclusion does not cover. Counting edge "
+        "types here would change what the receipt reports (structure nodes "
+        "reached), which is the number the ruling's argument rests on",
+        (
+            "MATCH (p:Point)-[]-(n:{label}) WHERE p.id IN $ids ",
+            "RETURN count(DISTINCT n)",
+        ),
+        1,
+    ),
 )
 
 #: The readers of the THIRD shape: a relationship type that is an EXPRESSION, not
