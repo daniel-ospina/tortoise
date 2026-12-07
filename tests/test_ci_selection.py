@@ -23201,8 +23201,9 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     head, not hand-typed). Until 2026-12-06
     `tests/test_capstone_preregistration_9075.py` compared a sha256 of every step's whole
     DEFINITION against an allow-list, and so had to be hand re-cut on every legitimate workflow
-    edit: eight re-cuts, two of them only after the allow-list had already left `main` red
-    (`#10206`, `#15475`). Deleting it removed the treadmill — and, with it, the only guard on
+    edit: fourteen hand re-cuts (counted from the pin's own `#:` history at `origin/main`, not
+    typed from the list in this PR's body, which said eight), two of them only after the allow-list
+    had already left `main` red (`#10206`, `#15475`). Deleting it removed the treadmill — and, with it, the only guard on
     the properties below, so they are restored HERE as properties: no digest, no literal step
     list, and therefore no re-cut obligation when a timeout, a comment or a step's name changes.
 
