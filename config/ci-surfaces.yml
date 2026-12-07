@@ -411,8 +411,8 @@ version: 1
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why the graded clause above states this tree's own
 # split — measured with the verb on both trees rather than one of them restated from the other. NO
-# `795.x` FIGURE IS QUOTED HERE, on either side, for the reason the block gives above: those readings
-# belong to heads whose weights the 2026-12-07 sweep has since re-cut. The
+# `795.x` FIGURE IS QUOTED HERE AS EITHER TREE'S CURRENT READING, for the reason the block gives
+# above: those readings belong to heads whose weights the 2026-12-07 sweep has since re-cut. The
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -424,7 +424,7 @@ version: 1
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
 # BOTH sides, so it is not this delta's — and NOTHING moves in `durations` here (measured: the
 # keys-only-head, keys-only-main and VALUE-diff sets are all `[]`), nothing is
-# retired, no existing weight is re-cut and no `main`
+# retired, no existing weight is re-cut and no `main` row's note is rewritten.
 # ⛔ THE CASE COUNT THAT ROW USED TO STALE (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'`
 # -> 52) was repaired on `main` by the landings named below before this head was cut, which is why
 # nothing here needs to touch it.
