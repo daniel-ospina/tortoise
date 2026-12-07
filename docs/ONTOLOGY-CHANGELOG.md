@@ -86,7 +86,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > The reversal serves a decision model that is NOT in this document yet: options and ranking are #15147's
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
-
+>
 > **Update, 2026-12-06 — that text is IN the document now, and trimmed to state the model.**
 > The slices that carry the reversal — `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
 > (S8) — reached `ONTOLOGY.md`, approved verbatim on **#15147** (Daniel, in session 2026-12-04, *"ok fine"*;
