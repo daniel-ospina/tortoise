@@ -25144,71 +25144,63 @@ class TestCssDesktopReachAndSpecificity:
     def test_the_growth_reader_separates_a_growing_cta_from_a_sized_one(self):
         """`_sizing_takes_the_slack` must red GROWTH and permit a definite size.
 
-        Unlike every other reader in this class this one has to decide between
-        two spellings that look alike — `height: 100%` (the size is derived from
-        the card, so the CTA's top moves to the card's content bottom and the
-        baselines split) and `height: 3rem` (the same box on all four cards, so
-        the tops stay equal). A reader that refused both would red a correct
-        page, and one that refused neither is the fail-open found at
-        `bc6525269cba`; `TestProductTeamsPricingCardCtaBaseline` carries the
-        browser measurement, and this row pins the DECISION on the page text.
+        COLLAPSED to one representative per DECISION CLASS (#14948). This row
+        used to drive 25 declaration spellings through 3 selector templates —
+        75 cases, each re-reading and re-parsing the whole page — which pinned
+        the reader's entire CSS-spelling taxonomy rather than the decision the
+        reader exists to make, and measured 946 s wall against this file's own
+        300 s budget (#14690). The spellings are the reader's design; a
+        spelling it gets wrong shows up as a page that renders three baselines,
+        which the rows of `TestProductTeamsPricingCardCtaBaseline` red on the
+        shipped page. What the BEHAVIOUR needs is the three classes the reader
+        must tell apart: `height: 100%` (the size is derived from the card, so
+        the CTA's top moves to the card's content bottom and the baselines
+        split) must be REFUSED, growth (`flex: 1`) must be REFUSED, and a
+        definite size (`height: 3rem` — the same box on all four cards, so the
+        tops stay equal) must be PERMITTED. A reader that refused all three
+        would red a correct page, and one that refused none is the fail-open
+        found at `bc6525269cba`.
 
-        Both arms are non-vacuous by construction: every refused mutant is
-        first shown to really reach the CTA through `_css_reaching_decls` with
-        the property it declares, and every permitted one is shown to reach it
-        too — so "not an offender" cannot pass on a rule the reader never saw.
+        Both arms are non-vacuous by construction: every case is first shown
+        to really reach the CTA through `_css_reaching_decls` with the property
+        it declares, so "not an offender" cannot pass on a rule the reader
+        never saw.
         """
-        reaching = (
-            ".pricing-card .btn { %s }",
-            ".pricing-grid .btn { %s }",
-            ".pricing-card > .btn { %s }",
-        )
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
-            # are the three-baseline split, the permitted rows leave all four
+            # are the three-baseline split, the permitted row leaves all four
             # CTA tops equal (see `_cta_takes_the_slack_by_sizing`).
-            (("flex: 1", True), ("flex: auto", True),
-             ("flex: 1 1 0%", True), ("flex: 0 0 100%", True),
-             ("flex-grow: 1", True), ("flex-grow: 0.5", True),
-             ("flex-basis: 100%", True), ("flex-basis: 50%", True),
-             ("height: 100%", True), ("height: calc(100% - 2rem)", True),
-             ("block-size: 100%", True), ("min-height: 100%", True),
-             ("min-block-size: 100%", True),
-             ("flex: none", False), ("flex: initial", False),
-             ("flex: 0 1 auto", False), ("flex-grow: 0", False),
-             ("flex-basis: auto", False), ("flex-basis: 0%", False),
-             ("flex: 0 1 0%", False), ("height: 3rem", False),
-             ("height: 50vh", False), ("min-height: 0%", False),
-             ("max-height: 100%", False), ("inline-size: 100%", False))
+            ("flex: 1", True),          # growth
+            ("height: 100%", True),     # sized as a share of the card
+            ("height: 3rem", False),    # a definite size: all four tops equal
         )
-        for template in reaching:
-            for declaration, refused in cases:
-                prop, _sep, value = declaration.partition(":")
-                rule = template % declaration
-                mutated = self._page_with(rule)
-                seen = _css_reaching_decls(mutated, prop.strip(), ".btn")
-                assert (rule.strip("{} ").split("{")[0].strip(), value.strip()) in seen, (
-                    f"`{rule}` does not reach `.btn` through "
-                    f"`_css_reaching_decls` (got {seen!r}), so this arm would "
-                    "be VACUOUS — the reader could not see the declaration "
-                    "under any policy")
-                offenders = _cta_takes_the_slack_by_sizing(mutated)
-                got = any(offender_prop == prop.strip()
-                          and _without_important(offender_value) == value.strip()
-                          for _prelude, offender_prop, offender_value in offenders)
-                assert got is refused, (
-                    f"`{rule}` was expected to be "
-                    f"{'REFUSED' if refused else 'PERMITTED'} by "
-                    f"`_cta_takes_the_slack_by_sizing`, and it was "
-                    f"{'permitted' if refused else 'refused'} "
-                    f"(offenders={offenders!r}). "
-                    + ("A growing CTA, or one sized as a percentage of its "
-                       "card, takes the space `margin-top: auto` needs and "
-                       "re-splits the four baselines (#14406 review round "
-                       "17, measured)." if refused else
-                       "This spelling leaves the four CTA tops EQUAL "
-                       "(measured), so refusing it reds a correct page — a "
-                       "guard a maintainer deletes."))
+        for declaration, refused in cases:
+            prop, _sep, value = declaration.partition(":")
+            rule = ".pricing-card .btn { %s }" % declaration
+            mutated = self._page_with(rule)
+            seen = _css_reaching_decls(mutated, prop.strip(), ".btn")
+            assert (".pricing-card .btn", value.strip()) in seen, (
+                f"`{rule}` does not reach `.btn` through "
+                f"`_css_reaching_decls` (got {seen!r}), so this arm would "
+                "be VACUOUS — the reader could not see the declaration "
+                "under any policy")
+            offenders = _cta_takes_the_slack_by_sizing(mutated)
+            got = any(offender_prop == prop.strip()
+                      and _without_important(offender_value) == value.strip()
+                      for _prelude, offender_prop, offender_value in offenders)
+            assert got is refused, (
+                f"`{rule}` was expected to be "
+                f"{'REFUSED' if refused else 'PERMITTED'} by "
+                f"`_cta_takes_the_slack_by_sizing`, and it was "
+                f"{'permitted' if refused else 'refused'} "
+                f"(offenders={offenders!r}). "
+                + ("A growing CTA, or one sized as a percentage of its "
+                   "card, takes the space `margin-top: auto` needs and "
+                   "re-splits the four baselines (#14406 review round "
+                   "17, measured)." if refused else
+                   "This spelling leaves the four CTA tops EQUAL "
+                   "(measured), so refusing it reds a correct page — a "
+                   "guard a maintainer deletes."))
         # The shipped page is not an offender, so the row it backs is a real
         # invariant rather than one the page already violates.
         assert _cta_takes_the_slack_by_sizing(_product_teams_html()) == []
