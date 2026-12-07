@@ -920,6 +920,36 @@ MAIN_HEALTH_JOB_ID_TO_CONTEXT = {
 }
 
 
+#: ⛔ REQUIRED CONTEXTS THAT CAN NEVER REPORT ON `main` BY DESIGN, and why.
+#:
+#: A required context whose job is gated to `pull_request` produces a `completed/skipped`
+#: check-run on every `push` to `main` — present, ordered, and never green. `_strict_main_gate`
+#: reads the required set from LIVE protection, so the moment such a context is promoted to
+#: required, S1's `check main-gate --strict` can NEVER return 0 again: `skipped` is not
+#: `NO_MAIN_SIGNAL` (that arm needs NO check-run at all) and it is not `RED`, so it lands in
+#: `soft` → rc 2 forever. That is the "instrument that can never report green" class, not a
+#: fail-closed improvement.
+#:
+#: ⛔ DECLARING A NAME HERE IS THE ONLY THING THAT EXCLUDES IT, and the exclusion is narrow on
+#: purpose: the context is dropped ONLY when its newest conclusion is `skipped` — the structural
+#: state this map asserts. A `RED` for a listed name is still reported (a PR-only job that fails
+#: cannot be a pre-existing red), and an UNLISTED name that is `skipped` still reds the gate.
+#: Widening `skipped` → excluded globally would drain the misconfigured-check case S1 exists for,
+#: which is why this is a declared map and not a polarity change.
+#:
+#: Added for #15291, which promoted `secrets (gitleaks)` and `dependencies (dependency-review)` to
+#: required: `secrets` runs on anything but `schedule` (`if: github.event_name != 'schedule'`, so
+#: it really reports `success` on a main push), but `dependencies` is
+#: `if: github.event_name == 'pull_request'` and is therefore `skipped` on main — measured live at
+#: `main` `b3d19b63e4`: `dependencies (dependency-review)\tcompleted/skipped`.
+PR_ONLY_CONTEXTS: dict[str, str] = {
+    "dependencies (dependency-review)": (
+        "security.yml's job is `if: github.event_name == 'pull_request'`, so it is "
+        "`completed/skipped` on every push to main by design (#15291)"
+    ),
+}
+
+
 def main_health_context(name):
     """Resolve a check-run name emitted via the main-health reusable call.
 
@@ -1288,7 +1318,10 @@ def _strict_main_gate(runs, required) -> int:
     the token named; a RED ⇒ 1; at least one OBSERVED `success` among the
     REQUIRED contexts is the non-vacuity guard. A required context with no
     check-run is `NO_MAIN_SIGNAL` — REPORTED and EXCLUDED (S1 cycle 7), never
-    counted green.
+    counted green. A name in `PR_ONLY_CONTEXTS` whose newest conclusion is
+    `skipped` is `PR_ONLY` — REPORTED and EXCLUDED for the same reason: it can
+    never report on `main` by design (#15291). Every OTHER conclusion for such a
+    name is judged normally, and an UNLISTED `skipped` stays `soft`.
     """
     if not required:
         print("2: required context set is empty/unreadable (nothing to assert)")
@@ -1296,6 +1329,7 @@ def _strict_main_gate(runs, required) -> int:
     hard: list[str] = []
     soft: list[str] = []
     excluded: list[str] = []
+    pr_only: list[str] = []
     observed = 0
     for name in required:
         name = str(name)
@@ -1311,10 +1345,20 @@ def _strict_main_gate(runs, required) -> int:
         verdicts = [v for _, v in _verdicts(name_runs)]
         newest = _newest(name_runs)
         token = "unorderable" if newest is None else _conclusion_token(newest)
+        # ⛔ DECLARED PR-ONLY, and ONLY in its declared structural state: `skipped`.
+        # A `RED` or an in-flight row for a listed name still falls through to
+        # hard/soft and is reported, so this cannot launder a broken PR-only job.
+        # The non-vacuity guard is untouched: a set that is ALL PR_ONLY still returns 2.
+        if name in PR_ONLY_CONTEXTS and token == "skipped":
+            pr_only.append(name)
+            continue
         if "RED" in verdicts:
             hard.append(f"{name}={token}")
         else:
             soft.append(f"{name}={token}")
+    if pr_only:
+        print("PR_ONLY (reported, excluded): " + ", ".join(
+            f"{n} — {PR_ONLY_CONTEXTS[n]}" for n in pr_only))
     if excluded:
         print("NO_MAIN_SIGNAL (reported, excluded): " + ", ".join(excluded))
     if hard:

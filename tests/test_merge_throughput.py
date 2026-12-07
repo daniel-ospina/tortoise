@@ -3893,6 +3893,38 @@ def test_strict_main_gate_resolves_the_prefixed_main_health_name(monkeypatch):
     assert run_check("main-gate", json=payload, strict=True) == 2
 
 
+def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is_not():
+    """#15291: a required context that CANNOT report on `main` must not red the gate forever.
+
+    `dependencies (dependency-review)` is `if: github.event_name == 'pull_request'`, so a push
+    to `main` produces a `completed/skipped` check-run. While the context was ADVISORY that was
+    invisible to S1; promoting it to required made `check main-gate --strict` return 2 forever —
+    the "instrument that can never report green" class (measured on main `b3d19b63e4`).
+
+    Discriminating in BOTH directions: the declared name is excluded, and an undeclared
+    `skipped` is still `soft`, so this cannot become a global laundering of `skipped`. A RED for
+    the declared name still returns 1, and a set of ONLY the excluded name still returns 2 — the
+    non-vacuity guard is not drained by the exclusion.
+    """
+    ctx = "dependencies (dependency-review)"
+    assert ctx in mt.PR_ONLY_CONTEXTS, "the declared map lost the promotion's PR-only context"
+    live_main = [_gcheck("docs", "success"), _gcheck("secrets (gitleaks)", "success")]
+    required = ["docs", "secrets (gitleaks)", ctx]
+
+    # The real shape on a main push: reports, skips, and is excluded with its reason.
+    assert run_check("main-gate", json=_gate(live_main + [_gcheck(ctx, "skipped")], required),
+                     strict=True) == 0
+    # Control: an UNLISTED skipped context is still the misconfigured-check case → 2.
+    assert run_check("main-gate",
+                     json=_gate(live_main + [_gcheck("mystery", "skipped")],
+                                required[:2] + ["mystery"]), strict=True) == 2
+    # Control: the exclusion is for `skipped` only — a RED is still a RED.
+    assert run_check("main-gate", json=_gate(live_main + [_gcheck(ctx, "failure")], required),
+                     strict=True) == 1
+    # Control: a set of ONLY the excluded name observes no success → 2 (non-vacuity intact).
+    assert run_check("main-gate", json=_gate([_gcheck(ctx, "skipped")], [ctx]), strict=True) == 2
+
+
 def test_ci_yml_declares_the_main_health_workflow_call_input():
     on = _on_block(_load_workflow("ci.yml"))
     assert "pull_request" in on, "the PR trigger must remain"
