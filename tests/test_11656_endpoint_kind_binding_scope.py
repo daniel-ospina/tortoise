@@ -151,7 +151,7 @@ _LAYER_AXES: dict[str, str] = {
 def _kind_axis_map(registry: PackRegistry) -> dict[str, str]:
     """Every kind spelling the packs or the core registry can name → the axis §1.1 partitions it on.
 
-    Split out of `_axis_partition` so the map itself is testable on a synthetic registry: the pre-fix
+    Split out of the deleted `_axis_partition` helper so the map itself is testable on a synthetic registry: the pre-fix
     version's six wrong entries were unreachable from the shipped packs (none spells a bare core layer),
     so no assertion over the real partition could red on them — the wrongness was only observable here.
 
@@ -188,7 +188,7 @@ def _kind_axis_map(registry: PackRegistry) -> dict[str, str]:
 def _partition(declarations: list[dict], axis: dict[str, str]) -> Counter:
     """Bucket `declarations` by `(fromKind axis, toKind axis)`, FAILING CLOSED on an unmapped kind.
 
-    Split out of `_axis_partition` so the guard is testable: its reachability is the property the round-26
+    Split out of the deleted `_axis_partition` helper so the guard is testable: its reachability is the property the round-26
     P3 finding is about, and a declaration naming a bare core layer is the input that proves it.
     """
     partition: Counter = Counter()
@@ -313,9 +313,12 @@ def _ast_declares(path: Path, symbol: str) -> bool:
 class TestTheInventoryTheScopeCites:
     """§1 of the scope: the counts that decide which doors must be gated.
 
-    These moved when `origin/main` was merged into this branch (+3 kind-bearing declarations, 32 -> 35).
-    They are re-measured here rather than quoted, because the review of the previous revision found three
-    figures that had been carried forward.
+    ⛔ The COUNTS are deliberately no longer restated here: they move with every pack declaration
+    (#15195's charged-set decision moved them again), and a remembered figure is what reddened
+    `main`. What is graded is the SHAPE of the inventory — the routing, the mechanism set and the
+    kind/axis map — while the aggregate figures live in the census artifact
+    (`docs/evidence/11083/pack-relation-census.json`, held to a live re-derivation by
+    `tests/test_pack_logic_census_11083.py::test_h1_committed_artifact_equals_a_live_rederivation`).
     """
 
     def test_every_kind_bearing_declaration_carries_a_core_mechanism(self):
@@ -378,21 +381,22 @@ class TestTheInventoryTheScopeCites:
     def test_the_layer_axis_table_buckets_each_layer_and_leaves_the_guard_reachable(self):
         """Round-26 P3: six of `CORE_ENTITY_TYPES`' seven layers were mapped to `subject`.
 
-        `_axis_partition` used to do `for kind in pr.CORE_ENTITY_TYPES: axis[kind] = "subject"`. That
+        `_axis_partition` (since deleted with the remembered-figure row) used to do `for kind in pr.CORE_ENTITY_TYPES: axis[kind] = "subject"`. That
         constant is `VALID_ENTITY_TYPES` — the *declaration* vocabulary — so the loop did not say "a layer
         is a Subject", it said **every** core layer is one, and `Object`, `Point`, `Event`, `Document`,
         `Action` and `Source` all landed on the wrong axis. Two consequences, both attributable to the pin:
 
           1. a pack spelling a layer bare (`fromKind: Object` is a documented manifest convention — `Subject`
-             is already spelled bare) is bucketed `subject`, so `test_the_direct_shape_partition_…` reds
-             with "the partition moved" and points the next lane at the docs or the figures instead of at
-             the one line that needs changing — the same misleading-repair shape §1.1's errata records;
+             is already spelled bare) is bucketed `subject`, so the partition the deleted direct-shape row
+             used to pin reds with "the partition moved" and points the next lane at the docs or the figures
+             instead of at the one line that needs changing — the same misleading-repair shape §1.1's errata
+             records;
           2. the `assert a and b, "… names a kind whose axis is unknown"` guard is UNREACHABLE for those six
              names, because the map always answers for them, wrongly. That is the F3 class this file
              removes elsewhere: an assertion whose value cannot vary under any mutation.
 
         ⛔ Neither was reachable from the shipped packs (measured: the only bare core layer any manifest
-        names is `Subject`, 3 rows), so no assertion over the real partition could ever red on them. This
+        names is `Subject`), so no assertion over the real partition could ever red on them. This
         row is therefore the only place the wrongness is observable, which is why it drives the map
         directly with a synthetic registry. Non-vacuity: reverting `_LAYER_AXES` to `CORE_ENTITY_TYPES`
         reds the axis dict, the absent-pair leg and the guard-reachability leg at once.
@@ -670,12 +674,12 @@ class TestTheThirdDoorExists:
         """⚠️ Pins the DOCSTRING, not the behaviour — named so the title cannot promise more.
 
         A mutant that made `_point_mediated_route` reify an `Object↔Object` pair would keep this row green; the
-        behavioural half of §1.1's claim is measured by the census artifact —
-        `uv run python tools/pack_relation_census.py --check`, whose `written` cells are the per-row
-        direct/mediated answer (the old partition row that restated those figures as literals was deleted
-        for pinning remembered numbers). This row exists because §1.1's *reading* of the code is what the
-        scope quotes, and a silent docstring edit would change what a lane believes without reddening
-        anything else (review P3).
+        behavioural half of §1.1's claim is graded by the graph probe
+        (`tests/test_pack_logic_writeprobe_11083.py`, which compares the artifact's per-row `written` cells
+        against a live write probe) — NOT by `pack_relation_census.py --check`, whose `_diff_hermetic`
+        deliberately EXCLUDES `written`/`written_direction`. This row exists because §1.1's *reading* of the
+        code is what the scope quotes, and a silent docstring edit would change what a lane believes
+        without reddening anything else (review P3).
         """
         from tortoise.sdk import TortoiseSDK
 
