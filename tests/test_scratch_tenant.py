@@ -210,11 +210,11 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
 def test_the_off_box_targets_are_derived_from_the_product_and_scrubbed():
     """The primary R2 set is copied, so it is checked against the product's OWN tuple at source.
 
-    ⛔ `tools/scratch_tenant.py` cannot IMPORT it: `tortoise/selfhost.py` is the SERVER module, so
+    ⛔ `tools/scratch_tenant.py` does not IMPORT it: `tortoise/selfhost.py` is the SERVER module, so
     importing it boots the app — `tortoise/auth` runs at import (and raises there when a hosted key
-    is set with no `TORTOISE_SECRET_PEPPER`), plus the app's boot warnings — which is exactly the box
-    this tool runs on and a dependency a credential helper should not take. So the drift is closed
-    the other way: read `_OFF_BOX_TARGET_ENVS` out of the
+    is set with no `TORTOISE_SECRET_PEPPER`, which is the configuration `run` targets), plus the
+    app's boot warnings — which is a dependency a credential helper should not take. So the drift is
+    closed the other way: read `_OFF_BOX_TARGET_ENVS` out of the
     product file by AST and require every name in it to be scrubbed. A rename or an addition there
     reds here instead of leaving a bucket reachable — this tuple is destructive in the wrong hands
     (`prune_record_backups` deletes artifacts in whatever bucket the ambient creds open).
@@ -229,7 +229,18 @@ def test_the_off_box_targets_are_derived_from_the_product_and_scrubbed():
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id == "_OFF_BOX_TARGET_ENVS"):
-            product = [e.value for e in node.value.elts if isinstance(e, ast.Constant)]
+            # ⛔ NOT a filtered comprehension. `[... for e in elts if isinstance(e, ast.Constant)]`
+            # silently DROPS anything that is not a literal — so refactoring the product to
+            # `_OFF_BOX_TARGET_ENVS = (*_PRIMARY_R2, "TORTOISE_BACKUP_KEY")` (the natural follow-up
+            # to this very change) yielded `['TORTOISE_BACKUP_KEY']` and this pin passed over every
+            # renamed or added `R2_*` name, i.e. it stopped covering a bucket credential while still
+            # reporting green. A shape this pin cannot resolve must FAIL LOUDLY instead.
+            bad = [e for e in node.value.elts if not isinstance(e, ast.Constant)]
+            assert not bad, (
+                "`_OFF_BOX_TARGET_ENVS` is no longer a literal tuple of names "
+                f"({sorted(type(e).__name__ for e in bad)}) — resolve the new shape here rather "
+                "than silently reading a subset of it, which would leave the rest unscrubbed")
+            product = [e.value for e in node.value.elts]
     assert product, (
         "could not read `_OFF_BOX_TARGET_ENVS` from the product — this pin would assert nothing")
     missing = sorted(set(product) - set(scratch_tenant.AMBIENT_NAMES))

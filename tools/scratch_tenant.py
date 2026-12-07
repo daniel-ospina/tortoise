@@ -119,11 +119,13 @@ from pathlib import Path
 #: inherit. This is exactly how the asymmetry this scrub closes was introduced (the SCRATCH sibling
 #: was listed, the PRIMARY was not).
 #: ⚠️ `tortoise/selfhost.py`'s `_OFF_BOX_TARGET_ENVS` is the one set that is copied instead of
-#: imported, and the reason is NOT that it cannot be imported: it imports fine. `selfhost.py` is the
-#: SERVER module, so importing it boots the app — `tortoise/auth` runs at import (and raises there
-#: when a hosted key is set with no `TORTOISE_SECRET_PEPPER`), plus the embedded-FalkorDB and
-#: off-box-backup boot warnings — which is a dependency a credential helper should not drag in. So
-#: its five names are copied below with a source-level drift test instead.
+#: imported, and the reason is NOT a blanket "it cannot be imported" — it imports, at the cost of
+#: booting the SERVER module: `tortoise/auth` runs at import and RAISES there when a hosted key is
+#: set with no `TORTOISE_SECRET_PEPPER` (measured, `tortoise/auth.py:31` — which is the
+#: configuration `run` targets, so on the boxes that most need this tool the import fails), and even
+#: when it succeeds it emits the embedded-FalkorDB and off-box-backup boot warnings. Either way it is
+#: a dependency a credential helper should not take, so its five names are copied below with a
+#: source-level drift test instead.
 from tortoise.backup_config import _MIRROR_REQUIRED
 
 # ⛔ THE KEY NAMES ARE DERIVED, never re-listed. `resolve_connection` iterates

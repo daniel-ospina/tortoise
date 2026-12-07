@@ -3938,6 +3938,13 @@ def _without_docstring(lines: list[str], node: ast.AST) -> str:
     ⛔ Scope, precisely: the DOCSTRING `STRING` only. Blanking every `STRING` would erase the Cypher
     held in string CONSTANTS (`_TURN_WRITE_CYPHER`) — the very text a positive needle must still
     find.
+
+    ⛔ The arithmetic is done on UTF-8 BYTES, because `ast`'s `col_offset` / `end_col_offset` are
+    byte offsets, not character indices (measured: a docstring on a line holding non-ASCII reports
+    `end_col_offset` 13 for a 47-character line). Slicing a `str` with those numbers keeps the wrong
+    tail — and when the byte offset runs past the line's character count the slice yields `''`,
+    blanking code that follows the closing quotes. That is the one direction this helper exists to
+    prevent, so the assertion below makes a nonsensical range loud rather than silently negative.
     """
     span = list(lines[node.lineno - 1:node.end_lineno])
     doc = node.body[0] if getattr(node, "body", None) else None
@@ -3951,10 +3958,14 @@ def _without_docstring(lines: list[str], node: ast.AST) -> str:
             index = row - node.lineno
             if not 0 <= index < len(span):
                 continue
-            line = span[index]
+            raw = span[index].encode("utf-8")
             start = doc.value.col_offset if row == doc.value.lineno else 0
-            end = doc.value.end_col_offset if row == doc.value.end_lineno else len(line)
-            span[index] = line[:start] + " " * (end - start) + line[end:]
+            end = doc.value.end_col_offset if row == doc.value.end_lineno else len(raw)
+            assert 0 <= start <= end <= len(raw), (
+                f"docstring range {start}:{end} does not fit line {row} ({len(raw)} bytes) — the "
+                "blanking arithmetic is wrong and would delete code instead of prose"
+            )
+            span[index] = (raw[:start] + b" " * (end - start) + raw[end:]).decode("utf-8")
     return _without_comments("\n".join(span))
 
 
