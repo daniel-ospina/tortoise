@@ -2865,6 +2865,7 @@ unaffected, which is what a `write path` row must do to them. Derived, not hand-
 which this row does not touch).
 
 **Gates at this head** (measured, not carried): `tests/test_7948_about_object_read_sites.py` —
-61 passed; `tests/test_15456_structural_prior_leg.py tests/test_extractor_v2.py` — 397 passed,
-0 skipped; `tools/cypher_inventory.py --check` — `25 pinned counts match` (the row adds no Cypher
+61 passed; `tests/test_15456_structural_prior_leg.py tests/test_extractor_v2.py` — 396 passed,
+1 skipped (`tests/_live_utils.py:237` — `requires TORTOISE_DB_URI`, the sidecar this box does not
+serve); `tools/cypher_inventory.py --check` — `25 pinned counts match` (the row adds no Cypher
 statement, so no pin moves).
