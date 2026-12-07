@@ -112,8 +112,8 @@ read, and one working option is what M3 requires.
 anchors, not as a gate: the test that graded them,
 `test_section_1_locators_still_point_at_the_code_they_name`, was deleted with the rest of the
 line-number citation grading (`#15323`), because a number that must be re-typed on every insert above
-it is a change detector rather than a behaviour check. The `file:line` cites stay here; they are simply
-no longer asserted. No head sha is named, because the merge rail SQUASHES and any sha this table could
+it is a change detector rather than a behaviour check. The remaining `file:line` cites stay here — the
+index row now locates by symbol — and none of them is asserted. No head sha is named, because the merge rail SQUASHES and any sha this table could
 cite is one `main` will never contain):
 
 | what | where | what it decides |
