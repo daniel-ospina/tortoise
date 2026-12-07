@@ -462,6 +462,22 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
     return singular if count == 1 else (plural or singular + "s")
 
 
+def _aggregate_skips(
+    skipped: list[tuple[int, str]] | None,
+) -> list[tuple[int, str]]:
+    """Collapse per-pair skip entries into ONE ``(count, reason)`` per reason."""
+    if not skipped:
+        return []
+    order: list[str] = []
+    counts: dict[str, int] = {}
+    for count, reason in skipped:
+        if reason not in counts:
+            counts[reason] = 0
+            order.append(reason)
+        counts[reason] += count
+    return [(counts[reason], reason) for reason in order]
+
+
 def _receipt(
     *,
     marker: str | None = None,
@@ -493,6 +509,12 @@ def _receipt(
       ``force_retired`` is for, since a zero count is otherwise omitted), and
       appends ``now 0 live`` only when the addressed set ends drained.
     """
+    # ⛔ ONE clause PER REASON (§6.3 pins `N pairs skipped`). Each refused pair is
+    # discovered one at a time, so the callers hand us one entry per PAIR; two
+    # pairs skipped for the same cause must render `2 pairs skipped · <reason>`,
+    # never two `1 pair skipped` clauses — that would be a third shape the design
+    # does not list, and it would report the count wrong.
+    skipped = _aggregate_skips(skipped)
     parts: list[str] = []
     if marker:
         parts.append(marker)
@@ -1227,6 +1249,19 @@ def _set_write(sdk, *, operation: str, word: str | None = None,
             return {"ok": False,
                     "receipt": _ambiguous_set(live_sets, operation)}
         if not live_sets:
+            # §7.1: `unknown set or word` is the NO-RECORD state only. A set whose
+            # `setCreated` record exists but whose live members are all retired is
+            # the OTHER state — `retired 0` (§6.3's carve-out) — and a re-run of a
+            # completed retire must reach it, or the caller is told the set does
+            # not exist and has no route to discover it (a drained set is not
+            # resolvable, so `browse` cannot show its id).
+            # Presence in `sets` IS the `setCreated` record (§6.1), so an entry with
+            # no live member is a recorded-but-drained set, not a missing one.
+            drained = [s for s in sets.values()
+                       if s.source == source_id and s.word == word
+                       and not s.live]
+            if drained:
+                return _retire(sdk, proj, drained[0], retire, sets)
             return {"ok": False, "receipt": _unknown_set(
                 f"({source_id}, {word})", word)}
         return _retire(sdk, proj, live_sets[0], retire, sets)
@@ -1258,16 +1293,23 @@ def _set_write(sdk, *, operation: str, word: str | None = None,
     if refusal:
         return {"ok": False, "receipt": refusal}
 
-    if operation == "merge":
-        return _merge(sdk, proj, source_id, word, charge, resolved, retire,
-                      candidates, sets, unresolved)
     if word == "chosen":
         # §5/§7.6 — a decision may ratify SEVERAL options only when it records no
         # `NAND` options set (a pool). The check is on the state the write would
-        # LEAVE, so it fires before anything is touched.
-        refusal = _two_ratified(source_id, sets, resolved, candidates)
+        # LEAVE, so it fires before anything is touched. ⛔ It runs for `merge`
+        # TOO: `merge` adds `members` to the same set, so a merge that leaves two
+        # option-members ratified is the same grammar state, and §7.6's precedence
+        # judges grammar states before any write on EVERY operation.
+        candidates_for_state = [c for c in candidates if c.word == word]
+        refusal = _two_ratified(source_id, sets,
+                                [m for m in resolved if m not in set(retire or ())],
+                                candidates_for_state,
+                                dropping=set(retire or ()))
         if refusal:
             return {"ok": False, "receipt": refusal}
+    if operation == "merge":
+        return _merge(sdk, proj, source_id, word, charge, resolved, retire,
+                      candidates, sets, unresolved)
     return _add(sdk, proj, source_id, word, charge, resolved, candidates,
                 sets, unresolved)
 
@@ -1733,9 +1775,18 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
     nodes = read_nodes(proj, current)
     lines = [f"{len(current)} {_plural(len(current), 'competitor')}"]
     for member in current:
+        # §3: "the number of live sets whose membership contains BOTH" — including
+        # sets we do not source. A `participants` set is sourced by a market, so a
+        # source-filtered count renders every such overlap as `shares 0 sets with us`
+        # (§7.4's own examples are market-sourced).
+        # "contains BOTH": a set's SOURCE is a participant of its own set, so
+        # `s.source == state.source` satisfies the first end; a set sourced
+        # elsewhere (`participants` is sourced by a MARKET) needs us in its
+        # membership. Either way the member must be live in it.
         shared = [s for s in _resolvable(
             proj, (s for s in sets.values()
-                   if s.source == state.source and member in s.live))]
+                   if (s.source == state.source or state.source in s.live)
+                   and member in s.live))]
         shown = nodes[member].display if member in nodes else member
         if not shared:
             lines.append(f"{shown} · shares 0 sets with us")
@@ -1991,7 +2042,8 @@ def rederive_for_currency(sdk, node_id: str,
 
 def _two_ratified(source_id: str, sets: dict[str, SetState],
                   resolved: list[str],
-                  chosen_candidates: list[SetState]) -> str | None:
+                  chosen_candidates: list[SetState],
+                  dropping: set[str] | None = None) -> str | None:
     """``two ratified options`` — evaluated on the state the write would LEAVE.
 
     §5: a POOL approves several at once and excludes nothing — it records
@@ -2007,6 +2059,9 @@ def _two_ratified(source_id: str, sets: dict[str, SetState],
     chosen = set(resolved)
     if chosen_candidates:
         chosen |= set(chosen_candidates[0].live)
+    # A `merge`'s retire half leaves the set: the state the write would LEAVE is
+    # the reason this is evaluated here and not on the journal as it stands.
+    chosen -= set(dropping or ())
     ratified = sorted(option_members & chosen)
     if len(ratified) < 2:
         return None

@@ -14341,6 +14341,14 @@ def _whole_limit(limit: int, *, door: str) -> int:
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
+    ``last_choice_set_receipt`` holds the receipt of the most recent delete's
+    choice-set cascade (#15195, design §6.1/§6.3) — ``N couplings removed · M
+    mitigations lost · deleting point:<id>`` — or ``None`` when that delete had
+    no set memberships. It exists because ``delete_knowledge`` returns a BOOL:
+    putting the counts in its reply is an MCP surface change that requires the
+    owner's approval, so the seam is an attribute a layer may read and attach
+    once that approval exists, rather than a log line nobody sees.
+
     Args:
         db_path: Optional path to FalkorDBLite database file (None = use TORTOISE_DB_URI env var).
         namespace: Optional namespace for graph-name isolation.
@@ -14425,6 +14433,8 @@ class TortoiseSDK:
             )
         self._graph_name = graph_name
         self._event_log_path = event_log_path
+        # #15195: the last delete's choice-set cascade receipt, or None.
+        self.last_choice_set_receipt: str | None = None
         self._event_log = None  # lazy-init EventLog (#548)
         # ── the record's tenant for THIS SDK's writes (#9188) ───────────
         # The Postgres record files every row under `(org_id, graph_id)`, and
@@ -23070,6 +23080,14 @@ class TortoiseSDK:
                 "memberships and pair operators may outlive it (#15195)", id)
         else:
             if _cascade_receipt:
+                # ⛔ THE RECEIPT IS PUBLISHED, NOT ONLY LOGGED (§6.3/§9 want it in the
+                # REPLY). `delete_knowledge` returns a BOOL, so putting text in its
+                # reply is a surface change this lane has no approval for. The
+                # additive seam is an instance attribute the MCP/REST layer reads
+                # and attaches once that approval exists — so the count is
+                # reachable by a caller today instead of living in a log line
+                # nobody sees.
+                self.last_choice_set_receipt = _cascade_receipt
                 _logger.info("delete %r: choice sets — %s", id, _cascade_receipt)
         if resolved[0]["label"] == "Point":
             return self._delete_point(id)

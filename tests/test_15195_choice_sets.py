@@ -728,8 +728,18 @@ def test_a_retire_that_retires_nothing_says_retired_zero_and_only_drains(lane):
     drained = lane.write(operation="retire", set=created["set_id"], retire=[])
     assert _receipt(drained) == "retired 0 · now 0 live"
 
-    missing = lane.write(operation="retire", word="competesWith", source=me,
-                         retire=[])
+    # A DRAINED but RECORDED set is NOT `unknown set or word` (§7.1): the retry of
+    # a completed retire must reach §6.3's carve-out, or the caller is told the set
+    # does not exist and has no route to discover it (a drained set is not
+    # resolvable, so `browse` cannot show its id).
+    again = lane.write(operation="retire", word="competesWith", source=me,
+                       retire=[])
+    assert again["ok"], _receipt(again)
+    assert _receipt(again) == "retired 0 · now 0 live"
+
+    # The NO-RECORD state is the one that refuses.
+    missing = lane.write(operation="retire", word="competesWith",
+                         source=lane.point("Mem0"), retire=[])
     assert not missing["ok"]
     assert cs.REFUSAL_UNKNOWN_SET in _receipt(missing)
 
@@ -1459,3 +1469,94 @@ def test_a_partial_close_is_not_resolvable_and_the_next_add_mints(lane):
                            members=[lane.point("Zep")])
     assert not ambiguous["ok"]
     assert cs.REFUSAL_AMBIGUOUS_SET in _receipt(ambiguous)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Review round 1 — the five behaviours a user would hit
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_a_shared_set_we_do_not_source_still_counts_as_shared(lane):
+    """§3/§7.4: "the number of live sets whose membership contains BOTH" — a
+    `participants` set is sourced by a MARKET, never by us, so a source-filtered
+    count would render §7.4's own example as `shares 0 sets with us`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    market = lane.market("agent memory")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    lane.write(operation="add", word="participants", source=market,
+               members=[me, rival])
+
+    reply = lane.read(read="competitors", source=me)
+    assert reply["ok"], reply
+    lines = reply["receipt"].splitlines()
+    rival_line = next(ln for ln in lines if ln.startswith("Primitive"))
+    assert "shares 2 sets with us" in rival_line, lines
+    assert "participants (agent memory)" in rival_line, rival_line
+
+
+def test_a_merge_cannot_leave_two_options_ratified(lane):
+    """§5/§7.6: `two ratified options` is a GRAMMAR state, judged before any write
+    on EVERY operation — a `merge` that adds a second member of the decision's
+    `NAND` options set is the same state as an `add`."""
+    decision = lane.event("q3 decision")
+    build = lane.point("build")
+    buy = lane.point("buy")
+    lane.write(operation="add", word="options", source=decision,
+               members=[build, buy])
+    lane.write(operation="add", word="chosen", source=decision, members=[build])
+
+    reply = lane.write(operation="merge", word="chosen", source=decision,
+                       members=[buy], retire=[])
+    assert not reply["ok"], reply
+    assert cs.REFUSAL_TWO_RATIFIED in _receipt(reply), reply
+    # …and nothing was written: `build` is still the only ratified option.
+    assert lane.members(decision) is not None
+    chosen = lane.read(read="decision", decision=decision)
+    assert "chosen: 1" in chosen["receipt"], chosen
+
+
+def test_two_pairs_skipped_for_one_reason_render_one_clause():
+    """§6.3 pins `N pairs skipped · <reason>` — two pairs skipped for the SAME
+    cause must aggregate into ONE clause.
+
+    Driven at the receipt, because the engine reaches this state only through an
+    identifier-less reason (a bare edge), and a bare edge cannot be written
+    through a door here. The receipt IS the product behaviour: before the fix the
+    renderer emitted one `1 pair skipped` clause per PAIR, which is a shape §6.3
+    does not list and reports the count wrong.
+    """
+    from tortoise.choice_sets import _receipt
+
+    reason = "carries a bare NAND edge"
+    line = _receipt(skipped=[(1, reason), (1, reason)],
+                    label="deprecating product:acme-memory")
+
+    assert "2 pairs skipped · " + reason in line, line
+    assert line.count("pairs skipped") == 1, (
+        f"two pairs with one cause must be ONE clause, not one per pair: {line!r}")
+    # …and the combined form keeps the parenthesised shape.
+    combined = _receipt(couplings_added=1, skipped=[(1, reason), (1, reason)],
+                        label="promoting product:zep")
+    assert combined.count("pairs skipped") == 1, combined
+    assert f"2 pairs skipped ({reason})" in combined, combined
+
+
+def test_a_delete_publishes_its_coupling_receipt_to_the_caller(lane):
+    """§6.3/§9 `deleted member`: the counts must reach the caller, not only a log
+    line. `delete_knowledge` returns a bool, so the additive seam is the instance
+    attribute this asserts."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    keeper = lane.point("Mem0")
+    lane.write(operation="add", word="competesWith", source=me,
+               members=[rival, keeper])
+    assert len(lane.operators(label="competesWith")) == 3  # 2 members + 1 pair
+
+    lane.sdk.delete_knowledge(rival)
+
+    receipt = lane.sdk.last_choice_set_receipt
+    assert receipt, "the cascade receipt must be published on the instance"
+    assert "couplings removed" in receipt, receipt
+    assert "deleting point:" in receipt, receipt
+    assert len(lane.operators(label="competesWith")) == 1  # keeper only
