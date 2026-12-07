@@ -2412,8 +2412,10 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
     # `#15429`. BOTH entries below are DOCSTRING prose, which `_declared_symbol_bodies` does NOT
     # strip — it strips whole-line `#` comments only, a residual it states in its own docstring.
     # The functions are READS: `_drop_vector_props` REMOVES the vector family from a served row and
-    # `search_knowledge` serves rows through it. Each docstring spells the builder only to explain
-    # why `:Event` rows carry vectors, and each function's ONLY `set_embedding_clause(` is inside
+    # `search_knowledge`'s `tag` arm and the `_search_sessions` it delegates to serve rows through
+    # it — its DEFAULT `hybrid` arm returns `_tortoise_fts_query`'s rows WITHOUT that projection.
+    # Each docstring spells the builder only to explain why `:Event` rows carry vectors, and each
+    # function's ONLY `set_embedding_clause(` is inside
     # double backticks in that docstring (measured). Declared rather than reworded: the
     # instrument's over-inclusiveness is deliberate and recorded.
     "tortoise.sdk::_drop_vector_props": (
@@ -2422,8 +2424,9 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
         "the vector family from a row and stores nothing"
     ),
     "tortoise.sdk::search_knowledge": (
-        "the same DOCSTRING note on the read funnel that serves rows through "
-        "`_drop_vector_props`; no statement in the body stores a vector"
+        "the same DOCSTRING note on the read funnel — its `tag` arm projects through "
+        "`_drop_vector_props` and its `sessions` arm delegates to `_search_sessions`, which does; "
+        "no statement in the body stores a vector"
     ),
 }
 

@@ -1263,10 +1263,15 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
         "tortoise.sdk::search_knowledge",
         WriterClass(
             EXEMPT,
-            "`tortoise/sdk.py::search_knowledge` — the READ funnel: its rows are projected through "
-            "`_drop_vector_props` before they are served. The instrument's only match is DOCSTRING "
-            "prose naming `set_embedding_clause(\"e\")` for the same reason its helper's does "
-            "(`#15429`); the body issues no store",
+            "`tortoise/sdk.py::search_knowledge` — the read funnel, which issues NO statement of "
+            "its own: its `tag` arm projects through `_drop_vector_props`, its `sessions` arm "
+            "delegates to `_search_sessions` (same projection), and the DEFAULT `hybrid` arm "
+            "delegates to `_tortoise_fts_query`, which returns rows without that helper's "
+            "projection (measured: `_tortoise_fts_query` never references "
+            "`_drop_vector_props`) — so this reason does NOT claim all three arms project. "
+            "The instrument's only match is DOCSTRING prose naming "
+            "`set_embedding_clause(\"e\")` for the same reason its helper's does (`#15429`); "
+            "the body issues no store",
             "#15429",
             stores=NO_LIVE_VECTOR,  # docstring-only match
         ),
