@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-14948-bloat-1796617771-p1252747-dc3dbb71",
+  "_sha": "9c87b8858b11564b2bd5ffffad69e66975a519db",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14948-bloat.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/14948-cut-ci-bloat"
+    },
+    {
+      "kind": "sha",
+      "value": "2f309390cd8e4e38930e55f624aa74e06396a2da"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/14948-bloat"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 10007,
+  "ended_at": 1796627778,
+  "exit_code": 0,
+  "heartbeat_at": 1796627778,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-14948-bloat-1796617771-p1252747-dc3dbb71",
+  "lease_until": 1796664378,
+  "pid": 1252747,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796617771,
+  "state": "DONE",
+  "tag": "14948-bloat",
+  "worktree": "/home/cmux/tortoise/.worktrees/14948-bloat"
+}
