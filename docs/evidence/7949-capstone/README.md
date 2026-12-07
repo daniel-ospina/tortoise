@@ -242,8 +242,8 @@ renders them: `sdk.py:12401` (the meta fold), `sdk.py:12682` (the
 references-edge writer), `sdk.py:2367` (`_TURN_WRITE_CYPHER`), `edges.py:467`
 (`_DERIVATION_REFERENCES_LABELS`), `edges.py:494-503` (`_anchor_on_create` / `_DERIVATION_ANCHOR_SET`,
 re-derived by this bundle to `774`/`782`), `edges.py:2168-2192` (`link_source_to_event`),
-`tortoise/extractor_v2.py:8283-8290` (the **classify-later** surface, as the S2.3 cause string cites
-it), and `tortoise/extractor_v2.py:8293-8297` (the **VET** surface, as the S2.2 cause string cites
+`tortoise/extractor_v2.py:8278-8285` (the **classify-later** surface, as the S2.3 cause string cites
+it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 cause string cites
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
 positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
@@ -263,7 +263,7 @@ number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
 the `result["classify_later"]` block at `:17548-17554` here, not in the log. The `8288-8292` cite is
-the `result["vet"]` block, and it is corrected to `:17558-17562` here — **not** to the `:8539-8543`
+the `result["vet"]` block, and it is corrected to `:17558-17562` here — **not** to the `:8534-8538`
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes
@@ -911,8 +911,8 @@ removal/relocation (**#5333**).
 by a probe with two defects this bundle has since fixed — it printed an arm it never set (so it
 measured the default-OFF population under a log declaring both passes ON) and it counted the E3
 anchor in one direction (so its `:Event 0/41` contradicted its own `references=7/7`). `7c9c34d84`
-fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12210` for the meta
-fold, `:12491` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
+fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12205` for the meta
+fold, `:12486` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
 it when `main` advanced, so the one instruction it carried for #9116 — "the fix targets
 `sdk.py:12205`" — pointed into unrelated code. `8a8bbcba2` fixed
 the OFF-block witness hazard, but its rule accepted `enabled: true` on its own — and `enabled` is the

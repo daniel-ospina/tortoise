@@ -161,8 +161,8 @@ def _sdk_line(code: str) -> int:
     A line cite is the one number in this bundle no reader can keep true by hand:
     any commit that inserts a line above the site moves it, and the meta fold has
     moved on this branch's own history and again on ``main``'s ``#9964``. Typed,
-    the CAUSE re-stales SILENTLY — a shipped cause once named ``:13607`` for a fold
-    that had moved to ``:13625``, and the only thing that caught it was
+    the CAUSE re-stales SILENTLY — a shipped cause once named ``:13602`` for a fold
+    that had moved to ``:13620``, and the only thing that caught it was
     ``tests/test_7949_capstone_measure.py``, which derives the line in the PIN and
     compares. Deriving it here too means the cause a reader (and #9116's fixer)
     actually reads cannot re-stale on a merge that touched nothing this bundle
@@ -2912,7 +2912,7 @@ def census_reason(exc: BaseException) -> str:
     """A caught exception rendered for a COMMITTED artefact (`#10982` review, F1).
 
     ⛔ The log this block travels in is committed to a public repository, and
-    ``TORTOISE_DB_URI`` is a credential-bearing string — ``docker://:pw@host:6384/g``,
+    ``TORTOISE_DB_URI`` is a credential-bearing string — ``docker://:pw@host:6379/g``,
     and for the hosted ``live-v4`` graph the URI carries host, port, user and
     password (``from_uri`` semantics). An exception raised by a driver or a
     projection routinely echoes the URI it failed to reach, so ``f"{exc}"`` is a
