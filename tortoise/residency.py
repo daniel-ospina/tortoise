@@ -77,6 +77,39 @@ RESIDENCY_HOT = "hot"
 RESIDENCY_NOT_HOT = "not-hot"
 RESIDENCY_VERDICTS: tuple[str, ...] = (RESIDENCY_HOT, RESIDENCY_NOT_HOT)
 
+#: The REPAIR's verdict — a THIRD residency value, and deliberately NOT a third
+#: member of :data:`RESIDENCY_VERDICTS` (#13103).
+#:
+#: The pair above answers ONE two-valued question at the read boundary: *could the
+#: store this read consulted SEE the answer?* ``hot`` / ``not-hot`` is total over
+#: that question, and every reader of it (``residency_router``'s marker validation,
+#: ``apply_residency``'s ``not-hot`` ⇒ not-``empty`` rule) acts on the pair, so a
+#: third member would make a binary switch tri-state for no reader's benefit.
+#:
+#: ``faulted-in`` answers a LATER question that only exists once the record has
+#: been consulted: *the answer was outside the window, and here it is, from the
+#: record.* It is the state §9.1's route 3 requires — *"every demoted answer is
+#: labelled with a reason and repaired from the record"* — and it is the
+#: customer-visible half of the fault-in path (``#13103``): an answer whose
+#: canonical is not resident is **not an error and not a miss**; it is a complete
+#: answer served from the source of truth, and the caller is entitled to know it
+#: did not come from the fast tier so it can weigh a repeated one as IOPS rather
+#: than a surprise.
+#:
+#: ⛔ It is NOT ``degraded``. ``degraded`` is the recorded term for an IMPAIRED
+#: memory (``status_vocabulary``: the store is configured but could not be
+#: reached). Nothing here is impaired: two stores answered, and the authoritative
+#: one answered completely. Reporting a faulted-in hit as ``degraded`` would
+#: relabel every cold-tier read as an outage — the same misattribution
+#: ``record_serve.FALLBACK_RECORD_BOUND_MISS`` exists to prevent one seam over.
+#:
+#: It rides the SAME ``residency`` field (``RESIDENCY_FIELD``), because it is a
+#: statement about residency and about nothing else — an answer that came from
+#: outside the window. Its reason string is declared in the set the record door
+#: already governs (``record_serve.FALLBACK_NOT_RESIDENT``), where it is COUNTED,
+#: so the rate is measurable rather than asserted.
+RESIDENCY_FAULTED_IN = "faulted-in"
+
 #: The declaration's two coverage states — the KNOWN-HOT SET's shape.
 COVERAGE_COMPLETE = "complete"   # the store holds everything; the marker cannot fire
 COVERAGE_PARTIAL = "partial"     # the store holds a declared subset

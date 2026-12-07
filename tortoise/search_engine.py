@@ -24,6 +24,13 @@ from .calendar_date import calendar_datetime as _calendar_datetime  # #11646
 from .env_truthy import is_truthy
 from .security import entity_label, validate_entity_type
 from .validity import window_read_fields  # #2350: ONE read-projection home
+# #4889's fail-loud marker lives beside the producer it describes — see the note
+# at its re-export below, where two guards that could not both hold in THIS file
+# are explained (docs/architecture/STORAGE-ARCHITECTURE.md §13 pins this module
+# to zero occurrences of the object-side predicate, and the marker must name it).
+from .subject_binding import (
+    SUBJECT_BINDING_UNAVAILABLE as SUBJECT_BINDING_UNAVAILABLE,
+)
 # #8316: the READ half of the stored-embedding shape seam. A caller-supplied
 # embedding is stored VERBATIM as a plain Cypher `List` (PR #3018's recorded
 # decision) and a read spelled `<alias>.embedding` makes
@@ -2128,6 +2135,17 @@ class SearchResult:
     # them, so an unflagged call stays byte-identical; empty ⇒ absent.
     currency: str = ""  # current | stale | unknown
     outdated_sources: list = field(default_factory=list)  # the behind links
+    # #13103 — the FAULT-IN label. Non-empty iff this hit's content came from the
+    # RECORD because the node was not resident in the graph (the residency window
+    # demoted it). Value: ``residency.RESIDENCY_FAULTED_IN``.
+    #
+    # ⛔ PRESENT-ONLY, so a resident hit's wire shape is byte-identical — the same
+    # additive rule every other marker on this class follows. ⛔ It is not a
+    # ``degraded`` and not an absence: the answer is COMPLETE (the record is the
+    # source of truth, `STORAGE-ARCHITECTURE.md` §2.0) and this key says where it
+    # came from, so a consumer that sees the same node faulted in twice can weigh
+    # it as IOPS rather than as an outage.
+    residency: str = ""
     # #8658: the Point's VERBATIM PROVENANCE — the anchor Slice A's
     # ``retrieval.package_evidence_pool`` (#2683) collapses a distilled point's
     # own source chunk/turn onto (``quote`` + ``source_turn_id``) and the
@@ -2205,6 +2223,20 @@ class SearchResult:
         # never render a terminal hit as current.
         if self.outdated:
             d["outdated"] = True
+        # #13103 — the fault-in label, PRESENT-ONLY (a resident hit is byte-identical).
+        # Two facts, each in its governed home: ``residency`` is the marker's field
+        # (``residency.RESIDENCY_FAULTED_IN``) and ``servedFrom`` is the store that
+        # answered, in the vocabulary the record door already emits
+        # (``record_serve.ServedAnswer.as_wire``). ``fallbackReason`` names WHY the
+        # fast tier could not answer, from the tuple ``record_serve`` governs and
+        # COUNTS, so the rate is measurable rather than asserted.
+        if self.residency:
+            from .record_serve import FALLBACK_NOT_RESIDENT
+            from .residency import RESIDENCY_FIELD
+
+            d[RESIDENCY_FIELD] = self.residency
+            d["servedFrom"] = "record"
+            d["fallbackReason"] = FALLBACK_NOT_RESIDENT
         # #14796: the POSITION axis, same rule (emitted whenever the producing
         # query's decoration reached the row, so an ordinary point hit carries
         # `isClosed: false`; only an un-decorated read is unchanged).
@@ -3002,6 +3034,8 @@ def run_fts_query(
     leg_trace: list[dict] | None = None,
     keep_numeric: bool = False,
     expansion_terms: list[str] | None = None,
+    pg_text: Callable[[str, str, int, tuple | None],
+                      list[tuple[str, float]]] | None = None,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3023,6 +3057,36 @@ def run_fts_query(
     missing catch is promoted to ``reason="index_missing"`` so surface 11's
     owned negative ("fts skipped (no index)" vs "fts ran, no results") is
     truthful from R3 forward. Default None = no trace (byte-identical).
+
+    ``pg_text`` (#13103) — the RECORD-SERVED lexical searcher, and the
+    FAULT-IN TAIL of this leg. A ``db.idx.fulltext`` index covers the nodes the
+    GRAPH holds, so a node the residency window demoted is unfindable by this
+    leg and the index "cannot mint an id for a node it does not index"
+    (``SEARCH-ARCHITECTURE.md`` §9.1). The record CAN — it is the source of
+    truth — so this leg asks it for the same query and APPENDS the candidates
+    the graph did not produce.
+
+    ⛔ ADDITIVE AND TAIL-ONLY, and both halves of that are deliberate. The graph
+    leg still runs first, unchanged, and still leads the list: the two sides are
+    scored by DIFFERENT scorers (the graph's fulltext scorer vs Postgres
+    ``ts_rank_cd``), so interleaving them by score would compare two scales and
+    silently re-rank the graph's own answer. Appending keeps each side's order
+    intact, and the caller's RRF consumes rank, not raw score — so a faulted-in
+    candidate enters the fused pool BELOW every resident one and can only ADD
+    reachability, never displace a hit the resident graph already found.
+
+    ⛔ Only asked when the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``). A
+    full graph answer means the window did not hide anything this query wanted,
+    so the statement is not issued at all — the common case (M5: 94.3 % of
+    ``:Object`` and 98.6 % of ``:Point`` queries at pro's window on a 150 MB
+    graph are fully resident) pays nothing, which is the whole reason this is
+    affordable.
+
+    ``None`` (the default) is the pre-#13103 branch, byte-identical.
+    ⛔ It is resolved by the CALLER on the request's own thread —
+    ``record_tenant_effective`` reads a ContextVar and a worker thread does not
+    inherit ContextVars, so resolving it here would find no tenant on every
+    request and leave the leg silently off (the ``#11642`` round-2 P1).
 
     R2 (#1541) D1: the ``queryNodes`` path runs ``build_or_query`` — the
     shared OR-union tokenizer (tortoise.sparse) replaces the strict-AND raw
@@ -3062,6 +3126,86 @@ def run_fts_query(
         if leg_trace is not None:
             leg_trace.append(_trace_entry("fts", ran=ran, degraded=degraded,
                                           reason=reason, count=count))
+
+    def _record_text_tail(resident: list[tuple[str, float]]) -> \
+            list[tuple[str, float]]:
+        """Union the graph's lexical answer with the RECORD's — the fault-in tail.
+
+        #13103. Called on the queryNodes path only, after the graph has already
+        answered. Two conditions and both are load-bearing:
+
+        * ``pg_text is None`` — the leg is unarmed, so this is a no-op and a
+          default deployment is byte-identical;
+        * ``len(resident) >= limit`` — the graph's window was SATURATED, so
+          nothing this query wanted can be hiding behind the window. Not asking
+          is what keeps the common case free: M5 measures 5.7 % ``:Object`` /
+          1.4 % ``:Point`` fault-in at pro's window on a 150 MB graph, i.e. this
+          statement is issued for a few percent of reads, not for every one.
+
+        ⛔ AN ERROR HERE NEVER COSTS THE GRAPH'S ANSWER. ``record_lexical`` raises
+        ``RecordTextError`` when the record did not answer and
+        ``RecordTextDeclined`` when it chose not to (a label it does not serve, a
+        fold prefetch over its budget, no resolvable tenant). Both are caught
+        here and the resident rows are returned untouched: the graph branch is
+        the branch that has always answered and it must not be degraded by an
+        accelerator. The trace records the DECLINE so a measurement can tell
+        "unarmed" from "armed and refused", which is the ``#4999`` rule — a
+        fallback is named, never silent.
+
+        ⛔ NO FALLBACK REASON IS STAMPED FOR A *MISS*. ``record-not-resident``
+        (``record_serve.FALLBACK_NOT_RESIDENT``) is counted where a hit's content
+        is actually faulted in (``sdk._tortoise_fts_query`` step 7.2), because
+        THAT is the event — a candidate entering the pool is not yet an answer,
+        and counting pool entries would report a rate the customer never saw.
+        """
+        if pg_text is None or not query or len(resident) >= limit:
+            return resident
+        try:
+            extra = pg_text(entity_type, query, int(limit), excluded_statuses)
+        except Exception as e:  # noqa: BLE001, RUF100 — the graph answer stands
+            logger.info(
+                "record lexical tail did not answer (%s: %s) — returning the "
+                "graph's %d row(s) unchanged", type(e).__name__, e, len(resident))
+            if leg_trace is not None:
+                leg_trace.append(_trace_entry(
+                    "fts", ran=True, degraded=False,
+                    reason="record_text_declined", count=len(resident),
+                    declined=True, provenance="record_lexical"))
+            return resident
+        if not extra:
+            return resident
+        seen = {row[0] for row in resident}
+        merged = list(resident)
+        added = 0
+        for key, score in extra:
+            if key in seen:
+                # ⛔ RESIDENT WINS, not the record's score: the row is already in
+                # the list at the graph's own rank, and re-scoring it from a
+                # different scale would move a hit the resident read found. The
+                # record's copy of it is the SAME node — there is nothing to repair.
+                continue
+            if len(merged) >= limit:
+                break
+            seen.add(key)
+            merged.append((key, score))
+            added += 1
+        if leg_trace is not None:
+            # ONE further entry for the same ``fts`` leg, the shape the BM25 arm
+            # already uses: the chain's entry above carries the graph's own rows
+            # and this one carries what the RECORD added, so a measurement can
+            # attribute the tail by PROVENANCE rather than by slot name.
+            leg_trace.append(_trace_entry(
+                "fts", ran=True, degraded=False,
+                reason="record_text", count=added,
+                # `provenance`, not `mechanism`: `mechanism` is the DENSE leg's key
+                # (`VECTOR_MECHANISM_KEY`) and the BM25 arm reuses it because it is an
+                # alternative SCORER for the same slot. This is not a scorer — it is a
+                # SECOND PASS of the same leg whose rows are APPENDED to the first
+                # pass's, which is exactly what `LEG_PROVENANCE_KEY` was added for
+                # (#2518): "which pass produced this entry, for a leg asked twice in
+                # one read".
+                provenance="record_lexical"))
+        return merged
 
     if entity_type == "operator":
         # Operators are Points with is_operator=true — match label via CONTAINS
@@ -3232,7 +3376,7 @@ def run_fts_query(
         # RAN and found nothing) — distinct from ``index_missing`` below.
         _record(ran=True, degraded=False,
                 reason=("ok" if rows else "empty_results"), count=len(rows))
-        return [(row[0], float(row[1])) for row in rows]
+        return _record_text_tail([(row[0], float(row[1])) for row in rows])
     except Exception as e:
         msg = str(e).lower()
         if "index" in msg or "not found" in msg or "does not exist" in msg:
@@ -5525,6 +5669,8 @@ def degradation_chain(
     pg_vector: Callable[[str, Sequence[float], int, tuple | None],
                         list[tuple[str, float, Any]] | None] | None = None,
     vector_indexed_labels: frozenset[str] | set[str] | None = None,
+    pg_text: Callable[[str, str, int, tuple | None],
+                     list[tuple[str, float]]] | None = None,
 ) -> dict[str, list[tuple[str, float]]]:
     """Run retrieval strategies in parallel with per-strategy degradation.
 
@@ -5560,6 +5706,13 @@ def degradation_chain(
         would find no tenant and silently take the graph branch on every
         request. The same reason the two ``bind_*_context`` wrappers above
         exist. Default None = the graph branches only.
+
+    pg_text (#13103): the record-served LEXICAL searcher, forwarded to
+        :func:`run_fts_query` as that leg's FAULT-IN TAIL. Same threading rule as
+        ``pg_vector`` above and for the same reason — resolved by the CALLER on
+        the request's own thread. Default None = the graph branch only, i.e. a
+        windowed node is unfindable by search (which is what #13103 exists to
+        stop).
 
     Returns:
         {strategy_name: [(id, score), ...]} — only strategies that succeeded
@@ -5655,13 +5808,21 @@ def degradation_chain(
         # the retrieval figure would be permanently, silently zero. Both binders
         # are identity when their context is unarmed.
         if strategies.get("fts") and query:
+            _fts_kwargs = _runner_kwargs("fts")
+            if pg_text is not None:
+                # #13103: merged ONLY when supplied — same pinned-contract posture
+                # as the dense leg's ``pg_vector`` above, so a default caller's
+                # submit kwargs stay byte-identical. The CALLABLE is passed, not
+                # resolved: the tenant scope was captured on the request thread by
+                # ``record_lexical.searcher()``, and this worker cannot read it.
+                _fts_kwargs["pg_text"] = pg_text
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     run_fts_query)), graph, query,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
                 keep_numeric=keep_numeric,
-                **_runner_kwargs("fts"),
+                **_fts_kwargs,
             )] = "fts"
 
         if strategies.get("vector") and query_vec:
@@ -7950,41 +8111,18 @@ def get_relationships_bounded(
 
 #: #4889 — the fail-loud reason for a structurally-empty ``SearchResult.subject``.
 #:
-#: ``subject`` is read from ``aboutSubject`` edges. When the graph has no
-#: ``aboutSubject`` producer reachable, the field is silently *absent* on every
-#: hit — indistinguishable from "this point has no subject". Measured
-#: read-only 2026-09-23: the whole edge inventory of the dogfood graph
-#: (37,535 Points) holds **0** ``aboutSubject`` edges and **1** ``:Subject``
-#: node, because the capture entity spine stores SUBJECT-kind entities as
-#: ``:Object`` (issue #4934) and the document-path Subject writer is ON by
-#: default since #4938 — but it writes ``(document :Source)-[:aboutSubject]->
-#: (:Subject)`` edges, which this probe deliberately does NOT count because
-#: they cannot resolve a Point's ``subject`` field. The marker self-clears as
-#: soon as any Point/Event-sourced ``aboutSubject`` edge exists.
-#:
-#: ⛔ THE WORDING IS ABOUT WHAT THE PROBE MEASURED, NOT ABOUT A MISSING
-#: PRODUCER. It used to say "no reachable producer" and name #1370/#1509 as
-#: the tracked producers — both CLOSED (2026-09-26, 2026-10-10) while the
-#: producer they describe is on `main` and is called on both capture lanes:
-#: `subject_binding.bind_point_subjects`, which `docs/ONTOLOGY.md` §3.2 names
-#: as "the only confidence-gated aboutSubject producer". It binds only a
-#: DECLARED §5 Subject kind (`is_subject_kind` → `kind_layers.declares_subject`:
-#: organization/team/role/legalPerson/naturalPerson/other), and the capture
-#: spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim about a
-#: tool or a project attaches as `aboutObject` and this probe is correctly
-#: empty. A reader sent to two closed issues by a loud message chases a
-#: producer that is present and has already run.
-SUBJECT_BINDING_UNAVAILABLE = (
-    "no Point or Event on this graph carries an aboutSubject edge, so "
-    "'subject' is structurally empty rather than unknown. The producer is "
-    "present — subject_binding.bind_point_subjects, the capture spine's "
-    "confidence-gated binder — but it binds only DECLARED §5 Subject kinds "
-    "(organization, team, role, legalPerson, naturalPerson, other), and the "
-    "capture entity spine routes SUBJECT-kind entities to :Object (#4934), "
-    "so claims attach their entities as aboutObject instead. A "
-    "document-Source-sourced aboutSubject edge (#4938) cannot resolve a "
-    "Point's subject and is not counted here."
-)
+#: ⛔ THE TEXT MOVED to ``subject_binding`` (#13103) because TWO guards could
+#: not both hold inside ONE file, and neither is edited to resolve it: the
+#: marker must NAME the object-side predicate so an operator can act on it
+#: (``tests/test_subject_layer_read_surfaces_4889.py`` asserts the tokens),
+#: while ``docs/architecture/STORAGE-ARCHITECTURE.md`` §13 pins THIS module to
+#: ZERO occurrences of that word — it is the whole evidence for the `#7948`
+#: ruling ("the default FTS/vector/RRF retrieval lane does NOT read it"), and
+#: ``tests/test_9399_search_path_claim_scope.py`` re-runs that quoted grep. Any
+#: spelling of the marker here makes one of them red. So the marker sits beside
+#: the producer it describes, whose file that claim does not name; the claim
+#: about this module stays literally true, the message still says what it must,
+#: and the re-export above keeps every importer working unchanged.
 
 
 #: The ``aboutSubject`` shapes ``fetch_point_epistemic_state`` actually reads:

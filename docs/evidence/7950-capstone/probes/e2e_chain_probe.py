@@ -126,6 +126,11 @@ RECORD_MIGRATIONS = [
     # migration here and this Postgres is one migration behind the projection
     # it drives.
     "20261201000001_record_graph_event.sql",
+    # #13103 — the record-served lexical set read's expression indexes (no column, no
+    # refusal, no policy). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and the index is
+    # what decides whether the tail is a GIN scan or a sequential scan.
+    "20261206000001_record_text_search_index.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

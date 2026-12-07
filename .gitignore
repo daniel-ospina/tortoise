@@ -81,6 +81,8 @@ longmemeval_*.report.json
 # Local Tortoise CLI state (API key + endpoint) — machine-local, never commit
 .tortoise
 .tortoise/
+# the scratch-tenant tool's atomic temp file (a plaintext key must never sit at a committable path)
+.tortoise.*.tmp
 
 # #1021 tiered-selection audit artifact (written by the CI changes job)
 .ci-selection/
