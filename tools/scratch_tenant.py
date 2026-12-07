@@ -272,7 +272,7 @@ def _refuse_a_committable_store(path: Path) -> None:
         ignored = _git(["check-ignore", "-q", "--", str(candidate)], Path(top))
         if ignored is None or ignored.returncode != 0:
             raise Refused(
-                f"{STORE_ENV}={path} and its `.{path.name}.*.tmp` sibling must both be gitignored "
+                f"{STORE_ENV}={path} and its `{path.name}.*.tmp` sibling must both be gitignored "
                 f"inside the work tree at {top}: planting there would put a plaintext key and "
                 "recovery token at a COMMITTABLE path, and a kill mid-plant would leave them at the "
                 f"temp name. Add `{path.name}` and `{path.name}.*.tmp` to .gitignore, or point the "
@@ -732,6 +732,17 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise Refused(
             f"{target} is a DIRECTORY, and this tool needs it as a credential FILE. Nothing was "
             "minted (the tenant's recovery token would have had nowhere to live).")
+    # ⛔ AND THE PARENT MUST EXIST BEFORE THE MINT, for the same reason — one directory up. `_plant`
+    # creates its temp file BESIDE the target (`mkstemp(dir=target.parent)`), so a nested override
+    # whose directory has not been created yet is discovered only AFTER a mint is spent, and the
+    # mint is the scarce resource (2 teams/IP/24h) this whole tool exists to keep a lane from
+    # spending on production. `is_dir()` above catches the store ITSELF being a directory; this
+    # catches the commoner shape — `SCRATCH_TENANT_STORE=$HOME/.config/tortoise/scratch` with no
+    # `.config/tortoise` yet, which the docs' own `export` advice invites.
+    if not target.parent.is_dir():
+        raise Refused(
+            f"{target}'s directory {target.parent} does not exist, and this tool plants the "
+            "credential beside it. Nothing was minted — create the directory and re-run.")
     # ⛔ The store at `./.tortoise` may be the OPERATOR's own credential (`tortoise init --api-key`
     # writes exactly this path, and that store has no recovery token), so `init` — with or without
     # `--force` — must never replace what this tool did not plant. The refusal is BEFORE the mint on

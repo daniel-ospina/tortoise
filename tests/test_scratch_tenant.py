@@ -789,12 +789,45 @@ def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch
     (repo / ".gitignore").write_text(".tortoise\n.tortoise-scratch\n")
     assert scratch_tenant.main(["status"]) == 1, (
         "an override whose TEMP SIBLING is committable was accepted")
-    assert "sibling" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "sibling" in err
+    # ⛔ THE MESSAGE NAMES THE RULE THE OPERATOR PASTES INTO `.gitignore`, so it must be the REAL
+    # sibling pattern. It read `..tortoise-scratch.*.tmp` — a dot prefixed to a name that already
+    # carries one — so the rule an operator copied from it did not match the temp file `_plant`
+    # actually creates, the guard kept refusing, and the message was the only thing saying why.
+    assert f"its `{store.name}.*.tmp`" in err, err
+    assert f".{store.name}.*.tmp" not in err, err
 
     # …and the same path is fine once the whole family is ignored, so the guard is about
     # committability alone.
     (repo / ".gitignore").write_text(".tortoise\n.tortoise-scratch\n.tortoise-scratch.*.tmp\n")
     assert scratch_tenant.main(["status"]) == 0, "a fully-ignored override was refused"
+
+
+def test_init_refuses_a_store_whose_directory_does_not_exist_before_minting(
+        clean_env, monkeypatch, capsys):
+    """`_plant` writes its temp file BESIDE the store, so a nested override is discoverable only
+    AFTER a mint unless the directory is checked first.
+
+    The mint is the scarce resource this tool exists to conserve (2 teams/IP/24h, and exhausting it
+    is what sends a lane back to the ambient credential). A nested `SCRATCH_TENANT_STORE` —
+    `$HOME/.config/tortoise/scratch` with no `.config/tortoise` yet — is exactly the shape the
+    docs' own `export` advice invites. Measured before the fix: the tenant WAS minted, `_plant`
+    then failed on `mkstemp(dir=<missing>)`, and the operator had to hand-move `credentials.json`
+    out of the isolated HOME with one mint gone.
+    """
+    target = clean_env / "nested" / "deeper" / "store"
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(target))
+
+    def must_not_mint(*_args, **_kwargs):
+        raise AssertionError("`init` minted before checking its directory existed")
+
+    monkeypatch.setattr(scratch_tenant, "_mint", must_not_mint)
+
+    assert scratch_tenant.main(["init"]) == 1
+    captured = capsys.readouterr()
+    assert "does not exist" in captured.err, captured.err
+    assert not target.exists()
 
 
 def test_a_producer_that_returns_before_renaming_keeps_the_mint(clean_env, monkeypatch):
