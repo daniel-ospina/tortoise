@@ -5902,6 +5902,10 @@ jobs:
   # beside the other gate jobs would renumber all of them.
   ruff:
     runs-on: ubuntu-latest
+    # #15408: #15475 added this leg WITHOUT the skip guard, so `ruff check .` ran a fork
+    # PR's own code on a fleet box (the pool's runners all carry `ubuntu-latest`). Same
+    # one-line guard as the sibling jobs — ANDed in, never substituted.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # A network install that feeds the REQUIRED aggregate, so it carries a bound:
     # without one a stalled PyPI would hold `python-ci-gate` red for the 360m
     # default on every PR.

@@ -652,6 +652,7 @@ _RUNS_ON_SNAPSHOT: dict[str, str] = {
     "python-ci.yml:ci-introduced-failure": 'ubuntu-latest',
     "python-ci.yml:manifest-integrity": 'ubuntu-latest',
     "python-ci.yml:packs-compile": 'ubuntu-latest',
+    "python-ci.yml:ruff": 'ubuntu-latest',
     "python-ci.yml:surface-guard": 'ubuntu-latest',
     "python-ci.yml:test": '${{ fromJSON(matrix.runner) }}',
     "python-ci.yml:test-carve-out": 'ubuntu-latest',
