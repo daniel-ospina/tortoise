@@ -738,11 +738,19 @@ it was always the production one.
 **The sanctioned destination — use it instead:**
 
 ```bash
-uv run python tools/scratch_tenant.py init            # once per checkout: mint a throwaway tenant
+uv run python tools/scratch_tenant.py init            # once per BOX (see the budget below)
 uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
 uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
 uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
 ```
+
+⛔ **The signup budget is 2 teams per IP per 24 h, and the DEFAULT store is per CHECKOUT** —
+`_repo_root()` is `git rev-parse --show-toplevel`, which in a linked worktree is that worktree. A box
+with more than two fresh worktrees in a day therefore exhausts the budget and the destination goes
+away, which is what sends a lane back to the ambient credential. Mint **once** and share:
+`export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` before `init`; every verb then resolves that
+absolute path from any cwd, and `run` still puts the disposable key in the child's environment. (A
+store copied from another checkout also works — the `minted_by` marker travels with it.)
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
 environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants

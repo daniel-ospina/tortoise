@@ -170,17 +170,43 @@ ingest) — not re-proved here (one behaviour, one test).
 ## Using it
 
 ```bash
-uv run python tools/scratch_tenant.py init          # once per checkout: mint a throwaway tenant
+uv run python tools/scratch_tenant.py init          # once per box (see the budget below)
 uv run python tools/scratch_tenant.py status        # what is ambient here vs what `run` puts in force
 uv run python tools/scratch_tenant.py run -- …       # exercise the write path against it
 uv run python tools/scratch_tenant.py down           # remove the credential this tool planted
 ```
 
-`init` mints through the **product's** `tortoise signup` verb, not a second producer (`#3713`); the
-signup rate limit is 2 teams/IP/24h, so `init` is idempotent — it reuses a planted credential unless
-`--force` asks for a new tenant. `tortoise signup` itself writes `~/.tortoise/credentials.json`, which
-is why the mint runs under an isolated `HOME`: a shared one would overwrite **the box's own
-credential** with the throwaway one.
+`init` mints through the **product's** `tortoise signup` verb, not a second producer (`#3713`).
+`tortoise signup` itself writes `~/.tortoise/credentials.json`, which is why the mint runs under an
+isolated `HOME`: a shared one would overwrite **the box's own credential** with the throwaway one.
+
+### ⛔ The mint budget is per BOX, and the default store is per CHECKOUT
+
+The signup server allows **2 teams per IP per 24 h** (measured: `POST /v1/signups` answers `429
+over_signup_ip_rate_limit` on the third). `init` is idempotent **for the store it can see** — it
+reuses a planted credential unless `--force` asks for a new tenant — but that bounds consumption
+only within ONE store, and the default store is `<checkout>/.tortoise`: `_repo_root()` resolves
+`git rev-parse --show-toplevel`, which in a linked worktree is **that worktree**. A fleet box with
+more than two fresh worktrees in a day therefore exhausts the budget, and the sanctioned destination
+becomes unavailable — which is the state that sends a lane back to the ambient credential, i.e. the
+thing this record exists to close.
+
+The ceiling is spent by MINTING, not by running, so the fix is to mint once and share:
+
+```bash
+export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"   # one absolute path for every checkout
+tools/scratch_tenant.py init                            # once per 24 h, for the whole box
+```
+
+With the override set, every verb resolves that absolute path from any cwd, and `run` still puts the
+disposable key and both endpoint names in the child's environment — so the guarantee is unchanged and
+the per-worktree mint disappears. The default stays project-local because that is what bounds
+`down`'s blast radius to one checkout. A store planted by one checkout is also accepted by another
+(the `minted_by` marker travels with it), so copying `./.tortoise` works too, without the override.
+
+When the producer writes nothing because the budget is spent, `init` says so and names both remedies
+rather than reporting it as a producer fault — the tool cannot see the producer's stderr, so it names
+the likely cause instead of guessing a different one.
 
 ## Residual — the half this repo cannot do (escalation, not a gap in the mechanism)
 

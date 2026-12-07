@@ -124,6 +124,16 @@ AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
 
+#: Opt-in override for WHERE the scratch credential lives, so ONE mint can serve a whole box.
+#: The default stays the project-local `./.tortoise` — it is what bounds `down`'s blast radius to one
+#: checkout — but `_repo_root()` resolves `git rev-parse --show-toplevel`, which in a LINKED WORKTREE
+#: is that worktree, so the default needs one mint PER WORKTREE. The signup budget is 2 per IP per
+#: 86400 s (`hosted_api.py`'s signup bucket), so a fleet box with more than two fresh checkouts in a
+#: day exhausts it and the sanctioned destination becomes unavailable — which is the state that sends
+#: a lane back to the ambient credential, i.e. the `#15446` path. Point this at one absolute path
+#: (e.g. `~/.tortoise-scratch`) and every checkout on the box shares the mint.
+STORE_ENV = "SCRATCH_TENANT_STORE"
+
 #: Marks a store as planted by THIS tool. `run` requires it, because the org comparison cannot see an
 #: env-sourced ambient credential — a hand-copied production key carries no `minted_by`.
 MINT_MARKER = "tools/scratch_tenant.py"
@@ -176,11 +186,33 @@ def _repo_root() -> Path:
     return Path(top) if top else Path.cwd()
 
 
+def _store_target() -> Path:
+    """Where the scratch credential lives: the explicit override, else the checkout's `./.tortoise`.
+
+    ⛔ ONE definition, because six call sites read it and the store is the thing every verb decides
+    on. An explicit override is an ABSOLUTE, cwd-independent path, so the `.tortoise resolves against
+    the CURRENT DIRECTORY` trap does not apply to it and `_note_cwd_store_gap` stays silent.
+    """
+    override = (os.environ.get(STORE_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return _repo_root() / SCRATCH_STORE
+
+
+def _store_is_explicit() -> bool:
+    """True when `SCRATCH_TENANT_STORE` names the store, so the cwd-relative trap cannot apply."""
+    return bool((os.environ.get(STORE_ENV) or "").strip())
+
+
 def read_store(path: Path) -> dict | None:
     """One store, or None. Never raises: an unreadable store is absent, not a crash."""
     try:
         data = json.loads(path.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # ⛔ `RecursionError` (a RuntimeError, NOT a ValueError) is what `json.loads` raises on a
+        # pathologically nested store — the exact exception both product readers guard, for the same
+        # reason (`tortoise/mcp_client.py`, `tortoise/__main__.py::_read_config_state`): without it
+        # "never raises" is false and every verb tracebacks instead of refusing.
         return None
     return data if isinstance(data, dict) else None
 
@@ -314,9 +346,20 @@ def _mint(argv: list[str]) -> int:
                 f"the isolated HOME is kept at {tmp}")
         if material is None:
             keep = False  # PROVEN: the scan succeeded and the producer wrote nothing
+            # ⛔ Name the LIKELY cause, not just the symptom. A spent signup budget writes nothing
+            # and exits 1 (`tortoise signup` prints "Signup rate limit reached" and returns 1), which
+            # is indistinguishable here from any other producer failure — but it is the one cause a
+            # fleet box hits routinely, because the default store is PER WORKTREE and the budget is
+            # 2 per IP per 24 h. Reporting it as a producer fault sends the lane nowhere, and the
+            # remaining path is the ambient credential — the `#15446` path this tool exists to close.
             raise Refused(
-                "the signup producer did not produce a usable credential "
-                f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
+                "the signup producer wrote nothing "
+                f"(exit {completed.returncode}). Nothing was written to {_store_target()}.\n"
+                "      The usual cause on a box that has minted before in the last 24 h is the\n"
+                "      2-teams-per-IP-per-24h signup budget. If that is it: reuse a planted store\n"
+                f"      (any checkout's `{SCRATCH_STORE}` works — `run` accepts it), or set\n"
+                f"      `{STORE_ENV}` to ONE absolute path so every checkout shares a single mint,\n"
+                "      then wait for the window.")
         if not minted or not minted.get("api_key"):
             # ⛔ Key material exists but is not at the final name: `signup` writes
             # `credentials.json.tmp-<uuid>` (0600, the FULL config — key AND recovery token) and only
@@ -463,7 +506,9 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
             "the minted credential belongs to the SAME team as this box's ambient credential "
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written.")
-    target = root / SCRATCH_STORE
+    # `root` is the base the caller resolved (the checkout root), so a unit test can inject it; an
+    # explicit `SCRATCH_TENANT_STORE` wins over it, which is what makes one mint serve a whole box.
+    target = _store_target() if _store_is_explicit() else root / SCRATCH_STORE
     # ⛔ A mint with no `org_id` cannot be shown to be a DIFFERENT tenant, so `_ambient_conflict`
     # refuses it — planting it would print a ✔ for a store `run` then rejects, and spend one of the
     # 2 mints/IP/24h on an unusable target. The producer's contract admits it (it requires only a
@@ -530,7 +575,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     # ⛔ BEFORE the mint: `./.tortoise` can be a DIRECTORY (a repo's own state dir — `mcp_client`
     # anticipates exactly that), and failing after the mint would strand the tenant: the isolated
     # HOME is the only copy of its `signup_token`, and `_mint` deletes it on the way out.
-    if (target := _repo_root() / SCRATCH_STORE).is_dir():
+    if (target := _store_target()).is_dir():
         raise Refused(
             f"{target} is a DIRECTORY, and this tool needs it as a credential FILE. Nothing was "
             "minted (the tenant's recovery token would have had nowhere to live).")
@@ -638,7 +683,7 @@ _NON_KEY_STATE_LINE = {
 
 def cmd_status(args: argparse.Namespace) -> int:
     ambient = ambient_identity() or {}
-    target = _repo_root() / SCRATCH_STORE
+    target = _store_target()
     state, scratch = _store_state(target)
     print("ambient (what a bare `python -c` on this box resolves):")
     print(f"  key    {_presence(ambient.get('api_key'))}  via "
@@ -682,6 +727,9 @@ def _note_cwd_store_gap() -> None:
     to the global store — the production credential — which is exactly the `#15446` path, so the gap
     is named rather than left for a lane to discover by writing to production.
     """
+    if _store_is_explicit():
+        # An explicit absolute store is cwd-independent, so there is no gap to name.
+        return
     root = _repo_root()
     try:
         here = Path.cwd().resolve()
@@ -719,7 +767,7 @@ def _ambient_conflict(scratch: dict) -> str | None:
 
 
 def _guard_scratch_is_disposable() -> dict:
-    target = _repo_root() / SCRATCH_STORE
+    target = _store_target()
     state, store = _store_state(target)
     if state == "unreadable":
         # ⛔ Not "no credential": there IS something there. The pre-fix wording advised `init`,
@@ -736,7 +784,7 @@ def _guard_scratch_is_disposable() -> dict:
     conflict = _ambient_conflict(scratch)
     if conflict == "no credential":
         raise Refused(
-            f"no scratch credential at {_repo_root() / SCRATCH_STORE} — run `init` first. "
+            f"no scratch credential at {target} — run `init` first. "
             "Refusing to run against the ambient credential: that is the production tenant, and "
             "reusing it for an experiment is the path #15446 closed.")
     if conflict:
@@ -748,7 +796,7 @@ def _guard_scratch_is_disposable() -> dict:
                   "Refusing. That is not this tool's store, so `init` will not overwrite it — move "
                   "or remove the file yourself if it is not needed, then run `init`.")
         raise Refused(
-            f"the store at {_repo_root() / SCRATCH_STORE} is not a disposable target — {conflict}. "
+            f"the store at {target} is not a disposable target — {conflict}. "
             + remedy)
     return scratch
 
@@ -801,7 +849,7 @@ def cmd_down(args: argparse.Namespace) -> int:
     (`DELETE /v1/organizations/{org_id}` depends on a signed-in SESSION, so a `tt_` bearer gets
     `401 Invalid session token`). An unreachable destructive verb would be worse than none.
     """
-    target = _repo_root() / SCRATCH_STORE
+    target = _store_target()
     state, store = _store_state(target)
     if state == "unreadable":
         # ⛔ "Could not read" is not "absent": the verb's contract is removal, and reporting an

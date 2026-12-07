@@ -394,11 +394,20 @@ def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
     target = clean_env / ".tortoise"
     before = {p.name for p in clean_env.iterdir()}
     assert scratch_tenant._plant(
-        {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
+        {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway",
+         "signup_token": "st_recovery_only_copy"},
         ambient={}, root=clean_env) == 0
 
     assert target.is_file()
     assert (target.stat().st_mode & 0o777) == 0o600, oct(target.stat().st_mode)
+    # ⛔ THE RECOVERY TOKEN MUST LAND. This is the invariant that makes deleting the isolated HOME
+    # safe on the success path: that directory holds the ONLY other copy of the minted tenant's
+    # `signup_token`, and it is destroyed once the plant succeeds. A plant that wrote the key alone
+    # would strand every minted tenant past the recovery window with the whole suite green, because
+    # every assertion above is about the file rather than about what it contains.
+    assert json.loads(target.read_text())["signup_token"] == "st_recovery_only_copy", (
+        "the planted store dropped the recovery token, so deleting the isolated HOME strands the "
+        "tenant")
     # ⛔ The DIRECTORY, name-agnostically. A glob on `.tortoise.*` matches only THIS implementation's
     # `mkstemp(prefix=".tortoise.")` family, so a plaintext copy left under any other name — a
     # credential leak at a committable path, which is the class this PR exists for — passed it
@@ -669,3 +678,82 @@ def test_a_mint_without_an_org_id_is_not_planted(clean_env, monkeypatch, capsys)
     assert not (clean_env / ".tortoise").exists(), "an unusable store must not be planted"
     assert (homes["home"] / ".tortoise" / "credentials.json").exists(), (
         "the tenant's only copy must be kept so it stays recoverable")
+
+
+def test_a_pathologically_nested_store_is_unreadable_not_a_traceback(clean_env):
+    """A deeply nested store raises `RecursionError` — a RuntimeError, NOT a ValueError.
+
+    `read_store`'s contract is "never raises: an unreadable store is absent, not a crash", and a
+    handler that caught only `ValueError` would make that false: `waiting` on a store whose file was
+    truncated mid-write into a nested array is realistic, and every verb would traceback out of
+    `main()` (which catches only `Refused`) instead of refusing with a message. Both product readers
+    guard this exact exception for the same reason (`tortoise/mcp_client.py`,
+    `tortoise/__main__.py::_read_config_state`), so the tool must too.
+    """
+    (clean_env / ".tortoise").write_text("[" * 200_000 + "]" * 200_000)
+
+    # Returning rather than RAISING is the assertion: `main()` catches only `Refused`, so a
+    # `RecursionError` escaping `json.loads` would propagate out of this loop as a test ERROR.
+    #
+    # `status` is a REPORTING verb: it answers about the store it cannot read and exits 0. The three
+    # DECIDING verbs must refuse, because each of them would act on a store it cannot see.
+    assert scratch_tenant.main(["status"]) == 0, "status raised instead of reporting the store"
+    for argv in (["init"], ["down"], ["run", "--", sys.executable, "-c", "pass"]):
+        assert scratch_tenant.main(argv) == 1, f"{argv} did not refuse the nested store"
+
+
+def test_an_explicit_store_serves_every_checkout_on_the_box(clean_env, monkeypatch, tmp_path):
+    """`SCRATCH_TENANT_STORE` lets ONE mint serve a whole box.
+
+    The default store is per-CHECKOUT (`_repo_root` is `git rev-parse --show-toplevel`, which in a
+    linked worktree is that worktree) and the signup budget is 2 per IP per 24 h, so a fleet box with
+    more than two fresh worktrees in a day exhausts the budget and the sanctioned destination becomes
+    unavailable — the state that sends a lane back to the ambient credential, i.e. `#15446`.
+
+    Asserted from an UNRELATED cwd, which is the property that matters: a lane runs `run` from its
+    own checkout while the shared store lives somewhere else entirely.
+    """
+    shared = tmp_path / "shared-scratch-store"
+    _store(shared, org_id="org-throwaway", api_key="tt_shared_secret")
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(shared))
+
+    elsewhere = tmp_path / "some" / "other" / "checkout"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+
+    child = (
+        "import os,sys;"
+        "ok = (os.environ.get('TORTOISE_API_KEY') == 'tt_shared_secret'"
+        " and os.environ.get('TORTOISE_MCP_API_KEY') == 'tt_shared_secret'"
+        " and os.environ.get('TORTOISE_API_URL') == 'https://scratch.example.test');"
+        "sys.exit(0 if ok else 3)"
+    )
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0, (
+        "the explicit store was not the credential in force for the child")
+
+
+def test_a_producer_that_returns_before_renaming_keeps_the_mint(clean_env, monkeypatch):
+    """`signup` writes `credentials.json.tmp-<uuid>` and only THEN `os.replace`s it into place.
+
+    A producer that RETURNS 0 having written only the temp name has still minted: that file is the
+    tenant's only copy of its key and recovery token, and one of the 2 per-IP mints is spent. Reading
+    it as "nothing was written" deletes it. Distinct from the interrupt arm, which raises rather than
+    returning — the clean return is the shape a producer whose stdout died takes.
+    """
+    homes: dict = {}
+
+    def returned_before_rename(cmd, cwd, env, check):
+        homes["home"] = pathlib.Path(env["HOME"])
+        store = homes["home"] / ".tortoise"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "credentials.json.tmp-clean-return").write_text(
+            json.dumps({"api_key": "tt_tmp_only", "signup_token": "st_only_copy"}))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", returned_before_rename)
+    assert scratch_tenant.main(["init", "--force"]) == 1
+
+    assert list((homes["home"] / ".tortoise").glob("credentials.json*")), (
+        "the isolated HOME was deleted, taking the only copy of the minted credential and its "
+        "recovery token with it")
+    assert not (clean_env / ".tortoise").exists(), "a rename that never happened must not be planted"
