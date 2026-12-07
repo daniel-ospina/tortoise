@@ -1022,8 +1022,8 @@ version: 1
 #
 # The registrations the reading above counts are `main`'s, and the map DISTINGUISHES an explicit
 # row from a default: #14409's `tests/test_14371_offline_embed_json.py` carries an explicit `2.0`
-# `durations` row, #14471's `tests/test_13526_quota_refusal_figures.py` an explicit `0.2` one (the
-# 2026-12-07 sweep ADDED it), while `tests/test_00_request_budget.py` carries NO row — no pool.
+# `durations` row, #14471's `tests/test_13526_quota_refusal_figures.py` now carries one too (the
+# 2026-12-07 sweep ADDED it — no figure quoted: a weight beside a sweep-rewritten row re-stales), and `tests/test_00_request_budget.py` carries NO row — no pool.
 # ⛔ THE REST OF THAT SENTENCE HAS SINCE BEEN MEASURED, which is why no weight is quoted for the
 # files it named. A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the
 # reading the sampled run produced the first time it measures that file, so #14434's
