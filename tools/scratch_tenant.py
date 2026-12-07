@@ -267,12 +267,24 @@ def _mint(argv: list[str]) -> int:
         except BaseException:
             # ⛔ A Ctrl-C (or a supervisor's SIGINT) can land AFTER the producer wrote the credential
             # — that write is its LAST step, so the multi-second region where an interrupt actually
-            # arrives is here. Look for key material before the `finally` decides the directory has
-            # nothing to lose; `keep` is set before the (fallible) warning.
+            # arrives is here.
+            #
+            # ⛔ KEEP is the DECISION, and it is taken BEFORE the scan. `_stranded_material` does real
+            # `glob`/`stat` I/O, and a SECOND signal delivered inside it would otherwise reach the
+            # `finally` with `keep = False` and delete the only copy of the mint — the same hazard the
+            # main path fixed by moving the default above the read-back. Only a PROVEN absence may
+            # revert it, and a scan that could not look is not a proof of absence.
+            keep = True
             material = _stranded_material(tmp)
-            if material is SCAN_FAILED or material is not None:
-                keep = True
-                _keep_stranded(material, Refused("the signup producer was interrupted"))
+            if material is None:
+                keep = False  # PROVEN: the scan succeeded and the producer wrote nothing
+            else:
+                # ⛔ Name the DIRECTORY, not `material`: on a failed scan `material` is the
+                # `SCAN_FAILED` sentinel, and `_keep_stranded` would print "are in <scan failed>" —
+                # dropping the one datum the message exists to deliver, in exactly the case where the
+                # location is all the operator has.
+                _keep_stranded(tmp / ISOLATED_STORE.parent,
+                               Refused("the signup producer was interrupted"))
             raise
         # ⛔ From here to the plant, EVERY step touches the only copy of the mint, and `read_store` /
         # `_stranded_material` do real file I/O — a signal delivered inside either would reach the
@@ -428,11 +440,16 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
     # `git rev-parse` here would put an interruptible window between "the mint exists" and
     # "keep-or-delete it" — and a signal there either strands the only copy of the token (throwaway
     # mint) or leaves the box's PRODUCTION credential in `/tmp` (same-team mint), silently.
+    # A SECOND, defensive copy of the same-team decision: `_mint` owns it (it also owns the
+    # keep/delete verdict for the isolated HOME) and raises before this function is reached, so this
+    # fires only for a direct `_plant` caller. Kept as a last resort on a write of a production
+    # credential — but it must not DIVERGE from `_mint`'s wording, which it did (it offered `--force`
+    # advice the live one does not).
     if ambient.get("org_id") and minted.get("org_id") == ambient.get("org_id"):
         raise Refused(
             "the minted credential belongs to the SAME team as this box's ambient credential "
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
-            "nothing was written. Re-run with --force to mint a fresh team.")
+            "nothing was written.")
     target = root / SCRATCH_STORE
     payload = json.dumps({
         # `minted_by` records that this tool planted the store; it is one of three checks `run`
@@ -487,10 +504,20 @@ def cmd_init(args: argparse.Namespace) -> int:
             "minted (the tenant's recovery token would have had nowhere to live).")
     existing = scratch_store()
     if existing and existing.get("api_key") and not args.force:
-        print(f"✔ a scratch credential is already planted at {_repo_root() / SCRATCH_STORE} "
-              f"(org {existing.get('org_name') or existing.get('org_id')}) — reuse it, or pass "
-              "--force to mint a new tenant.")
-        return 0
+        # ⛔ `init` is a THIRD reader of the one decision `run` and `status` already share
+        # (`_ambient_conflict`). Short-circuiting on `api_key` alone blessed whatever sat at that
+        # path — including a hand-copied PRODUCTION store, which is the exact state this tool exists
+        # to prevent: `run` refuses that store, yet `init` printed "✔ … reuse it". The ✔ is printed
+        # only when the shared decision ACCEPTS the store.
+        conflict = _ambient_conflict(existing)
+        if conflict is None:
+            print(f"✔ a scratch credential is already planted at {_repo_root() / SCRATCH_STORE} "
+                  f"(org {existing.get('org_name') or existing.get('org_id')}) — reuse it, or pass "
+                  "--force to mint a new tenant.")
+            return 0
+        raise Refused(
+            f"{_repo_root() / SCRATCH_STORE} holds a credential that is NOT a disposable target — "
+            f"{conflict}. Nothing was minted. Run `init --force` to mint a throwaway tenant.")
     return _mint(["--force"])
 
 
@@ -557,7 +584,9 @@ def _guard_scratch_is_disposable() -> dict:
     if conflict:
         raise Refused(
             f"the store at {_repo_root() / SCRATCH_STORE} is not a disposable target — {conflict}. "
-            "Refusing. Run `init` (or `init --force`) to mint a throwaway tenant.")
+            # ⛔ `init --force`, never plain `init`: plain `init` reads this very store, and before
+            # the fix below it answered "✔ reuse it" — advice that cannot cure the state it is given.
+            "Refusing. Run `init --force` to mint a throwaway tenant.")
     return scratch
 
 

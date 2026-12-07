@@ -273,3 +273,90 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     assert scratch_tenant.main(["init", "--force"]) == 1
     err = capsys.readouterr().err
     assert "PRODUCTION credential" in err and "do not re-mint" not in err
+
+    # (j) a SECOND interrupt lands INSIDE the handler's scan — `_stranded_material` does real
+    #     `glob`/`stat` I/O, so the keep DECISION has to have been taken before it. Taken after, a
+    #     second Ctrl-C reaches the `finally` with `keep = False` and deletes the only copy of the
+    #     mint. The disclosed residual is a SIGKILL (or a second SIGINT) during the same-team
+    #     CLEANUP; this is a different arm — a throwaway mint whose loss IS preventable.
+    monkeypatch.undo()
+    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
+    monkeypatch.setenv("HOME", str(clean_env / "home"))
+    monkeypatch.chdir(clean_env)
+
+    def interrupted_after_save(cmd, cwd, env, check):
+        fake_signup(cmd, cwd, env, check)
+        raise KeyboardInterrupt
+
+    def exploding_scan(_tmp):
+        raise KeyboardInterrupt("a second signal, inside the post-interrupt scan")
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", interrupted_after_save)
+    monkeypatch.setattr(scratch_tenant, "_stranded_material", exploding_scan)
+    with pytest.raises(KeyboardInterrupt):
+        scratch_tenant.main(["init", "--force"])
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists(), (
+        "a signal inside the post-interrupt scan deleted the only copy of the mint")
+
+
+def test_init_agrees_with_run_about_what_is_disposable(clean_env, monkeypatch, capsys):
+    """One decision, three readers: a ✔ from `init` must mean `run` would accept the store.
+
+    `init` is what `AGENTS.md` tells a lane to run first, so a ✔ on the tenant's OWN credential is
+    worse than no check: the lane is told the target is ready and then uses the CLI (which resolves
+    `cwd/.tortoise` with no environment), writing to production. Both arms assert the SAME verdict
+    `_ambient_conflict` gives, so the diagnostic cannot drift from the guard again.
+    """
+    path = clean_env / ".tortoise"
+
+    # (a) a PRODUCTION store at the scratch path — refused, and NOT advertised as reusable.
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_production_key")
+    _store(path, org_id="org-production", api_key="tt_production_key")
+    assert scratch_tenant.main(["init"]) == 1
+    captured = capsys.readouterr()
+    assert "reuse it" not in captured.out, captured.out
+    assert "NOT a disposable target" in captured.err, captured.err
+    assert "init --force" in captured.err, captured.err
+
+    # (b) an isolated store — the reuse path still works, and costs no mint.
+    _store(path, org_id="org-throwaway", api_key="tt_a_different_key")
+    assert scratch_tenant.main(["init"]) == 0
+    assert "reuse it" in capsys.readouterr().out
+
+
+def test_status_never_prints_key_material(clean_env, monkeypatch, capsys):
+    """The credential's CHARACTERS never reach a stream — not even a prefix.
+
+    This is the behaviour `_presence` exists for, and the one that already went red once on this
+    branch (a 7-character prefix tripped CodeQL's clear-text-logging rule). Nothing else pins it, so
+    the next "show a hint of the key" edit would re-open the echo silently.
+    """
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_ambient_secret_value")
+    _store(clean_env / ".tortoise", org_id="org-throwaway", api_key="tt_scratch_secret_value")
+
+    assert scratch_tenant.main(["status"]) == 0
+    captured = capsys.readouterr()
+    both = captured.out + captured.err
+    assert "tt_ambient_secret_value" not in both, both
+    assert "tt_scratch_secret_value" not in both, both
+    assert "present" in captured.out, captured.out  # it still ANSWERS the question
+
+
+def test_the_planted_store_is_private_and_leaves_no_copy(clean_env):
+    """Written at 0600, with no half-written sibling still holding the plaintext key.
+
+    `write_text` + `chmod` is the shape `#3197` rejected for this exact file: the key sits at umask
+    (0644) in between, and a fixed temp name survives a kill. Both defects are invisible to every
+    other arm here, which is why this one opens the file rather than trusting the docstring.
+    """
+    assert scratch_tenant._plant(
+        {"api_key": "tt_new", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
+        ambient={}, root=clean_env) == 0
+
+    target = clean_env / ".tortoise"
+    assert target.is_file()
+    assert (target.stat().st_mode & 0o777) == 0o600, oct(target.stat().st_mode)
+    assert not list(clean_env.glob(".tortoise.*.tmp")), "a temp copy of the key survived"
+
