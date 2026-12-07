@@ -210,9 +210,19 @@ def parse_config(text: str) -> QueueConfig:
         if m:
             base = m.group(1)
             continue
-        m = re.fullmatch(r"check-success=(\S+)", cond)
+        # ⛔ `(.+)`, NOT `(\S+)`: a GitHub check-run NAME may contain spaces and
+        # parentheses, and the names that do are exactly the ones #15291 promoted to
+        # required — `secrets (gitleaks)`, `dependencies (dependency-review)`, and the
+        # sharded `test (a)`/`test-carve-out (b)` family. `\S+` could not match one of
+        # them, so the promotion turned this reader into a hard `ConfigError` and the
+        # resweep refused to queue ANY PR (measured on #15480: "unsupported queue
+        # condition 'check-success=secrets (gitleaks)'").
+        # The operator is the split, not whitespace — the same rule
+        # `tools/mergify_config_guard._split_check` already uses (`partition("=")`), so
+        # the readers of this grammar cannot disagree about what a check is called.
+        m = re.fullmatch(r"check-success=(.+)", cond)
         if m:
-            checks.append(m.group(1))
+            checks.append(m.group(1).strip())
             continue
         # Mergify's label grammar allows whitespace around the operator
         # (`label = urgent`), and the repository writes it that way in
