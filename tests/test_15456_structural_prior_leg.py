@@ -1256,3 +1256,94 @@ def test_the_per_entity_window_is_newest_even_past_the_fetch_ceiling(
     assert set(mine) == newest, (
         "the window must keep the NEWEST claims — an arbitrary slice silently "
         f"drops them; kept {sorted(mine)}")
+
+
+def test_a_subject_only_prior_retrieved_by_text_reads_as_known(monkeypatch, live_backend, graph):
+    """The `[]` convention must survive the leg that KEEPS the dict.
+
+    `search_graph` keeps the FTS leg's dict when both legs hold the same point
+    (`_present_point_ids`), so a Subject-only prior retrieved by TEXT takes the
+    point leg's `about_entities` and never the traversal's stamp. While the shared
+    read guarded its write with `if names:`, that row carried NO key — UNKNOWN to
+    `_attachments_preserved`, which fails OPEN — and a fold silently dropped the
+    candidate's attachments (#15470 review, measured).
+
+    FALSIFIER — value: the key's presence on a text-retrieved, subject-only prior.
+    Restore `if names:` in `_enrich_point_priors` and this reds; the
+    traversal-only arm above stays green, which is why that one does not cover it.
+    """
+    team = graph.entity("Subject", "the team", "core:team")
+    prior = graph.claim("Release train ships on Fridays.",
+                        attached_to=team, rel="aboutSubject")
+    candidate = graph.claim("Release train ships on Fridays.",
+                            attached_to=team, rel="aboutSubject")
+    # BOTH rows come back from the TEXT leg, so its dict is the one that survives.
+    _install_fts(monkeypatch,
+                 points=[{"id": prior, "content": "Release train ships on Fridays.",
+                          "kind": "statement"},
+                         {"id": candidate, "content": "Release train ships on Fridays.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(graph.proj),
+        {"points": [{"content": "Release train ships on Fridays."}]}, "")
+    row = next(p for p in search["points"] if p["id"] == prior)
+    assert "about_entities" in row, (
+        "a read attachment set is KNOWN, never absent — absent fails the fold guard "
+        "OPEN and the candidate's attachments are dropped")
+    assert row["about_entities"] == [], row["about_entities"]
+
+
+def test_a_failed_label_does_not_count_its_seeds_as_traversed(monkeypatch, live_backend, graph):
+    """`entities` counts what was TRAVERSED, so a failed label's seeds must not count.
+
+    A per-label failure is non-fatal: the other label answers and the run proceeds.
+    Counting the failed label's seeds made the report claim coverage while the same
+    dict's `error` said otherwise — the "record and read disagree" class this report
+    exists to prevent (#15470 review).
+
+    FALSIFIER — value: `entities` on a two-label run where one label raises. Delete
+    the subtraction in the `except` and it counts both buckets.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    team = graph.entity("Subject", "the team", "core:team")
+    attached = graph.claim("Acme ships on Fridays.", attached_to=acme)
+    graph.claim("Acme ships on Fridays.", attached_to=team, rel="aboutSubject")
+    candidate = graph.claim("Acme ships on Fridays.", attached_to=team, rel="aboutSubject")
+
+    class _SubjectFails(type(graph.proj.g)):
+        pass  # placeholder, kept out of the way of the wrapper below
+
+    class _Wrap:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def ro_query(self, cypher, *args, **kwargs):
+            if "aboutSubject" in str(cypher) and "CALL" in str(cypher):
+                raise RuntimeError("subject label timeout")
+            return self._inner.ro_query(cypher, *args, **kwargs)
+
+        def query(self, *args, **kwargs):
+            return self._inner.query(*args, **kwargs)
+
+        def _query(self, *args, **kwargs):
+            return self._inner._query(*args, **kwargs)
+
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": candidate, "content": "Acme ships on Fridays.",
+                          "kind": "statement"}])
+    sdk = _SDK(graph.proj)
+    sdk._get_proj = lambda: type("P", (), {"g": _Wrap(graph.proj.g)})()
+
+    search = v2.search_graph(
+        sdk, {"entities": [{"name": "Acme"}],
+              "points": [{"content": "Acme ships on Fridays."}]}, "")
+
+    report = search["structural_prior"]
+    assert report["error"], "the failed label is reported"
+    assert report["ran"] is True, "the label that answered IS a run"
+    assert report["entities"] == 1, (
+        "only the Object bucket was traversed (2 buckets offered); a failed label's "
+        f"seeds are not coverage — got {report!r}")
+    assert attached in _point_ids(search), "the answered label's prior still arrives"
