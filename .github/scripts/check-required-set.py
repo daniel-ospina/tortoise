@@ -266,17 +266,19 @@ REQUIRED_SET: dict[str, tuple[str, str]] = {
         "a credential committed in a PR (`.github/workflows/security.yml`). Added as "
         "ADVISORY with the workflow (#15287) and promoted to a required ENTRY condition "
         "here (#15291) — until then a red gitleaks did not block a merge, which made the "
-        "check a dashboard. Entry, not merge: the workflow is declared on "
-        "`pull_request` only, so the QUEUE BRANCH never reports it and a "
-        "`merge_conditions` entry would deadlock the queue for every PR",
+        "check a dashboard. Entry because contract point 4 makes `queue_conditions` the "
+        "entry gate under `branch_protection_injection_mode: merge`: a merge-time entry "
+        "would be redundant with the injection and would only refuse AFTER a batch had "
+        "been built and tested (see `.mergify.yml`)",
     ),
     "dependencies (dependency-review)": (
         "queue",
         "a high-severity vulnerable dependency merged in a PR. Promoted with gitleaks "
         "for the same reason and with the same entry-not-merge constraint (#15291). "
         "`dependency-audit (pip-audit, scheduled)` is deliberately NOT here: it is "
-        "`schedule`-only, so it is a permanent `skipped` on PRs and a required entry "
-        "condition on it would deadlock every PR",
+        "`schedule`-only, so it is a permanent `skipped` on PRs AND on every queue batch, "
+        "and naming it would deadlock entry forever — that class, not a "
+        "`pull_request`-scoped job, is what the deadlock warning is for",
     ),
 }
 
