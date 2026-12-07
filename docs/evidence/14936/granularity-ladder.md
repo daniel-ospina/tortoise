@@ -66,7 +66,7 @@ granularity contract is tuned for the shape these three are not.
 
 Each is **one process whose halves sit in different sections**. This is the shape the scatter test must
 eventually ask about, and it is why each half is its own row. Rows carry the marker in their `#` cell:
-`P1a/P1b/P1c`, `P2a/P2b`, `P3a/P3b/P3c`.
+`P1a/P1b/P1c`, `P2a/P2b/P2c`, `P3a/P3b/P3c`.
 
 - **P1 — crash handling** (S1): the *precedence rule* is in §2 (Agent State Model) · the *reassignment
   step and timer cancellation* is in §2 and §3 WF-3 · the *recovery limit* ("crash is terminal until
@@ -275,9 +275,13 @@ would invert it. That inversion is the defect #14936 names, and it is why the sc
 function has to be asymmetric — a run that drops A items and filters all the noise is a FAIL.
 
 **No test run.** This artifact is prose and a table; no suite can fail on it, so none was invented.
-`WORKTREE-REPORT.md` **records 0 suites and, in its `## Could not do` note, why no run was possible**
-(the note is written with the tool's own `note --not-done`, not by hand). `check` refuses it with
-`no-suites` — **a refusal I declare rather than hide: a green check here would be a false claim.** Per the brief: ⛔ no extractor prompt was edited
+`WORKTREE-REPORT.md` records the **four markdownlint / docs-lint-baseline runs this PR's fix cycles
+executed** (all exit 0, `check` → `VALID`) and nothing else — there is no suite here for it to record.
+⚠️ **The earlier form of this paragraph is superseded, not deleted from the record:** it said the report
+carried *"0 suites"* and that `check` refused it with `no-suites`, which was true at that lane's exit and
+stopped being true once the `docs` check's 27 lint findings were fixed and the runs were captured (see the
+PR's fix commits). What stands is the point both forms make: **no test suite can fail on these files**, and
+that is declared rather than papered over with a green-looking check. Per the brief: ⛔ no extractor prompt was edited
 (`tortoise/extractor_v2.py` and the granularity contract are untouched), no scatter harness was built,
 no context-size ladder was run, no profile system was implemented, no sources were batched, and
 `compile_stories` was not touched.

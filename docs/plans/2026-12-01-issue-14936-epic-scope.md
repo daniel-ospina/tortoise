@@ -15,12 +15,12 @@ governingAgreement: "#14936"
 # Epic scope — operating-model extraction, with an eval proving it
 
 **Stage:** 3 of 6 (Scope). **Gate:** decisions settled against the record (§9).
-**Inputs:** Align (five review cycles, each logging findings — the last a P3 — all fixed; see its Appendix) · Research brief · the 150-row ladder · the measured S1 prompt.
-**Review status:** three cycles, all fully dispositioned and logged in §11 — cycle 1 (scope reviewer 13
-findings + duplication/architecture reviewer 6), cycle 2 (convergence re-review, 15 findings) and cycle 3
-(second convergence re-review, 9 findings + 1 VGATE failure). **Cycle 2 overturned one of cycle 1's
-conclusions** — the pack-content permission was overstated and item 5 is now split (5a in, 5b to a reopen of
-`#11081`).
+**Inputs:** Align (its Appendix logs a review cycle per round, every one returning findings, all fixed) · Research brief · the 150-row ladder · the measured S1 prompt.
+**Review status:** every cycle is fully dispositioned and logged in §11 — cycle 1 (scope reviewer 13
+findings + duplication/architecture reviewer 6), cycle 2 (convergence re-review, 15 findings), cycle 3
+(second convergence re-review, 9 findings + 1 VGATE failure), and the later post-hoc rounds at this PR's
+head. **Cycle 2 overturned one of cycle 1's conclusions** — the pack-content permission was
+overstated and item 5 is now split (5a in, 5b to a reopen of `#11081`).
 
 ---
 
@@ -156,12 +156,15 @@ document-shaped variant selected by what the source is, not a replacement of the
    own relayed words (*"we can organise per document source but perhaps is more per-pack? (core+packs)"*)
    point the same way. **⇒ No owner decision is outstanding here** — see §9.
 
-### 2.2 What is implemented on each axis
+### 2.2 What each axis would change
+
+**Nothing is implemented by this document** — it is planning output, and every status cell below says what
+Plan would edit, not what has been edited.
 
 | axis | status | what it carries | why |
 |---|---|---|---|
-| **core (source-independent)** | **edited here** | the `OPERATIONAL KNOWLEDGE` example set, de-biased to span domains | keys on nothing → cannot violate the ruling; external evidence says example distribution is the strongest lever |
-| **per-pack (domain)** | **5a edited here; 5b deferred to a reopen** | the **durable/ephemeral rule**; 5b's step-list and role-partition declarations are **not built** | the ruling protects *"the domain's policy — `memory_granularity`'s durable/ephemeral rule"* and forbids text telling the extractor how to read *this kind of source* — so the rule is in and the step list is out |
+| **core (source-independent)** | **Plan edits here** | the `OPERATIONAL KNOWLEDGE` example set, de-biased to span domains | keys on nothing → cannot violate the ruling; external evidence says example distribution is the strongest lever |
+| **per-pack (domain)** | **5a in scope; 5b deferred to a reopen** | the **durable/ephemeral rule**; 5b's step-list and role-partition declarations are **not built** | the ruling protects *"the domain's policy — `memory_granularity`'s durable/ephemeral rule"* and forbids text telling the extractor how to read *this kind of source* — so the rule is in and the step list is out |
 | **per-shape (labels/units)** | **deferred (§9 D7)** | a shape label (`actor · step · hand-off · rule · decision · rationale`) steering the shared prompt | permitted by the ruling's constraint 1; genuinely different from `kind` (`KindClassifier` is the existing per-item label channel); needs its own design |
 | **per-source (prompt text)** | **excluded** | — | forbidden; route = reopen `#11081` |
 
@@ -616,10 +619,26 @@ touch.
 | # | finding | fix |
 |---|---|---|
 | 1 | P2 — §10 item 5 still carried **~390** extraction runs while §7.6 says ≈540 and explicitly retracts ≈390 (cycle 3's fix reached §7.6 and not its §10 echo) | §10 item 5 → **≈540**, matching §7.6 |
-| 2 | P2 — §2.2 still pointed at *"(§9 surface 7)"*, a section that holds **D1–D7**, not surfaces — the same dangling reference cycle 3 recorded as fixed (it was fixed at §2.1's reference, not this one) | → **§9 D7**, the per-shape channel's own decision row |
-| 3 | P2 — the header said *"A cycle-3 convergence review is owed before Plan"* while §11 logs cycle 3 completed, with 9 findings + 1 VGATE failure, all fixed | header now states the three cycles and their counts and no longer claims one is owed |
+| 2 | P2 — the Out of Scope list still pointed at *"(§9 surface 7)"*, a section that holds **D1–D7**, not surfaces — the same dangling reference cycle 3 recorded as fixed (it was fixed at §2.1's reference, not this one) | → **§9 D7**, the per-shape channel's own decision row |
+| 3 | P2 — the header said *"A cycle-3 convergence review is owed before Plan"* while §11 logs cycle 3 completed, with 9 findings + 1 VGATE failure, all fixed | the header no longer claims a cycle is owed and states the cycles and counts it logs (cycle 5 then made that count-free — a restated total re-stales) |
 | 4 | P2 — *"Inputs: Align (`NO ISSUES FOUND`)"* — the Align doc's Appendix logs **five** cycles, every one returning findings (the last a P3) and records no clean verdict | inputs now describe what Align actually logs (five cycles, all findings fixed) |
 | 5 | P2 — §2.3 said *"the packs sit at 8–16 %"*, a span between the two **pack** offsets, which are glob-order dependent (`tortoise/value_extractor.py:341`) and therefore not reproducible by a reader | → *"the pack block sits in the first third"*, with the invariant 75.1 % / 83.2 % and the 8-point margin kept unchanged; the S1 evidence file carries the measurement |
 
 **No directional claim in this document changes.** Where cycle 3's log and this one disagree about what was
 fixed, this one is right: the section it names was read at the head this cycle reviewed (`9f15e84a74`).
+
+### Cycle 5 — second post-hoc review at the PR's head (fresh context), 3 findings, all fixed
+
+**The lens this cycle was asked for was "does a present-tense claim still hold at this head" — and every
+finding is that class, including two the cycle-4 edits themselves created.** That is the honest result: the
+fix commit moved the head, so two counts it wrote (Align's cycles, this document's cycles) were stale
+against the very files it changed.
+
+| # | finding | fix |
+|---|---|---|
+| 1 | P2 — the header said **"five review cycles"** for Align (*"the last a P3"*), which cycle 4's own edit invalidated: the Align Appendix now logs **six**, and the sixth's finding is a P2 | the count is **removed**, not incremented — *"a review cycle per round … see it for the count rather than here"* — because a self-referential count re-stales on the next append (Align's cycle 5 reached the same conclusion from the same experience) |
+| 2 | P2 — the header said **"three cycles"** while §11 logged **four** (cycle 4 is this document's own post-hoc log) | the sentence now enumerates the cycles and their counts instead of stating a total |
+| 3 | P2 — **§2.2's heading read "What is implemented on each axis"** with status cells *"edited here"* / *"5a edited here"*, in a document that implements nothing — the exact assertion §11 records as corrected in §1 item 5 and which never reached §2.2 | heading → **"What each axis would change"**, a leading sentence stating nothing is implemented, and the cells → *"Plan edits here"* / *"5a in scope; 5b deferred to a reopen"* |
+
+**No decision changes.** D1–D7, the 5a/5b split, the ≈540-run bound and the eval design are untouched; the
+corrections are about what this document claims to have *done*, which is nothing.

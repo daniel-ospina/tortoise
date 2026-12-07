@@ -14,9 +14,9 @@ governingAgreement: "#14936"
 # Epic research brief — operating-model extraction, with an eval proving it
 
 **Stage:** 2 of 6 (Research). **Gate:** verifier.
-**Inputs:** the Align decision (`2026-12-01-issue-14936-epic-align.md`, five review cycles logged in its
-Appendix, each returning findings — the last a P3) and its review cycles; the classified ladder
-(`docs/evidence/14936/granularity-ladder.md`, 150 rows); the measured S1
+**Inputs:** the Align decision (`2026-12-01-issue-14936-epic-align.md`, whose Appendix logs a review cycle
+per round — every one returning findings, all fixed — see it for the count rather than here) and its review
+cycles; the classified ladder (`docs/evidence/14936/granularity-ladder.md`, 150 rows); the measured S1
 prompt (`docs/evidence/14936/s1-composed-prompt.md`).
 
 > **Findings date:** 2026-12-01
@@ -265,7 +265,7 @@ Append-only ledger. Entries are timestamped and source-tagged.
 - **2026-12-01 · code · `tortoise/batch_ingest.py`** — the production per-file indexer *"spends no model tokens — it embeds and files"*; *"wiring extraction DOES need a second change"* (`#14431` P3). A2b therefore FALSE at this head.
 - **2026-12-01 · code · `tortoise/extractor_v2.py`** — `_SOURCE_TRANSCRIPT_CAP = 8000`; 9 of 50 measured documents carry a SOURCE TRANSCRIPT block; median document ≈5,211 tokens, all 100 doc rows `turns: 1`. `_S1_MAX_TOKENS = 1500`; cold arm 34/50 (68 %) take exactly two S1 calls; warm 32/50 (64 %) take **more than one** (`{1:18, 2:31, 4:1}`).
 - **2026-12-01 · web (rung 2, `sonar`, 5 queries + 7 free fetches) · `arxiv.org/abs/2502.15851`** — *Control Illusion*: system/user prompt separation does not establish a reliable instruction hierarchy; models show inherent bias toward constraint **types** regardless of priority designation. [VERIFIED]
-- **2026-12-01 · web · `arxiv.org/abs/2511.14342`** — ConInstruct: models detect conflicting constraints (best avg F1 91.5 %) but *"rarely explicitly notify users"*. ⛔ A snippet claiming "later constraints win" is **not in the paper**; discarded. [VERIFIED abstract]
+- **2026-12-01 · web · `arxiv.org/abs/2511.14342`** — ConInstruct: models detect conflicting constraints (best avg F1 91.5 %) but *"rarely explicitly notify users"*. Its recency claim (*"the later a constraint appears in an instruction, the more likely it is to be followed"*) **IS in the full text** — the analysis preceding §6 — and is used as supporting evidence above; an earlier revision of this entry recorded the opposite after reading only the abstract, and that was the over-correction this brief's review log documents. [VERIFIED — full text]
 - **2026-12-01 · web · `arxiv.org/abs/2102.09690` + `arxiv.org/abs/2307.03172`** — example order/format dominates and swings accuracy near-chance→near-SOTA; middle-of-context is the worst-used position. [VERIFIED]
 - **2026-12-01 · web · `direct.mit.edu/coli/article/50/3/1053`** — models *"can heavily rely on few-shot demonstrations, sometimes disregarding detailed task definitions"*. [VERIFIED — snippet; full text 403]
 - **2026-12-01 · web · `arxiv.org/abs/2604.01707` + mem0 docs** — the survey names filtering of outdated/redundant/low-utility memories as one of five core management operations (**§5 full text; not in the abstract**); mem0 reconciles with ADD/UPDATE/DELETE/NOOP and separately carries priority scoring and contextual tagging (**mem0's vocabulary, not the survey's**). No system found that ships per-domain in-prompt policy (an **absence**). [VERIFIED abstract / DOCS-STATED]
@@ -358,3 +358,20 @@ they contradicted the body's 75.1 / 83.2 %. Both labelled. The header's *"two op
 
 **No conclusion of this brief changes.** Findings 2–5 are provenance and staleness; finding 1 withdraws a
 number and keeps every directional claim the epic rests on.
+
+## Review — second post-hoc cycle at the PR's head (fresh context), 2 findings, both fixed
+
+1. **P1 — the Raw Notes ledger still carried the retraction this brief's body reverses.** The
+   `2511.14342` entry read *"⛔ A snippet claiming 'later constraints win' is **not in the paper**;
+   discarded"* while §"Position matters" restores the claim as supporting evidence and the review log above
+   explains that the retraction was the error. **A ledger that contradicts its own body is worse than either
+   version alone**, because a lane skimming Raw Notes takes the ⛔ as the current instruction. The entry now
+   states the claim is in the full text, quotes it, and records that the earlier opposite reading came from
+   an abstract-only check.
+2. **P2 — the Align input line's cycle count** (*"five review cycles … the last a P3"*) was invalidated by
+   the previous cycle's own edit, which added a sixth to Align's Appendix whose finding is a P2. The count is
+   **removed rather than incremented** — the Appendix is the record, and a total restated here re-stales on
+   the next append.
+
+**No conclusion changes.** The recency evidence stands as restored; the epic's argument does not depend on
+how many cycles Align's own document logged.

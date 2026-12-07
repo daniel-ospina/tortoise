@@ -111,7 +111,8 @@ state now and expensive to discover mid-build.**
 
 `compile_stories` drops a sentence at token overlap `>= 0.85` keeping the earliest, and is **upstream** of
 typed extraction (`story = compile_stories(...)` → `run_s2(model, story, …)`). Chunking is default **50**,
-band **40-60**, as parameter defaults only — **there is no `CHUNK_SIZE` symbol**.
+band **40-60**, as parameter defaults only — **there is no `CHUNK_SIZE` symbol on the production path**
+(the one in the tree is the eval harness's own: `tests/eval/write_path/raw_vs_narrative.py:57`).
 
 ### 2.4 What reframes the epic — and what undercuts my own recommendation
 
@@ -548,7 +549,7 @@ not counted. All fixed.
 | # | finding | fix |
 |---|---|---|
 | 1 | P2 — §4 row C and §9 #4 still made the *positive* "batch/indexer path" claim, citing §2.3 for the proposition §2.3 refutes | both replaced: documents are **filed** on that path, which **embeds and files without extracting**; the evidenced extraction route is the measurement arm and a production one is the open prerequisite (A2b) |
-| 2 | P2 — the ladder's `WORKTREE-REPORT.md` sentence was false on both halves ("the tool cannot" — it has `note --not-done`; "records that by hand" — it recorded nothing), and the report's file list predated both deliverables | the note was **actually written with the tool**, the report **re-rendered** (both deliverables now listed), and the ladder sentence rewritten to say what is true: 0 suites, the note gives the reason, `check` refuses with `no-suites`, **declared not hidden** |
+| 2 | P2 — the ladder's `WORKTREE-REPORT.md` sentence was false on both halves ("the tool cannot" — it has `note --not-done`; "records that by hand" — it recorded nothing), and the report's file list predated both deliverables | the note was **actually written with the tool**, the report **re-rendered** (both deliverables now listed), and the ladder sentence rewritten to say what is true: 0 suites, the note gives the reason, `check` refuses with `no-suites`, **declared not hidden**. ⚠️ **Superseded by the lint-fix cycle:** that report was absent when the `docs` check's findings were fixed, and the report now records the four lint/baseline runs (all exit 0) with `check` → `VALID`; the ladder sentence was rewritten again to say so. The claim *"no test suite can fail on these files"* is unchanged and is the one that matters |
 | 3 | P3 — §8 named only one of the two missing inputs | added A2b: a captured document must also **reach extraction**, which the production batch route does not do today |
 | 4 | P3 — a second pack count ("four") survived in the Appendix | corrected to **five**, with a note that the four-pack figure was itself wrong |
 
@@ -567,3 +568,13 @@ not counted. All fixed.
 **The finding is a staleness, not an error of fact:** the statement was true when it was measured, and the
 document's own §3.3 ask is what made it stale. No conclusion changes — the three owner statements were
 relayed, and they are now recorded on the issue.
+
+### Cycle 7 — second post-hoc review at the PR's head (fresh context)
+
+| # | finding | fix |
+|---|---|---|
+| 1 | P2 — the Cycle-4 row 2 asserted as a *current* state that the `WORKTREE-REPORT.md` note was written and `check` refuses with `no-suites`; at this head the report records **four** lint/baseline runs and `check` exits **VALID** (the earlier report was absent when the lint fix began, so it was re-initialised) | the row now marks that account **superseded**, states what the report holds now, and keeps the claim that matters — *no test suite can fail on these files* |
+| 2 | P2 — *"there is no `CHUNK_SIZE` symbol"* is false in the tree: `tests/eval/write_path/raw_vs_narrative.py:57` defines `CHUNK_SIZE = 50` | scoped to what was actually verified: no `CHUNK_SIZE` symbol **on the production path**, with the eval harness's own definition named |
+
+**Both are narrowing, not retraction:** the propositions the document argues on (chunking is a parameter
+default in `40-60`; no suite covers these docs) are unchanged.
