@@ -891,10 +891,36 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: parity work in #9721 AND the addressing repair in #13351 — two facts, and
 #: :func:`entity_coverage_complete` requires both.
 FALLBACK_RECORD_LABEL_NOT_SERVED = "record-label-not-served"
+#: A SEVENTH reason, and the FIRST one that is neither an outage nor a
+#: miss — it is the FAULT-IN (#13103): the question was asked of the windowed
+#: CACHE, the canonical answer was not resident, and the RECORD answered with it.
+#:
+#: ⛔ IT IS NOT AN ABSENCE AND IT IS NOT AN IMPAIRMENT, and the two distinctions
+#: are the whole reason it is its own member rather than a reuse:
+#:
+#: * NOT :data:`FALLBACK_RECORD_MISS` — that one is a member of
+#:   :data:`RECORD_ANSWERED_REASONS`, which is what makes an EMPTY answer an
+#:   ESTABLISHED absence. This reason accompanies a **non-empty** answer (the row
+#:   was found), so letting it into that tuple would turn "we served it" into
+#:   "it does not exist".
+#: * NOT :data:`FALLBACK_RECORD_UNAVAILABLE` / `_LANE_REFUSED` / `_BOUND_MISS` —
+#:   those fire the outage counter and send an operator to inspect Postgres. This
+#:   one fires on a HEALTHY pair of stores doing exactly what the window's design
+#:   says they do (`SEARCH-ARCHITECTURE.md` §9.2: *"a query whose canonical node
+#:   is not resident is **not an error** — it is a **Postgres read**"*).
+#:
+#: ⚠️ What it COSTS is why it is counted at all: a faulted-in answer is latency +
+#: IOPS the resident path did not pay, and the rate of this reason IS the
+#: ``fault_in_rate`` M5 measures as a curve (`docs/evidence/14015-m5-miss-rate/`;
+#: 5.7 % ``:Object`` / 1.4 % ``:Point`` at pro's window on a 150 MB graph). The
+#: counter is the live half of that: M5 sizes the window, this reports what the
+#: armed window actually spends.
+FALLBACK_NOT_RESIDENT = "record-not-resident"
 FALLBACK_REASONS: tuple[str, ...] = (
     FALLBACK_RECORD_UNAVAILABLE, FALLBACK_RECORD_MISS,
     FALLBACK_RECORD_TENANT_UNRESOLVED, FALLBACK_RECORD_LANE_REFUSED,
-    FALLBACK_RECORD_BOUND_MISS, FALLBACK_RECORD_LABEL_NOT_SERVED)
+    FALLBACK_RECORD_BOUND_MISS, FALLBACK_RECORD_LABEL_NOT_SERVED,
+    FALLBACK_NOT_RESIDENT)
 
 #: The reason that makes an empty answer an ESTABLISHED ABSENCE. ⛔ NOT the only
 #: reason the record answered `no row`: `record-label-not-served` is the other

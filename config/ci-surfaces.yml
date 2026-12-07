@@ -197,10 +197,10 @@ version: 1
 # `tests/test_15429_search_wire_shape.py` (a `core` REGISTRATION and NOT a `durations` row, so it
 # packs at the flat `DEFAULT_FAST_WEIGHT`; `test_mcp_surface_eval.py` carries a row on BOTH sides
 # at this head, having landed with `#15434`) — the verb
-# packs seven shards at 946.7 s (a, b, c, d, f, i, j) and five at 946.6 s (e, g, h, k, l), so
-# `ceil(946.7/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs nine shards at 946.8 s (a, b, f, g, h, i, j, k, l) and three at 946.9 s (c, d, e), so
+# `ceil(946.9/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.7 = 2.0281) on every one of the twelve shards, so the two agree by construction
+# (1920 / 946.9 = 2.0277) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -215,6 +215,17 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
+# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
+# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
+# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
+# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
+# `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
+# `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
+# before this base — so none of them is this delta's, and none is quoted as a figure here.
+# ⛔ The emission is re-derived from THIS tree's own pool with `--emit-push-matrix`, never carried
+# from a fold's other side: EVERY prior attribution paragraph this one replaces stated a split for
+# a head that is no longer this one.
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is ONE member ADDED
 # (`test_15429_search_wire_shape.py`, this PR's own suite) with an EMPTY reverse
 # difference — the two `#15147` rows (`test_15147_decision_state_table.py`,
@@ -1539,6 +1550,13 @@ surfaces:
   # FULL matrix and selects this file either way. DB-FREE: doubles and the gate's
   # own `meters=` seam.
   - test_13829_cache_cap_at_fold.py  # #13829: dual: core
+  # #13134 (this PR): the capture door GATED on the graph cap, and its over-cap arm as the
+  # FOLD. DUAL-REGISTERED with `core` for the measured reason the row above gives:
+  # `tortoise/quota.py` is an EXACT `api` SOURCE_PATTERN that REPLACES the `core`
+  # fallback in `select()`, while `tortoise/allowance_gate.py` has no entry and needs
+  # the other arm. DB-FREE: the gate halves use the `meters=` seam and doubles; the
+  # write-lane and hosted-door halves use the embedded SDK, a journal and doubles.
+  - test_13134_capture_cache_fold.py  # #13134: dual: core
   # #13526: the ruled-dimension refusal's FACTS on the health surface — the
   # dimension that refused, the figures the gate COMPARED, and a reason string
   # that may not be cut mid-number. DUAL-REGISTERED with `core` for the same
@@ -1668,9 +1686,9 @@ surfaces:
   #     `dream.py`, `ranking.py`) and `eval` (lost=2: `cross_lens.py`,
   #     `embeddings.py`) — the 12 modules that resolve to one of these and to
   #     nothing else. The detector population is DERIVED from `rglob("*.py")`
-  #     over all of `tortoise/`, so a new §17.1 opener in any of them reds
-  #     `test_the_detector_population_is_pinned_by_content` on a PR that would
-  #     otherwise never run it — the silent-drop class, closed here.
+  #     over all of `tortoise/`, so this suite's narrowing pin
+  #     (`..._stays_wider_than_the_projection_inventory`) runs on any of them —
+  #     a new §17.1 opener is a WIDENING and is green by design (see #9121).
   # `tortoise/projection/__init__.py` needs no arm: it is in SHARED_MODULES
   # (full matrix).
   - test_9121_onboarding_residual_pins.py
@@ -4154,6 +4172,7 @@ surfaces:
   # carve_out-registered.
   - test_record_verb.py
   - test_15138_graph_topology.py
+  - test_scratch_tenant.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
@@ -4360,6 +4379,8 @@ surfaces:
   # After the deletion the file keeps main's two rows; `--integrity` and
   # `duplicate_entries()` are both green here.
   - test_13100_planned_occurrences.py
+  # #13103 (this PR): hermetic content pins (stub graph handle, injected searcher) — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg.
+  - test_13103_fault_in.py
   - test_13220_record_label_embeddings.py
   # #13418 (PR #13473): the source/document derivation pins. Registered BESIDE its
   # sibling above for the reason the sibling's own row states — `classify_test_file`
@@ -5265,6 +5286,11 @@ surfaces:
   # the gate's own `meters=` seam, and the door halves are SOURCE-order pins via
   # `inspect.getsource`. No DSN, no graph, no model.
   - test_13829_cache_cap_at_fold.py
+  # #13134: the `core` arm of the DUAL registration (see this file's `api:` block for the
+  # measured classification) — the arm a diff to `tortoise/allowance_gate.py` resolves
+  # to. DB-FREE: embedded graph in a tmp dir, a journal file, a write double, a canned
+  # extraction and the embedder pinned off — no DSN, no Postgres driver, no model.
+  - test_13134_capture_cache_fold.py
   # #13526: the `core` arm of the DUAL registration (see this file's `api:`
   # block for the measured classification). `core` is what a diff to
   # `tortoise/allowance_gate.py` resolves to — that module has no named
@@ -9527,16 +9553,16 @@ surfaces:
   - test_pack_hierarchy_11001.py
   - test_pack_kinds.py
   - test_pack_registry_gaps.py
-  # #11656: the declared-relation INVENTORY the endpoint-kind-binding scope cites, re-derived from
-  # `packs/*/manifest.yaml` on every run (36 declared / 35 kind-bearing / 34 IMPL + 1 NAND, `hasPart`
-  # declared once, `addresses` 6x over 6 distinct pairs, the 8 declarations a naive D3 binding test
-  # would disable) — plus the three door/reader facts the reviews established (three doors, TWO replay
+  # #11656: the declared-relation INVENTORY SHAPE the endpoint-kind-binding scope cites — mechanism set,
+  # routing, `hasPart` once, repeated-predicate multiplicities, naive-D3 lists, the 6 shipped hierarchies.
+  # ⛔ population TOTALS are NOT restated (remembered figures reddened `main`); they live in
+  # `docs/evidence/11083/pack-relation-census.json`, held to a live re-derivation — plus the three door/reader facts the reviews established (three doors, TWO replay
   # folds, FOUR pair readers, each CALLED rather than `callable()`-checked), and the three DOC defects: an
   # unregistered doc, a bare citation of an ambiguous basename, and line-keyed citations (banned for
   # `.py`/`.yaml`/`.yml`/`.md`/`.json`: 40 in the scope + 33 in the brief at `12040d1554c1` — the maximum
   # across every commit touching either doc — went stale on one `main` merge;
   # cited by SYMBOL now, and every `packs/*/manifest.yaml::key.path` citation is resolved to a real key).
-  # 31 test functions / 33 collected.
+  # 26 test functions / 28 collected.
   # Offline, no graph, ~5s. ⚠️ DUAL-REGISTERED with `tier1` (below): `core` is the not-found FALLBACK, so
   # this row alone leaves a docs-only diff running the pin zero times (#11656 review F1).
   - test_11656_endpoint_kind_binding_scope.py
@@ -11483,6 +11509,23 @@ surfaces:
   # production adapter's attribute contract — no DB, no graph, no docker, no network, no
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
+  # #15456: S3's STRUCTURAL prior leg — `search_graph` traverses from the entities
+  # the capture resolved (and from the entities a candidate point is attached to)
+  # via `aboutObject`/`aboutSubject`, instead of asking only whether the new
+  # sentence's wording ranks a prior inside the 40-row full-text window. Its
+  # subject is `tortoise/extractor_v2.py`, which NO `SOURCE_PATTERNS` entry names
+  # and which therefore resolves to `core` ALONE — measured with the shipped
+  # selector at this head: `--changed-files tortoise/extractor_v2.py` ->
+  # `surfaces: ["core"]`. So `core` is the only row that runs these pins on the
+  # one diff class that can break them; registering it anywhere else would leave
+  # `--integrity` green (`tools/ci_selection.py` MANIFEST DRIFT red is what an
+  # unlisted file produces) while every `extractor_v2.py` diff ran nothing.
+  # Hermetic on both lanes: the graph is the session's `shared_proj` (the
+  # sanctioned URI-aware construction — embedded by default, the lane's server
+  # when `TORTOISE_DB_URI` is set, so no `RAW_EMBEDDED_ALLOWLIST` /
+  # `TEST_NO_REDIRECT_STEMS` entry is owed), the FTS legs are stubbed, and there
+  # is no model call and no provider key.
+  - test_15456_structural_prior_leg.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
@@ -11746,10 +11789,10 @@ surfaces:
   # #9121 residual: same population argument as the census above — this suite's
   # detector population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`,
   # and `tortoise/dream.py` / `ranking.py` / `analyze.py` select `ep`, REPLACING
-  # the `core` fallback (#2938). A new §17.1 opener in one of them reds
-  # `test_the_detector_population_is_pinned_by_content` on a PR that would
-  # otherwise never run it (the #1349/#2938 silent-drop class; full rationale in
-  # the `api` entry above).
+  # the `core` fallback (#2938), so this suite runs on a PR that would otherwise
+  # never run it (the #1349/#2938 silent-drop class; full rationale in the
+  # `api` entry above). A new §17.1 opener there is a WIDENING: green by design
+  # (`..._stays_wider_than_the_projection_inventory`, #9121).
   - test_9121_onboarding_residual_pins.py
   onboarding:
   - test_own_site_fragment_targets.py  # the OTHER half of the dual registration above: every tree
@@ -12753,11 +12796,11 @@ surfaces:
   # population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`, and
   # `tortoise/reader.py` / `retrieval.py` / `models.py` / `ids.py` / `crypto.py` /
   # `ask_lane.py` / `schemas.py` select `sdk`, REPLACING the `core` fallback
-  # (#2938) — the seven modules `sdk`-only. A new
-  # §17.1 opener in one of them reds
-  # `test_the_detector_population_is_pinned_by_content` on a PR that would
-  # otherwise never run it (the #1349/#2938 silent-drop class; full rationale in
-  # the `api` entry above).
+  # (#2938) — the seven modules `sdk`-only, so this suite runs on a PR that would
+  # otherwise never run it
+  # (the #1349/#2938 silent-drop class; full rationale in the `api` entry above).
+  # A new §17.1 opener there is a WIDENING: green by design
+  # (`..._stays_wider_than_the_projection_inventory`, #9121).
   - test_9121_onboarding_residual_pins.py
   # #9157 (§17.1): the eager-init CREATE found its declared route. Same
   # multi-surface argument as #9121 above — the routes it pins live in
@@ -12903,9 +12946,9 @@ surfaces:
   # #9121 residual: same population argument as the two siblings above — the
   # detector population is DERIVED from `rglob("*.py")` over ALL of `tortoise/`,
   # and `tortoise/cross_lens.py` / `embeddings.py` select `eval`, REPLACING the
-  # `core` fallback — so a new §17.1 opener landing there would red
-  # `test_the_detector_population_is_pinned_by_content` on a PR that never runs
-  # it (full rationale in the `api` entry above).
+  # `core` fallback, so this suite runs on a PR that never runs it otherwise
+  # (full rationale in the `api` entry above). A new §17.1 opener there is a
+  # WIDENING: green by design (`..._stays_wider_than_the_projection_inventory`).
   - test_9121_onboarding_residual_pins.py
   - test_7951_enforce_atomic_write.py
   - test_7951_create_point_outbox.py
@@ -14682,6 +14725,7 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_13103_fault_in.py: 2.0  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row.
   test_11609_p12_query_destination.py: 0.3  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
   test_5058_provider_silent_cost.py: 0.4  # new in #5058 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
   test_15138_graph_topology.py: 0.1  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0

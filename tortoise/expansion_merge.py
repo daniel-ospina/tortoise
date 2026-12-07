@@ -16,8 +16,11 @@ exists as its own module for two reasons:
 ``search_engine.py:<n>`` doc cites, and inserting above them re-stales them all
 — and no census content-checks them: ``hosted_api_cite_census`` counts only
 ``hosted_api.py:`` cites. Their enumerator (``tests/test_12184_shifted_cites.py``)
-was deleted by ``#14924``; the surviving checks cover only the m3 brief's rows
-(``_S1_LOCATORS``, #12298); same rule the ``sdk.py`` pins impose (``47e28b549e76``).
+was deleted by ``#14924``, and the TEST that graded the m3 brief's §1 locator
+table (#12298) went with the rest of the line-number citation grading
+(``#15323``): a number re-typed on every insert above it is a change detector, not
+a behaviour check. Nothing grades those cites now; same rule the ``sdk.py`` pins
+impose (``47e28b549e76``).
 """
 from __future__ import annotations
 

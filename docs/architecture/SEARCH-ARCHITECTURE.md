@@ -872,6 +872,45 @@ home argued with this evidence, never a silent adoption; or the window excludes 
 and is sized against §8's target on that basis; or every demoted answer is labelled with a reason and
 repaired from the record, which needs a record-served set read the record does not have.
 
+**✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
+exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over
+`public.point` / `public.object` / `public.subject`, and it is wired as the FTS leg's fault-in TAIL —
+`run_fts_query(pg_text=…)` appends the record's candidates to the graph's answer when (and only when)
+the graph came up short, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
+graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
+a node it does not index" paragraph above said was impossible without a reopen.
+
+⛔ **It is not a reopen and it moves nothing.** §6.2's decision (the text index stays in the graph) is
+unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still ranks. This is a
+second, additive candidate generator reached only on the short path, and the two are fused by RANK, so a
+faulted-in candidate can only add reachability — it can never displace a hit the resident graph found.
+The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
+our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
+[+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
+no worker and no AGPL. Being ahead at DEPTH is the relevant half for a tail.
+
+**And it costs no restore.** This section's two restore prices — measured **0.03 s** index-dropped and
+**1.585 s** with the fulltext index kept, *"and that one blocks other tenants"* — are both costs of
+putting a node BACK. The fault-in leg restores nothing: it answers from the record and returns, so the
+graph's fulltext index is never rebuilt on a search path and the tenant-blocking arm cannot be reached
+from here by construction. What the tenant pays instead is a repeated record read for a node that stays
+cold — exactly the `fault_in_rate` §9.2's own table measures, at pro's window on a 150 MB graph; the
+figure is NOT restated here, because §9.2 owns it and a second copy is a number that can go stale
+without its owner — and it is counted rather than assumed (`record_serve.FALLBACK_NOT_RESIDENT`).
+
+⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
+with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
+`fallbackReason: "record-not-resident"`), which is this section's *"every demoted answer is labelled
+with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the ranking
+axis, because a tail cannot out-rank the window it fills; and it does **not** satisfy the `:Point`
+ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
+`#13989`'s (and it sequences behind `#15138`), not this route's.
+
+⚠️ **`source` / `document` do not answer, by name.** The `:Source` population holds a document node and a
+provenance Source behind one index and the discriminator rides `props`, so serving one half without it
+is the D10 defect §6.2's leg already documents — `record_lexical.LABEL_NOT_SERVED` states the exclusion
+and `#9721` owns the parity work.
+
 ### 9.2 M5 — measured: the miss rate a window produces, and where it stops paying
 
 The record is `docs/evidence/14015-m5-miss-rate/` (README + artifact + the instrument

@@ -1560,3 +1560,53 @@ def test_a_delete_publishes_its_coupling_receipt_to_the_caller(lane):
     assert "couplings removed" in receipt, receipt
     assert "deleting point:" in receipt, receipt
     assert len(lane.operators(label="competesWith")) == 1  # keeper only
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 2026-12-07 — the approved surface: defaults, and the one-writer rule
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_the_write_door_defaults_to_the_additive_operation(lane):
+    """`operation` defaults to `add` (owner ruling 2026-12-07). An omitted
+    operation must take the additive arm — never silence the destructive one."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+
+    reply = lane.sdk._choice_set_write(word="competesWith", source=me,
+                                       members=[rival])
+    assert reply["ok"], reply
+    assert "set created" in reply["receipt"], reply
+    # And it ADDED: the membership is live, nothing was retired.
+    assert lane.members(me) == [rival]
+
+
+def test_the_choices_read_defaults_to_browse(lane):
+    """`section="choices"` with no `read` answers BROWSE — "show me the choices"
+    IS the orientation question, so the omitted selector must not fail."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+
+    reply = lane.sdk.graph_overview(section="choices")
+
+    assert "competesWith" in reply["receipt"], reply
+    assert "1 member" in reply["receipt"], reply
+
+
+def test_link_entities_refuses_hasMember_and_names_the_one_writer(lane):
+    """§8.0: membership has ONE writer. A bare `hasMember` edge here would be
+    invisible to the fold — a set with edges, no identity, no couplings — so it is
+    refused with AX rule 2's three parts, the third naming the door to call."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+
+    with pytest.raises(ValueError) as excinfo:
+        lane.sdk.link_entities(relation="hasMember", from_id=me, to_id=rival)
+
+    message = str(excinfo.value)
+    assert "Refused" in message, message                      # 1. that it refused
+    assert "no set record" in message, message                # 2. what failed
+    assert "tortoise_choices" in message, message             # 3. what to do
+    # …and nothing was written: the refusal is not a partial write.
+    assert lane.members(me) == []

@@ -33,7 +33,7 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 48 declared (42 relations + 6 hierarchies), 44 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 49 declared (43 relations + 6 hierarchies), 45 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
@@ -42,7 +42,7 @@ twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 product→feature). The artifact derives both numbers from each hierarchy row's own
 `restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
 / `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 48 rows are 44 distinct connections, and the 2 that no `relations[]`
+paragraph: 49 rows are 45 distinct connections, and the 2 that no `relations[]`
 row declares **in the same direction** are venture's.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
@@ -56,12 +56,19 @@ deliberately does not have, so the rule is STATED (here and in
 `population.note`) instead of the number being widened — and the note states the
 RULE only, because only a computed cell may carry a count.
 
-| | before #11083 | after #11083 |
-|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) |
-| `declaration-only` | 0 | **1** (`pm:onBoard`) |
-| `predicate-not-in-allowlist` | 4 (all `pm`) | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) |
+| | before #11083 | after #11083 | at this stamp |
+|---|---|---|---|
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **40** |
+| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them binding no mechanism and no kind pair) |
+| `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without kind endpoints, and `competesWith` became declaration-only) |
+
+⚠️ **The three verdict rows count the 43 `relations[]` rows only**, while `declared
+population` counts **49** rows over BOTH surfaces: the census's `verdicts` filters
+`surface == "relations"` (`tools/pack_relation_census.py`). Over all 49 rows it is
+**46 `writable` / 3 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `40 + 3 = 43` against the `49`
+two rows below it as a gap.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -71,11 +78,11 @@ the row's own write path invoked, the graph read back):
 | shape | rows | what it means |
 |---|---|---|
 | `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 38 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
-| `none` | 1 | `pm:onBoard` — `declaration-only`, reason printed in the row |
+| `mediated` | 37 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
+| `none` | 3 | `pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 47/48 and hide that the
-direct Object→Object class is 9/48 and that 38 rows are operator bridges.**
+⚠️ **A census that asked only "written?" would report 46/49 and hide that the
+direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 37 rows are operator bridges.**
 That is the whole argument for the three-way column.
 
 **Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written
@@ -143,7 +150,7 @@ prints it. A marker without a reason is a silencer, not a disposition.
 |---|---|---|
 | the pipeline's EMISSION of declared relations is unmeasured — the CONSUMER now exists (`apply_relation_edges`, called from `sdk.py` on `extract_session_v2`'s `relations`), so what is unmeasured is whether that channel emits | `UNMEASURED` | **#11237** |
 | `apply_hierarchy_edges` has **zero production callers** | the CAPABILITY is wired; the symbol is still test-only | **#11237 delivered the wiring, not this symbol** — `tortoise/relation_write.py:700` calls `pack_hierarchy.plan_hierarchy_edges`, and the production leg writes through the structural/operator writers itself. `apply_hierarchy_edges` remains called only by `tests/test_pack_hierarchy_11001.py` and named by the capstone pin. That is now a **shape** question (two seams for one job: a plan the pipeline consumes and an applier only tests use), not a `written` gap |
-| the commitment spine: `core:goal` (and `plan`, `strategy`, `target`) is named as an endpoint by **0 of 42** declared connections | ⛔ was `dangling`; `goal` and `dev:indicator` are **out of the list at this stamp** | **delivered by #11001** — KIN-2's three connections are declared in `packs/dev/manifest.yaml` and measured `written` above (`goal --ownedBy--> Subject` = `direct`, the two `addresses` rows = `mediated`). `plan`/`strategy`/`target` remain dangling and are NOT KIN-2's |
+| the commitment spine: `core:goal` (and `plan`, `strategy`, `target`) WAS named as an endpoint by **0 of the 42** declared rows at the `#11083` stamp | ⛔ was `dangling`; `goal` and `dev:indicator` are **out of the list at this stamp** | **delivered by #11001** — KIN-2's three connections are declared in `packs/dev/manifest.yaml` and measured `written` above (`goal --ownedBy--> Subject` = `direct`, the two `addresses` rows = `mediated`). `plan`/`strategy` remain dangling and are NOT KIN-2's (`core:target` LEFT the dangling set at `#7860`, which declared `hasTarget` ×2 with `toKind: core:target`) |
 | `dev:initiative` as a real kind | out of scope | **#11000** |
 | `funds` as a Layer-2 meaning | ⛔ **withdrawn** | #7848's correction of 2026-11-08 |
 
