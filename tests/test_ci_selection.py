@@ -23835,8 +23835,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         subs = _git_subcommands(sibling_code)
         mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
         assert not mutated, (
-            f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not "
-            f"read-only ({mutated}): a sibling can restore `docs/evidence/` from another ref, "
+            f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not in this "
+            f"arm's read-only ALLOW-LIST ({mutated}): the list fails CLOSED, so an unlisted verb is "
+            "refused whether or not it writes — `git grep` and `git ls-remote` are in that set, and "
+            "that is deliberate. The verbs it must never allow are the ones that DO write: a "
+            "sibling can restore `docs/evidence/` from another ref, "
             "`git switch`/`merge`/`read-tree` the tree, or `git fetch --depth=1` a complete clone "
             "into a shallow one — and the ordering half then measures evidence this commit never "
             f"carried. Allowed: {sorted(_READ_ONLY_GIT)}")
@@ -23923,6 +23926,9 @@ def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
         # a witness for the skip-two half. The write is harmless on git 2.43.0 (`--exec-path`
         # prints and exits 0): this row pins the MECHANISM, not a measured bypass.
         "git --exec-path log rm -f docs/evidence/x": {"rm"},  # UNLISTED option — both-ways arity
+        # `_executable` grades WHOLE COMMENT LINES only, so a quoted `#` does not truncate the line
+        # and hide a command that follows it. A mid-line-truncation revert finds nothing here.
+        'echo "a # b"; git restore --source=origin/main docs/evidence/': {"restore"},
         # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
         # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
         # write behind nine unknown global options — `git -p`×9 `restore docs/evidence/` was GREEN.
@@ -24040,6 +24046,47 @@ def test_a_sibling_working_directory_cannot_move_the_gates_reference_point(monke
           "run": "echo x > capstone.log"}, False),
         ({"working-directory": ".", "run": "echo ok"}, False),  # a cwd is a decision, not a default
         ({"run": "echo ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_the_older_sibling_refinements_each_have_a_row(monkeypatch):
+    """The last three arms without a witness, each given one — the file's own standard.
+
+    ⛔ WHY THIS IS A FINDING AND NOT A NIT. `test_the_sibling_git_locator_...` and
+    `test_the_sibling_write_arm_...` were added because "an unexercised refinement is indistinguish-
+    able from its absence". Three refinements in the SAME arm predate them and had no row: the sink
+    scan's name-vs-`$`-spelling rule, the `uses:` allow-list, and `_code_only`'s comment rule.
+    Reverting any one of them left all five sibling tests green (measured, review pass 26), which is
+    exactly the inertness those tables exist to end. Each case below REDS the reverted rule.
+
+    In-memory only: the real `python-ci.yml` is deep-copied per case and the loader patched, so no
+    byte of the workflow moves.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        # (fields of an inserted sibling step, must the guard REFUSE it?)
+        # `${GITHUB_ENV}` — the BRACED sink spelling. Grading `"$" + name` finds neither this nor
+        # a bare mention; grading the NAME finds it, because the name is what the runner exposes.
+        ({"run": 'echo "FOO=1" >> "${GITHUB_ENV}"'}, False),
+        # A `uses:` outside the two-entry allow-list: its body writes the sinks invisibly.
+        ({"uses": "actions/cache@v4"}, False),
+        # …and a legitimate shape stays free, or the rows are false blocks. (`actions/checkout@`
+        # alone is NOT legitimate here: every checkout in the job must be full-depth, which is its own
+        # arm — the inserted clone below carries the depth, as the job's own does.)
+        ({"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}}, True),
+        ({"run": "echo ok"}, True),
+        # `_code_only`: a sibling whose run body is a COMMENT naming the tool is not a second
+        # invocation. Under a `return run` mutant this counts twice and the decoy arm refuses.
+        ({"run": "# see tools/capstone_preregistration_check.py\necho ok"}, True),
     ]
     for fields, legitimate in contract:
         wf = copy.deepcopy(base_wf)

@@ -233,7 +233,7 @@ jobs:
     # ABOVE that gate and can hook its interpreter or shell, so
     # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
     # refuses a job-scope `env:` outright; the pin that then read this rule
-    # reported 44 failures at head `3eaf43fda` — one per silencing idiom it parametrized. Step scope on BOTH emitters is the
+    # reported 44 failures at head `3eaf43fda` — 43 silencing-idiom cases plus the same predicate's ordering-half arm. Step scope on BOTH emitters is the
     # shape that keeps the gate clean AND the lever live;
     # `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`
     # discovers the emitters from their `run:` commands, so a third one added
