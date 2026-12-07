@@ -183,6 +183,16 @@ CLAIM_EVENT_TYPES = (
     "PointInvalidated",   # #2488: invalidate_point — outdated flag + CORRECTS (no status)
     "PointRevised",       # #2353: update_point content/validity/status revision — reaches the
                           # :GraphEvent store only while TORTOISE_CHANGE_FEED is truthy
+    # #15195 — the choice-set journal (`docs/architecture/CHOICE-SETS.md` §6.4).
+    # They are in `sdk._GRAPH_EVENT_TYPES` (the store can hold them), so by the
+    # invariant this tuple exists for they MUST be nameable here: without these
+    # entries `poll_events(types=["MemberAdded"])` would raise
+    # `unknown event type` over a stream that carries one. The read-side MEANING
+    # of the three is the set fold, not a claim transition — a subscriber reading
+    # them sees membership, which is exactly what the design puts on this stream.
+    "SetCreated",         # #15195: source · word · charge — a set's identity
+    "MemberAdded",        # #15195: member + the operator-id SNAPSHOT for it
+    "MemberRetired",      # #15195: the membership ends (the bare edge survives)
 )
 
 

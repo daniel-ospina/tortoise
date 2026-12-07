@@ -264,7 +264,13 @@ class TestDevManifest:
         # the product-strategy half of the typed-edge delta, incl. the
         # cross-pack bridge (a dev incident manifests a customer problem)
         ps = registry.get_pack("product-strategy")
-        rels = {(r["predicate"], r["fromKind"], r["toKind"], r["mechanism"])
+        # `r.get(...)`: the pack also carries DECLARATION-ONLY rows (old format,
+        # `from`/`to`, no `mechanism` — `pm:onBoard`'s shape, and since #15195 the
+        # two choice-set words `competesWith` / `options`), which bind no kind pair
+        # and no mechanism BY DESIGN. Indexing the keys made this pin fail on a
+        # row whose whole purpose is to declare without binding.
+        rels = {(r.get("predicate"), r.get("fromKind"), r.get("toKind"),
+                 r.get("mechanism"))
                 for r in ps.relations}
         assert {
             ("addresses", "product-strategy:feature",

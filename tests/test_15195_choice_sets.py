@@ -1,0 +1,1562 @@
+"""#15195 — choice sets: the engine half of `docs/architecture/CHOICE-SETS.md`.
+
+Every test here asserts a PRODUCT behaviour from §9's verification table: a write
+produces this state, this receipt, this refusal; a read returns this; a fold
+survives a rebuild. Nothing asserts a line count, a file size, a count of tests or
+the presence of a string in a doc.
+
+The subject is the design's own worked cases: `competesWith`/`options` → NAND,
+`hasPart` → IMPL, `participants`/`partner`/`chosen` → none, recorded as membership
+edges PLUS a journal, priced as one 2-input operator per pair, and read back through
+four selectors.
+
+Runnable:
+  uv run python tools/test_lane.py run -- tests/test_15195_choice_sets.py -q
+"""
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from tortoise import choice_sets as cs
+from tortoise.sdk import TortoiseSDK
+
+# ── the lane ────────────────────────────────────────────────────────────────
+
+class Lane:
+    """A fresh SDK on its own graph WITH a journal, plus the reads/writes under test."""
+
+    def __init__(self, sdk: TortoiseSDK, events):
+        self.sdk = sdk
+        self.events = events
+
+    # ── entity constructors (the kinds §3's table keys on) ────────────────
+    def point(self, text, **props):
+        return self.sdk._create_point("statement", text, **props)["id"]
+
+    def object(self, name, kind):
+        node = self.sdk.create_entity("object", name, objectKind=f"product-strategy:{kind}")
+        return node["node"]["id"]
+
+    def event(self, subject, kind="decision"):
+        node = self.sdk.create_entity("event", subject, eventKind=kind)
+        return node["node"]["id"]
+
+    def product(self, name="Tortoise"):
+        return self.object(name, "product")
+
+    def market(self, name="agent memory"):
+        return self.object(name, "market")
+
+    def feature(self, name):
+        return self.object(name, "feature")
+
+    # ── the two doors ────────────────────────────────────────────────────
+    def write(self, **kwargs) -> dict:
+        return self.sdk._choice_set_write(**kwargs)
+
+    def read(self, **kwargs) -> dict:
+        return self.sdk._choice_set_read(**kwargs)
+
+    # ── graph probes (state, not spelling) ───────────────────────────────
+    def query(self, cypher, **params):
+        return self.sdk._get_proj().g.query(cypher, params=params).result_set
+
+    def members(self, source):
+        rows = self.query(
+            "MATCH (s)-[:hasMember]->(m) WHERE s.id = $id RETURN m.id", id=source)
+        return sorted(r[0] for r in rows or [])
+
+    def operators(self, label=None):
+        if label is None:
+            rows = self.query(
+                "MATCH (o:Point) WHERE o.is_operator = true RETURN o.id")
+        else:
+            rows = self.query(
+                "MATCH (o:Point) WHERE o.is_operator = true AND o.label = $l "
+                "RETURN o.id", l=label)
+        return sorted(r[0] for r in rows or [])
+
+    def set_records(self, kind=None):
+        rows = self.query(
+            "MATCH (e:GraphEvent) WHERE e.type IN $types RETURN e.type",
+            types=list(cs.JOURNAL_TYPES) if kind is None else [kind])
+        return [r[0] for r in rows or []]
+
+    def rebuild(self):
+        self.sdk._get_proj().rebuild_all(str(self.events), confirm_destructive=True)
+
+
+@pytest.fixture()
+def lane(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(db_path=str(tmp_path / "choice_sets.db"),
+                      event_log_path=str(events / "events.jsonl"))
+    try:
+        yield Lane(sdk, events)
+    finally:
+        sdk.close()
+
+
+def _receipt(result: dict) -> str:
+    return result["receipt"]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The write path — §9: set write · append · re-add · retire · markers · receipts
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_set_write_creates_membership_and_the_word_derives_the_charge(lane):
+    """§9 `set write`: N members in one call → N `hasMember` edges, N live members,
+    and the charge the WORD derives (never a caller-supplied one).
+
+    The belief half is `n + C(n,2)` for NAND (§9 `belief cost`): 3 members → 6.
+    """
+    me = lane.product()
+    rivals = [lane.point("Primitive"), lane.point("Mem0"), lane.point("Zep")]
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=rivals)
+
+    assert result["ok"], result
+    assert _receipt(result) == (
+        "set created · 3 members · nand · competesWith · 6 couplings added")
+    assert lane.members(me) == sorted(rivals)
+    assert len(lane.operators(label="competesWith")) == 6
+    for op_id in lane.operators(label="competesWith"):
+        props = lane.query("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
+                           id=op_id)[0]
+        assert props == ["NAND", "<->"]
+
+
+def test_an_append_lands_on_the_same_set_and_reports_the_fold_count(lane):
+    """§9 `append`: a second call lands on the SAME set and the count is the fold's."""
+    me = lane.product()
+    first = lane.point("Primitive")
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[first])
+    set_id = result["set_id"]
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[lane.point("Mem0")])
+
+    assert result["ok"], result
+    assert result["set_id"] == set_id
+    assert _receipt(result) == (
+        "set reused · added 1 · 2 couplings added · now 2 live")
+    assert len(lane.set_records(cs.SET_CREATED)) == 1
+
+
+def test_a_re_add_adds_nothing(lane):
+    """§9 `re-add`: adds nothing; the reply says `already present`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    before = lane.operators()
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[rival])
+
+    assert result["ok"], result
+    assert "1 already present" in _receipt(result)
+    assert "added" not in _receipt(result)
+    assert "now" not in _receipt(result), "the live count did not change"
+    assert lane.operators() == before
+
+
+def test_retiring_a_member_deletes_that_sets_pairs_and_counts_mitigations(lane):
+    """§9 `retire`: the member leaves the live set, THAT set's pairs are deleted and
+    counted, and the DISTINCT mitigations lost are counted once.
+
+    A NAND set going 5 → 4 removes 1 source pair + 4 member pairs = 5 (§6.3's own
+    worked number), and one mitigation damping two of them counts ONCE.
+    """
+    me = lane.product()
+    rivals = [lane.point(name) for name in
+              ("Primitive", "Mem0", "Zep", "Anthropic", "Cohere")]
+    # TWO writes, because the snapshot rule this test is load-bearing for only
+    # bites on an APPEND: a later member's `member↔member` pairs are incident to
+    # members the call did not name, and their snapshots must be re-recorded too
+    # or the retirement deletes fewer pairs than the set owns (§6.4).
+    lane.write(operation="add", word="competesWith", source=me, members=rivals[:3])
+    lane.write(operation="add", word="competesWith", source=me, members=rivals[3:])
+    assert len(lane.operators(label="competesWith")) == 15  # 5 + C(5,2)
+
+    # One mitigation, damping two operators incident to the member we retire.
+    ops = lane.query(
+        "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'competesWith' "
+        "AND m.id = $id RETURN o.id LIMIT 2", id=rivals[0])
+    shared_mitigation = lane.point("the damping argument")
+    for (op_id,) in ops:
+        lane.query("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
+                   "MERGE (o)-[:mitigated_by]->(m)",
+                   m=shared_mitigation, o=op_id)
+
+    result = lane.write(operation="retire", word="competesWith", source=me,
+                        retire=[rivals[0]])
+
+    assert result["ok"], result
+    assert _receipt(result) == (
+        "retired 1 · 5 couplings removed · 1 mitigation lost · now 4 live")
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
+        "4 competitors")
+    assert len(lane.operators(label="competesWith")) == 10
+    # the bare membership edge SURVIVES the retirement — it is the carrier, never
+    # a liveness signal (§6.1)
+    assert rivals[0] in lane.members(me)
+
+
+def test_correction_is_two_writes(lane):
+    """§9 `correction is two writes`: retiring from one set and adding to another
+    leaves the entity live in the second and absent from the first — never neither.
+
+    A charge cannot change in place: every word maps to exactly one charge, so
+    "partner, not competitor" is `retire` + `add`."""
+    me = lane.product()
+    acme = lane.point("Acme")
+    lane.write(operation="add", word="competesWith", source=me, members=[acme])
+
+    lane.write(operation="retire", word="competesWith", source=me, retire=[acme])
+    partner = lane.write(operation="add", word="partner", source=me, members=[acme])
+
+    assert partner["ok"], partner
+    assert _receipt(partner).startswith("set created · 1 member · none · partner")
+    competitors = lane.read(read="competitors", source=me)["receipt"]
+    assert competitors.splitlines()[0] == "0 competitors"
+    # `browse` lists SETS (never members): the correction left one partner set and
+    # no competitor set, and the entity is live in the partner set.
+    browse = lane.read(read="browse")["receipt"]
+    assert "partner | none | 1 member" in browse
+    assert "competesWith" not in browse
+    assert "Acme · in participants" not in browse
+
+
+def test_two_sets_one_pair_price_it_twice_and_retire_scoped(lane):
+    """§9 `two sets, one pair`: same charge → TWO labelled operators; retiring one
+    set's member leaves the peer's coupling live.
+
+    The journal is the only mapping that distinguishes them, which is why
+    `memberAdded` carries the operator ids."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+
+    # A second set over the SAME (source, member) pair, same mechanism, sourced at
+    # a DIFFERENT entity so `(source, word)` is unambiguous (§6.1's accepted
+    # double price).
+    other = lane.product("El Dato")
+    lane.write(operation="add", word="competesWith", source=other, members=[rival])
+    assert len(lane.operators(label="competesWith")) == 2
+
+    lane.write(operation="retire", word="competesWith", source=other,
+               retire=[rival])
+
+    remaining = lane.operators(label="competesWith")
+    assert len(remaining) == 1
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
+        "1 competitor")
+
+
+def test_coopetition_notice_fires_on_create_append_and_merge(lane):
+    """§9 `co-opetition`: one entity in a `NAND` set and a `none` set, both readable,
+    and the notice fires on `add` and on `merge` too — APPENDED after the standard
+    line, never instead of it."""
+    me = lane.product()
+    acme = lane.point("Acme")
+    lane.write(operation="add", word="competesWith", source=me, members=[acme])
+
+    created = lane.write(operation="add", word="partner", source=me, members=[acme])
+    assert created["ok"], created
+    lines = _receipt(created).splitlines()
+    assert lines[0] == "set created · 1 member · none · partner"
+    assert lines[1] == "Acme is also in competesWith, partner · 2 sets over it"
+
+    initech = lane.point("Initech")
+    appended = lane.write(operation="add", word="partner", source=me,
+                          members=[initech])
+    assert appended["ok"], appended
+    assert _receipt(appended).splitlines()[0].startswith("set reused · added 1")
+
+    # A merge whose ADD half puts the already-competitor entity into the partner
+    # set: the notice fires on `merge` too, after the standard line.
+    merged = lane.write(operation="merge", word="partner", source=me,
+                        members=[acme], retire=[initech])
+    assert merged["ok"], merged
+    lines = _receipt(merged).splitlines()
+    assert "merging into" in lines[0]
+    assert lines[1] == "Acme is also in competesWith, partner · 2 sets over it"
+
+    # Both readable, and the overlap is visible in the shared-set count.
+    competitors = lane.read(read="competitors", source=me)["receipt"]
+    assert "Acme · shares 2 sets with us: competesWith" in competitors
+
+
+def test_an_impl_set_prices_n_couplings_and_never_member_against_member(lane):
+    """§9 `IMPL set`: an IMPL set of n members has exactly n couplings and NO
+    `member↔member` operator — `hasPart` does not make features support each other."""
+    product = lane.product()
+    features = [lane.feature("vector recall"), lane.feature("hybrid ranking"),
+                lane.feature("graph memory")]
+
+    result = lane.write(operation="add", word="hasPart", source=product,
+                        members=features)
+
+    assert result["ok"], result
+    assert _receipt(result) == (
+        "set created · 3 members · impl · hasPart · 3 couplings added")
+    ops = lane.operators(label="hasPart")
+    assert len(ops) == 3
+    for op_id in ops:
+        endpoints = lane.query(
+            "MATCH (o:Point {id:$id})-[:IMPL]->(m) RETURN m.id", id=op_id)
+        assert any(row[0] == product for row in endpoints), (
+            "an IMPL pair must be source↔member")
+
+
+def test_a_none_set_writes_membership_and_no_operator(lane):
+    """§9 `belief cost`: a `none` set has 0 operators, and the receipt carries no
+    `couplings added` clause at all (the clause is omitted whole)."""
+    market = lane.market()
+    participants = [lane.point("Tortoise"), lane.point("Primitive")]
+
+    result = lane.write(operation="add", word="participants", source=market,
+                        members=participants)
+
+    assert result["ok"], result
+    assert _receipt(result) == "set created · 2 members · none · participants"
+    assert lane.operators() == []
+    assert lane.members(market) == sorted(participants)
+    # ... and `me` was created but is in no set
+    assert lane.read(read="browse")["receipt"].startswith("agent memory | participants")
+
+
+def test_a_set_write_raises_no_relation_warnings(lane):
+    """§9 `no label warnings`: the label is the set's WORD — a declared predicate —
+    so however many pair operators a write creates, none carries
+    `undeclared_relation` or `mechanism_mismatch`."""
+    me = lane.product()
+    rivals = [lane.point(name) for name in ("Primitive", "Mem0", "Zep")]
+
+    lane.write(operation="add", word="competesWith", source=me, members=rivals)
+    lane.write(operation="add", word="hasPart", source=me,
+               members=[lane.feature("one"), lane.feature("two")])
+
+    import json
+
+    for row in lane.query(
+            "MATCH (e:GraphEvent) WHERE e.type = 'OperatorAdded' RETURN e.payload"):
+        payload = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+        warnings = payload.get("warnings") or []
+        codes = {w.get("code") if isinstance(w, dict) else w for w in warnings}
+        assert "undeclared_relation" not in codes, payload
+        assert "mechanism_mismatch" not in codes, payload
+
+
+def test_the_two_words_bind_no_mechanism_but_stay_declared(lane):
+    """§9 `mechanism removed` + `words stay declared`: `competesWith` and `options`
+    are in the declared predicate vocabulary, neither declares a mechanism (a
+    `fromKind` left beside a dropped `mechanism` would make `list_relations()` fill
+    IMPL and every NAND set write carry a `mechanism_mismatch` warning)."""
+    from tortoise.pack_registry import (
+        declared_mechanisms,
+        declared_relation_predicates,
+    )
+
+    declared = declared_relation_predicates()
+    assert "competesWith" in declared
+    assert "options" in declared
+    assert declared_mechanisms(label="competesWith") == []
+    assert declared_mechanisms(label="options") == []
+
+
+def test_a_has_part_set_carries_the_expected_undeclared_pair_note(lane):
+    """§9 `tolerated note`: a product→feature `hasPart` set writes `label="hasPart"`
+    and therefore carries an expected `UNDECLARED_PAIR` note naming `contains` —
+    TOLERATED, not a defect, and not "fixed" by switching the word (which would
+    leave the closed six)."""
+    from tortoise.relation_guards import relation_pair_verdict
+
+    product = lane.product()
+    feature = lane.feature("vector recall")
+    verdict = relation_pair_verdict(
+        "hasPart", from_kind="product-strategy:product",
+        to_kind="product-strategy:feature")
+    # The note is TOLERATED: the pack declares `contains` for this exact pair, and
+    # the set still writes `hasPart` — which is the closed six's word (§3), not a
+    # mistake to "fix" by switching it.
+    assert verdict.outcome == "undeclared_pair"
+    assert "contains" in str(verdict.to_note() if hasattr(verdict, "to_note")
+                            else verdict)
+
+    result = lane.write(operation="add", word="hasPart", source=product,
+                        members=[feature])
+    assert result["ok"], result
+    labels = lane.query(
+        "MATCH (o:Point) WHERE o.is_operator = true RETURN DISTINCT o.label")
+    assert [row[0] for row in labels] == ["hasPart"]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Decisions — §9: decision · pool decision · feature set at a decision event
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_decision_records_options_and_what_it_settled(lane):
+    """§9 `decision`: `options` (NAND) and `chosen` (none); no pair carries two
+    mechanisms, and the read carries BOTH halves."""
+    decision = lane.event("q3: build or buy")
+    build, buy = lane.point("build"), lane.point("buy")
+
+    options = lane.write(operation="add", word="options", source=decision,
+                         members=[build, buy])
+    chosen = lane.write(operation="add", word="chosen", source=decision,
+                        members=[buy])
+
+    assert options["ok"] and chosen["ok"], (options, chosen)
+    assert len(lane.operators(label="options")) == 3  # 2 + C(2,2)
+    assert lane.operators(label="chosen") == []
+
+    receipt = lane.read(read="decision", decision=decision)["receipt"]
+    assert receipt.splitlines()[0] == "options: 2 (nand) · chosen: 1 — buy"
+    assert f"build · in options ({options['set_id']})" in receipt
+
+
+def test_a_pool_records_several_chosen_and_no_options_set(lane):
+    """§9 `pool decision`: several `chosen` members with NO NAND `options` set is
+    ACCEPTED (a pool approves several at once and excludes nothing), and the
+    `decision` read reports every `chosen` member with a count."""
+    decision = lane.event("q3: fund the pool")
+    funded = [lane.point("initiative A"), lane.point("initiative B"),
+              lane.point("initiative C")]
+
+    result = lane.write(operation="add", word="chosen", source=decision,
+                        members=funded)
+
+    assert result["ok"], result
+    receipt = lane.read(read="decision", decision=decision)["receipt"]
+    assert receipt.splitlines()[0].startswith("options: 0 (nand) · chosen: 3 — ")
+    assert lane.operators() == []
+
+
+def test_two_ratified_options_are_refused_only_against_a_nand_options_set(lane):
+    """§9 `source rules`: `two ratified options` — a named state, not a generic
+    failure — and only when the two are members of this decision's NAND options
+    set (§5's pool carve-out)."""
+    decision = lane.event("q3: build or buy")
+    build, buy = lane.point("build"), lane.point("buy")
+    lane.write(operation="add", word="options", source=decision,
+               members=[build, buy])
+
+    result = lane.write(operation="add", word="chosen", source=decision,
+                        members=[buy, build])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_TWO_RATIFIED in _receipt(result)
+    assert "pick one" in _receipt(result)
+    assert lane.operators(label="chosen") == []
+
+
+def test_two_features_may_be_excluded_at_a_decision_event(lane):
+    """§9 `feature set at a decision event`: two features sourced at a decision
+    event are ACCEPTED and priced (NAND, `n + C(n,2)`) — the call the
+    `word not permitted` refusal tells the caller to make."""
+    decision = lane.event("recall approach")
+    pdf, dense = lane.feature("pdf parse"), lane.feature("vector recall")
+
+    result = lane.write(operation="add", word="competesWith", source=decision,
+                        members=[pdf, dense])
+
+    assert result["ok"], result
+    assert _receipt(result) == (
+        "set created · 2 members · nand · competesWith · 3 couplings added")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Refusals — §9: source rules · refusals · refused write is inert
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_charged_word_at_a_market_is_refused_as_market_source_charged(lane):
+    """§9 `source rules`: `market source charged` — a market carries no stored
+    belief, and the third part names the performable route."""
+    market = lane.market()
+
+    result = lane.write(operation="add", word="competesWith", source=market,
+                        members=[lane.point("Primitive")])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_MARKET_CHARGED in _receipt(result)
+    assert "source a `NAND` set at your product" in _receipt(result)
+    assert lane.members(market) == []
+    assert lane.operators() == []
+
+
+def test_feature_vs_feature_at_a_product_is_word_not_permitted(lane):
+    """§9 `source rules`: feature-vs-feature on a product → `word not permitted for
+    this source`, refused BEFORE any write — the pair already carries `hasPart`."""
+    product = lane.product()
+    one, two = lane.feature("pdf parse"), lane.feature("vector recall")
+
+    result = lane.write(operation="add", word="competesWith", source=product,
+                        members=[one, two])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_WORD_NOT_PERMITTED in _receipt(result)
+    assert "decision event" in _receipt(result)
+    assert lane.operators() == []
+    assert lane.members(product) == []
+
+
+def test_options_and_chosen_are_not_permitted_at_a_product(lane):
+    """§3's closed table: a decision word at a product source is
+    `word not permitted for this source`."""
+    product = lane.product()
+
+    for word in ("options", "chosen"):
+        result = lane.write(operation="add", word=word, source=product,
+                            members=[lane.point("x")])
+        assert not result["ok"], result
+        assert cs.REFUSAL_WORD_NOT_PERMITTED in _receipt(result)
+
+
+def test_a_pair_already_priced_by_no_set_names_the_operator(lane):
+    """§7.6 `pair already priced`: when no set owns the conflicting operator the
+    identifier is `by operator <id> (no set)` — and the third part is performable."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    # An IMPL operator over (me, rival), written by nothing's set.
+    conflicting = lane.sdk._create_operator("IMPL", me, [rival])
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[rival])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_PAIR_PRICED in _receipt(result)
+    assert f"by operator {conflicting['id']} (no set)" in _receipt(result)
+    assert lane.members(me) == []
+
+
+def test_a_pair_already_priced_by_a_set_names_that_set(lane):
+    """§7.6: when the journal owns the operator the identifier nests inside the
+    reason — `<source> · <word> (<setId>)`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    owned = lane.write(operation="add", word="competesWith", source=me,
+                       members=[rival])
+
+    result = lane.write(operation="add", word="hasPart", source=me, members=[rival])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_PAIR_PRICED in _receipt(result)
+    assert f"in set {me} · competesWith ({owned['set_id']})" in _receipt(result)
+    assert "record it there" in _receipt(result)
+
+
+def test_a_bare_edge_of_a_different_type_is_its_own_state(lane):
+    """§7.6 `pair carries a bare edge`: a different state from `pair already
+    priced`, with its own performable third part."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.sdk._create_direct_edge("NAND", me, rival)
+
+    result = lane.write(operation="add", word="hasPart", source=me, members=[rival])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_BARE_EDGE in _receipt(result)
+    assert "remove the direct edge first" in _receipt(result)
+
+
+def test_a_derived_claim_may_not_be_coupled_to_an_asserted_one(lane):
+    """§7.6 `derived over asserted` (#2351) — the third pre-flight state, named."""
+    me = lane.product()
+    derived = lane.point("computed rival", claim_class="derived")
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[derived])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_DERIVED_OVER_ASSERTED in _receipt(result)
+    assert "#2351" in _receipt(result)
+    assert lane.members(me) == []
+
+
+def test_a_refused_write_is_inert(lane):
+    """§9 `refused write is inert`: nothing touched — no journal record, no edge, no
+    operator — and the `member unresolved` lines are SUPPRESSED, because a refusal is
+    reported ALONE."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    records_before = sorted(lane.set_records())
+    operators_before = lane.operators()
+
+    result = lane.write(operation="add", word="hasPart", source=me,
+                        members=[rival, "a name that matches nothing"])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_PAIR_PRICED in _receipt(result)
+    assert cs.REFUSAL_MEMBER_UNRESOLVED not in _receipt(result)
+    assert sorted(lane.set_records()) == records_before
+    assert lane.operators() == operators_before
+
+
+def test_the_source_is_never_a_member(lane):
+    """§7.6 `source listed as a member`."""
+    me = lane.product()
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[me])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_SOURCE_AS_MEMBER in _receipt(result)
+
+
+def test_a_write_that_resolves_no_members_writes_nothing(lane):
+    """§9 `zero resolved members`: no `setCreated` row, no edge, no operator — so a
+    retry cannot litter the journal with a drained set."""
+    me = lane.product()
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=["nope", "also nope"])
+
+    assert not result["ok"]
+    assert _receipt(result).count(cs.REFUSAL_MEMBER_UNRESOLVED) == 2
+    assert lane.set_records() == []
+    assert lane.members(me) == []
+
+
+def test_a_partial_write_lands_and_expands_the_resolved_members(lane):
+    """§9 `partial write`: two resolved members land (edges + live members) AND are
+    expanded — their couplings created and counted — while the reply names the one
+    that did not resolve."""
+    me = lane.product()
+    a, b = lane.point("Primitive"), lane.point("Mem0")
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[a, "no such entity", b])
+
+    assert result["ok"], result
+    lines = _receipt(result).splitlines()
+    assert lines[0] == "set created · 2 members · nand · competesWith · 3 couplings added"
+    assert cs.REFUSAL_MEMBER_UNRESOLVED in lines[1]
+    assert lane.members(me) == sorted([a, b])
+    assert len(lane.operators(label="competesWith")) == 3
+
+
+def test_an_ambiguous_member_name_is_member_unresolved(lane):
+    """`<name>` matched 2+ entities is `member unresolved`, exactly like 0."""
+    me = lane.product()
+    lane.point("Twin")
+    lane.point("Twin")
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=["Twin"])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_MEMBER_UNRESOLVED in _receipt(result)
+
+
+def test_a_journal_less_build_refuses_and_writes_nothing(lane, tmp_path):
+    """§9 `journal-less build`: with no event log the `set` verb returns
+    `journal unavailable` and writes no `hasMember` edge and no operator — a set
+    whose membership cannot survive a rebuild is not a set."""
+    bare = TortoiseSDK(db_path=str(tmp_path / "no_journal.db"))
+    try:
+        me = bare._create_point("statement", "Tortoise")["id"]
+        rival = bare._create_point("statement", "Primitive")["id"]
+        assert bare._get_event_log() is None
+
+        result = bare._choice_set_write(operation="add", word="competesWith",
+                                        source=me, members=[rival])
+
+        assert not result["ok"]
+        assert cs.REFUSAL_JOURNAL_UNAVAILABLE in result["receipt"]
+        rows = bare._get_proj().g.query(
+            "MATCH (s)-[:hasMember]->(m) RETURN count(*)").result_set
+        assert rows[0][0] == 0
+        rows = bare._get_proj().g.query(
+            "MATCH (o:Point) WHERE o.is_operator = true RETURN count(o)").result_set
+        assert rows[0][0] == 0
+    finally:
+        bare.close()
+
+
+def test_a_source_that_matches_nothing_is_source_unresolved(lane):
+    """§7.6 `source unresolved` — a CALLER-SUPPLIED source; omission resolves the
+    anchor and is a different state."""
+    result = lane.write(operation="add", word="competesWith",
+                        source="no such entity", members=[lane.point("X")])
+
+    assert not result["ok"]
+    assert cs.REFUSAL_SOURCE_UNRESOLVED in _receipt(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Addressing — §9: set-addressed arguments · source-omitted write · schema
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_set_addressed_retire_needs_no_source(lane):
+    """§9 `set-addressed arguments`: `retire(set=<id>)` is accepted with `source`
+    omitted, and a stale `source` beside a `set` raises neither `source unresolved`
+    nor `anchor absent`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+
+    result = lane.write(operation="retire", set=created["set_id"],
+                        source="a stale source that matches nothing", retire=[rival])
+
+    assert result["ok"], result
+    # ⛔ §6.3 pins ONE noun for couplings — `couplings`, never `coupling` — so the
+    # singular count keeps the plural noun (`1 pair skipped` is the other rule).
+    assert _receipt(result) == "retired 1 · 1 couplings removed · now 0 live"
+
+
+def test_a_retire_that_retires_nothing_says_retired_zero_and_only_drains(lane):
+    """§6.3's carve-out: `retired 0` alone on a live set, `retired 0 · now 0 live`
+    when the addressed set ends drained — and a `(source, word)` address with no
+    `setCreated` record is `unknown set or word` instead."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+
+    live = lane.write(operation="retire", set=created["set_id"], retire=[])
+    assert _receipt(live) == "retired 0"
+    lane.write(operation="retire", set=created["set_id"], retire=[rival])
+    drained = lane.write(operation="retire", set=created["set_id"], retire=[])
+    assert _receipt(drained) == "retired 0 · now 0 live"
+
+    # A DRAINED but RECORDED set is NOT `unknown set or word` (§7.1): the retry of
+    # a completed retire must reach §6.3's carve-out, or the caller is told the set
+    # does not exist and has no route to discover it (a drained set is not
+    # resolvable, so `browse` cannot show its id).
+    again = lane.write(operation="retire", word="competesWith", source=me,
+                       retire=[])
+    assert again["ok"], _receipt(again)
+    assert _receipt(again) == "retired 0 · now 0 live"
+
+    # The NO-RECORD state is the one that refuses.
+    missing = lane.write(operation="retire", word="competesWith",
+                         source=lane.point("Mem0"), retire=[])
+    assert not missing["ok"]
+    assert cs.REFUSAL_UNKNOWN_SET in _receipt(missing)
+
+
+def test_an_unknown_set_id_is_unknown_set_or_word(lane):
+    """§7.6: an id with NO `setCreated` record is `unknown set or word`; a recorded
+    id of the right kind that merely has no live member is NOT."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+
+    absent = lane.write(operation="retire", set="cs_does_not_exist", retire=[])
+    assert not absent["ok"]
+    assert cs.REFUSAL_UNKNOWN_SET in _receipt(absent)
+
+    lane.write(operation="retire", set=created["set_id"], retire=[rival])
+    # Drained, but the record exists: a READ returns the empty receipt.
+    empty = lane.read(read="competitors", set=created["set_id"])
+    assert empty["ok"]
+    assert empty["receipt"] == "0 competitors"
+
+
+def test_set_is_a_schema_error_on_add_merge_and_browse(lane):
+    """§7.1: `set` on `add`/`merge`/`browse` is a schema usage error — the parameter
+    is not accepted for those operations, it emits NO refusal text, and it is not one
+    of §7.6's fifteen states."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+
+    for operation in ("add", "merge"):
+        with pytest.raises(cs.SchemaUsageError):
+            lane.write(operation=operation, set=created["set_id"], word="competesWith",
+                       source=me, members=[rival])
+    with pytest.raises(cs.SchemaUsageError):
+        lane.read(read="browse", set=created["set_id"])
+
+
+def test_schema_usage_errors_emit_no_refusal_text(lane):
+    """§7.4: `members: []`, `participants` with neither `set` nor `source`, and
+    `decision` with neither `set` nor `decision` fail schema validation — they are
+    usage errors, never a §7.6 state and never a silent empty answer."""
+    me = lane.product()
+
+    with pytest.raises(cs.SchemaUsageError):
+        lane.write(operation="add", word="competesWith", source=me, members=[])
+    with pytest.raises(cs.SchemaUsageError):
+        lane.write(operation="add", word="nonsense", source=me, members=["x"])
+    with pytest.raises(cs.SchemaUsageError):
+        lane.read(read="participants")
+    with pytest.raises(cs.SchemaUsageError):
+        lane.read(read="decision")
+    with pytest.raises(cs.SchemaUsageError):
+        lane.read(read="browse", source=me)
+    with pytest.raises(cs.SchemaUsageError):
+        lane.read(read="not-a-selector")
+
+
+def test_a_source_omitted_write_resolves_the_seeded_organisation_anchor(lane):
+    """§9 `source-omitted write`: `add` with `source` omitted resolves the seeded
+    organisation anchor; an anchor-less graph fires `anchor absent` and writes
+    nothing."""
+    from tortoise.onboarding import seed
+
+    absent = lane.write(operation="add", word="competesWith",
+                        members=[lane.point("Primitive")])
+    assert not absent["ok"]
+    assert cs.REFUSAL_ANCHOR_ABSENT in _receipt(absent)
+    assert lane.set_records() == []
+
+    org = lane.sdk.create_entity(
+        "subject", "Acme Corp", subjectKind=seed.ORG_ANCHOR_KIND,
+        org_id="org_1")["node"]["id"]
+    result = lane.write(operation="add", word="competesWith",
+                        members=[lane.point("Primitive")])
+    assert result["ok"], result
+    assert lane.members(org) != []
+
+    read = lane.read(read="competitors")
+    assert read["receipt"].splitlines()[0] == "1 competitor"
+
+
+def test_an_ambiguous_anchor_lists_both_ids_when_the_names_collide(lane):
+    """§7.6 `anchor ambiguous`: distinguishable by name, or — when the names
+    collide — only by id, so the ids are shown."""
+    from tortoise.onboarding import seed
+
+    for name, org_ref in (("Acme Corp", "a"), ("Umbrella Inc", "b")):
+        lane.sdk.create_entity("subject", name,
+                               subjectKind=seed.ORG_ANCHOR_KIND,
+                               org_id=org_ref)
+
+    result = lane.read(read="competitors")
+
+    assert not result["ok"]
+    assert cs.REFUSAL_ANCHOR_AMBIGUOUS in _receipt(result)
+    assert "2 organisation anchors are recorded" in _receipt(result)
+    for name in ("Acme Corp", "Umbrella Inc"):
+        assert name in _receipt(result)
+    assert "say which is us" in _receipt(result)
+
+
+def test_a_decision_addressed_by_set_carries_both_halves(lane):
+    """§9: `decision` with `set` present resolves the decision event from that
+    set's `setCreated.source` and reads `chosen` at that source, so the receipt
+    always carries BOTH halves; a supplied `decision` is ignored."""
+    decision = lane.event("q3")
+    build, buy = lane.point("build"), lane.point("buy")
+    options = lane.write(operation="add", word="options", source=decision,
+                         members=[build, buy])
+    lane.write(operation="add", word="chosen", source=decision, members=[buy])
+
+    receipt = lane.read(read="decision", set=options["set_id"],
+                        decision="ignored")["receipt"]
+
+    assert receipt.splitlines()[0] == "options: 2 (nand) · chosen: 1 — buy"
+
+
+def test_a_set_addressed_read_tests_the_word_first(lane):
+    """§9 `set-addressed read word`: each read accepts only its own word's set —
+    a mismatch is `unknown set or word`, so `competitors(set=<participants set>)`
+    never returns a count under the wrong label."""
+    market = lane.market()
+    participants = lane.write(
+        operation="add", word="participants", source=market,
+        members=[lane.point("Tortoise")])
+
+    mismatched = lane.read(read="competitors", set=participants["set_id"])
+    assert not mismatched["ok"]
+    assert cs.REFUSAL_UNKNOWN_SET in _receipt(mismatched)
+
+    matched = lane.read(read="participants", set=participants["set_id"])
+    assert matched["ok"]
+    assert matched["receipt"].splitlines()[0] == "1 candidates · not competitors"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The reads — §9: reads · read-line templates · read filtering
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_browse_prints_one_line_per_set_with_its_set_id(lane):
+    """§9 `reads`: browse returns one line per set carrying its `setId`, plus a
+    summary line; an empty graph names the call that starts a landscape."""
+    empty = lane.read(read="browse")
+    assert empty["receipt"] == (
+        'no sets recorded · start one with set(operation="add", '
+        'source=<your product>, members=[…], word="competesWith")')
+
+    me = lane.product()
+    market = lane.market("dev tools")
+    first = lane.write(operation="add", word="competesWith", source=me,
+                       members=[lane.point("Primitive")])
+    second = lane.write(operation="add", word="participants", source=market,
+                        members=[lane.point("Mem0"), lane.point("Zep")])
+
+    lines = lane.read(read="browse")["receipt"].splitlines()
+    assert f"Tortoise | competesWith | nand | 1 member | {first['set_id']}" in lines
+    assert f"dev tools | participants | none | 2 members | {second['set_id']}" in lines
+    assert lines[-1] == "2 sets · 3 members across them"
+
+
+def test_competitors_counts_and_names_the_shared_sets(lane):
+    """§9 `reads` + `read-line templates`: each competitor line carries its
+    shared-set count, the zero form is `shares 0 sets with us`, and the line NEVER
+    uses the `in <word>` template."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    lane.write(operation="add", word="partner", source=other_product(lane),
+               members=[lane.point("Acme")])
+
+    lines = lane.read(read="competitors", source=me)["receipt"].splitlines()
+    assert lines[0] == "1 competitor"
+    assert lines[1] == "Primitive · shares 1 set with us: competesWith (Tortoise)"
+    assert " · in " not in lines[1]
+
+
+def other_product(lane, name="El Dato"):
+    return lane.product(name)
+
+
+def test_a_competitors_read_against_a_source_with_no_set_is_an_empty_receipt(lane):
+    """§9 `reads`: never `unknown set or word` — an empty receipt, and the candidate
+    form keeps its discriminator so a candidate count is not read as a competitor
+    count."""
+    me = lane.product()
+    market = lane.market()
+
+    assert lane.read(read="competitors", source=me)["receipt"] == "0 competitors"
+    assert lane.read(read="participants", source=market)["receipt"] == (
+        "0 candidates · not competitors")
+
+
+def test_participants_names_candidates_with_the_source_not_the_set_id(lane):
+    """§9 `read-line templates`: a participants line is `<member> · in participants
+    (<source>)` — the source, not the setId — and candidates are never called
+    competitors."""
+    market = lane.market("agent memory")
+    lane.write(operation="add", word="participants", source=market,
+               members=[lane.point("Tortoise"), lane.point("Primitive")])
+
+    receipt = lane.read(read="participants", source=market)["receipt"]
+    lines = receipt.splitlines()
+    assert lines[0] == "2 candidates · not competitors"
+    assert "Tortoise · in participants (agent memory)" in lines
+    # A candidate is never rendered by the competitors template.
+    assert "· shares " not in receipt
+
+
+def test_a_draft_member_is_shown_and_labelled(lane):
+    """§9 `read filtering`: a `draft` member is RETURNED for labelling rather than
+    hidden — `include_draft=True` on the shipped currency predicate — and it prices
+    no pairs until promoted."""
+    me = lane.product()
+    draft = lane.point("maybe a rival", status="draft")
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[draft])
+
+    assert result["ok"], result
+    # A draft is in `N members` and prices NOTHING until promoted (§6.3).
+    assert _receipt(result) == "set created · 1 member · nand · competesWith"
+    assert lane.operators(label="competesWith") == []
+    assert "maybe a rival" in lane.read(read="competitors", source=me)["receipt"]
+
+
+def test_hidden_members_are_bucketed_by_the_word_that_hid_them(lane):
+    """§9 `read filtering`: each bucket counted and named — a terminal status, a
+    closed position, and a hard-deleted member folded as `retired`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+
+    closed = lane.point("a closed thing")
+    lane.query("MATCH (n:Point {id:$id}) SET n.isClosed = true", id=closed)
+    lane.write(operation="add", word="competesWith", source=me, members=[closed])
+
+    lane.write(operation="retire", word="competesWith", source=me, retire=[rival])
+
+    receipt = lane.read(read="competitors", source=me)["receipt"]
+    assert receipt.splitlines()[0] == "0 competitors"
+    assert "1 ended (closed 1)" in receipt
+    assert "Primitive" not in receipt
+
+    # A member whose NODE disappears (a partial close, or a hard delete that
+    # bypassed the cascade) folds as `retired`, never as a live member with no node.
+    ghost = lane.point("a ghost")
+    lane.write(operation="add", word="competesWith", source=me, members=[ghost])
+    lane.query("MATCH (n:Point {id:$id}) DETACH DELETE n", id=ghost)
+    receipt = lane.read(read="competitors", source=me)["receipt"]
+    # Both hidden members are still counted, each by the word that hid it — the
+    # journal's `retired` for the ghost, `closed` for the position end.
+    assert "2 ended (closed 1, retired 1)" in receipt
+
+
+def test_a_listed_source_with_two_sets_addresses_each_by_set(lane):
+    """§7.4/§9 `drained then extended`: a drained set is not resolvable, so the next
+    `add` MINTS a new setId and reports `set created`; the drained id still answers
+    a `set`-addressed read with the empty receipt."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    old = lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    lane.write(operation="retire", set=old["set_id"], retire=[rival])
+
+    fresh = lane.write(operation="add", word="competesWith", source=me,
+                       members=[lane.point("Mem0")])
+
+    assert fresh["set_id"] != old["set_id"]
+    assert _receipt(fresh).startswith("set created · 1 member")
+    browse = lane.read(read="browse")["receipt"].splitlines()
+    assert len([line for line in browse if "competesWith" in line]) == 1
+    assert lane.read(read="competitors", set=old["set_id"])["receipt"] == (
+        "0 competitors")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Merge — §9: merge · merge on a set it drains · interrupted merge, re-run
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_merge_reports_both_halves_in_one_receipt(lane):
+    """§9 `merge`: one receipt carrying every event, retire-first; the coupling
+    counts are ACTUAL pair operations, not a net delta."""
+    me = lane.product()
+    rivals = [lane.point(name) for name in
+              ("Primitive", "Mem0", "Zep", "Anthropic", "Cohere")]
+    lane.write(operation="add", word="competesWith", source=me, members=rivals)
+    merged = lane.point("Primitive-Mem0")
+    assert len(lane.operators(label="competesWith")) == 15  # 5 + C(5,2)
+
+    result = lane.write(operation="merge", word="competesWith", source=me,
+                        members=[merged], retire=[rivals[0], rivals[1]])
+
+    assert result["ok"], result
+    # The COUPLING counts are actual pair operations, never a net delta: retiring
+    # two of five removes every pair incident to either (2 source pairs + the pair
+    # between them + 3 + 3 = 9), and adding one to the remaining three adds
+    # 4 (1 source pair + 3 member pairs): 6 → 10.
+    assert _receipt(result) == (
+        "retired 2 · added 1 · 9 couplings removed · 4 couplings added · "
+        "now 4 live · merging into " + me)
+    assert len(lane.operators(label="competesWith")) == 4 + 6
+
+
+def test_a_merge_that_drains_the_set_keeps_its_entry_set_id(lane):
+    """§9 `merge on a set it drains`: retiring EVERY live member and adding in the
+    SAME call completes on the set's ENTRY setId — no second `setCreated` row, and
+    the receipt is the NON-create form ending `merging into <entity>`."""
+    me = lane.product()
+    one, two = lane.point("Primitive"), lane.point("Mem0")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[one, two])
+    records_before = len(lane.set_records(cs.SET_CREATED))
+
+    result = lane.write(operation="merge", word="competesWith", source=me,
+                        members=[lane.point("MergedCo")], retire=[one, two])
+
+    assert result["ok"], result
+    assert result["set_id"] == created["set_id"]
+    assert "merging into" in _receipt(result)
+    assert "set created" not in _receipt(result)
+    assert len(lane.set_records(cs.SET_CREATED)) == records_before
+
+
+def test_an_interrupted_merge_rerun_is_a_create_on_a_new_set_id(lane):
+    """§9 `interrupted merge, re-run`: a merge whose retire half drained the set and
+    then died re-runs as a CREATE (`set created · 1 member · …`) under a NEW setId,
+    never as `merging into …`."""
+    me = lane.product()
+    one = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[one])
+    # The interrupt, reproduced at its observable state: the retire half landed.
+    lane.write(operation="retire", set=created["set_id"], retire=[one])
+
+    result = lane.write(operation="merge", word="competesWith", source=me,
+                        members=[lane.point("MergedCo")], retire=[])
+
+    assert result["ok"], result
+    assert result["set_id"] != created["set_id"]
+    assert _receipt(result).startswith("set created · 1 member · nand · competesWith")
+    assert "merging into" not in _receipt(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Currency — §9: expansion on promotion · expansion DIFF · terminal doors ·
+# direct currency write · non-current source · resurrection
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_expansion_on_promotion_prices_a_draft_member(lane):
+    """§9 `expansion on promotion`: a `draft` member has no pairs; on promotion its
+    pairs appear with NO second set write, counted in that currency write's own
+    receipt."""
+    me = lane.product()
+    live = lane.point("Primitive")
+    draft = lane.point("Mem0", status="draft")
+    lane.write(operation="add", word="competesWith", source=me,
+               members=[live, draft])
+    assert len(lane.operators(label="competesWith")) == 1  # source↔live only
+
+    reply = lane.sdk.update_knowledge(draft, status="live")
+
+    assert reply.get("choice_sets") == "2 couplings added · promoting " + draft
+    assert len(lane.operators(label="competesWith")) == 3  # 2 + C(2,2)
+
+
+def test_expansion_skips_a_conflicting_pair_and_reports_the_reason(lane):
+    """§9 `expansion on promotion`: a pair another set prices with a DIFFERENT
+    mechanism is SKIPPED and reported in the receipt, not written — and the
+    couplings it did add are counted in the same receipt."""
+    me = lane.product()
+    keeper = lane.point("Primitive")
+    draft = lane.point("Mem0", status="draft")
+    lane.write(operation="add", word="competesWith", source=me,
+               members=[keeper, draft])
+    assert len(lane.operators(label="competesWith")) == 1  # source↔keeper only
+    # A conflicting operator over the member↔member pair the promotion will price:
+    # IMPL, and it belongs to no set. (The mechanism set is CLOSED, so the pair
+    # cannot carry the set's NAND — that is exactly what the skip reports.)
+    lane.sdk._create_operator("IMPL", keeper, [draft])
+
+    reply = lane.sdk.update_knowledge(draft, status="live")
+    note = reply.get("choice_sets") or ""
+
+    assert "1 couplings added" in note, reply
+    assert "1 pair skipped (priced by operator" in note, reply
+    assert "promoting" in note
+    assert len(lane.operators(label="competesWith")) == 2  # source↔draft added
+
+
+# 2. the DIFF test membership assertion
+
+
+
+def test_expansion_is_a_diff_that_keeps_the_operator_id_and_mitigations(lane):
+    """§9 `expansion DIFF`: after a promotion that KEEPS a pair, that pair still
+    carries the SAME operator id and its mitigations; only pairs the fold no longer
+    produces are deleted and counted."""
+    me = lane.product()
+    keeper = lane.point("Primitive")
+    draft = lane.point("Mem0", status="draft")
+    lane.write(operation="add", word="competesWith", source=me, members=[keeper])
+    lane.write(operation="add", word="competesWith", source=me, members=[draft])
+    (op_id,) = lane.query(
+        "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'competesWith' "
+        "AND m.id = $id RETURN o.id", id=keeper)[0]
+    mitigation = lane.point("why they exclude each other")
+    lane.query("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
+               "MERGE (o)-[:mitigated_by]->(m)", m=mitigation, o=op_id)
+
+    lane.sdk.update_knowledge(draft, status="live")
+
+    still = lane.query(
+        "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'competesWith' "
+        "AND m.id = $id RETURN o.id", id=keeper)
+    assert op_id in [row[0] for row in still], (
+        "the pair the fold still produces must keep its operator id")
+    damped = lane.query(
+        "MATCH (o:Point {id:$o})-[:mitigated_by]->(m:Point) RETURN m.id", o=op_id)
+    assert [row[0] for row in damped] == [mitigation]
+
+
+def test_a_retracted_member_loses_its_pairs_and_they_are_counted(lane):
+    """§9 `terminal doors`: `retract` re-derives exactly as `deprecate` does — a
+    retracted member's pairs are deleted and counted, and no operator retains a
+    member every read hides."""
+    me = lane.product()
+    one, two = lane.point("Primitive"), lane.point("Mem0")
+    lane.write(operation="add", word="competesWith", source=me, members=[one, two])
+    assert len(lane.operators(label="competesWith")) == 3
+
+    reply = lane.sdk.update_knowledge(one, valid_until="2026-01-01")
+
+    assert reply.get("choice_sets") == "2 couplings removed · retracting " + one
+    assert len(lane.operators(label="competesWith")) == 1
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
+        "1 competitor")
+
+
+def test_a_deprecated_member_is_hidden_and_its_pairs_removed(lane):
+    """§9 `direct currency write`: deprecating a member directly deletes only that
+    set's pair operators and counts them."""
+    me = lane.product()
+    one, two = lane.point("Primitive"), lane.point("Mem0")
+    lane.write(operation="add", word="competesWith", source=me, members=[one, two])
+
+    reply = lane.sdk.update_knowledge(one, status="deprecated")
+
+    assert (reply.get("choice_sets") or "").startswith("2 couplings removed")
+    assert (reply.get("choice_sets") or "").endswith("deprecating " + one)
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines() == [
+        "1 competitor",
+        "Mem0 · shares 1 set with us: competesWith (Tortoise)",
+        "1 ended (deprecated 1)",
+    ]
+
+
+def test_a_renamed_member_says_sets_unchanged(lane):
+    """§9 `entity rename`: emits `sets unchanged` and touches no set."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    before = lane.operators()
+
+    reply = lane.sdk.update_knowledge(rival, summary="a renamed rival")
+
+    assert reply.get("choice_sets") == cs.RENAME_RECEIPT
+    assert lane.operators() == before
+    assert lane.members(me) == [rival]
+
+
+def test_a_non_current_source_projects_no_pairs_and_still_renders(lane):
+    """§9 `non-current source`, both directions: 0 pairs, the browse line carries the
+    source's terminal word, members counted not bucketed — and on that source's
+    PROMOTION its pairs are added and counted, with no second `set` write."""
+    # Direction 1 — a NON-CURRENT source projects no pairs, and its promotion adds
+    # them. A `draft` source is the non-current state for which the entity door
+    # still offers a route back (a terminal `:Object` is final by ONTOLOGY §4.3, and
+    # that refusal is the entity door's, not this feature's).
+    draft_source = lane.sdk.create_entity(
+        "object", "El Dato", objectKind="product-strategy:product",
+        status="draft")["node"]["id"]
+    rivals = [lane.point("Primitive"), lane.point("Mem0")]
+    lane.write(operation="add", word="competesWith", source=draft_source,
+               members=rivals)
+    assert lane.operators(label="competesWith") == [], (
+        "a non-current source projects NO pairs")
+
+    reply = lane.sdk.update_knowledge(draft_source, status="live")
+
+    assert (reply.get("choice_sets") or "") == (
+        "3 couplings added · promoting " + draft_source)
+    assert len(lane.operators(label="competesWith")) == 3
+
+    # Direction 2 — a TERMINAL source deletes the whole set's pairs and its
+    # memberships still render: the browse line carries the source's own terminal
+    # word, and the members are COUNTED, not bucketed (they themselves are current).
+    me = lane.product()
+    lane.write(operation="add", word="competesWith", source=me, members=rivals)
+
+    reply = lane.sdk.update_knowledge(me, status="deprecated")
+
+    assert (reply.get("choice_sets") or "") == (
+        "3 couplings removed · deprecating " + me)
+    assert len(lane.operators(label="competesWith")) == 3  # only the other set's
+    browse = lane.read(read="browse")["receipt"]
+    assert "Tortoise (deprecated) | competesWith | nand | 2 members |" in browse
+    assert "ended" not in browse
+
+
+def test_a_resurrected_member_is_live_again_with_re_derived_couplings(lane):
+    """§9 `resurrection`: retire a member, then add it again → live again, its
+    couplings re-derived and counted."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+    lane.write(operation="retire", set=created["set_id"], retire=[rival])
+    assert lane.operators(label="competesWith") == []
+
+    again = lane.write(operation="add", word="competesWith", source=me,
+                       members=[rival])
+
+    assert again["ok"], again
+    assert _receipt(again).startswith("set created · 1 member")
+    assert len(lane.operators(label="competesWith")) == 1
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Deletes — §9: deleted member · deleted source
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_deleting_a_member_closes_every_set_it_was_in(lane):
+    """§9 `deleted member`: a member live in two sets (a NAND and a `none`) writes
+    `memberRetired` for BOTH setIds, deletes both sets' incident pairs, and leaves
+    no operator input dangling."""
+    me = lane.product()
+    acme = lane.point("Acme")
+    lane.write(operation="add", word="competesWith", source=me, members=[acme])
+    lane.write(operation="add", word="partner", source=me, members=[acme])
+    reply = lane.sdk.delete_knowledge(acme)
+    assert reply is True
+
+    assert lane.operators() == []
+    retirements = lane.query(
+        "MATCH (e:GraphEvent) WHERE e.type = 'MemberRetired' RETURN e.payload")
+    assert len(retirements) == 2
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
+        "0 competitors")
+    for line in lane.read(read="competitors", source=me)["receipt"].splitlines():
+        assert "Acme" not in line
+
+
+def test_deleting_a_source_closes_every_set_and_frees_the_key(lane):
+    """§9 `deleted source`: the fold of EVERY setId sourced at the entity is closed,
+    every one's operators are deleted and counted with the distinct mitigations lost,
+    `(source, word)` becomes free, `browse` stops rendering it, and re-creating that
+    id does not revive it."""
+    me = lane.product()
+    rivals = [lane.point("Primitive"), lane.point("Mem0")]
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=rivals)
+    lane.write(operation="add", word="partner", source=me, members=[rivals[0]])
+    assert len(lane.operators()) == 3
+
+    reply = lane.sdk.delete_knowledge(me)
+    assert reply is True
+
+    assert lane.operators() == [], "every set's operators are deleted"
+    closed = lane.query(
+        "MATCH (e:GraphEvent) WHERE e.type = 'MemberRetired' RETURN e.payload")
+    assert len(closed) == 3, "every live member of EVERY set sourced there"
+    assert lane.read(read="browse")["receipt"].startswith("no sets recorded")
+    assert lane.read(read="competitors", set=created["set_id"])["receipt"] == (
+        "0 competitors")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The fold — §9: rebuild parity · concurrency · ambiguity
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_rebuild_reproduces_membership_liveness_and_charge(lane):
+    """§9 `rebuild parity`: after `rebuild_all` a set's membership, liveness and
+    charge are identical — including a set the journal saw retire then re-add."""
+    me = lane.product()
+    keep, gone, back = (lane.point(n) for n in ("Primitive", "Mem0", "Zep"))
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[keep, gone])
+    lane.write(operation="retire", set=created["set_id"], retire=[gone])
+    lane.write(operation="add", word="competesWith", source=me, members=[back])
+    before = lane.read(read="browse")["receipt"]
+    competitors_before = lane.read(read="competitors", source=me)["receipt"]
+
+    lane.rebuild()
+
+    assert lane.read(read="browse")["receipt"] == before
+    assert lane.read(read="competitors", source=me)["receipt"] == competitors_before
+    assert len(lane.operators(label="competesWith")) == 3
+
+
+def test_a_rebuild_keeps_two_sets_per_pair_distinguishable(lane):
+    """§9 `rebuild parity`: the journal's operator ids match the recreated
+    operators, so retiring one set's member deletes exactly THAT set's operators and
+    leaves the peer's coupling live."""
+    me = lane.product()
+    other = lane.product("El Dato")
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    lane.write(operation="add", word="competesWith", source=other, members=[rival])
+    assert len(lane.operators(label="competesWith")) == 2
+
+    lane.rebuild()
+
+    result = lane.write(operation="retire", word="competesWith", source=other,
+                        retire=[rival])
+
+    # ⛔ §6.3 pins ONE noun for couplings — `couplings`, never `coupling` — so the
+    # singular count keeps the plural noun (`1 pair skipped` is the other rule).
+    assert _receipt(result) == "retired 1 · 1 couplings removed · now 0 live"
+    assert len(lane.operators(label="competesWith")) == 1
+    assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
+        "1 competitor")
+
+
+def test_a_journal_records_the_fold_needs_are_replayed_not_dropped(lane):
+    """§9 `rebuild parity` (the carrier half): the `:GraphEvent` store is wiped by a
+    rebuild and re-written from the journal, and the `hasMember` edges come back, so
+    a rebuilt set is the same set — not "no sets recorded" over live memberships."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+
+    lane.rebuild()
+
+    assert lane.set_records() != []
+    assert lane.members(me) == [rival]
+    assert len(lane.operators(label="competesWith")) == 1
+
+
+def test_two_simultaneous_appends_in_one_process_mint_one_set(lane):
+    """§9 `concurrency`: two simultaneous appends IN ONE PROCESS → one set (the
+    resolve-or-mint lock)."""
+    me = lane.product()
+    rivals = [lane.point(f"rival {i}") for i in range(4)]
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def append(member):
+        try:
+            results.append(lane.write(operation="add", word="competesWith",
+                                      source=me, members=[member]))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=append, args=(m,)) for m in rivals]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors, errors
+    assert all(r["ok"] for r in results), results
+    assert len({r["set_id"] for r in results}) == 1
+    assert len(lane.set_records(cs.SET_CREATED)) == 1
+    assert len(lane.members(me)) == 4
+
+
+def test_a_duplicate_set_is_refused_by_name_and_repairable_by_set(lane):
+    """§9 `concurrency residual`: a duplicate is detectable as two live sets sharing
+    `(source, word)`; mint-or-find REFUSES naming both ids and EACH candidate's live
+    members (the only listing a word with no read selector has), and the repair —
+    `retire(set=<dupId>, retire=[<those ids>])` — clears it."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+
+    # The cross-process duplicate, reproduced at its observable state: a second live
+    # set over one (source, word), which only a cross-process race can produce.
+    duplicate = "cs_duplicate"
+    cs._emit_journal(lane.sdk, cs.SET_CREATED, duplicate, source=me,
+                     word="competesWith", charge="NAND")
+    cs._emit_journal(lane.sdk, cs.MEMBER_ADDED, duplicate, member=rival,
+                     operator_ids=[])
+
+    refused = lane.write(operation="add", word="competesWith", source=me,
+                         members=[lane.point("Mem0")])
+
+    assert not refused["ok"]
+    assert cs.REFUSAL_AMBIGUOUS_SET in _receipt(refused)
+    assert duplicate in _receipt(refused)
+    assert rival in _receipt(refused)
+
+    repair = lane.write(operation="retire", set=duplicate, retire=[rival])
+    assert repair["ok"], repair
+    after = lane.write(operation="add", word="competesWith", source=me,
+                       members=[lane.point("Mem0")])
+    assert after["ok"], after
+    assert "set reused" in _receipt(after)
+
+
+def test_a_partial_close_is_not_resolvable_and_the_next_add_mints(lane):
+    """§9 `partial close (stale id)`: a set whose fold rows are live but whose source
+    carries NO `hasMember` edge is not resolvable, is not rendered by `browse`, and
+    does not make `(source, word)` ambiguous — so the next `add` emits
+    `set created`, and the write that puts the edge back is what revives it."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    created = lane.write(operation="add", word="competesWith", source=me,
+                         members=[rival])
+    # The partial close: the fold rows survive, the identity arm's edges are gone.
+    lane.query("MATCH (s)-[r:hasMember]->() WHERE s.id = $id DELETE r", id=me)
+    assert lane.read(read="browse")["receipt"].startswith("no sets recorded")
+
+    result = lane.write(operation="add", word="competesWith", source=me,
+                        members=[lane.point("Mem0")])
+
+    assert result["ok"], result
+    assert _receipt(result).startswith("set created")
+    assert result["set_id"] != created["set_id"]
+    rendered = lane.read(read="browse")["receipt"]
+    assert rendered.count("competesWith") == 2, rendered
+
+    # ... and from the NEXT call on, a genuine ambiguity exists (both ids pass the
+    # two-arm predicate), which is exactly the state §7.6's repair addresses.
+    ambiguous = lane.write(operation="add", word="competesWith", source=me,
+                           members=[lane.point("Zep")])
+    assert not ambiguous["ok"]
+    assert cs.REFUSAL_AMBIGUOUS_SET in _receipt(ambiguous)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Review round 1 — the five behaviours a user would hit
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_a_shared_set_we_do_not_source_still_counts_as_shared(lane):
+    """§3/§7.4: "the number of live sets whose membership contains BOTH" — a
+    `participants` set is sourced by a MARKET, never by us, so a source-filtered
+    count would render §7.4's own example as `shares 0 sets with us`."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    market = lane.market("agent memory")
+    lane.write(operation="add", word="competesWith", source=me, members=[rival])
+    lane.write(operation="add", word="participants", source=market,
+               members=[me, rival])
+
+    reply = lane.read(read="competitors", source=me)
+    assert reply["ok"], reply
+    lines = reply["receipt"].splitlines()
+    rival_line = next(ln for ln in lines if ln.startswith("Primitive"))
+    assert "shares 2 sets with us" in rival_line, lines
+    assert "participants (agent memory)" in rival_line, rival_line
+
+
+def test_a_merge_cannot_leave_two_options_ratified(lane):
+    """§5/§7.6: `two ratified options` is a GRAMMAR state, judged before any write
+    on EVERY operation — a `merge` that adds a second member of the decision's
+    `NAND` options set is the same state as an `add`."""
+    decision = lane.event("q3 decision")
+    build = lane.point("build")
+    buy = lane.point("buy")
+    lane.write(operation="add", word="options", source=decision,
+               members=[build, buy])
+    lane.write(operation="add", word="chosen", source=decision, members=[build])
+
+    reply = lane.write(operation="merge", word="chosen", source=decision,
+                       members=[buy], retire=[])
+    assert not reply["ok"], reply
+    assert cs.REFUSAL_TWO_RATIFIED in _receipt(reply), reply
+    # …and nothing was written: `build` is still the only ratified option.
+    assert lane.members(decision) is not None
+    chosen = lane.read(read="decision", decision=decision)
+    assert "chosen: 1" in chosen["receipt"], chosen
+
+
+def test_two_pairs_skipped_for_one_reason_render_one_clause():
+    """§6.3 pins `N pairs skipped · <reason>` — two pairs skipped for the SAME
+    cause must aggregate into ONE clause.
+
+    Driven at the receipt, because the engine reaches this state only through an
+    identifier-less reason (a bare edge), and a bare edge cannot be written
+    through a door here. The receipt IS the product behaviour: before the fix the
+    renderer emitted one `1 pair skipped` clause per PAIR, which is a shape §6.3
+    does not list and reports the count wrong.
+    """
+    from tortoise.choice_sets import _receipt
+
+    reason = "carries a bare NAND edge"
+    line = _receipt(skipped=[(1, reason), (1, reason)],
+                    label="deprecating product:acme-memory")
+
+    assert "2 pairs skipped · " + reason in line, line
+    assert line.count("pairs skipped") == 1, (
+        f"two pairs with one cause must be ONE clause, not one per pair: {line!r}")
+    # …and the combined form keeps the parenthesised shape.
+    combined = _receipt(couplings_added=1, skipped=[(1, reason), (1, reason)],
+                        label="promoting product:zep")
+    assert combined.count("pairs skipped") == 1, combined
+    assert f"2 pairs skipped ({reason})" in combined, combined
+
+
+def test_a_delete_publishes_its_coupling_receipt_to_the_caller(lane):
+    """§6.3/§9 `deleted member`: the counts must reach the caller, not only a log
+    line. `delete_knowledge` returns a bool, so the additive seam is the instance
+    attribute this asserts."""
+    me = lane.product()
+    rival = lane.point("Primitive")
+    keeper = lane.point("Mem0")
+    lane.write(operation="add", word="competesWith", source=me,
+               members=[rival, keeper])
+    assert len(lane.operators(label="competesWith")) == 3  # 2 members + 1 pair
+
+    lane.sdk.delete_knowledge(rival)
+
+    receipt = lane.sdk.last_choice_set_receipt
+    assert receipt, "the cascade receipt must be published on the instance"
+    assert "couplings removed" in receipt, receipt
+    assert "deleting point:" in receipt, receipt
+    assert len(lane.operators(label="competesWith")) == 1  # keeper only

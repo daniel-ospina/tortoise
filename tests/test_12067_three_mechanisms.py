@@ -46,6 +46,7 @@ from typing import ClassVar
 
 import pytest
 
+from tests._pack_declared_mechanism import pack_declares
 from tortoise.ep import (
     _MECHANISM_POTENTIALS,
     MECHANISM_REL_TYPES,
@@ -1281,7 +1282,13 @@ def test_the_disclosure_does_not_invent_a_meaning_the_PACK_leg_never_supplied(sd
     picks its preamble the same way.
     """
     a, b = _points(sdk)
-    warned = sdk._create_operator("coherence", a, [b], label="competesWith")
+    # ⛔ The NAND declaration is TEST-LOCAL (#15195): the shipped `competesWith`
+    # row is now `declarationOnly` with NO mechanism (competition is a charged
+    # SET), so it can no longer serve as "a pack relation declared mechanism:
+    # NAND". The warning under test — a pack leg is addressed as a DECLARATION, not
+    # as a meaning the call never carried — is unchanged.
+    with pack_declares("competesWith", "NAND"):
+        warned = sdk._create_operator("coherence", a, [b], label="competesWith")
     msgs = [w for w in (warned.get("warnings") or [])
             if w.get("code") == "mechanism_mismatch"]
     assert msgs, warned.get("warnings")
@@ -1685,8 +1692,10 @@ def test_a_MIXED_contradiction_does_not_invent_a_meaning(sdk):
     the mixed case.
     """
     a, b = _points(sdk)
-    out = sdk._create_operator(
-        "coherence", a, [b], label="competesWith", semantics="supports")
+    # The pack leg's NAND is TEST-LOCAL (#15195) — the shipped row declares none.
+    with pack_declares("competesWith", "NAND"):
+        out = sdk._create_operator(
+            "coherence", a, [b], label="competesWith", semantics="supports")
     msgs = [w for w in (out.get("warnings") or [])
             if w.get("code") == "mechanism_mismatch"]
     assert msgs, out.get("warnings")
@@ -1775,8 +1784,10 @@ def test_the_disclosure_is_TRUE_for_the_NEUTRAL_direction(sdk):
     `-` — so the arm is now gated on the resolved direction.
     """
     a, b = _points(sdk)
-    out = sdk._create_operator(
-        "coherence", a, [b], label="competesWith", semantics="related")
+    # The pack leg's NAND is TEST-LOCAL (#15195) — the shipped row declares none.
+    with pack_declares("competesWith", "NAND"):
+        out = sdk._create_operator(
+            "coherence", a, [b], label="competesWith", semantics="related")
     msgs = [w for w in (out.get("warnings") or [])
             if w.get("code") == "mechanism_mismatch"]
     assert msgs, out.get("warnings")
@@ -1786,8 +1797,9 @@ def test_the_disclosure_is_TRUE_for_the_NEUTRAL_direction(sdk):
 
     # …and a PROPAGATING direction still gets the necessity sentence.
     c, d = _points(sdk)
-    out2 = sdk._create_operator(
-        "coherence", c, [d], label="competesWith", semantics="produces")
+    with pack_declares("competesWith", "NAND"):
+        out2 = sdk._create_operator(
+            "coherence", c, [d], label="competesWith", semantics="produces")
     text2 = next(w["message"] for w in (out2.get("warnings") or [])
                  if w.get("code") == "mechanism_mismatch")
     assert "prices NOTHING" not in text2, text2
