@@ -29,9 +29,14 @@ an owner decision at the Scope gate (§11).
 > (`25b84d6599`) — cite its *section title* and `OVERRIDES:` marker, never the arithmetic.
 >
 > ⚠️ **Quote discipline.** Three owner statements in this document come from **this lane's dispatch**,
-> not from any repo artifact or issue (verified: `#14936` has **zero comments**). They are marked
+> not from any repo artifact or issue (**verified 2026-12-01**: `#14936` had **zero comments**). They are marked
 > *(relayed)* wherever quoted and are carried onto the issue per §3.3. A quote with no recorded home is
 > not evidence; it is a report.
+>
+> ⚠️ **Stale as of 2026-12-07, and the relay it asked for has been posted.** `#14936` now carries **four**
+> comments, two of them DECISION RELAYs (comment `7484407697` and its correction). Read the "zero comments"
+> finding above as the **2026-12-01 state it was measured in**, not as the issue's present state — the
+> per-pack axis has since been relayed onto the issue and is no longer "relayed, not recorded".
 
 ---
 
@@ -220,8 +225,9 @@ exactly the asymmetry the test exists to prevent.
 Three owner statements are load-bearing here and **none is recorded in the repo**: the "operating model"
 framing (§1), the over-filtering loss statement (§7), and the axis question — *"we can organise per
 document source but perhaps is more per-pack? (core+packs)"* — which is quoted **here** because this is
-where the axis question is argued (§3.2 states the recorded scope it bears on). `#14936` has **zero
-comments** (verified). All three come from **this lane's dispatch**.
+where the axis question is argued (§3.2 states the recorded scope it bears on). `#14936` had **zero
+comments** when this was written (**verified 2026-12-01**; it now carries four, two of them DECISION
+RELAYs — see the ⚠️ note in the header). All three come from **this lane's dispatch**.
 
 **DECISION RELAY applies: they must be posted onto `#14936`** so the next lane reads them from the issue
 rather than re-deriving them from a session. Until that comment exists, the per-pack axis is a *question*,
@@ -551,3 +557,13 @@ not counted. All fixed.
 | # | finding | fix |
 |---|---|---|
 | 1 | P3 — the review log's own counts contradicted the review log (front matter said "3" cycles while four were logged; cycle 3's P2/P3 split was 5/1, not 4/2) | **the counts are DELETED, not incremented** — a self-referential process count re-stales on the next append (the same failure the pack-count rows chased four times). The front matter now points at the Appendix; the prose says "every review cycle logged in the Appendix"; cycle 3's split is corrected to 5 × P2 / 1 × P3 with the advisory row explicitly not counted |
+
+### Cycle 6 — post-hoc review at the PR's final head (fresh context)
+
+| # | finding | fix |
+|---|---|---|
+| 1 | P2 — a present-tense *"verified"* claim that is false at the head this was reviewed: *"`#14936` has **zero comments**"* appears at §0 and §3.3, while the issue now carries **four** comments, two of them DECISION RELAYs (the relay this document asks for in §3.3) | both sites dated to their **2026-12-01** measurement, with the current state stated: four comments, the relay posted (`7484407697` + its correction), so *"relayed, not recorded"* is now history rather than the issue's present state |
+
+**The finding is a staleness, not an error of fact:** the statement was true when it was measured, and the
+document's own §3.3 ask is what made it stale. No conclusion changes — the three owner statements were
+relayed, and they are now recorded on the issue.

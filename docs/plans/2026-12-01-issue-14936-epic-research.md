@@ -14,13 +14,15 @@ governingAgreement: "#14936"
 # Epic research brief — operating-model extraction, with an eval proving it
 
 **Stage:** 2 of 6 (Research). **Gate:** verifier.
-**Inputs:** the Align decision (`2026-12-01-issue-14936-epic-align.md`, `NO ISSUES FOUND`) and its review
-cycles; the classified ladder (`docs/evidence/14936/granularity-ladder.md`, 150 rows); the measured S1
+**Inputs:** the Align decision (`2026-12-01-issue-14936-epic-align.md`, five review cycles logged in its
+Appendix, each returning findings — the last a P3) and its review cycles; the classified ladder
+(`docs/evidence/14936/granularity-ladder.md`, 150 rows); the measured S1
 prompt (`docs/evidence/14936/s1-composed-prompt.md`).
 
 > **Findings date:** 2026-12-01
-> **Brief status:** complete for Scope, and **re-reviewed** — cycle 1's 12 findings and the convergence
-> cycle's 7 are both dispositioned (see the "Review — convergence cycle" section at the end). ⚠️ **The
+> **Brief status:** complete for Scope, and **re-reviewed** — the convergence cycle's 7 findings are
+> tabulated below (*Review — convergence cycle*); cycle 1's 12 were fixed in place and are **not**
+> tabulated anywhere in this brief, so the split is stated rather than implied. ⚠️ **The
 > convergence cycle reversed one of cycle 1's corrections**: the ConInstruct recency claim IS in the
 > source's full text, and cycle 1 had verified only the abstract. **Three** questions are declared **open**
 > rather than answered (§6): the customer ingestion route, what the model actually *does* with the collision,
@@ -190,7 +192,7 @@ remaining work).
   resolve it.
 - **Position matters, and the middle is worst.** Few-shot accuracy swings from near-chance to near-SOTA on
   reordering alone [VERIFIED] <https://arxiv.org/abs/2102.09690>; information in the middle of a long context
-  is the worst-used [VERIFIED] <https://arxiv.org/abs/2307.03172>. **Measured in the RENDERED prompt (6,811 chars): packs at 8.4–15.6 %, the core "logistics" gloss at 51.6 %,
+  is the worst-used [VERIFIED] <https://arxiv.org/abs/2307.03172>. **Measured in the RENDERED prompt (6,811 chars): the pack block in the first third (its offsets are glob-order dependent — see the S1 evidence file), the core "logistics" gloss at 51.6 %,
   the per-domain dominance rule at 67.1 %, the durable permission at 75.1 %, and the prohibition LAST at
   83.2 %.** So the prohibition sits in the position the literature says is *best* used, with only an
   eight-point margin over the permission it must override.
@@ -242,7 +244,7 @@ failure is false negatives on a minority class.
 | 1 | The `S1_TMPL` prohibition is a contributing cause, not the sole cause | **LOW-MEDIUM** | Align assumption row 2 — three stage-level contracts (`S1_TMPL`, `S2_TMPL`'s token list, `ANTI_ROUTINE_EXCLUSION` at S2/S4) | the eval; also measure `_S1_MAX_TOKENS` (68 % of docs at two S1 calls) and `ANTI_ROUTINE` at S2/S4 | Align A1 |
 | 2a | Documents **are extractable** through `extract_session_v2` | **HIGH** | `14277` (100 doc rows, per-doc `s1.calls`) | settled | Align A2a |
 | 2b | A **production** document route reaches extraction | **FALSE at this head** | `_batch_item_runner` → `_index_process_unit(llm_model=None)`; `batch_ingest.py` `#14431` P3 | wire it, or run the eval on the capture path | Align A2b |
-| 3 | Pack policy can displace a global default | **LOW-MEDIUM**, prior **negative** | in the RENDERED prompt the packs sit at 8–16 % and the prohibition is LAST at 83.2 %, with the durable permission at 75.1 % — an eight-point margin favouring the prohibition, and no code lets pack policy *compose with or displace* the global literal; `_renarrate_emphasis` kept the first narrative on the one document measured in both arms (n = 1 unique document — a thin signal, not a measurement) | move the policy adjacent to the prohibition and re-measure; do **not** rely on recency favouring a block at 16 % | Align A3 |
+| 3 | Pack policy can displace a global default | **LOW-MEDIUM**, prior **negative** | in the RENDERED prompt the pack block sits in the first third (its offset moves with the pack glob order) and the prohibition is LAST at 83.2 %, with the durable permission at 75.1 % — an eight-point margin favouring the prohibition, and no code lets pack policy *compose with or displace* the global literal; `_renarrate_emphasis` kept the first narrative on the one document measured in both arms (n = 1 unique document — a thin signal, not a measurement) | move the policy adjacent to the prohibition and re-measure; do **not** rely on recency favouring a block that early | Align A3 |
 | 4 | Relocating the filter into per-pack *domain* policy is inside the carve-out | **MEDIUM-HIGH** | arch doc: protects *"the domain's policy"*, forbids *"how to read this kind of source"*, and warns *"the carve-out is about CONTENT, not the declaration site"* | owner ruling (Scope surface 2) | Align A4 |
 | 5a | De-biasing the **example set** is permitted and is the highest-leverage lever | **MEDIUM-HIGH** (permission **HIGH**; effect **MEDIUM**) | core prompt text keys on nothing → cannot violate a source-keying rule; example-distribution evidence above | A/B the example set in the eval | **NEW** |
 | 5b | The word **"logistics"** is a real mechanism, not a coincidence | **MEDIUM-HIGH** | four separately-authored pack declarations share one register, verbatim (§4 of the S1 evidence) — the pack `_template` teaches it in a commented example | the eval's first experiment: swap the word, hold everything else | **NEW** |
@@ -270,7 +272,7 @@ Append-only ledger. Entries are timestamped and source-tagged.
 - **2026-12-01 · web · `arxiv.org/abs/2511.12635`** — cost-asymmetric evaluation: plain metrics disagree with cost-weighted ones in 55 % of reanalysed studies; the Accuracy-best model loses 63.3 % of relevant items; none of five "workload saving" papers priced FN cost. [VERIFIED]
 - **2026-12-01 · web · Process Mining Manifesto + Fraunhofer object-centric-from-text** — the operating-model vocabulary (control flow, roles, resources, decision rules; hand-offs). [VERIFIED]
 - **2026-12-01 · graph · held points** — `pt_c7e8dd24abff…` (compact render emits granularity only for `dev:`/`product-strategy:` triggers); `pt_ecadf779ef77…` (owner correction: *"how much we remember is a storage question, not an extraction question"*). [INTERNAL]
-- **2026-12-01 · issue · `#14936`** — body records scope *"per source class"*; **zero comments**, so the per-pack axis and the loss statement are relayed, not recorded. DECISION RELAY outstanding.
+- **2026-12-01 · issue · `#14936`** — body records scope *"per source class"*; at that date it had **zero comments**, so the per-pack axis and the loss statement were relayed, not recorded. **Both have since been relayed onto the issue** (2026-12-01 · comment `7484407697`; corrected 2026-12-07).
 
 ## §6 — Questions declared OPEN, not answered
 
@@ -308,11 +310,18 @@ verbatim wording, as supporting evidence for this epic's own recency argument.
    Linguistics 50(3):1053–1095, 2024); the paper's actual sentence is *"the LMs prefer to exploit the more
    superficial aspects of the demonstrations rather than the other complex contents"*. Replaced with the
    verbatim sentence, title, venue and year — the substance survived, the quotation did not.
-2. **The S1 render offsets were stale.** Four of six character offsets and one percentage did not reproduce
-   from the evidence file's own one-command render. Re-measured: `574 / 8.4 %`, `1062 / 15.6 %`,
-   `3505 / 51.6 %`, `4562 / 67.1 %`, `5106 / 75.1 %`, `5658 / 83.2 %`, with the totals (2,699 / 4,132 /
-   6,811) reproducing exactly. **No directional claim changed** — the ordering, the pack band and the
-   ~8-point prohibition margin all hold. Both files now carry the printed output and say what was stale.
+2. **The S1 render offsets were mis-diagnosed, then mis-corrected.** The evidence file's one-command render
+   now prints, on a given checkout, `INCIDENTAL process logistics 3505 / 51.6 %`,
+   `Apply these per domain 4562 / 67.1 %`, `OPERATIONAL KNOWLEDGE 5106 / 75.1 %`,
+   `De-emphasize process 5658 / 83.2 %`, with the totals (2,699 / 4,132 / 6,811) — **all invariant**. The
+   two **pack** offsets are not: `build_master_list()` renders packs in an unsorted, readdir-dependent glob
+   order (`tortoise/value_extractor.py:341`), so `approval logistics` / `meeting logistics` move per
+   checkout (measured 2026-12-07 at `9f15e84a74`: `931 / 13.7 %` and `672 / 9.9 %` here; `574 / 8.4 %` and
+   `2056 / 30.2 %` under an alphabetical glob). **Two earlier revisions each mistook a glob order for a
+   fixed point** — the first called the mismatch a capture artefact, the second concluded the render was
+   stable across commits. No directional claim changes: the prohibition is still LAST at 83.2 %, the
+   permission 8 points earlier, and the pack block still sits in the first third — **the "8.4–15.6 %" band
+   is withdrawn**, because a span between two order-dependent points is not reproducible.
 
 **`#14415` was cited four times as the tracker for remaining work and it is MERGED.** The open tracker for
 the same claim is **`#14431`** — *"a batch-ingested document is never extracted"*. The content claim itself
@@ -323,3 +332,29 @@ is Align's assumption row 2 — *three stage-level contracts*, not an S1-only cl
 percentages (16 / 37 / 58 %) are **of `S1_TMPL`**, not of the rendered prompt, which made them look like
 they contradicted the body's 75.1 / 83.2 %. Both labelled. The header's *"two open questions"* is **three**
 (§6). No finding required a change of conclusion.
+
+## Review — post-hoc cycle at the PR's final head (fresh context), 5 findings, all fixed
+
+**The P1 is the same class as the S1 offset row above — a number inherited without being re-derived.**
+
+1. **P1 — the S1 render's pack offsets are glob-order dependent, so the "8.4–15.6 %" band was not
+   reproducible** (the full account is in the S1 evidence file and in the offset row above). This brief
+   carried the band twice: in §"Position matters" and in assumption 3. Both now say what is true — the pack
+   block sits in the first third, and its two offsets move with the pack glob order — while the invariant
+   anchors it leans on are unchanged (permission 75.1 %, prohibition LAST at 83.2 %, an 8-point margin).
+   Assumption 3's validation cell no longer says *"do not rely on recency favouring a block at 16 %"*;
+   it says *"a block that early"*.
+2. **P2 — the header promised a disposition of cycle 1's 12 findings that this brief does not contain.** It
+   said both cycle 1's 12 and the convergence cycle's 7 were *"dispositioned (see the section at the end)"*;
+   that section tabulates only the seven. The header now says exactly that: the seven are tabulated, the
+   twelve were fixed in place and are **not** tabulated here.
+3. **P2 — *"`#14936` has zero comments"* in Raw Notes** was true at its 2026-12-01 date and false at the
+   reviewed head; the entry now states both, and records that the relay was posted.
+4. **P2 — the Align input was described as `NO ISSUES FOUND`**, which the Align document does not record:
+   its Appendix logs five cycles, every one returning findings. The input line now says what Align logs.
+5. **P2 — this very section's description of the offset correction** (*"four of six … did not reproduce"*,
+   *"a capture artefact"*) named a cause that the re-measurement in finding 1 refutes. Rewritten; the
+   withdrawn claim is named as withdrawn rather than left standing in the log.
+
+**No conclusion of this brief changes.** Findings 2–5 are provenance and staleness; finding 1 withdraws a
+number and keeps every directional claim the epic rests on.

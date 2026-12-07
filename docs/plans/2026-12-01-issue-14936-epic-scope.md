@@ -15,12 +15,12 @@ governingAgreement: "#14936"
 # Epic scope — operating-model extraction, with an eval proving it
 
 **Stage:** 3 of 6 (Scope). **Gate:** decisions settled against the record (§9).
-**Inputs:** Align (`NO ISSUES FOUND`) · Research brief · the 150-row ladder · the measured S1 prompt.
-**Review status:** cycle 1 (scope reviewer 13 findings + duplication/architecture reviewer 6) and cycle 2
-(convergence re-review, 15 findings) are both fully dispositioned and logged in §11. **Cycle 2 overturned one
-of cycle 1's conclusions** — the pack-content permission was overstated and item 5 is now split (5a in, 5b
-to a reopen of `#11081`). A cycle-3 convergence review is owed before Plan, per the review-loop rule that a
-fix is not a review.
+**Inputs:** Align (five review cycles, each logging findings — the last a P3 — all fixed; see its Appendix) · Research brief · the 150-row ladder · the measured S1 prompt.
+**Review status:** three cycles, all fully dispositioned and logged in §11 — cycle 1 (scope reviewer 13
+findings + duplication/architecture reviewer 6), cycle 2 (convergence re-review, 15 findings) and cycle 3
+(second convergence re-review, 9 findings + 1 VGATE failure). **Cycle 2 overturned one of cycle 1's
+conclusions** — the pack-content permission was overstated and item 5 is now split (5a in, 5b to a reopen of
+`#11081`).
 
 ---
 
@@ -74,8 +74,8 @@ fix is not a review.
   tortoise."* Excluded; item 7 is dev sessions, not traces.
 - **Per-source prompt text** — forbidden by the recorded decision (2026-11-10). Deferred to a **reopen of
   `#11081`**. Not built here.
-- **The per-shape label channel (A1)** — declared, **not** built, and **surfaced to the owner (§9 surface
-  7)** rather than foreclosed. It is the option that could accommodate the medium-specific differences §2
+- **The per-shape label channel (A1)** — declared, **not** built, and **surfaced to the owner (§9
+  **D7**)** rather than foreclosed. It is the option that could accommodate the medium-specific differences §2
   concedes.
 - **Chunk / context-window tuning (`#14927`)** — deferred. It appears only as a **turn-split** question if
   the capacity control shows the cap binds (§7.4); *not* as a tuning target.
@@ -167,7 +167,8 @@ document-shaped variant selected by what the source is, not a replacement of the
 
 ### 2.3 Position: what the per-pack policy must do to have a chance
 
-In the rendered prompt the packs sit at **8–16 %**, the durable permission at **75.1 %**, and the
+In the rendered prompt the pack block sits in the **first third** (its offset moves with the pack glob order
+— see the S1 evidence file), the durable permission at **75.1 %**, and the
 prohibition **last at 83.2 %** — an eight-point margin. External evidence says models are biased toward
 the end of the context. **⇒ The measurement is required precisely because position may defeat the policy.**
 If arm (b) alone loses to baseline, the finding is *"content is not enough, the arrangement must change"* —
@@ -491,7 +492,7 @@ the rest → here). That is a reopen, not a caveat: it is argued with evidence, 
    reference*, and the source set is extended with the over-cap document, the under-cap control and the A9
    non-decision-dense source. What remains for Plan is **A9's annotation**, not the question.
 4. The grader's identity and the blind-annotation protocol (§7.5).
-5. **The run-volume bound** (§7.6): ~390 extraction runs as specified. Bound it before the first run.
+5. **The run-volume bound** (§7.6): ≈540 extraction runs as specified. Bound it before the first run.
 6. **The reopen of `#11081` for item 5b** — the step list and the role→responsibility partition, with the
    ladder as evidence. Filed as a reopen, **not** adopted inside this epic.
 7. **The `#11628` dependency** — `extraction.sourceTypes` is a declaration with no production caller today,
@@ -605,3 +606,20 @@ said "five cases, one each" then listed four; and 7.4's heading said "two code f
 
 **VGATE also failed** on an unattributed section reference in 7.4 (iv) pointing at pack_registry.py's *own*
 section 3.4, which read as a dangling internal cross-reference. Attributed.
+
+### Cycle 4 — post-hoc review at the PR's final head (fresh context), 5 findings, all fixed
+
+**Cycle 3's own P0 was this cycle's theme: a correction that did not propagate.** Three of the five findings
+are the *echo* of a correction the log above already recorded, still standing in the section the log did not
+touch.
+
+| # | finding | fix |
+|---|---|---|
+| 1 | P2 — §10 item 5 still carried **~390** extraction runs while §7.6 says ≈540 and explicitly retracts ≈390 (cycle 3's fix reached §7.6 and not its §10 echo) | §10 item 5 → **≈540**, matching §7.6 |
+| 2 | P2 — §2.2 still pointed at *"(§9 surface 7)"*, a section that holds **D1–D7**, not surfaces — the same dangling reference cycle 3 recorded as fixed (it was fixed at §2.1's reference, not this one) | → **§9 D7**, the per-shape channel's own decision row |
+| 3 | P2 — the header said *"A cycle-3 convergence review is owed before Plan"* while §11 logs cycle 3 completed, with 9 findings + 1 VGATE failure, all fixed | header now states the three cycles and their counts and no longer claims one is owed |
+| 4 | P2 — *"Inputs: Align (`NO ISSUES FOUND`)"* — the Align doc's Appendix logs **five** cycles, every one returning findings (the last a P3) and records no clean verdict | inputs now describe what Align actually logs (five cycles, all findings fixed) |
+| 5 | P2 — §2.3 said *"the packs sit at 8–16 %"*, a span between the two **pack** offsets, which are glob-order dependent (`tortoise/value_extractor.py:341`) and therefore not reproducible by a reader | → *"the pack block sits in the first third"*, with the invariant 75.1 % / 83.2 % and the 8-point margin kept unchanged; the S1 evidence file carries the measurement |
+
+**No directional claim in this document changes.** Where cycle 3's log and this one disagree about what was
+fixed, this one is right: the section it names was read at the head this cycle reviewed (`9f15e84a74`).

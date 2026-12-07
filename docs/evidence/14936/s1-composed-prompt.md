@@ -35,19 +35,33 @@ governingAgreement: "#14936"
 >     o = rn.find(s); print(f'{s:32s} {o:6d} {100*o/len(rn):5.1f}%')"
 > ```
 >
-> Output **as the command actually prints it** (reproduced 2026-12-07 at `8b88ffed83`, and independently at
-> `c83f59b67d` — the numbers are identical, so the render is stable across the 726 commits between them):
-> `S1_TMPL 2699 granularity 4132 rendered 6811` · `approval logistics 574 8.4%` ·
-> `meeting logistics 1062 15.6%` · `INCIDENTAL process logistics 3505 51.6%` ·
-> `Apply these per domain 4562 67.1%` · `OPERATIONAL KNOWLEDGE 5106 75.1%` ·
-> `De-emphasize process 5658 83.2%`.
+> ⛔ **TWO OF THE SIX OFFSETS ARE NOT MACHINE-INDEPENDENT — read this before quoting any of them.**
+> `build_master_list()` renders the seven packs in `packs_dir.glob("*/manifest.yaml")` order, and
+> `tortoise/value_extractor.py:341` records that order as *"intentionally NOT sorted"* and
+> *"readdir-dependent"*. So the two **pack** offsets move with the checkout's directory order, while the
+> totals, every offset from the core policy block onward, and every percentage derived from those depend on
+> the pack block's **length** alone and are stable. Measured on 2026-12-07 at `9f15e84a74`:
 >
-> ⚠️ **Corrected in review.** An earlier revision recorded `576 / 1064 / 3500 / 4562 / 5113 / 5658` and
-> `51.5 %`. Those offsets are **not reproducible** by the command above at any head tested: four of six
-> differ by 2–7 characters and one percentage by 0.1 pp. **The totals (2699 / 4132 / 6811) always reproduce,
-> and no directional claim changes** — the ordering, the 8–16 % pack band and the ~8-point prohibition margin
-> all hold exactly. The stale numbers were a capture artefact, replaced here with the printed output rather
-> than with a claim about what the render "should" say.
+> - this checkout — `approval logistics 931 13.7%` · `meeting logistics 672 9.9%`
+> - an alphabetical-glob emulation of the same head — `approval logistics 574 8.4%` ·
+>   `meeting logistics 2056 30.2%`
+>
+> Output **as the command actually prints it** on this checkout (2026-12-07), stable half first:
+> `S1_TMPL 2699 granularity 4132 rendered 6811` · `INCIDENTAL process logistics 3505 51.6%` ·
+> `Apply these per domain 4562 67.1%` · `OPERATIONAL KNOWLEDGE 5106 75.1%` ·
+> `De-emphasize process 5658 83.2%` · `approval logistics 931 13.7%` · `meeting logistics 672 9.9%`.
+>
+> ⚠️ **Corrected twice, and the second correction is the more instructive.** An earlier revision recorded
+> `576 / 1064 / 3500 / 4562 / 5113 / 5658` and `51.5 %` and called the mismatch *"a capture artefact"*; a
+> later one replaced it with `574 / 1062` and concluded the render was *"identical … stable across the 726
+> commits"*. Neither is right about the **pack pair**: those offsets are a property of the glob order, so
+> *"not reproducible"* and *"reproduced, therefore stable across commits"* were both claims about one
+> machine's readdir order. **The stable half reproduced every time** — the totals (2699 / 4132 / 6811) and
+> the four offsets from the core policy block onward — and that is what the arrangement argument below
+> actually rests on. No directional claim changes: the prohibition is still LAST at 83.2 %, the permission
+> 8 points earlier at 75.1 %, and the pack block still sits in the first third of the render. What is
+> withdrawn is the *number* "8.4–15.6 %": a span between two order-dependent points cannot be reproduced
+> by a reader, by construction.
 >
 > **No test run applies** — this artifact records a deterministic prompt render, which either matches or
 > does not. No model was called.
@@ -62,10 +76,8 @@ rules it must be reconciled with.**
 
 | rendered % | what is there | polarity |
 |---|---|---|
-| **6 %** | `{memory_granularity}` opens → the seven packs' durable/ephemeral prose | policy |
-| **8.5 %** | `agent-ops`: *"Ephemeral: rule mechanics, **approval logistics**…"* | policy (ephemeral) |
-| **15.6 %** | `product-strategy`: *"…**meeting logistics**."* (and `venture`: same) | policy (ephemeral) |
-| **51.5 %** | *"Only INCIDENTAL process **logistics** remain droppable: **ids, hashes, and ephemeral counters not central to a decision.**"* | core rule + **its own gloss** |
+| **first third** (order-dependent) | `{memory_granularity}` opens → the seven packs' durable/ephemeral prose; `agent-ops` carries *"Ephemeral: rule mechanics, **approval logistics**…"* and `product-strategy` *"…**meeting logistics**."* — the two offsets move with the pack glob order (see above) | policy |
+| **51.6 %** | *"Only INCIDENTAL process **logistics** remain droppable: **ids, hashes, and ephemeral counters not central to a decision.**"* | core rule + **its own gloss** |
 | **67.1 %** | *"**Apply these per domain. When a fact spans domains, keep it if ANY domain considers it durable.**"* | **dominance rule** |
 | **69.8 %** | *"…or is it how the work was done this hour?"* | tie-break heuristic |
 | **75.1 %** | `OPERATIONAL KNOWLEDGE (tertiary but DURABLE — do not drop it)` — *"how the org works"*, *"workflow rules"*, *"conventions that future sessions must know"* | **permission** |
@@ -85,7 +97,7 @@ rules it must be reconciled with.**
 
 ## 2. The prohibition's neighbour has a gloss that narrows it
 
-Verbatim, from the core policy block (51.5 %):
+Verbatim, from the core policy block (51.6 %):
 
 ```text
 Only INCIDENTAL process logistics remain droppable: ids, hashes, and
