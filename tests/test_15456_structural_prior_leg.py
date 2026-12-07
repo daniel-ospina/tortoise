@@ -107,6 +107,42 @@ class _BrokenProjection:
     g = _BrokenGraph()
 
 
+class _EnrichBrokenGraph:
+    """A real graph whose ONLY failing read is the point-side ENRICHMENT query.
+
+    #15456 made `_enrich_point_priors` a SEED source, not only a row decorator, so
+    its failure now shrinks the prior set. Scoped to the enrichment statement's own
+    text so the entity legs and the traversal still answer: the arm has to show a
+    PARTIAL report (`rows > 0` + `error`), not a whole-search failure.
+    """
+
+    def __init__(self, graph):
+        self._graph = graph
+
+    def query(self, cypher, *args, **kwargs):
+        if "collect(DISTINCT o.name)" in str(cypher):
+            raise RuntimeError("enrichment read timed out")
+        return self._graph.query(cypher, *args, **kwargs)
+
+    def ro_query(self, *args, **kwargs):
+        return self._graph.ro_query(*args, **kwargs)
+
+    def _query(self, *args, **kwargs):
+        return self._graph._query(*args, **kwargs)
+
+
+class _EnrichBrokenProjection:
+    """A live projection whose `g` fails only on the enrichment read, and which
+    otherwise delegates every call (`create_about_edge` in the harness, etc.)."""
+
+    def __init__(self, proj):
+        self._proj = proj
+        self.g = _EnrichBrokenGraph(proj.g)
+
+    def __getattr__(self, name):
+        return getattr(self._proj, name)
+
+
 @pytest.fixture()
 def live_backend(monkeypatch):
     """Make `search_graph` believe a real, searchable backend is live."""
@@ -159,6 +195,9 @@ class _Graph:
     def claim(self, content: str, *, status: str = "live", attached_to: str | None = None,
               rel: str = "aboutObject", point_id: str | None = None,
               kind: str = "statement") -> str:
+        # `point_id` lets a caller mint a row in the SESSION TURN NAMESPACE
+        # (`{session}_t{n}`), which is the only way to exercise the turn-echo drop
+        # (#2552/#4509); `kind` lets it carry the production turn kind.
         pid = point_id or f"{self.tag}-p{len(self.point_ids)}"
         # ⛔ A distinct, MONOTONIC ISO timestamp per claim — the leg orders
         # newest-first on ``coalesce(p.createdAt, '')``, so this is the value the
@@ -591,9 +630,15 @@ def test_a_traversed_prior_is_rendered_even_when_the_point_groups_fill_the_cap(
     # The mechanism, asserted second so the MUTANT reddens on the behaviour it
     # changes rather than on the shape that carries it: the traversal's rows own
     # a round-robin group (they no longer depend on the remainder sweep, which a
-    # full-cap render never reaches).
-    assert [str(g[-1]) for g in search["point_query_groups"] if g][-1] == attached, (
-        "the traversal contributes its own render group, ending with its rows: "
+    # full-cap render never reaches). Asserted as MEMBERSHIP, not as "the last
+    # group, last element" — the ordering of the groups is the renderer's design
+    # and a legitimate change (traversal group first, one group per label) must not
+    # red a test whose behaviour — the row is visible — is unchanged.
+    assert any(
+        attached in {str(x) for x in group}
+        for group in search["point_query_groups"]
+    ), (
+        "the traversal contributes its own render group carrying its rows: "
         f"{search['point_query_groups']!r}")
 
 
@@ -650,3 +695,42 @@ def test_a_newer_swarm_of_turn_echoes_does_not_evict_the_attached_prior(
     assert search["structural_prior"]["rows"] >= 1, (
         "`rows: 0` beside `error: None` would report 'ran and found nothing' "
         "over a prior the drop had just been starved of")
+# ── 8. a failed point-side enrichment is reported, not swallowed ───────────
+
+
+def test_a_failed_enrichment_read_is_reported_as_a_partial_set(
+        monkeypatch, live_backend, graph):
+    """#15456 gave the enrichment query a SECOND role: it supplies the point-side
+    seeds. Its failure therefore shrinks the prior set, and it must be REPORTED.
+
+    FALSIFIER — value: `search["structural_prior"]["error"]` when the enrichment
+    read raises while the entity legs answer. Before, the failure was swallowed by
+    `_enrich_point_priors`' ``except: return``, so a run whose point-side attachments
+    were never read reported the clean `rows: k, error: None` shape and a reader
+    inferred "nothing is attached there" — the measured-absence inversion §4.4 I1
+    is about, on the path this change adds.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    candidate = graph.claim("Acme debugs daily.", attached_to=acme)
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": candidate, "content": "Acme debugs daily.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(_EnrichBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "Acme debugs daily."}]}, "")
+
+    report = search["structural_prior"]
+    assert "point-seed enrichment did not run" in (report["error"] or ""), (
+        "a failed enrichment read must be REPORTED — it supplies the point-side "
+        f"seeds, so omitting them silently is a measured absence; got {report!r}")
+    assert candidate in _point_ids(search), (
+        "the entity-leg seed still traverses, so this is a PARTIAL report "
+        "(`rows > 0` + `error`), not a whole-search failure")
+    rendered = v2._render_search_results(search)
+    assert "did not COMPLETE" in rendered, (
+        "the partial shape must reach the prompt the reviewer reads, not only the "
+        "run's report — otherwise the note still reads as a complete traversal"
+    )

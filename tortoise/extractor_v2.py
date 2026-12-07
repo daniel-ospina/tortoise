@@ -3054,7 +3054,7 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     return out
 
 
-def _enrich_point_priors(sdk, points: list[dict]) -> None:
+def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     """D7: ONE batched Cypher fetches aboutObject names + when/created_at
     for the candidate point ids and merges them INTO the row dicts (in
     place) — the classifier's entity gate (D2) + later-date guard (CG-2)
@@ -3068,19 +3068,29 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
     from. Two ``OPTIONAL MATCH``es would multiply the rows (|o| x |s|) — every
     collect is ``DISTINCT`` for that reason, and the names half keeps its
     existing meaning exactly.
+
+    ⛔ Returns the FAILURE, or None. "best-effort" was enough while this read only
+    decorated rows: an un-enriched row is still a correct candidate. #15456 gave
+    it a second, load-bearing role — the point-side SEEDS — so a failed read here
+    now silently shrinks the structural prior set, and the leg's own contract says
+    a leg that silently degrades is the measured-absence shape §4.4 I1 is about.
+    Returning the message lets the caller report it on ``structural_prior.error``
+    instead of letting ``rows: 0`` / an under-count read as "nothing is attached".
+    A skip that is BY DESIGN (no points, no projection, no ids) is None, not a
+    failure; the leg reports its own "no projection" arm.
     """
     if not points:
-        return
+        return None
     get_proj = getattr(sdk, "_get_proj", None)
     if get_proj is None:
-        return
+        return None
     try:
         proj = get_proj()
-    except Exception:  # noqa: BLE001, RUF100 — best-effort enrichment
-        return
+    except Exception as e:  # noqa: BLE001, RUF100 — best-effort enrichment
+        return f"{type(e).__name__}: {e}"
     ids = [str(p.get("id") or "") for p in points if p.get("id")]
     if not ids:
-        return
+        return None
     try:
         rows = proj.g.query(
             "MATCH (p:Point) WHERE p.id IN $ids "
@@ -3089,8 +3099,8 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
             "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
             "collect(DISTINCT o.id), collect(DISTINCT s.id)",
             params={"ids": ids}).result_set
-    except Exception:  # noqa: BLE001, RUF100 — enrichment is best-effort
-        return
+    except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
+        return f"{type(e).__name__}: {e}"
     by_id = {str(row[0]): row for row in rows}
     for p in points:
         row = by_id.get(str(p.get("id") or ""))
@@ -3112,6 +3122,7 @@ def _enrich_point_priors(sdk, points: list[dict]) -> None:
             p["about_object_ids"] = object_ids
         if subject_ids:
             p["about_subject_ids"] = subject_ids
+    return None
 
 
 def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, list[str]]:
@@ -3162,7 +3173,8 @@ def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, lis
 
 
 def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
-                           session_id: str | None = None) -> dict:
+                           session_id: str | None = None,
+                           enrich_error: str | None = None) -> dict:
     """#15456: live claims ATTACHED to the entities this capture resolved.
 
     One query per attachment label that HAS SEEDS — one in a capture that
@@ -3201,6 +3213,14 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     """
     report: dict = {"entities": sum(len(v) for v in seeds.values()),
                     "rows": 0, "error": None}
+    if enrich_error:
+        # The point-side seeds were never read, so a missing attachment below is NOT
+        # evidence of absence. Reported as PARTIAL (rows may still be > 0 through the
+        # entity-leg seeds) rather than swallowed, which is this leg's own rule and
+        # §4.4 I1's: `rows: 0` + `error: None` reads as "traversed, nothing attached".
+        report["error"] = (
+            f"point-seed enrichment did not run ({enrich_error}) — attachments "
+            "reachable only through a candidate point are UNMEASURED, not absent")
     if not report["entities"]:
         return {"rows": [], "report": report}
     get_proj = getattr(sdk, "_get_proj", None)
@@ -3809,7 +3829,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                 first = False
     except Exception as e:  # backend unreachable — degrade, don't raise
         degraded = f"S3 degraded: graph search failed ({type(e).__name__}: {e})"
-    _enrich_point_priors(sdk, list(results["points"].values()))
+    _enrich_error = _enrich_point_priors(sdk, list(results["points"].values()))
     # ⛔ D-1 (`#12244`'s root, at the site no issue names) — #12296's non-negotiable:
     # the candidate set the verdict sees must exclude every node a merge retired.
     # One pass, after the union, so BOTH exits carry the same folded set and a
@@ -3886,7 +3906,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # safety argument for the leg being fail-open (see `_structural_prior_rows`).
     structural = _structural_prior_rows(
         sdk, _structural_prior_seeds(results, entity_labels),
-        session_id=session_id)
+        session_id=session_id, enrich_error=_enrich_error)
     _present_point_ids = {str(pid) for pid in results["points"]}
     _structural_ids: list[str] = []
     for _row in structural["rows"]:
@@ -4222,10 +4242,10 @@ def _render_search_results(search: dict) -> str:
             _sp_what = (
                 "the ATTACHMENT TRAVERSAL did not COMPLETE — "
                 f"{_structural['error']}; the prior rows below ARE real, but "
-                "claims attached to an entity whose label did not answer are "
+                "claims reachable only through the part that did not answer are "
                 "missing from the set")
             _sp_infer = (
-                "so a candidate whose only attachment is on the unread label is "
+                "so a candidate whose only attachment is on the unread half is "
                 "UNRESOLVED — not absent")
         else:
             _sp_what = ("the ATTACHMENT TRAVERSAL did not run — "

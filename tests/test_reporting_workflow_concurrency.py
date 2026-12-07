@@ -2964,6 +2964,12 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
     found in them must carry the pyproject pin, with a liveness arm that refuses a
     tree where neither carrier installs ruff (that tree has no PR lint at all, which
     is a different defect and must not read as agreement).
+
+    This pin follows the install instead of relaxing: an EMPTY `lint-command` is accepted
+    ONLY while that always-on leg exists, RUNS a `ruff check` that can reach the verdict,
+    and installs the same pin — so neither deleting the leg, gutting its step, nor
+    neutering its failure (`continue-on-error`) can leave this assertion passing over a
+    PR-side ruff that is not there.
     """
     pin = _dev_ruff_pin()
     ci = _load(WORKFLOW_DIR / "ci.yml")
@@ -2999,6 +3005,50 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
         "the absence of a PR-lint install, and `uv sync` would then be the only "
         "carrier of `ruff` (#1685)"
     )
+    # ⛔ An installed ruff is not a RUN ruff. With `lint-command: ''` this arm is the
+    # only guard on PR-side lint, and the install is worthless if the job never
+    # invokes a check or if a failure cannot reach the verdict: `continue-on-error`
+    # (at either scope) makes a lint-red job report `success`, so the aggregate's
+    # `ruff|<result>|-` row reads green and the #1503 hole is open again with this
+    # pin passing. Both measured as silent passes before this was added.
+    check_step = _ruff_check_step(ruff_job)
+    assert check_step is not None, (
+        "`python-ci.yml`'s `ruff` leg installs a pinned ruff but no step RUNS "
+        "`ruff check` — and `ci.yml`'s `lint-command` is empty, so a PR-side lint-red "
+        "tree merges with every pin green (#1503)"
+    )
+    assert not check_step.get("if"), (
+        "the `ruff check` step carries an `if:` — a condition that is false skips the "
+        "check while the JOB still reports success, so a lint-red PR merges (#1503)"
+    )
+    for scope, holder in (("job", ruff_job), ("step", check_step)):
+        assert not holder.get("continue-on-error"), (
+            f"the `ruff` leg's {scope} carries `continue-on-error` — a failing check "
+            "then reports `success`, the aggregate's `ruff` row reads green, and a "
+            "lint-red PR merges (#1503)"
+        )
+
+
+def _ruff_check_step(ruff_job: dict) -> dict | None:
+    """The step of a job that actually RUNS ``ruff check``, or None.
+
+    Parsed, not substring-searched, for the same reason ``_ruff_install_specs`` is: a
+    ``# ruff check .`` comment (or a ``::warning`` echo of one) satisfied a raw search
+    while the real step ran nothing, and ``ruff`` invoked through a wrapper
+    (``uv run ruff check``, ``python -m ruff check``) is still an invocation. A step
+    whose only ruff token is the install is not one.
+    """
+    for step in ruff_job.get("steps") or []:
+        try:
+            tokens = shlex.split(str(step.get("run") or ""), comments=True)
+        except ValueError:
+            continue
+        for index, token in enumerate(tokens):
+            if token.rsplit("/", 1)[-1] != "ruff":
+                continue
+            if tokens[index + 1 : index + 2] == ["check"]:
+                return step
+    return None
 
 
 def _main_lint_mutant(mutate) -> dict:
