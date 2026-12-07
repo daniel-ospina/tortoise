@@ -499,32 +499,53 @@ EVENT_ROW = {
 }
 
 
+def _sessions_rows(monkeypatch, *, semantic: bool) -> list[dict]:
+    """Drive the SHIPPED `mode="sessions"` arm over a graph of `:Event` rows.
+
+    `semantic=False` -> the hybrid leg contributes nothing, so the LEGACY CONTAINS
+    branch runs (`RETURN properties(e)` straight into `out`).
+    `semantic=True` -> the hybrid leg contributes one scored id, so the SEMANTIC
+    branch runs (the `props_by_id` map built from a second
+    `RETURN properties(e)`), which is the production path whenever the graph
+    carries embeddings.
+    """
+    from tortoise import sdk as sdk_module
+
+    sdk = object.__new__(sdk_module.TortoiseSDK)
+    sdk._get_proj = lambda: _Proj([EVENT_ROW])  # type: ignore[method-assign]
+    hits = ([{"id": EVENT_ROW["eventId"],
+             "scores": {"fts": 1.0, "vector": None, "rrf": 1.0}}]
+            if semantic else [])
+    monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda *a, **kw: hits, raising=False)
+    monkeypatch.setattr(sdk_module, "_ledger_record", lambda *a, **kw: None)
+    return sdk.search_knowledge(query="staging deploy", mode="sessions")
+
+
 def test_the_sessions_read_serves_no_vector(monkeypatch):
     """#15429 review C2: `mode="sessions"` serves `:Event` rows, not `:Point` rows,
     and `session_indexer` writes `set_embedding_clause("e")` on them — so the arm
     leaked the SAME family the Point containers did.
 
     The docstring this PR wrote claims EVERY row its containers serve is the wire
-    shape; this is the arm that made that absolute false. The hybrid leg is stubbed
-    empty so the shipped LEGACY branch runs, which is the branch that reads
-    `properties(e)` directly and was the leak.
+    shape; this is the arm that made that absolute false. The arm has TWO
+    `RETURN properties(e)` reads — the semantic one and the legacy CONTAINS
+    fallback — and BOTH are graded here: a projection on only one of them leaves
+    the production path (embeddings present) leaking, which is the arm a green
+    suite would otherwise never touch.
     """
-    from tortoise import sdk as sdk_module
-
-    sdk = object.__new__(sdk_module.TortoiseSDK)
-    sdk._get_proj = lambda: _Proj([EVENT_ROW])  # type: ignore[method-assign]
-    # No semantic contribution -> the legacy CONTAINS branch, which is the read
-    # that returned `properties(e)` verbatim.
-    monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda *a, **kw: [], raising=False)
-    monkeypatch.setattr(sdk_module, "_ledger_record", lambda *a, **kw: None)
-
-    rows = sdk.search_knowledge(query="staging deploy", mode="sessions")
-    assert rows, "the sessions read served nothing, so the assertion below grades nothing"
-    leaks = _vector_leaks(rows[0])
-    assert not leaks, (
-        f"search_knowledge(mode='sessions') served the stored vector to the caller: "
-        f"{leaks} on {sorted(rows[0])}. An `:Event` row is `properties(e)` too, so "
-        f"the 384 floats ride every session search (#15429).")
-    # The non-vacuous half: the row really is the session, not an empty stub.
-    assert rows[0].get("eventId") == "e-15429", (
-        f"the sessions read served no usable row at all: {rows[0]!r}")
+    for semantic in (False, True):
+        rows = _sessions_rows(monkeypatch, semantic=semantic)
+        branch = "semantic" if semantic else "legacy"
+        assert rows, (
+            f"the sessions read ({branch} branch) served nothing, so the assertion "
+            f"below grades nothing")
+        leaks = _vector_leaks(rows[0])
+        assert not leaks, (
+            f"search_knowledge(mode='sessions') served the stored vector to the "
+            f"caller on its {branch} branch: {leaks} on {sorted(rows[0])}. An "
+            f"`:Event` row is `properties(e)` too, so the 384 floats ride every "
+            f"session search (#15429).")
+        # The non-vacuous half: the row really is the session, not an empty stub.
+        assert rows[0].get("eventId") == "e-15429", (
+            f"the sessions read ({branch} branch) served no usable row at all: "
+            f"{rows[0]!r}")

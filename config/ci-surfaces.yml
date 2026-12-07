@@ -161,8 +161,8 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# ONE member and ONE `durations` key, and it is stated ONCE, there: the forward difference returns
-# exactly that one file and the reverse is empty.
+# ONE member and NO `durations` key, and it is stated ONCE, there: the forward difference returns
+# exactly that one registration and the reverse is empty.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -247,8 +247,8 @@ version: 1
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
-# includes" either. A bin DOES move at this delta: this delta's one added member (and the one
-# `durations` key that comes with it) re-packs the pool from the
+# includes" either. A bin DOES move at this delta: this delta's one added member (a registration
+# carrying NO `durations` row, so it packs at the flat `DEFAULT_FAST_WEIGHT`) re-packs the pool from the
 # `6/6 at 795.3 / 795.4` `origin/main` carries to `10/2 at 795.5 / 795.6` here (attributed above by
 # deleting its registration row),
 # while an earlier
@@ -259,7 +259,8 @@ version: 1
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
-# delta's OWN added member together with its single new weight, and
+# delta's OWN added registration together with the default weight it takes (it adds no `durations`
+# row at all), and
 # `--emit-push-matrix` on both trees is where that is settled — not
 # restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
@@ -336,9 +337,10 @@ version: 1
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is the one the head-delta clause states
-# (the reverse is empty), and the only `durations` key that moves is the ONE this delta adds beside
-# that member — no row `main` carries moves at all, the `core` registration of
-# `tests/test_15170_record_tenant_count.py`
+# (the reverse is empty), and NO `durations` key moves at all: the member this delta adds is the
+# `core` registration of `tests/test_15429_search_wire_shape.py`, which carries no row and so packs
+# at the flat `DEFAULT_FAST_WEIGHT` — and no row `main` carries moves either, the `core`
+# registration of `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
@@ -384,11 +386,14 @@ version: 1
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S PLUS THIS DELTA'S THREE LINES: the ONE `core` registration
-# (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
+# `fast_shards:` IS `main`'S PLUS THIS DELTA'S ONE LINE: the ONE `core` registration
+# (`tests/test_15429_search_wire_shape.py`, which carries NO `durations` row, so its weight is the
+# flat `DEFAULT_FAST_WEIGHT`). ⛔ `tests/test_15170_record_tenant_count.py` is NOT this delta's
+# registration and the clause that named it here was wrong: it arrived with `#15198` and it carries a
+# `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, so it is not this delta's — what moves in `durations` here is this delta's OWN new row
-# (stated above), nothing is
+# BOTH sides, so it is not this delta's — and NOTHING moves in `durations` here (measured: the
+# keys-only-head, keys-only-main and VALUE-diff sets are all `[]`), nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -440,7 +445,8 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as ONE added member (plus the one `durations` key it carries) with an EMPTY reverse. (The "three added
+# it is measured as ONE added member (carrying NO `durations` row, so its weight is the flat
+# `DEFAULT_FAST_WEIGHT`) with an EMPTY reverse. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -502,8 +508,9 @@ version: 1
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, so neither is this delta's — the ONE `durations` key that moves here is this
-# delta's own new row. The
+# `main`'s rows as well, so neither is this delta's — and NO `durations` key moves here at all (the
+# keys-only-head, keys-only-main and VALUE-diff sets are all `[]`; this delta's addition is a
+# registration only, so it takes the flat `DEFAULT_FAST_WEIGHT`). The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
