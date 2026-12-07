@@ -915,13 +915,23 @@ def test_the_detector_population_is_pinned_by_content():
         "reestablish_watermark",
     }
     derived = _declaration_primitives()
-    assert derived == expected, (
-        "the detector population changed: derived "
-        f"{sorted(derived)} vs recorded {sorted(expected)}. This population is "
-        "what makes `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
-        "able to see a "
-        "site declared through ANY opener — narrowing it re-opens the hole "
-        "(#9157)"
+    #: ⛔ THE PROPERTY, NOT THE FIGURE (#15493, the #15512 direction). This used
+    #: to be `derived == expected`, and every legitimate GROWTH of the population
+    #: redded it: `#15496`'s choice-set engine added five real openers
+    #: (`_add`, `_merge`, `_retire`, `delete_cascade`, `rederive_for_currency`)
+    #: that `_openers_under` derives correctly, and the only repair was to extend
+    #: this hand-kept list — the re-pin treadmill the owner's test ruling names.
+    #: What the #9157 hole actually needs is that a member never LEAVES the
+    #: population (a site wrapped in an opener the detector no longer iterates is
+    #: invisible). So the recorded set is a FLOOR: it must remain covered.
+    missing = expected - derived
+    assert not missing, (
+        "the detector population LOST members — a declaration site wrapped in one "
+        f"of these is now invisible: {sorted(missing)}. Derived {sorted(derived)} "
+        "vs recorded "
+        f"{sorted(expected)}. This population is what makes "
+        "`test_no_escape3_function_opens_a_declaration_anywhere_yet` able to see a "
+        "site declared through ANY opener — narrowing it re-opens the hole (#9157)"
     )
 
 

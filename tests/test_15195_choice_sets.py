@@ -84,7 +84,7 @@ class Lane:
             types=list(cs.JOURNAL_TYPES) if kind is None else [kind])
         return [r[0] for r in rows or []]
 
-    def rebuild(self):
+    def rebuild_projection(self):
         self.sdk._get_proj().rebuild_all(str(self.events), confirm_destructive=True)
 
 
@@ -1334,7 +1334,7 @@ def test_a_rebuild_reproduces_membership_liveness_and_charge(lane):
     before = lane.read(read="browse")["receipt"]
     competitors_before = lane.read(read="competitors", source=me)["receipt"]
 
-    lane.rebuild()
+    lane.rebuild_projection()
 
     assert lane.read(read="browse")["receipt"] == before
     assert lane.read(read="competitors", source=me)["receipt"] == competitors_before
@@ -1352,7 +1352,7 @@ def test_a_rebuild_keeps_two_sets_per_pair_distinguishable(lane):
     lane.write(operation="add", word="competesWith", source=other, members=[rival])
     assert len(lane.operators(label="competesWith")) == 2
 
-    lane.rebuild()
+    lane.rebuild_projection()
 
     result = lane.write(operation="retire", word="competesWith", source=other,
                         retire=[rival])
@@ -1373,7 +1373,7 @@ def test_a_journal_records_the_fold_needs_are_replayed_not_dropped(lane):
     rival = lane.point("Primitive")
     lane.write(operation="add", word="competesWith", source=me, members=[rival])
 
-    lane.rebuild()
+    lane.rebuild_projection()
 
     assert lane.set_records() != []
     assert lane.members(me) == [rival]

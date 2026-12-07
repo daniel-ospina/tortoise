@@ -2409,6 +2409,28 @@ NO_STORE_EXEMPTIONS: dict[str, str] = {
         "executes, so it names `set_embedding_clause(` by defining it and `vecf32(` while "
         "building the string — neither is a store in this body"
     ),
+    # ⛔ ONE ISSUE, TWO ROWS: `#15429` (landed `#15432`) states the serving rule in the docstrings
+    # of the two functions that IMPLEMENT it, and reproducing the write it guards means quoting
+    # `set_embedding_clause("e")`. `STORE_CLAUSE_MARKERS` reads the symbol's body as TEXT, so the
+    # quotation matched — `_without_comments` strips whole-line `#` comments and a DOCSTRING is
+    # the same kind of prose (it is not a claim about what the code executes). Both bodies execute
+    # no store: `_drop_vector_props`'s only statement is a dict comprehension over
+    # `_ROW_VECTOR_PROPS` and it issues no Cypher at all, and `search_knowledge` makes no `.query(`
+    # call — every read it performs is delegated. Exempted here rather than by teaching the
+    # falsifier to ignore a docstring, because THAT is the change `tortoise.vector_write::
+    # set_embedding_clause`'s own row above also relies on and this lane does not own rewriting
+    # the falsifier inside a credential PR; the entries are re-checked against the live
+    # `no-live-vector` declarations by the test that reads them.
+    "tortoise.sdk::_drop_vector_props": (
+        "a WIRE SHAPER: it drops the stored vector family from a served row dict, so the match "
+        "is prose from its own docstring (`session_indexer` writes `set_embedding_clause(\"e\")` "
+        "on `:Event`, which is why the rule is not Point-only), not a clause this body executes"
+    ),
+    "tortoise.sdk::search_knowledge": (
+        "a READ DOOR: the same `#15429` docstring paragraph restated on the entry point, quoting "
+        "the `session_indexer` write the wire shape exists for; the body issues no write clause "
+        "and every read it performs is delegated"
+    ),
 }
 
 

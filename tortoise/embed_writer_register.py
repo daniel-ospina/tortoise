@@ -1189,6 +1189,58 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
         ),
     ),
     (
+        # ⛔ ONE ISSUE, THREE ROWS: `#15429` (landed `#15432`) put the vector family and its
+        # serving rule into three functions' PROSE in `tortoise/sdk.py` — a docstring explaining
+        # that `session_indexer` writes `set_embedding_clause("e")` on `:Event` rows too. All
+        # three read as WRITERS to `_EMBED_WRITE`, which matches a function's RAW SOURCE, and
+        # all three entered row 2's HOLD set as `UNKNOWN(unresolved producer)` — `test_11641`
+        # redded on a tree where no writer had changed. That is the SAME prose class as
+        # `tortoise.api::_emit` and `tortoise.api::_int_is_float_exact` above, so it takes the
+        # same shape: a named declaration, not an instrument that learns to ignore text it is
+        # built to read (a Cypher string IS a real signal, so the text pass cannot be dropped).
+        "tortoise.sdk::_drop_vector_props",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_drop_vector_props` — a WIRE SHAPER: it drops this process's "
+            "vector properties from a row dict and returns the remaining fields, so a search "
+            "reply carries the stored text and not its derived representation. The match is its "
+            "DOCSTRING, which explains WHY the rule exists and reproduces the write it protects "
+            "the caller from (`session_indexer` writes `set_embedding_clause(\"e\")` on "
+            "`:Event` rows, so this is NOT Point-only). The body issues no Cypher at all "
+            "(measured: zero `.query(`, and its only statement is a dict comprehension over "
+            "`_ROW_VECTOR_PROPS`)",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # the match is DOCSTRING prose quoting the seam
+        ),
+    ),
+    (
+        "tortoise.sdk::search_knowledge",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::search_knowledge` — a READ DOOR: it dispatches to the hybrid / "
+            "FTS / session read paths and stores nothing. The match is DOCSTRING prose from the "
+            "same `#15429` paragraph — the reason `_drop_vector_props` exists is stated here "
+            "too, and it quotes `session_indexer`'s `set_embedding_clause(\"e\")`. Body "
+            "measured: zero `.query(` calls, and every read it performs is delegated",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # the match is DOCSTRING prose quoting the seam
+        ),
+    ),
+    (
+        "tortoise.sdk::_search_sessions",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_search_sessions` — a READ: its two in-body queries are "
+            "`MATCH (e:Event) … RETURN properties(e)` (the ids page and the keyset page), both "
+            "read-only. The match is a BODY COMMENT recording that `session_indexer` writes "
+            "`set_embedding_clause(\"e\")` on `:Event`, which is why the session page needs "
+            "`_drop_vector_props` — the same prose class as `tortoise.api::_emit`'s `#12000` "
+            "note",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # the match is a BODY COMMENT quoting the seam
+        ),
+    ),
+    (
         "tortoise.sdk::_journal_event_raw_write",
         WriterClass(
             EXEMPT,
