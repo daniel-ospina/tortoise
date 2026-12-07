@@ -451,3 +451,36 @@ def test_down_removes_only_a_store_this_tool_planted(clean_env, capsys):
     assert scratch_tenant.main(["down"]) == 0
     assert not target.exists()
     assert "throwaway tenant" in capsys.readouterr().out
+
+    # An UNREADABLE store is not reported as absent — the verb's contract is removal, so a store it
+    # cannot read must not be silently left behind under "nothing to remove".
+    target.write_text("not json")
+    assert scratch_tenant.main(["down", "--force"]) == 1
+    assert target.exists(), "an unreadable store was reported as absent and left in place"
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_init_never_overwrites_a_store_it_did_not_plant(clean_env, monkeypatch, capsys):
+    """`init --force` is named as the remedy elsewhere, so it is the command a lane will run at a
+    `./.tortoise` holding the OPERATOR's own key (what `tortoise init --api-key` writes, with no
+    recovery token). Overwriting it would be unrecoverable, so it must refuse — before the mint."""
+    target = clean_env / ".tortoise"
+
+    def must_not_mint(_argv):
+        raise AssertionError("`init --force` minted over a store this tool did not plant")
+
+    monkeypatch.setattr(scratch_tenant, "_mint", must_not_mint)
+
+    # (a) a readable store with no `minted_by` marker: refused, unchanged, and no mint attempted.
+    _store(target, org_id="org-operator", api_key="tt_operator_key", minted=False)
+    before = target.read_text()
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert target.read_text() == before
+    assert "NOT planted by this tool" in capsys.readouterr().err
+
+    # (b) a store that cannot be READ is not "no store" — overwriting it would be destroying data
+    #     the tool cannot even identify.
+    target.write_text("not json")
+    assert scratch_tenant.main(["init"]) == 1
+    assert target.exists()
+    assert "could not be read" in capsys.readouterr().err

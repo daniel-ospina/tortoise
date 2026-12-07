@@ -58,12 +58,13 @@ runs the child with the ambient names REMOVED, so the scratch credential is the 
 resolver picks (`mcp_client.resolve_connection`, and `tortoise/__main__.py::_resolve_config_path` with
 `include_env=True`) — which is every surface a write probe uses.
 
-⛔ Scope, because "the credential in force" is not one question: the two TRANSMITTING surfaces — the
-session-start hosted digest and the per-turn volunteer reflex — deliberately resolve with
-`include_env=False, global_only=True` (`#2369` D1.2), so a repo-controlled `./.tortoise` cannot re-aim
-a transmitted prompt. They keep reading `~/.tortoise/credentials.json` under `run`, by design; neither
-writes memory. That is a deliberate act by the lane, not a default — which is the whole point of "not
-ambient".
+⛔ Scope, because "the credential in force" is not one question. The surfaces that exclude BOTH the
+environment and `./.tortoise` — the session-start hosted digest and the per-turn volunteer reflex
+(`include_env=False, global_only=True`, `#2369` D1.2, so a repo-controlled store cannot re-aim a
+transmitted prompt) — keep reading `~/.tortoise/credentials.json` under `run`, by design; neither
+writes memory. The capture/upload verbs (`session capture|drain|import`, …) exclude only
+`./.tortoise`, so they DO follow `run`'s environment key. That is a deliberate act by the lane, not a
+default — which is the whole point of "not ambient".
 
 WHAT THIS TOOL REFUSES
 ----------------------
@@ -149,10 +150,16 @@ class PlantFailed(Refused):
 def _repo_root() -> Path:
     """The CHECKOUT, not the cwd — one scratch store per checkout.
 
-    The store is cwd-relative by design (`mcp_client` reads `./.tortoise`), but the MINT budget is
-    per-IP (2 teams/24h). A per-cwd store therefore invites a second mint from `tools/`, so the tool
-    resolves the top level and writes there; the client still finds it because a child runs from the
-    checkout root.
+    The MINT budget is per-IP (2 teams/24h), so a per-cwd store invites a second mint from `tools/`;
+    the tool therefore resolves the top level and writes there.
+
+    ⛔ The other half, stated because it is a trap: the PRODUCT resolves `Path.cwd()/.tortoise`, so a
+    client invoked from a SUBDIRECTORY of the checkout does NOT see this store — it falls through to
+    the global `~/.tortoise/credentials.json`. `run` is what makes the disposable key the one in force
+    (it passes it in the environment, so the cwd does not matter); `cmd_init`/`cmd_status` name the gap
+    whenever the cwd is not the checkout root. The earlier wording claimed the client "still finds it
+    because a child runs from the checkout root" — `cmd_run` deliberately KEEPS the caller's cwd, so
+    that was false.
     """
     try:
         completed = subprocess.run(
@@ -442,8 +449,8 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
     for the SAME KIND of file (the global `~/.tortoise/credentials.json`): the file is created at
     umask (0644) with the plaintext key in it, and a failed write truncates the store. One `O_EXCL`
     temp file at 0600 and an `os.replace` gives neither window. (The project-local writer,
-    `_cmd_init --api-key`, still uses that shape — which is one more reason `down` refuses a store
-    this tool did not plant; see `cmd_down`.)
+    `_cmd_init --api-key`, still uses that shape, and its store has NO recovery token — which is why
+    neither `down` nor this function may touch a store this tool did not plant.)
     """
     # ⛔ Both inputs are RESOLVED BEFORE the producer runs (`cmd_init`) and passed in, so this function
     # is pure memory up to the moment the decision is made. Reading `~/.tortoise` or shelling out to
@@ -461,6 +468,16 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written.")
     target = root / SCRATCH_STORE
+    # ⛔ LAST-RESORT overwrite guard (the live one is in `cmd_init`, before the mint, so a refusal
+    # there costs no mint). Replacing an operator's own `./.tortoise` — what `tortoise init --api-key`
+    # writes, with no recovery token — is unrecoverable, so an unreadable or unmarked store is never
+    # replaced, even by a direct `_plant` caller.
+    if target.exists() or target.is_symlink():
+        prior = read_store(target)
+        if prior is None or prior.get("minted_by") != MINT_MARKER:
+            raise PlantFailed(
+                f"{target} already holds a credential this tool did not plant — refusing to overwrite "
+                "it (it has no recovery token, so the loss would be permanent)")
     payload = json.dumps({
         # `minted_by` records that this tool planted the store; it is one of three checks `run`
         # makes, never the only one (a self-declared literal is not provenance).
@@ -512,7 +529,22 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise Refused(
             f"{target} is a DIRECTORY, and this tool needs it as a credential FILE. Nothing was "
             "minted (the tenant's recovery token would have had nowhere to live).")
-    existing = scratch_store()
+    # ⛔ The store at `./.tortoise` may be the OPERATOR's own credential (`tortoise init --api-key`
+    # writes exactly this path, and that store has no recovery token), so `init` — with or without
+    # `--force` — must never replace what this tool did not plant. The refusal is BEFORE the mint on
+    # purpose: failing after it would strand the tenant's only `signup_token` and cost one of the
+    # 2 mints/IP/24h.
+    existing = read_store(target)
+    if existing is None and (target.exists() or target.is_symlink()):
+        raise Refused(
+            f"{target} exists but could not be read as a credential store. Refusing to overwrite "
+            "it — fix or remove it yourself, then re-run.")
+    if existing is not None and existing.get("minted_by") != MINT_MARKER:
+        raise Refused(
+            f"{target} was NOT planted by this tool (no `minted_by` marker) — it is a real "
+            "credential, and it has no recovery token, so overwriting it is unrecoverable. Move or "
+            "remove the file yourself if you are sure; `init` will not delete it (and neither will "
+            "`init --force`).")
     if existing and existing.get("api_key") and not args.force:
         # ⛔ `init` is a THIRD reader of the one decision `run` and `status` already share
         # (`_ambient_conflict`). Short-circuiting on `api_key` alone blessed whatever sat at that
@@ -521,14 +553,17 @@ def cmd_init(args: argparse.Namespace) -> int:
         # only when the shared decision ACCEPTS the store.
         conflict = _ambient_conflict(existing)
         if conflict is None:
-            print(f"✔ a scratch credential is already planted at {_repo_root() / SCRATCH_STORE} "
+            print(f"✔ a scratch credential is already planted at {target} "
                   f"(org {existing.get('org_name') or existing.get('org_id')}) — reuse it, or pass "
                   "--force to mint a new tenant.")
             return 0
         raise Refused(
-            f"{_repo_root() / SCRATCH_STORE} holds a credential that is NOT a disposable target — "
-            f"{conflict}. Nothing was minted. Run `init --force` to mint a throwaway tenant.")
-    return _mint(["--force"])
+            f"{target} holds a credential that is NOT a disposable target — {conflict}. Nothing "
+            "was minted. Run `init --force` to replace it with a throwaway tenant.")
+    rc = _mint(["--force"])
+    if rc == 0:
+        _note_cwd_store_gap()
+    return rc
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -559,7 +594,33 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  usable as a disposable target: {'yes' if conflict is None else f'NO — {conflict}'}")
     print("  in force only under `run` — the environment shadows this store otherwise "
           "(that is what `run` removes).")
+    _note_cwd_store_gap()
     return 0
+
+
+def _note_cwd_store_gap() -> None:
+    """Say it out loud when the cwd cannot resolve the store this tool just wrote.
+
+    `./.tortoise` is resolved relative to the CURRENT DIRECTORY by every product consumer
+    (`mcp_client._credential_paths`, `tortoise/__main__.py::_resolve_config_path`), while this tool
+    writes at the CHECKOUT root (one store per checkout, because the mint budget is per-IP). Those
+    agree only when the caller is at the root. From a subdirectory a bare CLI/SDK call falls through
+    to the global store — the production credential — which is exactly the `#15446` path, so the gap
+    is named rather than left for a lane to discover by writing to production.
+    """
+    root = _repo_root()
+    try:
+        here = Path.cwd().resolve()
+        if here == root.resolve():
+            return
+    except OSError:
+        return
+    with contextlib.suppress(Exception):
+        print(f"note: {SCRATCH_STORE} resolves against the CURRENT DIRECTORY, and you are in {here}\n"
+              f"      — a bare CLI/SDK call from here will NOT see the store at {root}: it would "
+              "use the global one.\n"
+              "      Use `run -- …` (which passes the key in the environment), or run from "
+              f"{root}.", file=sys.stderr)
 
 
 def _ambient_conflict(scratch: dict) -> str | None:
@@ -592,11 +653,16 @@ def _guard_scratch_is_disposable() -> dict:
             "Refusing to run against the ambient credential: that is the production tenant, and "
             "reusing it for an experiment is the path #15446 closed.")
     if conflict:
+        # ⛔ `init --force` can only replace a store THIS tool planted: `init` refuses an unmarked
+        # store outright (overwriting one is unrecoverable), so the remedy must not name a command
+        # that will decline — or, worse, a command that once deleted the operator's own credential.
+        remedy = ("Refusing. Run `init --force` to mint a throwaway tenant."
+                  if (scratch.get("minted_by") == MINT_MARKER) else
+                  "Refusing. That is not this tool's store, so `init` will not overwrite it — move "
+                  "or remove the file yourself if it is not needed, then run `init`.")
         raise Refused(
             f"the store at {_repo_root() / SCRATCH_STORE} is not a disposable target — {conflict}. "
-            # ⛔ `init --force`, never plain `init`: plain `init` reads this very store, and before
-            # the fix below it answered "✔ reuse it" — advice that cannot cure the state it is given.
-            "Refusing. Run `init --force` to mint a throwaway tenant.")
+            + remedy)
     return scratch
 
 
@@ -649,7 +715,16 @@ def cmd_down(args: argparse.Namespace) -> int:
     `401 Invalid session token`). An unreachable destructive verb would be worse than none.
     """
     target = _repo_root() / SCRATCH_STORE
-    store = read_store(target) or {}
+    store = read_store(target)
+    if store is None:
+        # ⛔ "Could not read" is not "absent": the verb's contract is removal, and reporting an
+        # unreadable store as nothing-to-remove leaves a credential the operator asked to delete.
+        if target.exists() or target.is_symlink():
+            raise Refused(
+                f"{target} exists but could not be read as a credential store — refusing to report "
+                "it as absent. Fix or remove it yourself.")
+        print(f"nothing to remove — no credential at {target}")
+        return 0
     if not store.get("api_key"):
         print(f"nothing to remove — no credential at {target}")
         return 0

@@ -66,6 +66,13 @@ tenant, and the production credential is never the path of least resistance.
    and the *disposable* key put in their place — so the credential in force is the throwaway tenant's
    even for a child that changes directory, where the cwd-relative `./.tortoise` would stop resolving
    and the global store would answer instead. A deliberate act by the lane, which is the whole point.
+   **Scope, stated so the guarantee is not over-read:** this is the ENV-FIRST path (`mcp_client.
+   resolve_connection`, and the CLI/SDK's `_resolve_config_path` with `include_env=True`) — every
+   surface a write probe uses, including the capture/upload verbs (which exclude only `./.tortoise`).
+   The surfaces that exclude BOTH the environment and `./.tortoise` (`include_env=False,
+   global_only=True`, `#2369` D1.2 — the session-start hosted digest and the per-turn volunteer
+   reflex) keep reading the global store under `run`, by design, because a repo-controlled
+   `./.tortoise` must never re-aim a transmitted prompt. Neither writes memory.
 4. **A production credential is refused as a target.** `run` refuses when the store it would put in
    force carries the same **key** or the same **team** as any ambient credential it can see (env, then
    `~/.tortoise/credentials.json`), and refuses any store THIS tool did not plant (a `minted_by`
@@ -147,7 +154,9 @@ tests/test_scratch_tenant.py::test_status_never_prints_key_material PASSED
 tests/test_scratch_tenant.py::test_the_planted_store_is_private_and_leaves_no_key_beside_it PASSED
 tests/test_scratch_tenant.py::test_down_removes_the_credential_or_refuses_without_a_traceback PASSED
 tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin PASSED
-8 passed
+tests/test_scratch_tenant.py::test_down_removes_only_a_store_this_tool_planted PASSED
+tests/test_scratch_tenant.py::test_init_never_overwrites_a_store_it_did_not_plant PASSED
+10 passed
 ```
 
 The scope half is pinned once, against a **real minted key**, by
@@ -197,6 +206,8 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   store; `run` puts the disposable credential and endpoint in force (for a child that `cd`s); `init`
   agrees with `run` about what is disposable (a ✔ from `init` cannot bless a store `run` refuses);
   `status` never renders key material; `down` removes the credential or refuses without a traceback;
+  **neither writer destroys a store it did not plant** (`down` refuses one it did not mint, `init`
+  refuses to overwrite one, and an unreadable store is never reported as absent);
   the one failure that may discard a minted tenant's token is the deliberate refusal (a data-loss
   invariant — a stranded, interrupted or non-zero-exit mint that wrote key material keeps the only
   copy of its recovery token, including the producer's own pre-rename `credentials.json.tmp-*`; a

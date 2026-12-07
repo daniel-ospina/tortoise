@@ -752,10 +752,13 @@ the *disposable* key in their place, because `resolve_connection` reads the envi
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
 elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
 credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
-store `tortoise init --api-key` writes, which has no recovery token. **Scope:** this is the env-first
-resolution path every write probe uses; the two transmitting surfaces (session-start digest, per-turn
-volunteer reflex) deliberately resolve `include_env=False, global_only=True` and still read the global
-store under `run` — neither writes memory.
+store `tortoise init --api-key` writes, which has no recovery token.
+
+**Scope:** this is the env-first resolution path every write probe uses. The surfaces that exclude BOTH
+the environment and `./.tortoise` — the session-start digest and the per-turn volunteer reflex
+(`include_env=False, global_only=True`) — still read the global store under `run` by design, and
+neither writes memory; the capture/upload verbs exclude only `./.tortoise`, so they do follow `run`'s
+environment key. Neither `init` nor `down` will overwrite or delete a store this tool did not plant.
 
 **Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
 evidence. The observed writer was raw HTTP with a bearer token from the environment, so a
