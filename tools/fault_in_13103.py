@@ -59,11 +59,23 @@ path is the whole point; it changes no product default and no window.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE the imports below — a module-level
+# 3.11+-only import would fail first and unattributed (the guard shape
+# `tools/ci_selection.py` carries, and `tests/test_entry_point_python_guard.py`
+# requires of every `tools/` entry point).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/fault_in_13103.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/fault_in_13103.py`"
+    )
+
 import argparse
 import json
 import os
 import statistics
-import sys
 import time
 from pathlib import Path
 
