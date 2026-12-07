@@ -2414,6 +2414,16 @@ STORE_CLAUSE_PATTERNS = (re.compile(r"\.embedding\s*=(?!\s*NULL)"),)
 #: Each value is `(the needles this body may name, the reason)`. Every key must still be a LIVE
 #: `no-live-vector` declaration AND still name every needle it excuses, so the table cannot outlive
 #: the shape it exempts in either direction.
+#:
+#: ⚠️ Residual, stated rather than implied — this is narrower than a `continue`, not a proof. The row
+#: compares NEEDLE NAMES, so a row excuses every OCCURRENCE of the needles it names: a second, real
+#: store spelled in the same body's own idiom would be invisible if it happened to reuse a name the
+#: row already excuses (`tortoise/vector_write.py` renders the clause as
+#: `f"{alias}.{EMBEDDING_PROPERTY} = CASE WHEN … THEN vecf32(…)"`, which matches neither marker nor
+#: `/\.embedding\s*=/`). And nothing forbids a future row naming a PATTERN-shaped needle, which would
+#: excuse every direct store in that body. Both are why the assertion message asks for the reason the
+#: needle is RENDERED rather than executed: the row is a reviewed claim about a named shape, not a
+#: place to park a writer.
 NO_STORE_EXEMPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     "tortoise.vector_write::set_embedding_clause": (
         ("set_embedding_clause(", "vecf32("),
@@ -3938,6 +3948,21 @@ def _without_docstring(lines: list[str], node: ast.AST) -> str:
     ⛔ Scope, precisely: the DOCSTRING `STRING` only. Blanking every `STRING` would erase the Cypher
     held in string CONSTANTS (`_TURN_WRITE_CYPHER`) — the very text a positive needle must still
     find.
+
+    ⛔ WHICH INSTRUMENT THIS CHANGES, stated so `#15524`'s message cannot be read as a reversal of a
+    recorded decision. `#15524` refused to "teach the text pass to skip prose", and that refusal
+    stands: `tools/dod_5090_probe.py`'s `_EMBED_WRITE` still reads a function's RAW SOURCE, prose
+    included, and all three `#15429` `EXEMPT`/`NO_LIVE_VECTOR` declarations still sit in
+    `tortoise/embed_writer_register.py` — neither file is touched here. This helper repairs a
+    DIFFERENT reader: the STORE GUARD's, whose stated contract is "a `no-live-vector` symbol's own
+    body executes no store clause". A docstring is not executed, so counting prose as an executed
+    store is not over-inclusiveness — it is a false positive that the exemption table could only
+    silence by removing the writer from the scan.
+
+    ⚠️ `col_offset`/`end_col_offset` are UTF-8 BYTE offsets, so they are converted to character
+    indices before slicing a `str`. Mixing the two overshoots by (bytes - chars) whenever a
+    docstring line carries non-ASCII, which here would blank the head of whatever follows the
+    closing quotes — the false-NEGATIVE direction for a store guard.
     """
     span = list(lines[node.lineno - 1:node.end_lineno])
     doc = node.body[0] if getattr(node, "body", None) else None
@@ -3952,10 +3977,26 @@ def _without_docstring(lines: list[str], node: ast.AST) -> str:
             if not 0 <= index < len(span):
                 continue
             line = span[index]
-            start = doc.value.col_offset if row == doc.value.lineno else 0
-            end = doc.value.end_col_offset if row == doc.value.end_lineno else len(line)
+            start = _char_index(line, doc.value.col_offset) if row == doc.value.lineno else 0
+            end = (_char_index(line, doc.value.end_col_offset)
+                   if row == doc.value.end_lineno else len(line))
             span[index] = line[:start] + " " * (end - start) + line[end:]
     return _without_comments("\n".join(span))
+
+
+def _char_index(line: str, byte_offset: int) -> int:
+    """`byte_offset` (what `ast` reports) as a CHARACTER index into `line`.
+
+    `ast`'s `col_offset`/`end_col_offset` count UTF-8 bytes; slicing a `str` counts characters. They
+    agree only on pure-ASCII lines, and the disagreement is silent — it blanks too much (or too
+    little) and the guard then reads a body that is not the body. Converted rather than assumed.
+    """
+    encoded = line.encode("utf-8")
+    if byte_offset <= 0:
+        return 0
+    if byte_offset >= len(encoded):
+        return len(line)
+    return len(encoded[:byte_offset].decode("utf-8", "ignore"))
 
 
 def _declared_symbol_bodies(key: str) -> list[str]:

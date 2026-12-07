@@ -755,7 +755,10 @@ store copied from another checkout also works — the `minted_by` marker travels
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
 environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
-the key in the **project-local `./.tortoise`**, which is gitignored. `run` executes the child with
+the key in **whatever `_store_target()` resolves**: the project-local `./.tortoise` (gitignored) by
+default, or `$SCRATCH_TENANT_STORE` verbatim when that is exported — which the recipe above does. So
+with that recipe the key lands at `$HOME/.tortoise-scratch`, NOT at `./.tortoise`; look there before
+concluding the mint failed. `run` executes the child with
 `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
 the *disposable* key in their place, because `resolve_connection` reads the environment first: one
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
