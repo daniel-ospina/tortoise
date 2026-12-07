@@ -420,7 +420,8 @@ version: 1
 # flat `DEFAULT_FAST_WEIGHT`). ⛔ `tests/test_15170_record_tenant_count.py` is NOT this delta's
 # registration and the clause that named it here was wrong: it arrived with `#15198` and it carries a
 # `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
+# of its own, added later by `#15163` (`4926b9f369f51`) — no weight is quoted for it, because the
+# 2026-12-07 sweep has since re-measured it — the row is on
 # BOTH sides, so it is not this delta's — and NOTHING moves in `durations` here (measured: the
 # keys-only-head, keys-only-main and VALUE-diff sets are all `[]`), nothing is
 # retired, no existing weight is re-cut and no `main` row's note is rewritten.
