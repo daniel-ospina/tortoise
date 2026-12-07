@@ -23220,6 +23220,19 @@ def _code_only(run: str) -> str:
 _VALUED_GIT_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
 
+def _executable(text: str) -> str:
+    """The lines of `text` a shell would actually EXECUTE.
+
+    ⛔ WHOLE COMMENT LINES ONLY, and that is deliberate. Truncating at a mid-line `#` is what a
+    previous pass shipped, and it DELETES LIVE CODE after a quoted `#` (`echo "a # b"; git restore
+    …` became invisible to the decoy arm), so the narrower rule is the safe one: a line whose first
+    non-space character is `#` runs nothing at all, while an INLINE comment stays part of the text.
+    The cost is stated rather than hidden — a `run:` whose code merely mentions a graded word still
+    reds, and that is the over-block this helper does not fix.
+    """
+    return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
+
+
 def _git_subcommands(text: str) -> list[tuple[str, str]]:
     """`(subcommand, remainder-of-that-line)` for every `git …` invocation in `text`.
 
@@ -23594,7 +23607,9 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
         "`python-ci-gate`, which is the one required check")
     for step in gate_job.get("steps") or []:
-        sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in str(step.get("run") or ""))
+        step_text = _executable(str(step.get("run") or "")) + json.dumps(
+            {k: v for k, v in step.items() if k != "run"}, sort_keys=True)
+        sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in step_text)
         assert not sinks, (
             f"`{gate_job_id}` step {step.get('name')!r} writes {sinks} — that reaches every LATER "
             "step, so a sibling can hook the gate's interpreter without touching the gate step")
@@ -23623,7 +23638,7 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # treadmill as enumerating step labels, one level down. The allow-list below is what makes
         # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
         # unable to hide one.
-        subs = _git_subcommands(sibling_run)
+        subs = _git_subcommands(_executable(sibling_run))
         mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
         assert not mutated, (
             f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not "
@@ -23633,7 +23648,8 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
             f"carried. Allowed: {sorted(_READ_ONLY_GIT)}")
         targeted = sorted(
             subject for subject in _SIBLING_WRITE_SUBJECTS
-            if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}", sibling_run)
+            if re.search(rf"[0-9]?>>?\s*[^\s|;&]*{re.escape(subject)}",
+                         _executable(sibling_run))
         )
         assert not targeted, (
             f"`{gate_job_id}` step {step.get('name')!r} REDIRECTS into {targeted} — the same "
