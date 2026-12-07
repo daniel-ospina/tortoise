@@ -151,15 +151,25 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
     for name in scratch_tenant.AMBIENT_GRAPH_NAMES:
         monkeypatch.setenv(name, "ambient-must-not-reach-the-child")
     probe = clean_env / "probe.json"
+    # ⛔ DERIVED FROM THE TUPLE, not re-listed: a probe that hard-lists the names can only catch a
+    # REMOVAL from `AMBIENT_GRAPH_NAMES`, never an omission FROM it — which is the defect this test's
+    # own review found one level up (the scratch DSN was scrubbed, the primary was inherited, and
+    # every test stayed green). The membership assertion below is the other half.
+    names = list(scratch_tenant.AMBIENT_GRAPH_NAMES)
     child = (
         "import json, os\n"
         f"open({str(probe)!r}, 'w').write(json.dumps({{\n"
-        "    n: os.environ.get(n) for n in ("
-        "         'TORTOISE_DB_URI', 'TORTOISE_DB_PATH',"
-        "         'TORTOISE_RECORD_SCRATCH_DSN')}))\n"
+        f"    n: os.environ.get(n) for n in {names!r}}}))\n"
     )
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
     assert set(json.loads(probe.read_text()).values()) == {None}, probe.read_text()
+
+    # …and the tuple itself must name every surface that can point a writer at a real Postgres or
+    # graph: the completeness half, without which the scrub can be silently partial.
+    assert {
+        "TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN",
+        "TORTOISE_RECORD_DSN", "TORTOISE_RECORD_BACKUP_DSN", "TORTOISE_AUDIT_DSN",
+    } <= set(scratch_tenant.AMBIENT_GRAPH_NAMES), scratch_tenant.AMBIENT_GRAPH_NAMES
 
     # …and a lane that WANTS the local graph states it, which is the point of the scrub.
     explicit = clean_env / "explicit.json"

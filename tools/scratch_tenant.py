@@ -121,6 +121,13 @@ from pathlib import Path
 # drift impossible rather than asserted").
 from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_KEY_NAMES
 
+#: ⛔ The record writer's own arming surfaces, IMPORTED rather than re-typed for the reason stated
+#: above `_ENV_KEY_NAMES`: these names are the product's, and a copy here would drift from them
+#: silently — which is exactly how the asymmetry this scrub closes was introduced (the SCRATCH
+#: sibling was listed, the PRIMARY was not).
+from tortoise.record_backup import RECORD_BACKUP_DSN_ENV
+from tortoise.record_writer import RECORD_DSN_ENV
+
 DEFAULT_API_URL = "https://api.premiselabs.co"
 
 #: The names a client resolves a credential from, in the order `mcp_client` tries them. `run` removes
@@ -136,7 +143,20 @@ AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 #: one door over from the one this tool exists to close. Removed for the same reason as the keys; a
 #: lane that genuinely wants the local graph states it explicitly (`run -- env TORTOISE_DB_URI=… …`),
 #: which makes the destination a stated choice instead of an inheritance.
-AMBIENT_GRAPH_NAMES = ("TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN")
+#:
+#: ⛔ AND THE WHOLE DOOR, not the one the review happened to name: the record writer
+#: (`RECORD_DSN_ENV`), its backup (`RECORD_BACKUP_DSN_ENV`) and the audit log (`TORTOISE_AUDIT_DSN`,
+#: a literal in `tortoise/audit_events.py` — the module exposes no constant) are Postgres
+#: destinations in exactly the same sense, and scrubbing the SCRATCH sibling while INHERITING the
+#: primary would have been the asymmetry that reads as deliberate scope and is not.
+AMBIENT_GRAPH_NAMES = (
+    "TORTOISE_DB_URI",
+    "TORTOISE_DB_PATH",
+    "TORTOISE_RECORD_SCRATCH_DSN",
+    RECORD_DSN_ENV,
+    RECORD_BACKUP_DSN_ENV,
+    "TORTOISE_AUDIT_DSN",
+)
 
 #: Every name `run`/`init` removes from a child — one tuple, so the scrub sites cannot drift apart.
 AMBIENT_NAMES: tuple[str, ...] = (*AMBIENT_KEY_NAMES, *AMBIENT_URL_NAMES, *AMBIENT_GRAPH_NAMES)

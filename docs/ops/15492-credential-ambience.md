@@ -264,6 +264,19 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   org-delete: `DELETE /v1/organizations/{org_id}` depends on a signed-in SESSION
   (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token` — an unreachable
   destructive verb would be worse than none.
-- **Hosted write path only.** `run` removes the hosted credential/URL seams; `TORTOISE_DB_URI` and
-  friends are NOT touched, so a probe that writes to a FalkorDB directly is not redirected by this
-  tool (that lane's disposable target is `tools/test_lane.py`).
+- **Every write destination, not only the hosted one.** `run` removes the hosted credential/URL
+  seams AND the graph and record destinations that name a place to write:
+  `TORTOISE_DB_URI`, `TORTOISE_DB_PATH`, `TORTOISE_RECORD_SCRATCH_DSN`, `TORTOISE_RECORD_DSN`,
+  `TORTOISE_RECORD_BACKUP_DSN`, `TORTOISE_AUDIT_DSN` (`tools/scratch_tenant.py`,
+  `AMBIENT_GRAPH_NAMES` — the two record names are imported from the product's own constants so a
+  rename cannot leave a stale copy here). The credential is not the only door to a real graph: a
+  child that constructs a `TortoiseSDK()` directly would otherwise write whatever graph the ambient
+  DSN named, which is the same *production-credential-ambient* failure one door over. A lane that
+  genuinely wants the local graph **states it**: `run -- env TORTOISE_DB_URI=… <cmd>`. That makes the
+  destination a stated choice rather than an inheritance — which is the whole rule, applied to the
+  second door.
+
+  ⚠️ This paragraph used to say the opposite (*"`TORTOISE_DB_URI` and friends are NOT touched"*). It
+  was TRUE when written and became FALSE when the review of this change closed that gap, so it is
+  restated rather than left to mislead the next lane into skipping the explicit form and landing its
+  probe in the embedded `TORTOISE_DB_PATH` fallback while believing it hit the docker graph.
