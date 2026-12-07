@@ -28,6 +28,7 @@ from tortoise.config import is_db_uri as _is_db_uri
 from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
+                          _drop_vector_props,  # #15429: the wire shape of a Point row
                           _ledger_record as _ledger_record_page)
 # #11609 P2 review: the UC1 preset has ONE home (`sdk.RECALL_STATE_PRESET`, which
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
@@ -5237,7 +5238,10 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     page = rows[:_TAG_ALIAS_LIMIT]
     if page:
         _ledger_record_page("Point", page, kind="lookup")
-    return page
+    # #15429: the accessor returns `properties(p)`, so this response carried the
+    # same raw vectors the `mode="tag"` container did — this alias is the OTHER
+    # door those rows leave by, and a leak fixed on one door is not fixed.
+    return [_drop_vector_props(r) for r in page]
 
 
 def _read_point_served(id: str) -> dict:
