@@ -1078,7 +1078,7 @@ steps:
     - step: S2.3
       condition: >-
         the S2 map left at least one candidate's kind missing or `unclassified`, so
-        `_collect_classify_items` (tortoise/extractor_v2.py:14147, `def _collect_classify_items`) had an item to hand the classifier;
+        `_collect_classify_items` (tortoise/extractor_v2.py:14177, `def _collect_classify_items`) had an item to hand the classifier;
         when the map types every candidate the pass has no work and neither classify pass runs
       idle_evidence: >-
         the run's own classify surface reads enabled=true with empty s2/union, the receipt's
@@ -1207,7 +1207,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | 90 of 90 m2 baseline | `tests/eval/write_path/baselines/m2.json` at this `fixtures_hash` |
 | 53/37, 7/8, 5/9, 21/8 split counts | the per-session sums above, partitioned by §2.1 |
 | 9 of 15 shape coverage (60%) | §1.3, `is_positively_bare_definite_description` |
-| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14147-14169` (`_collect_classify_items`, the collector's item set), `:16635` and `:16788` (the two `if items:` gates, one per classify pass) |
+| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14177-14199` (`_collect_classify_items`, the collector's item set), `:16665` and `:16818` (the two `if items:` gates, one per classify pass) |
 | 148 / 433 (0.34180), 148 / 383 (0.38642) | `capstone-measured-e0fc940b.log`'s `E3 census` block: `e3 label=Point nodes=338 anchored=141`, `Object 50/0`, `Event 45/7`, no `Document` written (§10.1) |
 | 141/150 (0.940000), 159 turn rows, 29 operator Points | the same census block's `point composition` line — reported, NOT adopted as E3's denominator (§10.1) |
 | 5/25 (20%) vs 13/25 (52%) recovered; 0.4800 raw absolute on n=25 | §10 @ `ecc7bc8ca` (run 1 losses 80.0%/48.0%) and `capstone-measured-e0fc940b.log`'s E5 row (§10.2) |
@@ -2170,9 +2170,9 @@ the condition; the gate reads the declaration below instead of asserting eight.
 
 ### 11.1 The finding, and what it is not
 
-`_collect_classify_items` (`tortoise/extractor_v2.py:14147-14169`) collects only candidates whose kind
+`_collect_classify_items` (`tortoise/extractor_v2.py:14177-14199`) collects only candidates whose kind
 is **missing or the `unclassified` sentinel**. Both classify passes are gated on that list being
-non-empty — `if items:` at `:16635` (the S2 pass) and `:16788` (the post-S4 pass). So S2.3 has work **iff the S2 map left
+non-empty — `if items:` at `:16665` (the S2 pass) and `:16818` (the post-S4 pass). So S2.3 has work **iff the S2 map left
 something untyped** — and that is a property of the candidate set, not of the pipeline's health. A
 corpus whose map assigns a concrete kind to every candidate legitimately idles the pass.
 
@@ -2216,7 +2216,7 @@ evidence or its evidence issue.
    run log, so making a step conditional is a reviewed edit to a hash-pinned artefact rather than a
    lane's local choice. A log whose declaration the frozen record does not confirm is **refused**.
 
-**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16648`, `classify(S2) failed` / `:16799`, `classify(union) failed`) leaves
+**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16678`, `classify(S2) failed` / `:16829`, `classify(union) failed`) leaves
 the *same* empty `s2`/`union` block as an idle pass — `#9823` measured that. Accepting a bare empty
 block would therefore hand a **crashed** classify pass the same verdict as a pass with nothing to do,
 which is the fail-open shape a gate may not have. The failure is visible: the extractor appends
@@ -3884,16 +3884,16 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   moved `+38`; cites in `:3281`–`:3329` moved `+68`; `:3261`–`:3280` moved `+22`; `:3235`–`:3260`
   moved `+5`; `:3227`–`:3234` moved `+4`; and cites below `:3227` did not move. Measured per cite
   against this tree — the CARRIERS this bundle publishes, not an exhaustive pair list (§10.47 is
-  this document's exhaustive form): the collector `:13936`→`:14147` and its `ast` extent
-  `:13936-13958`→`:14147-14169` (§1.6.3, §11.1), the two `if items:` gates `:16424`→`:16635` and
-  `:16577`→`:16788` (§11.1 and the §1.6.3 table), the two fail-open `except` arms `:16437`→`:16648`
-  and `:16588`→`:16799` (§11.3), the two result blocks `:17257-17263`→`:17468-17474`
-  (`result["classify_later"]`) and `:17267-17271`→`:17478-17482` (`result["vet"]`), the vet flag
-  `:15968`→`:16179`, the classify flag `:15937`→`:16148`, its construct-failure line
-  `:15962`→`:16173`, the classify early-return block `:15999-16002`→`:16210-16213`, the vet
-  early-return surface `:16003`→`:16214` (the `if not edus:` guard itself is now `:16183`), the S2
-  classify gate `:16421`→`:16632`, the union classify gate `:16567`→`:16778`, the two `_run_vet_pass`
-  calls `:16553`→`:16764` and `:19799`→`:20010`, and the S2 VET gate `:19798`→`:20009`. Plus the
+  this document's exhaustive form): the collector `:13936`→`:14177` and its `ast` extent
+  `:13936-13958`→`:14177-14199` (§1.6.3, §11.1), the two `if items:` gates `:16424`→`:16665` and
+  `:16577`→`:16818` (§11.1 and the §1.6.3 table), the two fail-open `except` arms `:16437`→`:16678`
+  and `:16588`→`:16829` (§11.3), the two result blocks `:17257-17263`→`:17498-17504`
+  (`result["classify_later"]`) and `:17267-17271`→`:17508-17512` (`result["vet"]`), the vet flag
+  `:15968`→`:16209`, the classify flag `:15937`→`:16178`, its construct-failure line
+  `:15962`→`:16203`, the classify early-return block `:15999-16002`→`:16240-16243`, the vet
+  early-return surface `:16003`→`:16244` (the `if not edus:` guard itself is now `:16213`), the S2
+  classify gate `:16421`→`:16662`, the union classify gate `:16567`→`:16808`, the two `_run_vet_pass`
+  calls `:16553`→`:16794` and `:19799`→`:20040`, and the S2 VET gate `:19798`→`:20039`. Plus the
   bundle docs that carry them: `docs/evidence/7949-capstone/README.md`,
   `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES` and `docs/00_index.md`
   (the `#2684` and per-surface rows), re-cut in this same commit.

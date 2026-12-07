@@ -646,19 +646,16 @@ def test_a_traversed_prior_is_rendered_even_when_the_point_groups_fill_the_cap(
         "a traversed prior must be VISIBLE to the S4 gap reviewer, not only to "
         "the classifier — otherwise the prompt omits a row the run considered "
         "and nothing says so.\n" + rendered)
-    # The mechanism, asserted second so the MUTANT reddens on the behaviour it
-    # changes rather than on the shape that carries it: the traversal's rows own
-    # a round-robin group (they no longer depend on the remainder sweep, which a
-    # full-cap render never reaches). Asserted as MEMBERSHIP, not as "the last
-    # group, last element" — the ordering of the groups is the renderer's design
-    # and a legitimate change (traversal group first, one group per label) must not
-    # red a test whose behaviour — the row is visible — is unchanged.
-    assert any(
-        attached in {str(x) for x in group}
-        for group in search["point_query_groups"]
-    ), (
-        "the traversal contributes its own render group carrying its rows: "
-        f"{search['point_query_groups']!r}")
+    # ⛔ NOT asserted here: which `point_query_groups` entry carries the row. That is
+    # the MECHANISM this fix happens to use, and pinning it made any equally-valid
+    # render (a traversal group placed first, one group per label, or the remainder
+    # sweep reaching an ungrouped row) red a test whose behaviour was unchanged — the
+    # shape-pin `AGENTS.md` says to delete rather than keep ("would a better
+    # implementation of the same behaviour redden this test?"). The visibility
+    # assertion above is the behaviour, and it is the one the mutant reds: with the
+    # traversal's `point_groups.append` dropped, a full-cap render's remainder sweep
+    # is never reached and the row leaves the prompt, so the line above still
+    # discriminates.
 
 
 # ── 7. an echo-filled entity does not evict its genuine attached priors ────
@@ -900,6 +897,8 @@ def test_the_leg_is_bounded_per_run(monkeypatch, live_backend, graph):
     assert len(found) == cap, (
         f"the per-run cap must retain exactly {cap} traversed rows, kept "
         f"{len(found)} of {len(seeded)} seeded")
+
+
 # ── 10. a STARVED run says partial, not "did not run" ──────────────────────
 
 
