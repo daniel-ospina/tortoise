@@ -407,10 +407,10 @@ environments are recorded in the evidence log:
 
 - **CONTROL (before):** the selection flags off — `TORTOISE_VET` and `TORTOISE_CLASSIFY_LATER`
   **absent**, `TORTOISE_VALUE_GATE` **pinned to `0`**, and `TORTOISE_S2_DECISION_SEAM` absent.
-  They do not share a default and the CONTROL must not pretend they do: `:1217` (`_vet_enabled`) and
-  `:1154` (`_classify_later_enabled`) treat unset as off, but `:1228` (`_value_gate_enabled`) routes
+  They do not share a default and the CONTROL must not pretend they do: `:1223` (`_vet_enabled`) and
+  `:1160` (`_classify_later_enabled`) treat unset as off, but `:1234` (`_value_gate_enabled`) routes
   to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
-  (`is_truthy("1" if raw is None else raw)`), and `:15644` ORs the result into `vet_enabled` — so
+  (`is_truthy("1" if raw is None else raw)`), and `:16285` ORs the result into `vet_enabled` — so
   leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
   treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
   `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
