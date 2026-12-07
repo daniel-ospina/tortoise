@@ -44,6 +44,12 @@ arm's cycle — not one baseline stretched across all four. The per-arm values a
 
 ## 1. The leg this settles, and why it was still open
 
+> ⛔ **Section-reference convention in this file.** A `§N` written bare refers to a section of
+> **this** README. A reference to another document names it (`SEARCH-ARCHITECTURE.md` §7,
+> `STORAGE-ARCHITECTURE.md` §12.1c). The two collide only on §7, which exists in both — this
+> README's §7 is "Reproducing" (the exit codes and the refusals), while the *leg* this record
+> answers lives in `SEARCH-ARCHITECTURE.md` §7.
+
 `docs/architecture/SEARCH-ARCHITECTURE.md` §7's window **removes** the vector index from the graph
 (`docs/architecture/STORAGE-ARCHITECTURE.md` §12.1c) and **KEEPS** the fulltext index
 (`docs/architecture/SEARCH-ARCHITECTURE.md` §6.2 decision item 2). The record says of itself that
@@ -59,7 +65,7 @@ header says which is which rather than counting them:
 
 | gap (quoted from #12766, or observed here) | why it matters | what this record does |
 |---|---|---|
-| *"the vector comparison row is itself **cross-engine and cross-payload** (42201 / 9.66 MB at 20 000; 60001 / 43.19 MB at 90 000), which is why it is used for direction only"* | the one number §7's feasibility worry rests on has **never** been compared to fulltext on a common engine and payload | all four arms here run on **one engine (42006)** and **one payload**, so the ratio is a ratio |
+| *"the vector comparison row is itself **cross-engine and cross-payload** (42201 / 9.66 MB at 20 000; 60001 / 43.19 MB at 90 000), which is why it is used for direction only"* | the one number `SEARCH-ARCHITECTURE.md` §7's feasibility worry rests on has **never** been compared to fulltext on a common engine and payload | all four arms here run on **one engine (42006)** and **one payload**, so the ratio is a ratio |
 | its bystander *"does not measure **other graphs** specifically"* (its §10) | the stake is a **cross-tenant** stall, and a `PING` measures serving-ness, not another tenant's query | the bystander issues a **real Cypher query against a different graph** |
 | ⚠️ **observed here, not stated there:** no arm carrying **both** indexes | nobody has measured whether the kept fulltext cost adds to the removed vector cost or is dominated by it | arm **D** |
 
@@ -224,7 +230,7 @@ supports, and the distinction is the point of this section:
 
 ### ⛔ Contradiction test
 
-The recorded decision in scope is **§6.2 / §7 decision item 2: the fulltext index STAYS in the
+The recorded decision in scope is **`SEARCH-ARCHITECTURE.md` §6.2 / §7 decision item 2: the fulltext index STAYS in the
 graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
 cost, and the measurement supports keeping it: the kept path is the cheap index, its **RESTORE** is
 5.5× cheaper than the one the decision removes, and there is a mitigation that moves the pause out
@@ -347,7 +353,7 @@ refuses rather than printing `—` or a non-elevated block.
   *faster* than production would be, making "fulltext is the cheaper index" hold **a fortiori** and
   the 5.5x a harness-M figure rather than an inflated one. A later lane that needs the production
   number must re-measure against the projection's DDL.
-- **There is no `RANGE` arm, so the range half of the §7 leg is NOT settled here.** The leg this
+- **There is no `RANGE` arm, so the range half of the `SEARCH-ARCHITECTURE.md` §7 leg is NOT settled here.** The leg this
   record answers is stated in `SEARCH-ARCHITECTURE.md` §7 as *"if a kept `db.idx.fulltext` — **or a
   range** — index blocks a restore the way the vector index did"*, and `ARMS` carries four arms over
   **VECTOR** and **FULLTEXT** only (`index_block_matrix.py`, `ARMS`). The ✅ in §7 was narrowed to the
