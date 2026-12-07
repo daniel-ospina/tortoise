@@ -156,6 +156,31 @@ record must include it, or "S2 lost it" will be attributed to the mapping prompt
 
 ---
 
+### 4.1 What the raw transcript cap actually does — it is a cliff, not a budget
+
+Two mechanisms are easily confused, and they are not related:
+
+| mechanism | what it is | who is affected |
+|---|---|---|
+| **chunking** (`chunk_transcript`, ~50 units per chunk) | splits the source so **S1** can summarise it in pieces, then stitches the pieces into one narrative | **S1 only** |
+| **`_SOURCE_TRANSCRIPT_CAP = 8000`** | a ceiling on the *rendered raw transcript* offered to the **mapping** and **merge** stages. `_render_source_transcript` returns `""` when the text exceeds it — the block is **omitted**, not shortened | **S2 / S4** |
+
+**⇒ The cap is not a chunking parameter. It is the point past which the stage that decides what to keep never sees the source at all.**
+
+Verified on `main`: S2 is called **once per arm**, with `edus=edus` — the **whole** source unit list, not a chunk (`_arm_extract`: `chunks = chunk_transcript(edus, …)` for S1, then `run_s2(..., edus=edus)`).
+
+**Measured magnitude — the ladder's own three sources:**
+
+| source | chars | raw the mapping stage sees | uncapped cost |
+|---|---|---|---|
+| ladder source 1 | 55,000 | **0 %** | ≈ 13,750 tokens |
+| ladder source 2 | 492,000 | **0 %** | ≈ 123,000 tokens |
+| ladder source 3 | 85,000 | **0 %** | ≈ 21,250 tokens |
+
+**⇒ For every realistic business document, the mapping stage sees 0 % of the raw text.** The S1 narrative is not "the main carrier" — for these sources it is the **only** carrier. Any earlier phrasing of "reduced" understates it: the split is binary at 8,000 characters.
+
+**This changes arm 1 from a constant to a design.** Lifting the cap on a 492,000-character source would ask the model to hold ≈123,000 tokens of raw text — so the arm must choose a mechanism: map over raw **chunks** (repeating S2 per chunk), or retrieve the **relevant raw passage** per candidate, or raise the cap to a measured ceiling that still fits the context window. Each has a different cost and a different failure mode, and the arm is only interpretable if it states which it used.
+
 ## 5. The loss function and the gate
 
 **Headline: `lost_evidence = 1 − recall(A)`.** Dropped, fragmented and merged all count as lost. A plain
@@ -182,7 +207,7 @@ designer); report the held-out result as **gating**.
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
-| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage read the raw source directly instead of the S1 narrative — in practice, lift `_SOURCE_TRANSCRIPT_CAP` (8,000 chars) so `_render_source_transcript` stops returning `""` for large sources | **Tests the epic's premise.** If this recovers the lost items at acceptable cost, the whole "fix the summariser's instruction" approach is unnecessary — you bypass the stage instead. Nearly free to run: no new code path, one constant, and S2 already consumes the raw transcript for sources under the cap. **Cost risk:** S2 input grows from a ~1,500-token summary to the whole document (the ladder's sources are 55k–492k chars), so measure spend, not just quality |
+| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage see the raw source instead of only the S1 narrative | **Tests the epic's premise.** If recovering the raw at the mapping stage closes the loss, "fix the summariser's instruction" is the wrong project. ⚠️ **NOT a constant flip — see the quantified constraint below.** For a long source the raw does not merely get truncated, it is omitted **entirely**, so the arm needs a *mechanism* (chunked mapping, or a windowed/retrieved raw passage), not a bigger number. **Cost:** uncapped raw is 13k–123k tokens for the ladder's own sources, so measure spend and context fit, not only quality |
 | **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
 | **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
 | **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
