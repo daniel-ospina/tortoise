@@ -11745,9 +11745,9 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
             _filing.measure(proj, [*minted, *operators],
                             session_id=session_id))
     except Exception as exc:  # a receipt must never break a capture
-        block = {key: 0 for key in _FILING_BLOCK_KEYS}
-        block.update({"verdict": "unmeasurable", "measured": False,
-                      "reason": f"measurement failed: {type(exc).__name__}"})
+        block: dict[str, Any] = {key: 0 for key in _FILING_BLOCK_KEYS}
+        block |= {"verdict": "unmeasurable", "measured": False,  # NOT `dict.update(` — ratcheted
+                  "reason": f"measurement failed: {type(exc).__name__}"}
         return block
 
 

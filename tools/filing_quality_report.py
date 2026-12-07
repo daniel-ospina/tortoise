@@ -54,7 +54,7 @@ def _open_sdk(graph_name: str | None):
 
 def graph_census(proj) -> fq.FilingShape:
     """The whole graph's shape, using the same predicates as the per-ingest leg."""
-    rows = proj.g.query(
+    rows = proj.g._query(
         "MATCH (n:Point) WITH collect(n) AS ns "
         "RETURN size(ns) AS total, "
         "       size([x IN ns WHERE coalesce(x.is_operator, false) = true "
@@ -63,10 +63,10 @@ def graph_census(proj) -> fq.FilingShape:
     total, operators = (int(rows[0][0] or 0), int(rows[0][1] or 0)) if rows else (0, 0)
 
     def _count(label: str) -> int:
-        r = proj.g.query(f"MATCH (n:{label}) RETURN count(n)").result_set
+        r = proj.g._query(f"MATCH (n:{label}) RETURN count(n)").result_set
         return int(r[0][0] or 0) if r else 0
 
-    edges = proj.g.query("MATCH ()-[r]->() RETURN count(r)").result_set
+    edges = proj.g._query("MATCH ()-[r]->() RETURN count(r)").result_set
     return fq.FilingShape(
         points=total - operators,
         operators=operators,
@@ -78,7 +78,7 @@ def graph_census(proj) -> fq.FilingShape:
 
 
 def recent_session_ids(proj, limit: int) -> list[str]:
-    rows = proj.g.query(
+    rows = proj.g._query(
         "MATCH (s:Session) "
         "RETURN s.id AS id, coalesce(s.created_at, '') AS created "
         "ORDER BY created DESC LIMIT $n",

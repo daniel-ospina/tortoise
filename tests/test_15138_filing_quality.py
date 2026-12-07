@@ -41,7 +41,7 @@ try:
     from tortoise.sdk import TortoiseSDK as _ProbeSDK
 
     _p = _ProbeSDK()
-    _p._get_proj().g.query("RETURN 1")
+    _p._get_proj().g._query("RETURN 1")
     _p.close()
     LIVE = True
 except (AttributeError, NameError, TypeError, ImportError):
@@ -82,7 +82,7 @@ def proj():
 
 def _node(proj, label: str, node_id: str, **props) -> str:
     sets = ", ".join(f"n.{k}=${k}" for k in props)
-    proj.g.query(
+    proj.g._query(
         f"MERGE (n:{label} {{id:$id}}) " + (f"SET {sets} " if sets else ""),
         params={"id": node_id, **props},
     )
@@ -90,7 +90,7 @@ def _node(proj, label: str, node_id: str, **props) -> str:
 
 
 def _edge(proj, src: str, rel: str, dst: str) -> None:
-    proj.g.query(
+    proj.g._query(
         f"MATCH (a {{id:$s}}), (b {{id:$d}}) MERGE (a)-[:{rel}]->(b)",
         params={"s": src, "d": dst},
     )

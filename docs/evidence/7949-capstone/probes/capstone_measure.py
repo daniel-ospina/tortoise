@@ -1320,12 +1320,12 @@ def e5_outcome(*, raw_loss: float, narrative_loss: float, sentences: int,
             f"{bars['E5']['raw_absolute']} (floor {floor} sentences)",
         value=f"ratio={ratio:.4f} raw={raw_recovery:.4f} "
               f"narrative={narrative_recovery:.4f} n={sentences}")
-    result.update({
+    result |= {
         "ratio": ratio, "raw_recovery": raw_recovery,
         "narrative_recovery": narrative_recovery,
         "ratio_ok": ratio >= bars["E5"]["ratio"],
         "raw_ok": raw_recovery >= bars["E5"]["raw_absolute"],
-    })
+    }
     return result
 
 

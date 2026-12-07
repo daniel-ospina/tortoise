@@ -224,7 +224,7 @@ def _purged_row(*, purged_at: str = PURGED_TS, graph: str = "acl-verify",
            "org_id": rg.TENANT,
            "kind": "custom", "status": "deleted", "deleted_at": OLD_TS,
            "purged_at": purged_at, "purged_residual": False}
-    row.update(over)
+    row |= over
     return row
 FRESH_TS = "2026-12-04T15:00:00Z"      # inside it (as of the lane's clock)
 
