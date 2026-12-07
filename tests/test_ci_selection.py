@@ -23225,7 +23225,7 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
     costs a visible binary write in review.
 
-    Non-vacuity is measured, not claimed: 44 mutations were run against this test (all five
+    Non-vacuity is measured, not claimed: 46 mutations were run against this test (all five
     operators, a backslash continuation, `continue-on-error` on step and job, `if: false` on the
     gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
     aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
@@ -23237,9 +23237,10 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
     leaves the hosted classes on either job, and the two flags that switch a half OFF
     (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
-    `${{ … }}` expression, and an `env`/`VAR=` command prefix) — every one RED, and four
-    LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle) all
-    GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
+    `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
+    the job) — every one RED, and SIX
+    LEGITIMATE edits (timeout bump, step rename, a new unrelated job, an added `--dir` bundle,
+    `python3 -u`, and the `--dir=VALUE` spelling) all GREEN, so the guard carries no re-cut obligation for ordinary maintenance.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23259,10 +23260,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         f"command whose exit code CI reads instead of the gate's: {run!r}")
     # ⛔ THE COMMAND IS `python3 <tool>` AND NOTHING ELSE FIRST. An `env LD_PRELOAD=… python3 …`
     # prefix or an inline `VAR=` assignment is a hook the operator scan cannot see, and it reads as
-    # an environment tweak rather than a silencing edit.
-    assert run.startswith("python3 tools/capstone_preregistration_check.py "), (
-        "the step must invoke the tool directly — an `env`/`VAR=` prefix hooks the interpreter: "
-        f"{run[:80]!r}")
+    # an environment tweak rather than a silencing edit. `-u` is the one interpreter flag allowed:
+    # it is unbuffered logging, and a false block with a message about `env` would misdiagnose it.
+    assert re.match(r"python3( -u)? tools/capstone_preregistration_check\.py ", run), (
+        "the step must invoke the tool directly — an `env`/`VAR=` prefix, or an interpreter flag "
+        f"other than `-u`, hooks how the check runs: {run[:80]!r}")
     # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
     # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
     # anything. BUT GITHUB RENDERS THEM INTO THE ARGV, so the spans are not free text: stripping
@@ -23290,10 +23292,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
         f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
         f"measures the wrong epoch: {base_args} in {run!r}")
-    assert set(re.findall(r"--dir\s+(\S+)", run)) >= _REQUIRED_BUNDLES, (
+    dirs = set(re.findall(r"--dir[=\s]+(\S+)", run))
+    assert dirs >= _REQUIRED_BUNDLES, (
         "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
         f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
-        f"vs {re.findall(r'--dir\s+(\S+)', run)}")
+        f"vs {sorted(dirs)}")
 
     # ⛔ THE ARGV IS AN ALLOW-LIST, because two of the tool's flags switch a HALF OFF and both read
     # as benign CI hygiene: `--no-git` skips the commit-ordering check ("ordering NOT checked
@@ -23320,10 +23323,16 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
 
     checkouts = [s for s in (gate_job.get("steps") or [])
                  if str(s.get("uses") or "").startswith("actions/checkout")]
-    full = [s for s in checkouts if str((s.get("with") or {}).get("fetch-depth")) == "0"]
-    assert full, (
-        f"`{gate_job_id}` must check out at `fetch-depth: 0` — on a shallow clone the ordering "
-        f"half reports UNPROVABLE instead of evaluating: {[s.get('with') for s in checkouts]}")
+    # ⛔ EVERY checkout in the job, not ONE of them. `actions/checkout` at the default depth is
+    # `git fetch --depth=1` into the SAME `$GITHUB_WORKSPACE`, so a SECOND, shallower checkout
+    # re-shallows a full one — and on a shallow clone the tool folds `HistoryUnavailable` into
+    # `ordering = UNPROVABLE` and exits 0. An existential `any(...)` was satisfied by the first
+    # checkout and missed exactly that.
+    assert checkouts and all(str((s.get("with") or {}).get("fetch-depth")) == "0"
+                             for s in checkouts), (
+        f"EVERY checkout in `{gate_job_id}` must be `fetch-depth: 0` — a later shallow one "
+        f"re-shallows the workspace and the ordering half then exits 0 as UNPROVABLE: "
+        f"{[s.get('with') for s in checkouts]}")
     for s in checkouts:
         with_ = s.get("with") or {}
         assert not with_.get("repository"), (
