@@ -254,6 +254,9 @@ def _mint(argv: list[str]) -> int:
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
     tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
     keep = False
+    # Set only on the deliberate same-team refusal, so the cleanup warning below can name what it is
+    # actually leaving behind: a PRODUCTION credential, not a disposable one.
+    refused_production = False
     try:
         env["HOME"] = str(tmp)
         env.setdefault("TORTOISE_API_URL", DEFAULT_API_URL)
@@ -266,7 +269,8 @@ def _mint(argv: list[str]) -> int:
             # — that write is its LAST step, so the multi-second region where an interrupt actually
             # arrives is here. Look for key material before the `finally` decides the directory has
             # nothing to lose; `keep` is set before the (fallible) warning.
-            if (material := _stranded_material(tmp)) is not None:
+            material = _stranded_material(tmp)
+            if material is SCAN_FAILED or material is not None:
                 keep = True
                 _keep_stranded(material, Refused("the signup producer was interrupted"))
             raise
@@ -277,8 +281,16 @@ def _mint(argv: list[str]) -> int:
         keep = True
         minted = read_store(tmp / ISOLATED_STORE)
         material = _stranded_material(tmp)
+        if material is SCAN_FAILED:
+            # ⛔ Not a proof of absence: the store could not be read. Keep it and say where.
+            _keep_stranded(tmp / ISOLATED_STORE.parent,
+                           Refused("the isolated store could not be read after the producer "
+                                   "finished"))
+            raise Refused(
+                "the signup producer's output could not be read, so a mint cannot be ruled out — "
+                f"the isolated HOME is kept at {tmp}")
         if material is None:
-            keep = False  # proven: the producer wrote nothing, so the dir holds nothing
+            keep = False  # PROVEN: the scan succeeded and the producer wrote nothing
             raise Refused(
                 "the signup producer did not produce a usable credential "
                 f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
@@ -293,6 +305,16 @@ def _mint(argv: list[str]) -> int:
             raise Refused(
                 "the signup producer minted a credential but did not finish writing it into place "
                 f"— it is in {material}, not planted")
+        if ambient.get("org_id") and minted.get("org_id") == ambient.get("org_id"):
+            # ⛔ The same-team verdict belongs HERE, before any "move that file, do not re-mint"
+            # advice: that advice is right for a throwaway tenant and exactly wrong for the box's own
+            # production credential, which must not be preserved anywhere but its real store.
+            keep = False
+            refused_production = True
+            raise Refused(
+                "the minted credential belongs to the SAME team as this box's ambient credential "
+                f"(org_id {minted.get('org_id')}). A production credential is not a disposable "
+                "target — nothing was written. Re-run to mint a fresh team.")
         if completed.returncode != 0:
             # ⛔ The producer SAVED the credential and then exited non-zero — it does that when its
             # own stdout dies after `os.replace` (`tortoise/__main__.py::_cmd_signup` prints on the
@@ -319,6 +341,7 @@ def _mint(argv: list[str]) -> int:
             # resolved everything before the producer ran, so this decision is reached without an
             # interruptible step in between — nothing to lose, nothing to leak.
             keep = False
+            refused_production = True
             raise
         except BaseException:
             # ANY other failure after a successful mint (Ctrl-C, an OSError inside a hook) leaves the
@@ -331,21 +354,50 @@ def _mint(argv: list[str]) -> int:
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
+            if tmp.exists():
+                # ⛔ `ignore_errors=True` for the ordinary case (a throwaway tenant whose plant
+                # succeeded), but a cleanup that FAILED on the same-team path leaves the box's own
+                # production credential in /tmp — unobserved, that reads to the operator as "nothing
+                # was written". Name it, and do not print the "move that file" advice here.
+                with contextlib.suppress(Exception):
+                    print(
+                        (f"⚠️  {tmp} could not be deleted — it still holds THIS BOX'S PRODUCTION "
+                         "credential, not a disposable one. Delete it now:\n"
+                         if refused_production else
+                         "note: the temporary directory could not be removed:\n")
+                        + f"    rm -rf {tmp}", file=sys.stderr)
 
 
-def _stranded_material(tmp: Path) -> Path | None:
+class _ScanFailed:
+    """The isolated store could not be LOOKED AT — distinct from "looked, found nothing".
+
+    ⛔ The distinction is the whole point: `None` is read by the callers as PROOF that the producer
+    wrote nothing, and that proof discards the directory. Folding a failed `scandir`/`stat` into
+    `None` therefore turns "I could not tell" into "delete it" — irreversible loss of the only copy
+    of a fresh tenant's key and recovery token, plus one of the 2 mints/IP/24h.
+    """
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostic only
+        return "<scan failed>"
+
+
+SCAN_FAILED = _ScanFailed()
+
+
+def _stranded_material(tmp: Path) -> Path | _ScanFailed | None:
     """The producer's key material in the isolated HOME — the store, or its pre-rename temp.
 
     `signup` writes `credentials.json.tmp-<uuid>` (0600, the full config: `api_key` AND
     `signup_token`) and only THEN `os.replace`s it into place; a kill inside that window leaves the
     freshly minted tenant's only copy under the temp name. Testing the final name alone reads that as
-    "nothing was saved" and discards it. Never raises.
+    "nothing was saved" and discards it. Returns `SCAN_FAILED` rather than raising, so a caller can
+    keep the directory instead of mistaking a failed read for an empty one.
     """
     try:
         candidates = sorted(p for p in (tmp / ISOLATED_STORE.parent).glob("credentials.json*")
                             if p.is_file())
     except OSError:
-        return None
+        return SCAN_FAILED
     return candidates[0] if candidates else None
 
 

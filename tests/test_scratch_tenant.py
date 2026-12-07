@@ -232,3 +232,44 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     with pytest.raises(KeyboardInterrupt):
         scratch_tenant.main(["init", "--force"])
     assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+
+    # (h) the store cannot be LOOKED AT (a failed scan is not an empty one) — the dir is kept.
+    monkeypatch.setattr(scratch_tenant, "read_store", real_read_store)
+
+    #     The scan itself FAILS (an EMFILE on a loaded box, a transient FS fault) — not a stub that
+    #     returns the sentinel, which would pass even if the code folded that failure into "empty".
+    real_glob = pathlib.Path.glob
+
+    def exploding_glob(self, pattern):
+        if "tortoise-scratch-" in str(self):
+            raise OSError(24, "Too many open files")
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(pathlib.Path, "glob", exploding_glob)
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+
+    # (i) a same-team mint is refused, and a cleanup that FAILS is reported as leaving a PRODUCTION
+    #     credential behind — never with the "move that file, do not re-mint" advice.
+    monkeypatch.undo()
+    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
+    monkeypatch.setenv("HOME", str(clean_env / "home"))
+    monkeypatch.chdir(clean_env)
+
+    def same_team_signup(cmd, cwd, env, check):
+        home = pathlib.Path(env["HOME"])
+        (home / ".tortoise").mkdir(parents=True, exist_ok=True)
+        (home / ".tortoise" / "credentials.json").write_text(json.dumps(
+            {"api_key": "tt_same", "signup_token": "tok", "org_id": "same"}))
+        homes["home"] = home
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", same_team_signup)
+    monkeypatch.setattr(scratch_tenant, "ambient_identity", lambda: {"org_id": "same"})
+    monkeypatch.setattr(scratch_tenant.shutil, "rmtree", lambda *_a, **_k: None)
+    capsys.readouterr()  # the earlier arms' warnings are not this arm's evidence
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    err = capsys.readouterr().err
+    assert "PRODUCTION credential" in err and "do not re-mint" not in err
