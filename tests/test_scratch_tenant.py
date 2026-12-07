@@ -327,11 +327,12 @@ def test_init_agrees_with_run_about_what_is_disposable(clean_env, monkeypatch, c
 
 
 def test_status_never_prints_key_material(clean_env, monkeypatch, capsys):
-    """The credential's CHARACTERS never reach a stream — not even a prefix.
+    """The credential's CHARACTERS never reach a stream — not even a PREFIX.
 
-    This is the behaviour `_presence` exists for, and the one that already went red once on this
-    branch (a 7-character prefix tripped CodeQL's clear-text-logging rule). Nothing else pins it, so
-    the next "show a hint of the key" edit would re-open the echo silently.
+    This is the behaviour `_presence` exists for, and it already went red once on this branch: a
+    7-character prefix tripped CodeQL's clear-text-logging rule. The assertion is therefore made at
+    the grain the claim is made — a whole-key check alone stays GREEN on a `present (tt_ambi…)`
+    leak, because a prefix is not the whole key (measured: that defect passes a whole-key assertion).
     """
     monkeypatch.setenv("TORTOISE_API_KEY", "tt_ambient_secret_value")
     _store(clean_env / ".tortoise", org_id="org-throwaway", api_key="tt_scratch_secret_value")
@@ -339,24 +340,73 @@ def test_status_never_prints_key_material(clean_env, monkeypatch, capsys):
     assert scratch_tenant.main(["status"]) == 0
     captured = capsys.readouterr()
     both = captured.out + captured.err
-    assert "tt_ambient_secret_value" not in both, both
-    assert "tt_scratch_secret_value" not in both, both
+    for secret in ("tt_ambient_secret_value", "tt_scratch_secret_value"):
+        assert secret not in both, both
+        assert secret[:7] not in both, f"a 7-character prefix of the key leaked: {both}"
+        assert secret[-4:] not in both, f"a suffix of the key leaked: {both}"
+    # The rendered key lines carry the verdict and nothing else — this is the arm that a prefix
+    # render (`present (tt_ambi…)`) reds, whatever character count it chooses.
+    key_lines = [ln for ln in captured.out.splitlines() if ln.strip().startswith("key")]
+    assert len(key_lines) == 2, captured.out
+    assert all("(" not in ln for ln in key_lines), f"the key line echoes material: {key_lines}"
     assert "present" in captured.out, captured.out  # it still ANSWERS the question
 
 
-def test_the_planted_store_is_private_and_leaves_no_copy(clean_env):
-    """Written at 0600, with no half-written sibling still holding the plaintext key.
+def test_the_planted_store_is_private_and_a_failed_plant_does_not_destroy_it(
+        clean_env, monkeypatch):
+    """Two products guarantees of the plant: it lands at 0600, and a FAILED plant keeps the old store.
 
-    `write_text` + `chmod` is the shape `#3197` rejected for this exact file: the key sits at umask
-    (0644) in between, and a fixed temp name survives a kill. Both defects are invisible to every
-    other arm here, which is why this one opens the file rather than trusting the docstring.
+    The second is the `#3197` truncation defect, and it is the half a `write_text` + `chmod`
+    implementation cannot satisfy: `write_text` truncates the target BEFORE the write, so a failure
+    leaves the previously working credential destroyed — while the atomic-temp shape leaves it
+    untouched. Pinned as BEHAVIOUR (post-state), not as "you must call `os.replace`".
     """
+    target = clean_env / ".tortoise"
     assert scratch_tenant._plant(
-        {"api_key": "tt_new", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
+        {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
         ambient={}, root=clean_env) == 0
 
-    target = clean_env / ".tortoise"
+    # (a) the store that landed is private, and no half-written copy of the key survives beside it.
     assert target.is_file()
     assert (target.stat().st_mode & 0o777) == 0o600, oct(target.stat().st_mode)
     assert not list(clean_env.glob(".tortoise.*.tmp")), "a temp copy of the key survived"
+
+    # (b) a plant that FAILS must leave the store that was already there BYTE-IDENTICAL.
+    before = target.read_bytes()
+
+    def explode(_src, _dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(scratch_tenant.os, "replace", explode)
+    with pytest.raises(scratch_tenant.PlantFailed):
+        scratch_tenant._plant(
+            {"api_key": "tt_second", "org_id": "org-other", "org_name": "agent-other"},
+            ambient={}, root=clean_env)
+    assert target.read_bytes() == before, (
+        "a failed plant destroyed the store that was already working — the write truncated it "
+        "before failing")
+    assert not list(clean_env.glob(".tortoise.*.tmp")), "the failed plant's temp file survived"
+
+
+def test_a_tool_only_diff_selects_this_pin():
+    """`tools/` is dropped by `_keep_changed`, so a tool-only diff must select this suite.
+
+    `config/ci-surfaces.yml` registers the SUITE; it does not make the suite run on a diff to the
+    FILE. Measured before the `CORE_ALSO` entry: `select(["tools/scratch_tenant.py"], "pull_request",
+    manifest)` -> `surfaces: []`, and this file was NOT selected — so a PR touching the tool alone
+    would merge with every arm here unrun (a false PASS on the diff that changes the guarded
+    behaviour). This pins the entry that closes it, in the file it protects.
+    """
+    from tools import ci_selection
+
+    selection = ci_selection.select(
+        ["tools/scratch_tenant.py"], "pull_request", ci_selection.load_manifest())
+    assert "core" in (selection.get("surfaces") or []), selection.get("surfaces")
+    files = selection.get("test_files")
+    if files == "ALL":
+        return
+    assert "test_scratch_tenant.py" in files, (
+        "a diff to tools/scratch_tenant.py no longer selects its own pin — the `CORE_ALSO` entry "
+        "was dropped or the prefix behaviour changed")
+
 
