@@ -96,6 +96,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -263,15 +264,35 @@ def _mint(argv: list[str]) -> int:
         # — so the directory is KEPT and named.
         try:
             return _plant(minted)
-        except PlantFailed as exc:
-            print(f"⚠️  the tenant was minted but NOT planted ({exc}).\n"
-                  f"   Its only credential and recovery token are in "
-                  f"{tmp / ISOLATED_STORE} — move that file, do not re-mint.", file=sys.stderr)
+        except Refused as exc:
+            if not isinstance(exc, PlantFailed):
+                raise  # a DECISION, not a loss — the finally may discard the temp dir
+            _keep_stranded(tmp / ISOLATED_STORE, exc)
+            keep = True
+            raise
+        except BaseException:
+            # ANY other failure after a successful mint (Ctrl-C, an OSError inside a hook) leaves the
+            # token recoverable rather than deleted: the only thing allowed to discard it is the
+            # deliberate same-team refusal above.
             keep = True
             raise
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _keep_stranded(store: Path, exc: BaseException) -> None:
+    """Say where the minted-but-unplanted credential is, and NEVER raise doing it.
+
+    "Never raise" is load-bearing: this runs inside the handler that has already decided to KEEP the
+    isolated HOME, and a diagnostic that raises (fd 2 closed by a supervisor, `EPIPE` from a pipeline,
+    `ENOSPC` on a redirected log) would abort the handler before the flag was set — deleting the only
+    copy of the recovery token while trying to warn about it.
+    """
+    with contextlib.suppress(OSError):
+        print(f"⚠️  the tenant was minted but NOT planted ({exc}).\n"
+              f"   Its only credential and recovery token are in {store} — move that file, "
+              "do not re-mint.", file=sys.stderr)
 
 
 def _plant(minted: dict) -> int:

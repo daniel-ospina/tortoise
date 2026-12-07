@@ -141,7 +141,8 @@ $ env -u TORTOISE_API_KEY -u TORTOISE_MCP_API_KEY TORTOISE_TEST_CARVE_OUT=1 \
     uv run python -m pytest tests/test_scratch_tenant.py -v
 tests/test_scratch_tenant.py::test_run_refuses_a_store_that_is_not_a_disposable_target PASSED
 tests/test_scratch_tenant.py::test_run_puts_the_disposable_credential_in_force PASSED
-2 passed
+tests/test_scratch_tenant.py::test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not PASSED
+3 passed
 ```
 
 The scope half is pinned once, against a **real minted key**, by
@@ -187,8 +188,12 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
 - **Not a gate.** No flag guards the write path; the refusal is a credential scope that already
   existed, and `scratch_tenant.py`'s one check decides only whether the tool may *call* a target
   disposable — it is not on any write path.
-- **Not test bloat.** Two behaviours, one test each, at the coarsest grain that proves them (the
-  scope half is pinned by `test_tenancy_spine.py`, not re-proved).
+- **Not test bloat.** One test per behaviour, at the coarsest grain: `run` refuses a non-disposable
+  store; `run` puts the disposable credential and endpoint in force (for a child that `cd`s); and the
+  one failure that may discard a minted tenant's token is the deliberate refusal (a data-loss
+  invariant — a stranded mint keeps the only copy of its recovery token, a same-team refusal does
+  not leave a production credential in `/tmp`). The scope half is pinned by
+  `test_tenancy_spine.py`, not re-proved.
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
 - **No record data deleted.** `down` removes a local credential file and nothing else. There is no

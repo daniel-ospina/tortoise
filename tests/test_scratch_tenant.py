@@ -24,6 +24,8 @@ What this file proves is the destination half, in two behaviours:
 from __future__ import annotations
 
 import json
+import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -119,3 +121,42 @@ def test_run_puts_the_disposable_credential_in_force(clean_env, monkeypatch):
     assert payload["mcp_key"] == "tt_scratch_key", payload
     assert payload["mcp_url"] == "https://scratch.example.test/mcp/", payload
 
+
+
+def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monkeypatch, capsys):
+    """The one failure that may discard a minted tenant's token is the deliberate refusal.
+
+    A stranded mint (the credential could not be written) holds the ONLY copy of the recovery token
+    and costs one of the 2 teams/IP/24h, so its isolated HOME is KEPT and named. A same-team refusal
+    is a decision about a credential that already exists — keeping that one would leave a plaintext
+    production key in `/tmp`, and advising the operator to "move that file" would point a production
+    credential at the one slot this tool exists to keep free of it.
+    """
+    homes: dict = {}
+
+    def fake_signup(cmd, cwd, env, check):
+        homes["home"] = pathlib.Path(env["HOME"])
+        store = homes["home"] / ".tortoise" / "credentials.json"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({"api_key": "tt_new", "org_id": "org-throwaway",
+                                     "signup_token": "st_only_copy"}))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", fake_signup)
+
+    def refuse(exc):
+        def _raise(_minted):
+            raise exc
+        return _raise
+
+    # (a) the credential could not be WRITTEN → kept, and named.
+    monkeypatch.setattr(scratch_tenant, "_plant", refuse(scratch_tenant.PlantFailed("disk full")))
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+    assert "do not re-mint" in capsys.readouterr().err
+
+    # (b) a same-team DECISION → the temp dir is gone and no recovery advice is printed.
+    monkeypatch.setattr(scratch_tenant, "_plant", refuse(scratch_tenant.Refused("SAME team")))
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert not homes["home"].exists()
+    assert "do not re-mint" not in capsys.readouterr().err
