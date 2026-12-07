@@ -1539,6 +1539,13 @@ surfaces:
   # FULL matrix and selects this file either way. DB-FREE: doubles and the gate's
   # own `meters=` seam.
   - test_13829_cache_cap_at_fold.py  # #13829: dual: core
+  # #13134 (this PR): the capture door GATED on the graph cap, and its over-cap arm as the
+  # FOLD. DUAL-REGISTERED with `core` for the measured reason the row above gives:
+  # `tortoise/quota.py` is an EXACT `api` SOURCE_PATTERN that REPLACES the `core`
+  # fallback in `select()`, while `tortoise/allowance_gate.py` has no entry and needs
+  # the other arm. DB-FREE: the gate halves use the `meters=` seam and doubles; the
+  # write-lane and hosted-door halves use the embedded SDK, a journal and doubles.
+  - test_13134_capture_cache_fold.py  # #13134: dual: core
   # #13526: the ruled-dimension refusal's FACTS on the health surface — the
   # dimension that refused, the figures the gate COMPARED, and a reason string
   # that may not be cut mid-number. DUAL-REGISTERED with `core` for the same
@@ -5268,6 +5275,11 @@ surfaces:
   # the gate's own `meters=` seam, and the door halves are SOURCE-order pins via
   # `inspect.getsource`. No DSN, no graph, no model.
   - test_13829_cache_cap_at_fold.py
+  # #13134: the `core` arm of the DUAL registration (see this file's `api:` block for the
+  # measured classification) — the arm a diff to `tortoise/allowance_gate.py` resolves
+  # to. DB-FREE: embedded graph in a tmp dir, a journal file, a write double, a canned
+  # extraction and the embedder pinned off — no DSN, no Postgres driver, no model.
+  - test_13134_capture_cache_fold.py
   # #13526: the `core` arm of the DUAL registration (see this file's `api:`
   # block for the measured classification). `core` is what a diff to
   # `tortoise/allowance_gate.py` resolves to — that module has no named
