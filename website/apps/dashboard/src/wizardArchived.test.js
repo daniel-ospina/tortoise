@@ -1697,7 +1697,9 @@ const COPY_READ_CENSUS = Object.freeze({
   // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
   // read became reference-only, which is what this pin exists to detect.
   HARNESS_NAMES: [3, 1],
-  HARNESS_OAUTH: [2, 1],
+  // #14907 wave 3: 2 → 3 — `primaryKeyless` (the advance label, on the page's
+  // primary pick) joins the group's `wizardKeyless`.
+  HARNESS_OAUTH: [3, 1],
   // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
   // to render them, and the legend under the list now asks
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
@@ -1724,8 +1726,10 @@ const COPY_READ_CENSUS = Object.freeze({
   // where the harness step's evidence now comes from — it is not a read in THIS
   // module, so it is correctly outside this census. #14907 wave 3 adds the third
   // live read: the advance warning's population filter (only a leaf whose install
-  // writes a recorder can ever have evidence), which is why the count is 3.
-  HARNESS_RECORDER: [3, 0],
+  // writes a recorder can ever have evidence). #14907 wave 3 adds a fourth: the
+  // page-level `recordingBlockLeaf` derivation, which picks the ONE group allowed
+  // to render the Organization-wide switch.
+  HARNESS_RECORDER: [4, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1739,9 +1743,10 @@ const COPY_READ_CENSUS = Object.freeze({
   CODEX_DESKTOP_COMMAND: [1, 0],
   WIZARD_CAPTIONS: [9, 0],
   analyticsHarnessOf: [1, 0],
-  // #14907 wave 3: 1 → 2 — the advance warning names the pending harness(es) in
-  // its heading, which is a second live read of the display-name map.
-  harnessDisplayName: [2, 0],
+  // #14907 wave 3: 1 → 2 → 3 — the advance warning names the pending harness(es)
+  // in its heading, and the multi-select group map names each group when more than
+  // one harness is ticked.
+  harnessDisplayName: [3, 0],
   harnessFamilyOf: [1, 0],
   // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports: its
   // only two readers were the done page's harness-name derivations

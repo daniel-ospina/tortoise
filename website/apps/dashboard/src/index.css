@@ -719,6 +719,23 @@ html { scroll-padding-top: 24px; }
 }
 .harness-surface:hover { background: rgba(6, 182, 212, 0.06); border-color: var(--accent, #06b6d4); }
 .harness-surface.active { border-color: var(--accent, #06b6d4); background: rgba(6, 182, 212, 0.10); }
+/* #14907 wave 3 (DECISION 13): the picker is a CHECKLIST, so two things are new.
+   `.harness-check` is the evidence tick in a bubble — a real glyph, not a colour,
+   so it survives a monochrome screen and reads as "seen" rather than "selected"
+   (selection is the `aria-pressed` ring). `.harness-group-title` names each group
+   when more than one harness is ticked; the blocks belong to the harness above
+   them, and an unnamed second set of "Step 1…4" would read as one long procedure. */
+.harness-check { margin-left: 0.35rem; color: var(--green, #4ade80); font-weight: 700; }
+/* ⛔ NO `text-transform` here: the title is a PRODUCT NAME ("Claude Code"), and
+   shouting it is a copy change nobody asked for (it also made the browser lane
+   compare "CLAUDE CODE" against the name). Weight and tone carry the hierarchy. */
+.harness-group-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text, #e2e8f0);
+}
+.harness-connect-group { display: flex; flex-direction: column; gap: 1.6rem; }
 .harness-surface-hint { font-size: 11px; font-weight: 400; color: var(--text-dim); }
 .harness-surface.active .harness-surface-hint { color: var(--accent, #06b6d4); opacity: 0.85; }
 /* `margin: 0` is load-bearing: the global `main section { margin-bottom: 32px }`

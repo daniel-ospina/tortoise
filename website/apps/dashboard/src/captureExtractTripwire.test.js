@@ -266,11 +266,12 @@ test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, nev
   // `HARNESS_RECORDER['codexDesktop'] === 'codex'`, so the clause silently
   // disappeared on the one leaf whose recorder is gated by the opt-in. The pin
   // now requires the indirection, which is what makes it follow the recorder.
-  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[HARNESS_RECORDER\[wizardConnectHarness\]\]/,
+  // #14907 wave 3: the group's `leaf`, not the page's pick.
+  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[HARNESS_RECORDER\[leaf\]\]/,
     'the opt-in clause must index the SEAM-keyed map through HARNESS_RECORDER — a leaf '
     + 'lookup is undefined for codexDesktop and drops the clause on the leaf whose '
     + 'recorder (codex) is the one TORTOISE_CAPTURE gates')
-  assert.doesNotMatch(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[wizardConnectHarness\]/,
+  assert.doesNotMatch(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[leaf\]/,
     'a bare LEAF index must not return — it is the bug, not the fix')
   assert.match(block4, /TORTOISE_CAPTURE=1/,
     'the per-leaf clause names the actual opt-in — a vague "opt in" is not the instruction')
@@ -304,11 +305,16 @@ test('#14907 w3: the status strip names the harness, prints nothing before a pic
   // the window runs from just before the label back over its attributes.
   const afterStrip = mainJsx.slice(recheckAt - 400, recheckAt + 100)
   // (1) both gates, in the strip's own opening condition
-  assert.match(mainJsx.slice(Math.max(0, stripStart - 400), stripStart),
-    /\{wizardHarness && onboarding && \(/,
-    'the strip requires a PICK and a READ — nothing prints with no harness, nothing prints over an unread projection')
+  // #14907 wave 3: the strip lives INSIDE a group (one per ticked harness), so the
+  // "a pick exists" half is the group map itself — a group exists only for a ticked
+  // leaf. The remaining gate is the READ: nothing prints over an unread projection.
+  assert.match(mainJsx.slice(Math.max(0, stripStart - 200), stripStart),
+    /\{onboarding && \(/,
+    'the strip requires a READ — nothing prints over an unread projection')
+  assert.match(mainJsx, /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>/,
+    'and it only exists inside a group, i.e. for a ticked harness — no pick, no group, no strip')
   assert.match(strip, /<div role="status">/, 'the line is a live region (a transition into it is announced)')
-  assert.match(strip, /harnessConnectionEvidence\(onboarding, wizardConnectHarness\)/,
+  assert.match(strip, /harnessConnectionEvidence\(onboarding, leaf\)/,
     'the line reads the PER-HARNESS evidence for the picked leaf (never the org-wide edge)')
   // (2) the control
   assert.match(afterStrip, /onClick=\{wizardRecheckConnection\}/, 'Re-check is wired to the re-read')

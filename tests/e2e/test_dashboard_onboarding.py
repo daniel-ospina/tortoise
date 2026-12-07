@@ -436,6 +436,41 @@ def _walk_to_connect(page: Page) -> None:
         "the connect step's picker arm must offer no 'Skip for now' (#14907)"
 
 
+def _untick_all_harnesses(page: Page) -> None:
+    """Clear the checklist (#14907 wave 3 made the picker MULTI-select).
+
+    Journeys written for the single-select model switch surfaces mid-test; with a
+    checklist, clicking a second surface ADDS it, so the page keeps the first
+    harness's blocks and the next assertion counts two leaves' worth. Clearing
+    first restores the single-harness premise those journeys were written on.
+
+    A surface is toggled off by clicking it; a single-surface FAMILY is toggled by
+    clicking the family row (its click both reveals and toggles). A multi-surface
+    family's row only reveals, so it is left alone."""
+    for _ in range(20):  # bounded: at most one click per ticked leaf
+        pressed_surface = page.locator('.harness-surface[aria-pressed="true"]')
+        if pressed_surface.count():
+            pressed_surface.first.click()
+            continue
+        pressed_family = page.locator('.harness-family[aria-pressed="true"]')
+        if pressed_family.count():
+            pressed_family.first.click()
+            continue
+        return
+    raise AssertionError("the harness checklist did not clear — refusing to loop forever")
+
+
+def _pick_only(page: Page, family: str, surface: str | None = None) -> None:
+    """Leave EXACTLY ONE harness ticked: `surface` of `family`, or the family
+    itself when it has no surfaces (Cursor / Pi / ChatGPT)."""
+    _untick_all_harnesses(page)
+    if surface is not None:
+        page.get_by_role("button", name=family, exact=True).click()
+        page.get_by_role("button", name=surface).click()
+    else:
+        page.get_by_role("button", name=family, exact=True).click()
+
+
 def _take_advance_warning(page: Page) -> None:
     """#14907 WAVE 3 (DECISION 13): take the advance warning if it is shown.
 
@@ -1647,6 +1682,11 @@ def test_manual_harness_surfaces_are_keyless_oauth(page: Page, surface: str, syn
     _wire(page, role="owner", key_rows=[DURABLE_ROW])
     _walk_to_connect(page)
     # Level 1 → level 2: Claude is already the active family; pick the surface.
+    # #14907 wave 3: `_pick_only` — the walk above ticked Claude Code, and with a
+    # CHECKLIST the surface click would ADD this one and render both procedures.
+    # This journey is about ONE key-less surface (the Continue label below follows
+    # the primary pick), so the pick is cleared first.
+    _untick_all_harnesses(page)
     page.get_by_role("button", name="Claude", exact=True).click()
     surface_btn = page.get_by_role("button", name=re.compile(re.escape(surface)))
     surface_btn.click()
@@ -1708,6 +1748,10 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     expect(page.get_by_role("button", name="Claude", exact=True)).to_be_visible(timeout=5_000)
 
     # Level 1 → level 2: Claude is already the active family; pick the surface.
+    # #14907 wave 3: clear the walk's Claude Code tick first — the picker is a
+    # checklist now, so without this both surfaces render (two procedures, two
+    # status lines) and the Continue label follows the wrong primary.
+    _untick_all_harnesses(page)
     surface_btn = page.get_by_role("button", name=re.compile(re.escape(surface)))
     surface_btn.click()
     expect(surface_btn).to_have_class(re.compile(r"\bactive\b"), timeout=10_000)
@@ -1792,6 +1836,11 @@ def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
     # ⛔ #14907: a family click only REVEALS its surfaces — it selects nothing, and
     # a leaf from another family is dropped (wizardHarness -> null). The CLI
     # surface is therefore an explicit pick now, not a default we can inherit.
+    # ⛔ #14907 wave 3: and the picker is a CHECKLIST, so the walk's Claude Code
+    # tick has to be cleared before this journey can count ONE leaf's pills
+    # (two ticked keyed leaves would render four).
+    _untick_all_harnesses(page)
+    page.get_by_role("button", name="Codex", exact=True).click()
     group.get_by_role("button", name="Codex CLI").click()
     expect(pills).to_have_count(2, timeout=5_000)
     # "separate" on the CLI surface shows the separate key row and keeps the key
@@ -1800,14 +1849,18 @@ def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
     expect(page.locator("code", has_text=MINTED_KEY)).to_be_visible(timeout=5_000)
     # Desktop: the pills and the separate row go away; the key lives in the
     # config block instead.
-    group.get_by_role("button", name="Codex Desktop").click()
+    # #14907 wave 3: with a CHECKLIST, switching surfaces within the family would
+    # tick BOTH and render both procedures. These journeys are about ONE surface's
+    # blocks, so they clear the pick first — a real user who wanted both would
+    # tick both, which is now a supported state (see the multi-select journey).
+    _pick_only(page, "Codex", "Codex Desktop")
     expect(group.get_by_role("button", name="Codex Desktop")).to_have_attribute("aria-pressed", "true")
     expect(pills).to_have_count(0, timeout=5_000)
     assert page.locator("code", has_text=MINTED_KEY).count() == 0, \
         "the separate key row must not sit beside a key-embedding Desktop block"
     expect(page.locator(".wizard-prompt-card").first).to_contain_text(MINTED_KEY, timeout=5_000)
     # … and back to CLI.
-    group.get_by_role("button", name="Codex CLI").click()
+    _pick_only(page, "Codex", "Codex CLI")
     expect(pills).to_have_count(2, timeout=5_000)
 
 
@@ -1838,7 +1891,7 @@ def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> N
         "the Codex CLI variant must not claim the Desktop config file"
     assert "[mcp_servers.tortoise]" not in cli_text, \
         "the Codex CLI variant must not render the Desktop TOML block"
-    group.get_by_role("button", name="Codex Desktop").click()
+    _pick_only(page, "Codex", "Codex Desktop")
     card = page.locator(".wizard-prompt-card").first
     expect(card).to_contain_text("~/.codex/config.toml", timeout=5_000)
     assert "[mcp_servers.tortoise]" in card.inner_text(), \
@@ -1855,10 +1908,10 @@ def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> N
         f"Codex Desktop must render its TOML block plus block 4, got {desktop_titles}"
     assert desktop_titles[1].endswith("Extract agent sessions into memory"), desktop_titles
     # The surface choice is reversible and scoped to the Codex family.
-    group.get_by_role("button", name="Codex CLI").click()
+    _pick_only(page, "Codex", "Codex CLI")
     assert "config.toml" not in page.locator(".wizard-prompt-card").first.inner_text(), \
         "switching back to CLI must restore the terminal instructions"
-    page.get_by_role("button", name="Pi", exact=True).click()
+    _pick_only(page, "Pi")
     assert page.locator(".harness-surfaces").count() == 0, \
         "the surface row must not leak onto single-choice families (Pi)"
 
@@ -1881,7 +1934,9 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     _mint_from_connect(page)
 
     # Pi: 1 key → 2 Set up Pi → 3 Restart Pi and verify
-    page.get_by_role("button", name="Pi", exact=True).click()
+    # (#14907 wave 3: `_pick_only`, because the picker is a checklist and each
+    # census below is about ONE leaf's blocks.)
+    _pick_only(page, "Pi")
     titles = page.locator(".wizard-block-title").all_inner_texts()
     # #14907 appends block 4 — the ONE recording control ("Extract agent sessions
     # into memory") — to every leaf that can record, which is HARNESS_RECORDER
@@ -1896,8 +1951,7 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
 
     # Claude Web: #2865 made this leaf key-less OAuth, so there is no key
     # block — 1 Add the Claude Web connector → 2 the workflows prompt.
-    page.get_by_role("button", name="Claude", exact=True).click()
-    page.get_by_role("button", name="Claude Web").click()
+    _pick_only(page, "Claude", "Claude Web")
     titles = page.locator(".wizard-block-title").all_inner_texts()
     assert len(titles) == 2, \
         f"key-less Claude Web must render two numbered blocks, got {titles}"
@@ -1909,7 +1963,7 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     # prompt whose tail asked for `tortoise_health` / `tortoise_create_point` in
     # the session that wrote the MCP config, i.e. before any restart could load
     # the server, so the verify could not succeed.
-    page.get_by_role("button", name="Claude Code").click()
+    _pick_only(page, "Claude", "Claude Code")
     titles = page.locator(".wizard-block-title").all_inner_texts()
     # #14907 appends block 4 (the ONE recording control) to every leaf that can
     # record — HARNESS_RECORDER = claude, codex, cursor, pi, codexDesktop — so
@@ -2474,3 +2528,60 @@ def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -
     _walk_to_connect(page)
     expect(page.locator(".harness-connect-status")).to_contain_text(
         "Success. Claude Code just called Tortoise.", timeout=10_000)
+
+
+def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None:
+    """#14907 WAVE 3 (DECISION 13): the picker is a CHECKLIST.
+
+    Owner: "i want that screen to allow me several". Ticking Claude Code and
+    Cursor renders BOTH procedures, each under its own heading, each with its own
+    status line and its own Re-check — and the bubbles show a checkmark for every
+    harness the server has evidence for, which is the only signal that may become
+    a tick (per-harness install probe / capture receipt; never the Organization
+    edge, never a self-reported client name)."""
+    _seed_cookie(page, "u-w3-multi")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True,
+        "install_probe_claude": True})
+    _walk_to_fork(page)
+    page.get_by_role("button", name="For my internal setup").click()
+    expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+
+    # tick Claude Code (family → surface: a family click only REVEALS)
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+
+    # ONE group so far: no heading is needed for a single harness
+    expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
+    assert page.locator(".harness-group-title").count() == 0, \
+        "#14907: a single ticked harness needs no group heading"
+
+    # …then Cursor, whose family row IS its surface (single-surface family), so
+    # that one click both reveals and ticks it.
+    page.get_by_role("button", name="Cursor", exact=True).click()
+    expect(page.locator(".harness-connect-group")).to_have_count(2, timeout=10_000)
+    titles = page.locator(".harness-group-title")
+    expect(titles).to_have_count(2)
+    assert [t.strip().lower() for t in titles.all_inner_texts()] == ["claude code", "cursor"], \
+        "each group is named, in TICK order, so the page reads 1..n then 1..m"
+
+    # each group carries its own status line and its own Re-check
+    strips = page.locator(".harness-connect-status")
+    expect(strips).to_have_count(2)
+    expect(strips.nth(0)).to_contain_text("Success. Claude Code just called Tortoise.")
+    expect(strips.nth(1)).to_contain_text("We haven't seen Cursor call Tortoise yet.")
+    assert strips.nth(0).get_by_role("button", name="Re-check connection").count() == 1
+    assert strips.nth(1).get_by_role("button", name="Re-check connection").count() == 1
+
+    # the checkmarks: ONLY the harness with evidence, in its own bubble
+    claude = page.get_by_role("button", name=re.compile(r"^Claude\b"))
+    cursor = page.get_by_role("button", name=re.compile(r"^Cursor"))
+    expect(claude).to_contain_text("✓")
+    assert "✓" not in cursor.inner_text(), \
+        "#14907: a checkmark is evidence for THAT harness — never inferred from another"
+
+    # un-ticking a harness removes its group and its blocks
+    page.get_by_role("button", name="Cursor", exact=True).click()
+    expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
+    expect(page.locator(".harness-group-title")).to_have_count(0)

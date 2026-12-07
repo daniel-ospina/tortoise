@@ -212,10 +212,6 @@ const WORLD_READ_OUTSIDE_THE_POPULATION = {
   // anchored prose families. Documented rather than deleted because the world is
   // also the record of the derivations main.jsx carries.
   h: 'the harness tab row (a `button.harness-tab`, not an anchored prose family)',
-  // Read by the done step's `<p className="dim">` body — `Head back to
-  // {doneHarnessName}.` and `We haven't seen {doneHarnessName} call Tortoise
-  // yet` — i.e. by the product, but not by anything this gate enumerates.
-  doneHarnessName: 'the done step body (`p.dim`, not an anchored prose family)',
 }
 
 test('#14918: every world projection is READ by an enumerated node, or declared with its reader', () => {

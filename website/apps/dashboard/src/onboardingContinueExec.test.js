@@ -121,7 +121,10 @@ const DEP_NAMES = [
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
   'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
   'setWizardConnectBusy', 'setWizardPaused', 'setWizardStep',
-  'wizardHarness', 'onboarding', 'onboardingLatestRef',
+  // #14907 wave 3 made the pick a LIST: the handler warns about every ticked
+  // harness the product can observe, so the array (not the primary leaf) is the
+  // input it reads.
+  'wizardHarnesses', 'onboarding', 'onboardingLatestRef',
   'HARNESS_RECORDER', 'harnessConnectionEvidence', 'harnessDisplayName',
   'setWizardAdvanceWarn',
 ]
@@ -194,7 +197,7 @@ function environment(overrides = {}) {
     // projection is applied unmodified, the handler issues no writer) are
     // asserted on the ADVANCING path, exactly as before; the warning path gets
     // its own tests below.
-    wizardHarness: 'claude',
+    wizardHarnesses: ['claude'],
     onboarding: null,
     onboardingLatestRef: { current: null },
     HARNESS_RECORDER: { claude: 'claude', codex: 'codex', codexDesktop: 'codex', cursor: 'cursor', pi: 'pi' },
@@ -487,9 +490,39 @@ test('#14907 w3: a leaf this product cannot observe is not warned about', async 
   // recorder and no per-harness evidence is possible for it (the OAuth
   // attribution is the NEXT wave), so a warning here would fire on every advance
   // forever, for users whose connector works. It advances silently.
-  const env = environment({ wizardHarness: 'claude-web', harnessConnectionEvidence: realEvidence })
+  const env = environment({ wizardHarnesses: ['claude-web'], harnessConnectionEvidence: realEvidence })
   await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
   assert.deepEqual(env.warnCalls, [],
     'a teach-human leaf has no evidence to check, so it must not be treated as unconnected')
   assert.deepEqual(env.stepCalls, [3], 'it advances')
+})
+
+test('#14907 w3: several ticked harnesses warn once, about the ones not seen', () => {
+  // #14907 wave 3 (DECISION 13): the picker is a checklist, so the warning's
+  // subject is a LIST — the harnesses the product can observe and has not seen.
+  // One ticked harness is the owner's single-harness copy; several keep the same
+  // sentence shape ("We haven't seen A or B call Tortoise yet.") via the shared
+  // `harnessNameList`, so the dialog never invents a collective noun.
+  const env = environment({
+    wizardHarnesses: ['claude', 'cursor'],
+    harnessConnectionEvidence: realEvidence,
+  })
+  env.onboardingLatestRef = { current: { session_capture_receipt_cursor: true } }
+  return withDrainedTimers(buildContinue({ realRefresh: false, deps: env })).then(() => {
+    assert.equal(env.warnCalls.length, 1, 'one dialog, not one per harness')
+    assert.deepEqual(env.warnCalls[0], { names: ['Claude Code'] },
+      'only the harness nothing has been seen for is named — Cursor has a receipt')
+    assert.deepEqual(env.stepCalls, [], 'and it does not advance')
+  })
+})
+
+test('#14907 w3: every ticked harness seen ⇒ no warning at all', () => {
+  const env = environment({
+    wizardHarnesses: ['claude', 'cursor'],
+    harnessConnectionEvidence: (state, h) => h === 'claude' || h === 'cursor',
+  })
+  return withDrainedTimers(buildContinue({ realRefresh: false, deps: env })).then(() => {
+    assert.deepEqual(env.warnCalls, [], 'nothing pending → nothing to warn about')
+    assert.deepEqual(env.stepCalls, [3], 'it advances')
+  })
 })

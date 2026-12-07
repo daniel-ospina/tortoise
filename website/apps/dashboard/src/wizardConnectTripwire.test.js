@@ -84,8 +84,12 @@ function braceBody(src, marker, label) {
 // an INLINE/trailing // comment survives this stripper (see the helper), so
 // this file's negatives remain defeatable by a trailing comment — tracked by
 // issue #3102.
+// #14907 wave 3: the connect step's BLOCKS moved into `renderHarnessGroup(leaf)`
+// (one group per ticked harness), which is declared above the paste affordance —
+// so the slice starts there. Everything the connect step owns lives between that
+// declaration and the Data-sources step: the group renderer, the picker, the nav.
 const connectStep = () =>
-  slice('const wizardPasteRow = (', '{wizardStep === 3 && (', 'connect step')
+  slice('function renderHarnessGroup(leaf) {', '{wizardStep === 3 && (', 'connect step')
 
 // #2912: the owner/admin branch (chooser + key block + procedure block + nav).
 // Sliced on its own so a key-mode assertion cannot be satisfied by the
@@ -93,9 +97,22 @@ const connectStep = () =>
 // #2865: the gate is no longer role-only — members reach the same branch, so
 // the rail to slice on is the cap remedy below it. Assertions scoped to
 // owner-only behaviour live in their own `isOwnerAdmin`-anchored checks.
+// #14907 wave 3: the numbered blocks moved OUT of this arm's literal text — they
+// are rendered by `renderHarnessGroup(leaf)` (one group per ticked harness),
+// declared earlier in the component. So "the owner connect branch" is TWO regions
+// in file order, and the pins below are written against the union:
+//   1. the group renderer (the blocks + the per-harness status strip), which only
+//      ever renders inside this arm (`{wizardHarnesses.map(…)}` sits in it);
+//   2. the picker + nav arm itself.
+// Concatenated, never interleaved, so an assertion cannot span a region it was not
+// written for. The BUILD-fork and mint-cap arms stay outside BOTH — which is the
+// whole reason this slice exists: a key-mode assertion must not be satisfiable by
+// the build fork's own key block.
 const ownerBranch = () =>
-  slice(') : (!capNotice ? (',
-        ') : (\n                    <div className="harness">', 'owner connect branch')
+  slice('function renderHarnessGroup(leaf) {', 'const wizardPasteRow = (', 'connect blocks')
+  + '\n'
+  + slice(') : (!capNotice ? (',
+          ') : (\n                    <div className="harness">', 'owner connect branch')
 
 // ── #2710: the connect step can mint/paste, and never queues the modal ──────
 test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no-key branch', () => {
@@ -315,10 +332,10 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // line this PR exists to remove renders again, with nothing red. The
   // declaration is inert unless the call sites take it, so the pin must reach
   // them: that is where the defect actually renders.
-  assert.equal((owner.match(/wizardPromptText\(wizardHarness, \d, harnessKey, promptKeyMode\)/g) || []).length, 2,
+  assert.equal((owner.match(/wizardPromptText\(leaf, \d, harnessKey, promptKeyMode\)/g) || []).length, 2,
     'BOTH prompt call sites must take the derived `promptKeyMode` — a revert to the raw '
     + '`wizardKeyMode` there renders a bare `Key: ` line whenever no key is in hand (#14907)')
-  assert.doesNotMatch(owner, /wizardPromptText\(wizardHarness, \d, harnessKey, wizardKeyMode\)/,
+  assert.doesNotMatch(owner, /wizardPromptText\(leaf, \d, harnessKey, wizardKeyMode\)/,
     'no prompt call site may take the raw `wizardKeyMode` — it defaults to \'included\', which '
     + 'is the exact defect `promptKeyMode` exists to close (#14907)')
   // ⛔ #14918 review cycle 6: every pin above asserts the CALL SHAPE
@@ -358,10 +375,10 @@ test('#2756/#2912: the Codex Desktop surface hides the key-mode pills AND the se
   // boolean toggle is gone — the surface IS the leaf harness now).
   const owner = ownerBranch()
   assert.match(owner,
-    /const keyModeToggleable = \['pi', 'cursor', 'claude', 'codex'\]\.includes\(wizardHarness\)/,
+    /const keyModeToggleable = \['pi', 'cursor', 'claude', 'codex'\]\.includes\(leaf\)/,
     'the mode pills are offered only to the four agent-driven leaves')
   assert.match(owner,
-    /const keyRowVisible = harnessKey && wizardConnectHarness !== 'codexDesktop'[\s\S]{0,90}?wizardKeyMode === 'separate' \|\| !keyModeToggleable/,
+    /const keyRowVisible = harnessKey && leaf !== 'codexDesktop'[\s\S]{0,90}?wizardKeyMode === 'separate' \|\| !keyModeToggleable/,
     'the separate key row never renders on the key-embedding Desktop surface, and manual surfaces always show it')
   assert.match(owner, /\{keyModeToggleable && \(/, 'the pills render behind that gate')
   assert.match(owner, /aria-pressed=\{wizardKeyMode === 'included'\}/, 'pills expose their state')
@@ -541,7 +558,10 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   }
   const sections = new Set()
   for (const card of attributed) {
-    const m = card.match(/onCopied=\{\(\) => wizardBeacon\((wizardConnectHarness), '([a-z]+)'\)\}/)
+    // #14907 wave 3: a card belongs to a GROUP, so its beacon names that group's
+    // leaf (never the page's primary pick — that is the "one harness inferred
+    // from another" defect).
+    const m = card.match(/onCopied=\{\(\) => wizardBeacon\((leaf), '([a-z]+)'\)\}/)
     assert.ok(m, `every per-harness card must report its copy through wizardBeacon: ${card}`)
     sections.add(m[2])
   }
@@ -568,9 +588,19 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   assert.match(connect, /\{activeFamily && surfaces\.length > 0 && \(/, 'the surface row is conditional')
   assert.match(connect, /aria-label=\{`\$\{activeFamily\.name\} surface`\}/,
     'the surface row is labelled per family')
-  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,700}?return f\.surfaces\.length === 0 \? f\.id : null/,
-    'a family click REVEALS its surfaces and selects nothing on a multi-surface family (#14907)')
-  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); setWizardHarness\(s\.id\)/, 'a surface click sets the leaf')
+  // #14907 wave 3 (DECISION 13): the picker is a CHECKLIST. A family click still
+  // only REVEALS its surfaces (a multi-surface family selects nothing), and a
+  // single-surface family's click TOGGLES that leaf; a surface click TOGGLES its
+  // membership — "sets the leaf" became "ticks it".
+  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+    'a family click REVEALS its surfaces and toggles only a single-surface family (#14907)')
+  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
+    'a surface click toggles the leaf')
+  // the checkmark: present only from per-harness evidence, in BOTH rows
+  assert.equal((connect.match(/\{seen && <span className="harness-check" aria-hidden="true">/g) || []).length, 2,
+    'the family row and the surface row each render the evidence checkmark')
+  assert.equal((connect.match(/harnessConnectionEvidence\(onboarding, (id|sf\.id)\)/g) || []).length, 2,
+    'and each derives it from the per-harness evidence for its own leaves — never from another harness')
   // #14907: NOTHING is selected on load — the old `|| HARNESS_FAMILIES[0]`
   // fallback is what visually selected Claude before the user clicked anything.
   assert.match(connect, /const activeFamily = familyById\(wizardFamilyOpen\) \|\| harnessFamilyOf\(wizardHarness\)/,
@@ -590,14 +620,14 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // PR-gate UX: the Codex Desktop leaf is a SINGLE numbered block — its key
   // lives inside the config block, so an empty "1 Get your API key" promised an
   // action that does not exist on that surface.
-  assert.match(connect, /\) : wizardConnectHarness === 'codexDesktop' \? \(\s*<WizardBlock step=\{nextBlockStep\(\)\} title=\{harnessKey \? procedureTitle : 'Get your API key'\}>/,
+  assert.match(connect, /\) : leaf === 'codexDesktop' \? \(\s*<WizardBlock step=\{nextBlockStep\(\)\} title=\{harnessKey \? procedureTitle : 'Get your API key'\}>/,
     'the key-embedding Desktop surface renders ONE block, not an empty step 1')
   // #3232: the four config-writing leaves (Claude Code, Codex, Cursor, Pi) all
   // render the two-block handshake; Codex Desktop is the ONE leaf that keeps the
   // single-block procedure (a human TOML paste with no agent-facing verify).
   assert.match(owner, /const agentDriven2Step = \['pi', 'cursor', 'claude', 'codex'\]/,
     'the four config-writing leaves render the two-block procedure')
-  assert.match(owner, /\} else if \(wizardConnectHarness === 'codexDesktop'\) \{/,
+  assert.match(owner, /\} else if \(leaf === 'codexDesktop'\) \{/,
     'Codex Desktop is the one leaf that keeps the single-block procedure')
   // the derivation is now an identity — the old parallel boolean is gone
   assert.match(mainJsx, /const wizardConnectHarness = wizardHarness\n/,
@@ -645,16 +675,23 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   // The initializer. A mount effect that re-seats a leaf is the same defect
   // wearing a different hat (it is how the old 'pi' re-seat worked), so it is
   // banned by name too.
-  assert.match(src, /const \[wizardHarness, setWizardHarness\] = React\.useState\(null\)/,
-    'the harness state starts NULL — a default leaf is what rendered the whole page at once')
+  assert.match(src, /const \[wizardHarnesses, setWizardHarnesses\] = React\.useState\(\[\]\)/,
+    'the harness state starts EMPTY — a default leaf is what rendered the whole page at once')
   assert.doesNotMatch(src, /setWizardHarness\('pi'\)/,
     "the deleted mount effect forced a leaf (setWizardHarness('pi')); it must not come back")
   // The wrapper: every per-harness surface (the numbered blocks) sits inside a
   // `wizardHarness &&` guard, so on load the picker is the whole page. (The
   // fragment records #14907's block-4 fix: the recording block renders as a
   // SIBLING of the arm chain, so the wrapper must enclose both.)
-  assert.match(owner, /\{wizardHarness && \(<>\{wizardConnectHarness === 'chatgpt' \? \(/,
-    'the per-harness blocks render only once a leaf is picked')
+  // #14907 wave 3: the wrapper is now the GROUP MAP — nothing below the picker
+  // renders while the selection is empty, because the map produces no group. The
+  // per-harness blocks themselves live in `renderHarnessGroup(leaf)`, one call per
+  // ticked harness, in tick order.
+  assert.match(owner, /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>/,
+    'the per-harness blocks render one GROUP per ticked leaf, and none at all when nothing is ticked')
+  assert.match(owner, /\{renderHarnessGroup\(leaf\)\}/, 'each group renders the blocks for ITS leaf')
+  assert.match(src, /\{wizardHarnesses\.length > 1 && \(\s*<p className="harness-group-title">\{harnessDisplayName\(leaf\)\}<\/p>/,
+    'and a group is NAMED only when more than one is ticked')
   // The advance gate: picking is what enables Continue.
   assert.match(owner, /disabled=\{wizardConnectBusy \|\| !wizardHarness\}/,
     'the advance button is disabled until a harness is picked (the picker is not decoration)')
@@ -810,7 +847,8 @@ test('#2912: the Codex Desktop block keeps the "shown once" advisory', () => {
   // not occur in main.jsx (grep -c = 0), so indexOf returned -1 and this
   // assertion would fail. main.jsx spells the Desktop arm as an else-arm of
   // the harness ternary: ") : wizardConnectHarness === 'codexDesktop' ? (".
-  const i = src.indexOf(") : wizardConnectHarness === 'codexDesktop' ? (")
+  // #14907 wave 3: the arm now keys on the GROUP's leaf, not the page's pick.
+  const i = src.indexOf(") : leaf === 'codexDesktop' ? (")
   assert.ok(i > -1, 'the single-block Desktop branch exists')
   // review cycle 2 (P2-3): assert the end index before slicing — the file's own
   // contract is that a lost marker fails loudly instead of silently widening.
@@ -1678,8 +1716,8 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
     'one `let` declaration + exactly two assignments (the four config-writing leaves + ' +
     'Claude Desktop/Web) — Codex Desktop must leave the tail null')
   // the config-writing leaves: the restart-and-verify card is its own numbered block
-  assert.match(owner, /procedureTailTitle = `Restart \$\{HARNESS_NAMES\[wizardHarness\]\} and verify`/,
-    'the config-writing leaves title their step 3 after the restart')
+  assert.match(owner, /procedureTailTitle = `Restart \$\{HARNESS_NAMES\[leaf\]\} and verify`/,
+    'the config-writing leaves title their step 3 after the restart (naming the GROUP leaf)')
   assert.match(owner, /procedureTailTitle = 'Give Claude the Tortoise workflows'/,
     'Claude Desktop/Web title their step 3 after the prompt hand-off')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTailTitle\}>\s*\{procedureTail\}/,
@@ -1912,8 +1950,12 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
 test('#2865: the live connect step makes the two Claude leaves key-less OAuth', () => {
   const connect = connectStep()
   // the live branch keys off the shared vocabulary, not a second literal list
-  assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(wizardHarness\)/,
+  // #14907 wave 3: the group's leaf decides, and the advance label reads the
+  // PRIMARY pick (`primaryKeyless`) — two reads of ONE vocabulary.
+  assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(leaf\)/,
     'the live OAuth branch reads HARNESS_OAUTH (one vocabulary with harnesses.js)')
+  assert.match(connect, /const primaryKeyless = HARNESS_OAUTH\.includes\(wizardHarness\)/,
+    'and the advance label follows the PRIMARY pick through the same list')
   // a key-less leaf opens on the CONNECTOR block — no "1 Get your API key"
   // step. #3218's numbered prompt block still follows it, so the arm is a
   // fragment wrapping (connector → prompt), never a key block.
@@ -1925,7 +1967,10 @@ test('#2865: the live connect step makes the two Claude leaves key-less OAuth', 
   // Authorize. PRESENCE only — the order of those last two acts is pinned by
   // tests/test_harness_mcp_config.py::test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier
   // (the consent page disables Authorize until the org chooser has a value).
-  const oauth = slice("} else if (wizardKeyless) {", '\n\n                      return (',
+  // #14907 wave 3: the group renderer's own return is the end marker (the
+  // procedure derivation used to be followed directly by the page's return; the
+  // group body now returns its own fragment first).
+  const oauth = slice("} else if (wizardKeyless) {", '\n    return (',
                       'live OAuth branch')
   assert.match(oauth, /Add custom connector/,
     'the recipe names Add custom connector')
@@ -1997,7 +2042,7 @@ test('#2865: a user holding a key does NOT get a key row on a key-less OAuth lea
   assert.ok(i > -1, 'the key-less branch exists')
   // review cycle 2 (P2-3): assert the end index before slicing (lost-marker
   // contract — a dropped/renamed Desktop arm must fail, not widen to EOF).
-  const keylessEnd = connect.indexOf(") : wizardConnectHarness === 'codexDesktop'", i)
+  const keylessEnd = connect.indexOf(") : leaf === 'codexDesktop'", i)
   assert.notEqual(keylessEnd, -1,
     'the key-less slice end marker (the Codex Desktop arm) must exist — refusing a slice to EOF')
   const keylessBlock = connect.slice(i, keylessEnd)
@@ -2338,9 +2383,16 @@ function wizardBlocks(ast) {
 test('#14907 block 4: the recording switch is gated on the recorder MAP and rendered outside every arm', () => {
   const live = stripComments(mainJsx)
   // 1. the GATE — the recorder map, read once, and NOT the self-install list.
-  assert.match(live, /const recordingCapable = Boolean\(HARNESS_RECORDER\[wizardConnectHarness\]\)/,
+  // #14907 wave 3: TWO conjuncts now — the group's leaf must have a recorder AND
+  // be the ONE group allowed to render this Organization-wide switch
+  // (`recordingBlockLeaf`, derived once from the ticked set). The recorder map is
+  // still the gate; the second conjunct keeps one setting from becoming N controls.
+  assert.match(live, /const recordingCapable = Boolean\(HARNESS_RECORDER\[leaf\]\) && leaf === recordingBlockLeaf/,
     'block 4 must be gated on `HARNESS_RECORDER` (the real recorder map) — a leaf-list gate that omits '
-    + '`codexDesktop` leaves the one leaf whose install writes a recorder with no control in onboarding')
+    + '`codexDesktop` leaves the one leaf whose install writes a recorder with no control in onboarding '
+    + '— and on being the single group allowed to render the Organization-wide switch')
+  assert.match(live, /const recordingBlockLeaf = wizardHarnesses\.find\(\(lh\) => HARNESS_RECORDER\[lh\]\) \|\| null/,
+    'exactly one group renders it: the first ticked harness whose install writes a recorder')
   assert.doesNotMatch(live, /HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/,
     'the self-install list is not the recorder map: codexDesktop is absent from it while its recorder exists')
   // ⛔ review cycle 8: TWO render sites now, mutually exclusive — the state KNOWN
@@ -2375,10 +2427,14 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
   assert.equal(branchChain, undefined,
     'block 4 must NOT sit inside an arm of the connect-step branch chain — that is exactly how '
     + '`codexDesktop` (and any leaf not on the final `else`) lost the switch')
-  // …and it still sits under the outer "nothing renders before a pick" gate.
-  const gate = ancestors.find((n) => n.type === 'LogicalExpression'
-    && n.left?.type === 'Identifier' && n.left.name === 'wizardHarness')
-  assert.ok(gate, 'block 4 must stay INSIDE the `{wizardHarness && (…)}` gate — it may not render before a pick')
+  // …and it still cannot render before a pick. #14907 wave 3 moved the gate one
+  // level up: the blocks live in `renderHarnessGroup(leaf)`, which is only ever
+  // CALLED from the group map, and that map produces nothing while the ticked set
+  // is empty. So the gate to pin is the group map's own call site plus the leaf
+  // argument — a block rendered outside a group would have no leaf to be about.
+  assert.match(stripComments(mainJsx),
+    /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>\s*\{wizardHarnesses\.length > 1/,
+    'block 4 renders only inside a GROUP, and a group exists only for a ticked harness')
   // The gate is the recorder predicate, ANDed — never a bare render. With the
   // cycle-8 known/unknown pair the chain nests (`(recordingCapable && known) &&
   // (…)`), so assert the CHAIN carries `recordingCapable` rather than the shape

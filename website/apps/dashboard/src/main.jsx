@@ -1932,7 +1932,36 @@ function claimIntentInFlight() {
   // There is no stored "previous choice" to restore (the only per-harness
   // record is an analytics beacon), so the default is nothing selected and
   // every per-harness surface is gated on `wizardHarness` being non-null.
-  const [wizardHarness, setWizardHarness] = React.useState(null)
+  // ⛔ #14907 WAVE 3 (DECISION 13) — THE PICK IS A LIST, NOT ONE LEAF. The owner:
+  // "i want that screen to allow me several". The state is the ORDERED set of
+  // ticked leaves, and `wizardHarness` below is its PRIMARY (the first ticked) —
+  // derived, never stored twice. Every consumer written for the single-leaf model
+  // (the prompts, the beacons, the done page's → data-sources mount, the resume
+  // path) keeps reading the primary, which is exactly the harness whose blocks
+  // come first on the page.
+  const [wizardHarnesses, setWizardHarnesses] = React.useState([])
+  const wizardHarness = wizardHarnesses[0] ?? null
+  // The single-select call sites that survive (the ARCHIVED #1643 rollback render's
+  // tab row) mean "this and nothing else", so they get the replacing shim rather
+  // than a second piece of state.
+  const setWizardHarness = (next) => setWizardHarnesses(next == null ? [] : [next])
+  // Ticking/un-ticking one harness. Kept in COMPONENT scope because the picker's
+  // family row and its surface row both call it, and because the ORDER is the
+  // render order of the groups: a harness the user ticks later renders below the
+  // ones already chosen.
+  function toggleWizardHarness(leaf) {
+    setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
+    setWizardHarnesses((cur) => (cur.includes(leaf) ? cur.filter((h) => h !== leaf) : [...cur, leaf]))
+  }
+  // #14907 wave 3: block 4 ("Extract agent sessions into memory") is ONE
+  // Organization-wide switch — the setting is the org's, not a per-harness one —
+  // so it renders in exactly ONE group: the first ticked harness whose install
+  // actually writes a recorder. `|| null` keeps that honest for a page whose picks
+  // are all teach-human leaves (no recorder anywhere → the block does not render
+  // at all, which is the pre-existing rule). Derived at COMPONENT scope because
+  // `renderHarnessGroup` (also component scope) needs it and the picker branch
+  // cannot pass it down without a second source of truth.
+  const recordingBlockLeaf = wizardHarnesses.find((lh) => HARNESS_RECORDER[lh]) || null
   // #14907: which family's surfaces are REVEALED — deliberately separate from
   // the selection, because a family click opens its surfaces without picking
   // one, and single-surface families are selected by their own click. It is
@@ -6663,7 +6692,7 @@ function claimIntentInFlight() {
     // justify a blocking error is gone.
     await refreshOnboarding().catch(() => {})
     setWizardConnectBusy(false)
-    const selected = wizardHarness ? [wizardHarness] : []
+    const selected = wizardHarnesses
     // The projection the refresh ABOVE applied, not the one this closure closed
     // over — see `onboardingLatestRef`.
     const latest = onboardingLatestRef.current || onboarding
@@ -9524,6 +9553,548 @@ function claimIntentInFlight() {
   // per-harness evidence (`harnessConnectionEvidence`) and the Settings rows
   // keep `captureStatusLabelForHarness`, both of which stay.
 
+  // ── #14907 WAVE 3 (DECISION 13): ONE harness's blocks ────────────────────
+  // The picker is a CHECKLIST (the owner: "i want that screen to allow me
+  // several"), so the connect page renders this once per ticked harness, in the
+  // order they were ticked. Each group carries its own numbered blocks, its own
+  // status line and its own Re-check — because the evidence those report is
+  // per-harness, which is the whole reason the picker could become multi-select
+  // without the page telling one harness's story about another.
+  //
+  // ⛔ `leaf` is the GROUP's harness. Nothing in here may read the PAGE's primary
+  // pick (`wizardHarness`): a group that put the first-ticked harness into its
+  // prompt card, or asked the strip about it, is the "one harness inferred from
+  // another" defect wearing a layout costume.
+  //
+  // Block numbering restarts at 1 inside each group (`blockStep` is local), so a
+  // two-harness page reads 1..n, 1..m — never one run of numbers that implies the
+  // blocks are a single procedure.
+  function renderHarnessGroup(leaf) {
+                      const displayName = harnessDisplayName(leaf)
+                      // #14907: the recorder block is offered ONLY where a real
+                      // recorder exists — `HARNESS_RECORDER` is that map (leaf →
+                      // the harness whose recorder its install writes). It is NOT
+                      // `HARNESS_SELF_INSTALL`: that list is "leaves the agent
+                      // installs for you", and `codexDesktop` is the leaf where the
+                      // two disagree — the human pastes its TOML, yet Codex Desktop
+                      // shares `$CODEX_HOME` and its session store with the CLI, so
+                      // `tortoise install codex`'s recorder files its sessions. The
+                      // three teach-human leaves have no recorder at all, so a switch
+                      // there would promise an install that cannot happen.
+                      const recordingCapable = Boolean(HARNESS_RECORDER[leaf]) && leaf === recordingBlockLeaf
+                      // #14907: the recording switch's state. One switch, so it
+                      // reads ON only when BOTH halves it writes are on — a user
+                      // who left extraction off in Settings sees the switch off,
+                      // and turning it on re-enables both in one PATCH.
+                      // ⛔ #14918 review cycle 8: `!!(onboarding && …)` collapses
+                      // "we never read the Organization's settings" into "OFF" —
+                      // and `refreshOnboarding`'s FAILURE path leaves `onboarding`
+                      // null with `onboardingLoading` already false, so it is a
+                      // stable state, not a transient. Both server fields default
+                      // ON, so the fabricated value understates collection: a user
+                      // reads the switch as off and never touches it. The block is
+                      // gated on the projection below and renders the honest error
+                      // instead of a control it cannot know the state of.
+                      const recordingStateKnown = Boolean(onboarding)
+                      const wizardRecordingOn = recordingStateKnown
+                        && !!onboarding.session_recording
+                        && (onboarding.capture_extract !== false)
+                      // #14907: the prompt MODE for `wizardPromptText`. Until a key
+                      // is in hand the prompt must carry the existing KEYLESS
+                      // variant ("I'll give you the API key when you need it") —
+                      // passing 'included' with an empty key rendered a bare
+                      // `Key: ` line.
+                      const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
+                      // #14907: block numbering is DERIVED from the blocks
+                      // actually rendered, never hand-assembled per branch (the
+                      // #3218 defect class: a numbered heading with nothing
+                      // under it, or a skipped ordinal). Each `<WizardBlock
+                      // step={nextBlockStep()}>` draws the next ordinal at
+                      // RENDER time, so a block that is not rendered consumes
+                      // no number and the sequence can neither skip nor repeat.
+                      let blockStep = 0
+                      const nextBlockStep = () => { blockStep += 1; return blockStep }
+                      // #3232: Claude Code and Codex join Pi/Cursor in the
+                      // two-block handshake (key → set up → restart/verify). They
+                      // used to render ONE prompt whose tail called
+                      // `tortoise_health` / `tortoise_create_point` in the same
+                      // session that wrote the MCP config — before any restart
+                      // could load the server. `codexDesktop` stays single-block:
+                      // it is a human TOML paste with no agent-facing verify.
+                      const agentDriven2Step = ['pi', 'cursor', 'claude', 'codex']
+                      // #2710: pills are pure display-mode toggles — they must
+                      // never queue the shared create modal (it renders only in
+                      // the dashboard tree, so it would pop after exit).
+                      const keyModeToggleable = ['pi', 'cursor', 'claude', 'codex'].includes(leaf)
+                      /* #2756 (code-review P1): the Codex DESKTOP surface embeds
+                         the key in the config block by construction, so there is
+                         no separate key row there. Manual harnesses (no mode
+                         choice) always show the key — it is what the user pastes
+                         into the connector. */
+                      const keyRowVisible = harnessKey && leaf !== 'codexDesktop'
+                        && (wizardKeyMode === 'separate' || !keyModeToggleable)
+                      const keyDisplayRow = keyRowVisible ? (
+                        <div className="key-row">
+                          <p className="dim small">Your API key:</p>
+                          <code style={wizardKeyCodeStyle}>{harnessKey}</code>
+                          <button type="button" className="btn-primary small" onClick={(e) => copyInline(e, harnessKey, 'Copy')}>Copy</button>
+                        </div>
+                      ) : null
+
+                      // ── step 2 body: the harness's own connect procedure ──
+                      // #3218: procedures with TWO user-visible parts render the
+                      // second one as its own numbered WizardBlock (step 3)
+                      // instead of a bare caption buried inside step 2 — the
+                      // step count has to match the parts the user actually
+                      // performs (key → set up → restart/verify, or
+                      // key → connector → prompt).
+                      // #2865: a key-less OAuth leaf (the two Claude connectors)
+                      // renders its recipe with no credential step at all — and
+                      // keeps #3218's numbered prompt block on top of it.
+                      const wizardKeyless = HARNESS_OAUTH.includes(leaf)
+                      let procedureTitle = `Set up ${displayName}`
+                      let procedure = null
+                      let procedureTailTitle = ''
+                      let procedureTail = null
+                      if (agentDriven2Step.includes(leaf)) {
+                        procedure = (
+                          <>
+                            <p className="wizard-caption">{WIZARD_CAPTIONS.connect}</p>
+                            <WizardPromptCard text={wizardPromptText(leaf, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel}
+                              onCopied={() => wizardBeacon(leaf, 'both')} />
+                          </>
+                        )
+                        procedureTailTitle = `Restart ${HARNESS_NAMES[leaf]} and verify`
+                        procedureTail = (
+                          <>
+                            <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
+                            <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel}
+                              onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                          </>
+                        )
+                      } else if (leaf === 'codexDesktop') {
+                        // #2827: the Codex Desktop surface configures a TOML file
+                        // the HUMAN pastes, so the "give your agent this prompt"
+                        // caption would lie there — and there is no agent-facing
+                        // verify to order against a restart. #3232: it is the ONE
+                        // config-writing leaf that stays single-block.
+                        procedure = (
+                          <>
+                            <p className="wizard-caption">{HARNESS_INTRO.codexDesktop}</p>
+                            <WizardPromptCard text={CODEX_DESKTOP_COMMAND(harnessKey)} label={HARNESS_COPY_LABEL.codexDesktop}
+                              onCopied={() => wizardBeacon(leaf, 'config')} />
+                          </>
+                        )
+                      } else if (wizardKeyless) {
+                        // #2865: Claude Desktop/Web connect over OAuth. This
+                        // replaces the old key recipe entirely — the old branch
+                        // rendered `Authorization: Bearer <key>` plus a beta
+                        // caveat that diverted users whose account lacks
+                        // Anthropic's "Request headers" field, which is exactly
+                        // the population #2865 exists for. The shape is lifted
+                        // from the shipped chatgpt recipe (server URL → sign-in →
+                        // Organization choice → Authorize) and needs NO key, so it
+                        // renders for members as well as owner/admins.
+                        const web = leaf === 'claude-web'
+                        procedureTitle = `Add the ${displayName} connector`
+                        procedure = (
+                          <>
+                            <p className="wizard-caption">
+                              Open {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors → <em>Add custom connector</em>, then enter:
+                            </p>
+                            <ul className="wizard-fields">
+                              <li>Name: <strong>Tortoise</strong></li>
+                              <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
+                                <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
+                                  onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
+                              </li>
+                            </ul>
+                            <p className="wizard-caption">
+                              Leave <strong>Request headers</strong> empty — no API key is needed.
+                            </p>
+                            <ol className="wizard-fields">
+                              <li>{web ? 'Claude' : 'Claude Desktop'} opens Tortoise&apos;s sign-in page on the first connection — sign in.</li>
+                              <li>Pick the Organization you&apos;re onboarding — the page names it, or asks you to choose when your account can use more than one.</li>
+                              <li>Click <strong>Authorize</strong>.</li>
+                            </ol>
+                            <p className="wizard-note">
+                              The <code>tortoise_*</code> tools appear once you authorize. The authorization belongs to your Tortoise account — remove the Tortoise connector any time in {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors.{web ? ' Claude connects from Anthropic\u2019s cloud — nothing is stored on a local machine.' : ''}
+                            </p>
+                          </>
+                        )
+                        // #3218: pasting the prompt is the SECOND half of the
+                        // manual connector flow (the connector exists first) —
+                        // it gets its own numbered block, on BOTH manual
+                        // surfaces (Claude Web and Claude Desktop).
+                        procedureTailTitle = 'Give Claude the Tortoise workflows'
+                        procedureTail = (
+                          <>
+                            <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
+                            {/* #2865: composed KEY-LESS — a connector surface
+                                never carries a key. */}
+                            <WizardPromptCard text={wizardWorkflowsText('', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
+                              onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                          </>
+                        )
+                      }
+
+    return (
+      <>
+{leaf === 'chatgpt' ? (
+                            /* #9660 owner ruling (2026-10-23): ChatGPT Web is a
+                               first-class journey, not a docs hand-off. Three
+                               numbered blocks so the order is visible: the
+                               connector is added in ChatGPT's own UI (the
+                               dashboard cannot do it), the skills are
+                               INSTALLED (one upload, one-time — the paste-only
+                               path re-read a document every chat), and the
+                               last block is the first job, which is the one
+                               thing the user actually wants from connecting.
+                               No key block: this leaf is key-less OAuth. */
+                            <>
+                              {/* #14907: the "Two minutes, all inside ChatGPT — no
+                                  API key and nothing to install on this machine."
+                                  headline is REMOVED (the spec bans it). The
+                                  paid-plan note and the three numbered blocks
+                                  stay. */}
+                              <p className="wizard-note">
+                                Custom connectors need a paid ChatGPT plan (<strong>Plus</strong> or higher).
+                              </p>
+                              <WizardBlock step={nextBlockStep()} title="Add the Tortoise connector">
+                                <p className="wizard-caption">
+                                  Open <code>chatgpt.com/plugins</code> → <strong>Add</strong> (top right) → <strong>Add custom MCP server</strong>, then fill in:
+                                </p>
+                                <ul className="wizard-fields">
+                                  <li>Name: <strong>Tortoise</strong></li>
+                                  <li>Connection: <strong>Server URL</strong></li>
+                                  <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
+                                    <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
+                                      onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
+                                  </li>
+                                  <li>Authentication: <strong>OAuth</strong> (the default)</li>
+                                  <li>Icon: optional — skip it</li>
+                                </ul>
+                                <p className="wizard-caption">
+                                  Tick <strong>I understand and want to continue</strong>, then click <strong>Create as a plugin</strong>. Now open
+                                  {' '}<code>chatgpt.com/settings/plugins-settings</code> → <strong>Tortoise</strong> → <strong>View details</strong> → <strong>Connect</strong>,
+                                  then confirm <strong>Connect Tortoise</strong> in the dialog it opens. Sign in to Tortoise, pick the Organization
+                                  you are onboarding — the page names it, or asks you to choose when your account can use more than one —
+                                  then click <strong>Authorize</strong>. That Organization is the one the connector writes to.
+                                </p>
+                              </WizardBlock>
+                              <WizardBlock step={nextBlockStep()} title="Install the Tortoise skills">
+                                <p className="wizard-caption">
+                                  One-time — after this they apply to every chat. Download the three files:
+                                </p>
+                                <ul className="wizard-fields">
+                                  {SKILL_ARCHIVE_NAMES.map((name) => (
+                                    <li key={name}>
+                                      <a href={skillArchiveUrl(name)} download>{name}.skill</a>
+                                    </li>
+                                  ))}
+                                </ul>
+                                <p className="wizard-caption">
+                                  Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together.
+                                </p>
+                                <p className="wizard-note">
+                                  To update one later, upload that file again and choose <strong>Replace existing</strong>. Pack and taxonomy changes need no update — your agent reads those from Tortoise.
+                                </p>
+                              </WizardBlock>
+                              <WizardBlock step={nextBlockStep()} title="Give it its first job">
+                                <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
+                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
+                                  onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                              </WizardBlock>
+                            </>
+                          ) : wizardKeyless ? (
+                            /* #2865: a key-less OAuth leaf renders NO "1 Get
+                               your API key" block — its recipe needs no
+                               credential, so that step would promise an action
+                               that does not exist on these surfaces. #3218's
+                               numbered prompt block stays: the leaf's step
+                               count still matches its two parts
+                               (connector → prompt). */
+                            <>
+                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
+                                {procedure}
+                              </WizardBlock>
+                              {procedureTail && (
+                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
+                                  {procedureTail}
+                                </WizardBlock>
+                              )}
+                            </>
+                          ) : leaf === 'codexDesktop' ? (
+                            <WizardBlock step={nextBlockStep()} title={harnessKey ? procedureTitle : 'Get your API key'}>
+                              {harnessKey ? (
+                                <>
+                                  {/* PR-gate follow-up: the merged block dropped
+                                      the only unrecoverable-key cue this surface
+                                      had — nothing else on it says the key is
+                                      unrecoverable after you leave. */}
+                                  <p className="wizard-caption">{WIZARD_CAPTIONS.keyPrivate}</p>
+                                  {/* #3218: same visibility + recovery statement
+                                      as the shared key row (this surface has no
+                                      row — its key IS the config block). */}
+                                  <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
+                                  {procedure}
+                                </>
+                              ) : wizardKeyAffordance}
+                            </WizardBlock>
+                          ) : (
+                            <>
+                              <WizardBlock step={nextBlockStep()} title="Get your API key">
+                                {harnessKey ? (
+                                  <>
+                                    <p className="wizard-caption">
+                                      This key connects {displayName} to {shownOrgName || 'your Organization'}. Keep it private.
+                                    </p>
+                                    {keyModeToggleable && (
+                                      <div className="key-pills">
+                                        <button type="button" className={wizardKeyMode === 'included' ? 'active' : ''}
+                                          aria-pressed={wizardKeyMode === 'included'}
+                                          onClick={() => setWizardKeyMode('included')}>
+                                          <strong>Key included in prompt</strong>
+                                          <span>Simple — easiest</span>
+                                        </button>
+                                        <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
+                                          aria-pressed={wizardKeyMode === 'separate'}
+                                          onClick={() => setWizardKeyMode('separate')}>
+                                          <strong>Key separate from prompt</strong>
+                                          <span>Manual — more secure</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                    {keyDisplayRow}
+                                    {/* #3218: the visibility window + the
+                                        recovery path — the parenthetical that
+                                        used to sit beside the token ("shown
+                                        once") both misstated the behavior and
+                                        was too long for the row. Rendered for
+                                        EVERY mode, not only the separate-key
+                                        row: in the default 'included' mode the
+                                        key rides inside the step-2 prompt card,
+                                        so a note gated on the row would leave
+                                        the commonest path with no cue at all
+                                        (review cycle 1, P1). */}
+                                    <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
+                                  </>
+                                ) : (
+                                  /* #2865: only an owner/admin can mint
+                                     (POST /v1/team/keys is owner/admin-gated).
+                                     A member on a keyed leaf keeps the paste
+                                     escape they have today — never a mint CTA
+                                     that would 403. #3783: the same derivation
+                                     also routes an owner/admin who already has
+                                     a usable durable key to the existing-key
+                                     path instead of minting a second (which
+                                     spends the free tier's allowance). */
+                                  wizardKeyAffordance
+                                )}
+                              </WizardBlock>
+
+                              {/* #14907: the instructions are NEVER gated on a
+                                  key. Blocks 2 and 3 used to be wrapped in
+                                  `{harnessKey && (…)}`, so for the four keyed
+                                  harnesses nothing below "Get your API key"
+                                  rendered unless a key was in the browser's
+                                  memory — the only user who ever saw them was a
+                                  first-run org creator. The keyless prompt
+                                  variant already exists ("I'll give you the API
+                                  key when you need it"), and the prompt mode is
+                                  derived from the key actually being in hand. */}
+                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
+                                {procedure}
+                              </WizardBlock>
+                              {/* #3218: the tail renders ONLY for the
+                                  procedures that really have a third part
+                                  (Pi/Cursor and #3232 Claude Code/Codex
+                                  restart-and-verify; Claude Desktop/Web hand
+                                  Claude the workflows). Codex Desktop stays
+                                  single-block — a numbered heading with
+                                  nothing under it is the #2912 defect. */}
+                              {procedureTail && (
+                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
+                                  {procedureTail}
+                                </WizardBlock>
+                              )}
+                            </>
+                          )}
+                          {/* #14907 BLOCK 4 — the recording decision, moved
+                              here from the data-sources page (the wizard is
+                              where recording is first decided; the pages
+                              after this one are the ADDITIONAL sources).
+                              ONE switch, default ON, and it writes
+                              `session_recording` AND `capture_extract` in a
+                              single PATCH: a captured session that is not
+                              extracted is not "into memory", so two
+                              switches here would ask the same question
+                              twice. Shown only where a recorder exists.
+                              ⛔ RENDERED OUTSIDE the arm chain above, on
+                              purpose: it is the SAME decision for every leaf
+                              whose install writes a recorder, and an
+                              arm-local copy was reachable only from the
+                              final `else` branch — which left the
+                              `codexDesktop` leaf (its install IS the codex
+                              recorder) with no switch anywhere in onboarding.
+                              The gate is `HARNESS_RECORDER`, so a new
+                              recording-capable leaf is one entry. */}
+                          {/* #14918 review cycle 8: same ordinal on both arms, so the
+                              numbering does not skip when the projection arrives. */}
+                          {/* ⛔ #14918 review cycle 11: `!recordingStateKnown` is
+                              "not read yet" as well as "read failed" —
+                              `onboarding` starts null with `onboardingLoading`
+                              true, and the failure path is the one where
+                              `onboardingLoading` has already gone false. Without
+                              the `!onboardingLoading` arm, a user who picks a
+                              harness before the mount GET resolves sees a red
+                              "Couldn't load … refresh to try again" on a
+                              perfectly healthy page (and the connect step is
+                              where a resume lands, so this is the first thing
+                              they see). While it is loading, the block renders
+                              NOTHING for its arm — a loading line would be a
+                              second claim this page cannot support. */}
+                          {recordingCapable && !recordingStateKnown && !onboardingLoading && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <p className="error" role="alert">
+                                Couldn&apos;t load your Organization&apos;s capture settings — refresh to try again.
+                              </p>
+                            </WizardBlock>
+                          )}
+                          {recordingCapable && recordingStateKnown && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <div className="toggle-row">
+                                <button
+                                  type="button"
+                                  className="switch"
+                                  role="switch"
+                                  aria-checked={wizardRecordingOn}
+                                  data-on={wizardRecordingOn ? 'true' : 'false'}
+                                  aria-label="Extract agent sessions into memory"
+                                  onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
+                                  disabled={memoryBusy === 'sessions'}
+                                />
+                                <div className="toggle-body">
+                                  {/* ⛔ #14907 open P1, applied at #14918 cycle 16: this
+                                      paragraph asserted filing as a PRESENT FACT ("Tortoise
+                                      files the sessions …"), which the same page
+                                      contradicts two blocks above — for `claude`, `codex`
+                                      and `cursor` the setup prompt says filing is OFF
+                                      until `export TORTOISE_CAPTURE=1`
+                                      (`harnesses.js` HARNESS_CAPTURE_REQUIRES_OPT_IN), and
+                                      nothing is filed for ANY leaf until the recorder in
+                                      blocks 2/3 is installed. It describes the SETTING
+                                      now, and names the extra opt-in only for the leaves
+                                      that need it — a claim the page can support. */}
+                                  <p>
+                                    When on, sessions this machine records are filed to your
+                                    Organization&apos;s graph and extracted into memory.
+                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]] && (
+                                      <> For {displayName} that also requires{' '}
+                                        <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
+                                    )}
+                                  </p>
+                                  <p>
+                                    This is the Organization-wide setting, not a per-machine one: off
+                                    stops session recording for every machine and member — not only this
+                                    one — and turns extraction off with it. It reads off whenever either
+                                    half is off, so an Organization that stores sessions without
+                                    extracting them shows off here too.
+                                  </p>
+                                  {/* GAP-7 (moved here by #14907): the
+                                      disclosure is product transparency, not
+                                      a consent gate — it states what is
+                                      recorded and where to view/delete it.
+                                      It used to sit on the data-sources
+                                      page, above sources this switch has
+                                      nothing to do with. */}
+                                  <p className="dim small integration-disclosure">
+                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Settings → Captured sessions.
+                                  </p>
+                                  {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
+                                </div>
+                              </div>
+                            </WizardBlock>
+                          )}
+
+                          {/* #14907: the live connection line. `serverHarnessConnected`
+                              is the SERVER-observed edge (never a click), and it can
+                              land while the user is still on this page — the
+                              step-2 effect ABOVE polls for it (5 s, stopped on
+                              unmount or once the edge lands). The advance button
+                              is unchanged.
+                              ⛔ #14918 review cycle 6: a `role="status"` region
+                              mounted WITH its content is committed in ONE paint
+                              frame and is NOT announced — the a11y reason the
+                              done step mounts its region empty up front (see the
+                              #3428/#2937 note above). The REGION is therefore
+                              never gated on the pick, so on the path this rule
+                              protects (the edge landing while the user is on this
+                              page) it is already in the tree and only its CHILD
+                              arrives when the edge lands — which is what makes the
+                              announcement fire. The region does not survive the
+                              step, though — it is scoped to it — so a re-entry
+                              path remounts it rather than transitioning it; see
+                              below.
+                              ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
+                              corrections, both measured:
+                              (a) "just called" asserted RECENCY this input cannot
+                                  support. `serverHarnessConnected` is the standing
+                                  Organization-wide edge, so an org that connected
+                                  weeks ago was told its agent called *just now*
+                                  (reachable: resume → done → Back → Back renders
+                                  this line with nothing having called). The
+                                  recency word is gone.
+                              (b) the sentence printed with NO harness picked on
+                                  that same Back path — `leaf` is null
+                                  there and the region sat AFTER the picker gate.
+                              ⛔ #14918 cycle 22 (post-merge review): (b) is fixed
+                              on the CHILD, not the region. Cycle 16 moved the
+                              region itself inside the picker gate, which silently
+                              broke the cycle-6 rule stated above: a gated region
+                              mounts in the SAME frame as its child when the edge
+                              is already known (an already-connected org → user
+                              picks a leaf), so the announcement never fires — the
+                              exact case the empty region exists for. The REGION
+                              is outside the gate again — never gated on the pick,
+                              so on the path this fixes (the edge landing while
+                              the user is on this page) it is already mounted and
+                              only its CHILD arrives. The picker requirement moved
+                              onto the CHILD condition below, so no sentence prints
+                              without a harness picked. On a RE-ENTRY path the
+                              whole connect subtree remounts (it is scoped to
+                              `wizardStep === 2`), so what happens there is the
+                              same test as on first arrival, not a special case:
+                              edge not landed yet → the remounted region is EMPTY
+                              and the child arrives later, so it is announced
+                              (the case this fix exists for); edge landed while
+                              the user was away → region and child commit in one
+                              frame, not announced, and nothing was waiting to
+                              be; no harness picked (resume, or a Back that lands
+                              with an unpicked fork — note (b) above records that
+                              same Back path) → no child renders at all. */}
+        {/* the status strip: per-harness, so it lives INSIDE the group */}
+        {onboarding && (
+                                <div className="harness-connect-status">
+                                  <div role="status">
+                                    <p className="wizard-caption">
+                                      {harnessConnectionEvidence(onboarding, leaf)
+                                        ? harnessSeenLine(displayName)
+                                        : harnessNotSeenLine(displayName)}
+                                    </p>
+                                  </div>
+                                  <button type="button" className="ghost small"
+                                    onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
+                                    {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
+                                  </button>
+                                </div>
+        )}
+      </>
+    )
+  }
+
+
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
   // connect step exposes it behind "I already have a key — paste it instead"
@@ -10304,613 +10875,89 @@ function claimIntentInFlight() {
                       const familyById = (id) => HARNESS_FAMILIES.find((f) => f.id === id) || null
                       const activeFamily = familyById(wizardFamilyOpen) || harnessFamilyOf(wizardHarness)
                       const surfaces = activeFamily ? activeFamily.surfaces : []
-                      const displayName = harnessDisplayName(wizardConnectHarness)
-                      // #14907: the recorder block is offered ONLY where a real
-                      // recorder exists — `HARNESS_RECORDER` is that map (leaf →
-                      // the harness whose recorder its install writes). It is NOT
-                      // `HARNESS_SELF_INSTALL`: that list is "leaves the agent
-                      // installs for you", and `codexDesktop` is the leaf where the
-                      // two disagree — the human pastes its TOML, yet Codex Desktop
-                      // shares `$CODEX_HOME` and its session store with the CLI, so
-                      // `tortoise install codex`'s recorder files its sessions. The
-                      // three teach-human leaves have no recorder at all, so a switch
-                      // there would promise an install that cannot happen.
-                      const recordingCapable = Boolean(HARNESS_RECORDER[wizardConnectHarness])
-                      // #14907: the recording switch's state. One switch, so it
-                      // reads ON only when BOTH halves it writes are on — a user
-                      // who left extraction off in Settings sees the switch off,
-                      // and turning it on re-enables both in one PATCH.
-                      // ⛔ #14918 review cycle 8: `!!(onboarding && …)` collapses
-                      // "we never read the Organization's settings" into "OFF" —
-                      // and `refreshOnboarding`'s FAILURE path leaves `onboarding`
-                      // null with `onboardingLoading` already false, so it is a
-                      // stable state, not a transient. Both server fields default
-                      // ON, so the fabricated value understates collection: a user
-                      // reads the switch as off and never touches it. The block is
-                      // gated on the projection below and renders the honest error
-                      // instead of a control it cannot know the state of.
-                      const recordingStateKnown = Boolean(onboarding)
-                      const wizardRecordingOn = recordingStateKnown
-                        && !!onboarding.session_recording
-                        && (onboarding.capture_extract !== false)
-                      // #14907: the prompt MODE for `wizardPromptText`. Until a key
-                      // is in hand the prompt must carry the existing KEYLESS
-                      // variant ("I'll give you the API key when you need it") —
-                      // passing 'included' with an empty key rendered a bare
-                      // `Key: ` line.
-                      const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
-                      // #14907: block numbering is DERIVED from the blocks
-                      // actually rendered, never hand-assembled per branch (the
-                      // #3218 defect class: a numbered heading with nothing
-                      // under it, or a skipped ordinal). Each `<WizardBlock
-                      // step={nextBlockStep()}>` draws the next ordinal at
-                      // RENDER time, so a block that is not rendered consumes
-                      // no number and the sequence can neither skip nor repeat.
-                      let blockStep = 0
-                      const nextBlockStep = () => { blockStep += 1; return blockStep }
-                      // #3232: Claude Code and Codex join Pi/Cursor in the
-                      // two-block handshake (key → set up → restart/verify). They
-                      // used to render ONE prompt whose tail called
-                      // `tortoise_health` / `tortoise_create_point` in the same
-                      // session that wrote the MCP config — before any restart
-                      // could load the server. `codexDesktop` stays single-block:
-                      // it is a human TOML paste with no agent-facing verify.
-                      const agentDriven2Step = ['pi', 'cursor', 'claude', 'codex']
-                      // #2710: pills are pure display-mode toggles — they must
-                      // never queue the shared create modal (it renders only in
-                      // the dashboard tree, so it would pop after exit).
-                      const keyModeToggleable = ['pi', 'cursor', 'claude', 'codex'].includes(wizardHarness)
-                      /* #2756 (code-review P1): the Codex DESKTOP surface embeds
-                         the key in the config block by construction, so there is
-                         no separate key row there. Manual harnesses (no mode
-                         choice) always show the key — it is what the user pastes
-                         into the connector. */
-                      const keyRowVisible = harnessKey && wizardConnectHarness !== 'codexDesktop'
-                        && (wizardKeyMode === 'separate' || !keyModeToggleable)
-                      const keyDisplayRow = keyRowVisible ? (
-                        <div className="key-row">
-                          <p className="dim small">Your API key:</p>
-                          <code style={wizardKeyCodeStyle}>{harnessKey}</code>
-                          <button type="button" className="btn-primary small" onClick={(e) => copyInline(e, harnessKey, 'Copy')}>Copy</button>
-                        </div>
-                      ) : null
-
-                      // ── step 2 body: the harness's own connect procedure ──
-                      // #3218: procedures with TWO user-visible parts render the
-                      // second one as its own numbered WizardBlock (step 3)
-                      // instead of a bare caption buried inside step 2 — the
-                      // step count has to match the parts the user actually
-                      // performs (key → set up → restart/verify, or
-                      // key → connector → prompt).
-                      // #2865: a key-less OAuth leaf (the two Claude connectors)
-                      // renders its recipe with no credential step at all — and
-                      // keeps #3218's numbered prompt block on top of it.
-                      const wizardKeyless = HARNESS_OAUTH.includes(wizardHarness)
-                      let procedureTitle = `Set up ${displayName}`
-                      let procedure = null
-                      let procedureTailTitle = ''
-                      let procedureTail = null
-                      if (agentDriven2Step.includes(wizardHarness)) {
-                        procedure = (
-                          <>
-                            <p className="wizard-caption">{WIZARD_CAPTIONS.connect}</p>
-                            <WizardPromptCard text={wizardPromptText(wizardHarness, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel}
-                              onCopied={() => wizardBeacon(wizardConnectHarness, 'both')} />
-                          </>
-                        )
-                        procedureTailTitle = `Restart ${HARNESS_NAMES[wizardHarness]} and verify`
-                        procedureTail = (
-                          <>
-                            <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
-                            <WizardPromptCard text={wizardPromptText(wizardHarness, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel}
-                              onCopied={() => wizardBeacon(wizardConnectHarness, 'prompt')} />
-                          </>
-                        )
-                      } else if (wizardConnectHarness === 'codexDesktop') {
-                        // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "give your agent this prompt"
-                        // caption would lie there — and there is no agent-facing
-                        // verify to order against a restart. #3232: it is the ONE
-                        // config-writing leaf that stays single-block.
-                        procedure = (
-                          <>
-                            <p className="wizard-caption">{HARNESS_INTRO.codexDesktop}</p>
-                            <WizardPromptCard text={CODEX_DESKTOP_COMMAND(harnessKey)} label={HARNESS_COPY_LABEL.codexDesktop}
-                              onCopied={() => wizardBeacon(wizardConnectHarness, 'config')} />
-                          </>
-                        )
-                      } else if (wizardKeyless) {
-                        // #2865: Claude Desktop/Web connect over OAuth. This
-                        // replaces the old key recipe entirely — the old branch
-                        // rendered `Authorization: Bearer <key>` plus a beta
-                        // caveat that diverted users whose account lacks
-                        // Anthropic's "Request headers" field, which is exactly
-                        // the population #2865 exists for. The shape is lifted
-                        // from the shipped chatgpt recipe (server URL → sign-in →
-                        // Organization choice → Authorize) and needs NO key, so it
-                        // renders for members as well as owner/admins.
-                        const web = wizardHarness === 'claude-web'
-                        procedureTitle = `Add the ${displayName} connector`
-                        procedure = (
-                          <>
-                            <p className="wizard-caption">
-                              Open {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors → <em>Add custom connector</em>, then enter:
-                            </p>
-                            <ul className="wizard-fields">
-                              <li>Name: <strong>Tortoise</strong></li>
-                              <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
-                                <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
-                                  onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
-                              </li>
-                            </ul>
-                            <p className="wizard-caption">
-                              Leave <strong>Request headers</strong> empty — no API key is needed.
-                            </p>
-                            <ol className="wizard-fields">
-                              <li>{web ? 'Claude' : 'Claude Desktop'} opens Tortoise&apos;s sign-in page on the first connection — sign in.</li>
-                              <li>Pick the Organization you&apos;re onboarding — the page names it, or asks you to choose when your account can use more than one.</li>
-                              <li>Click <strong>Authorize</strong>.</li>
-                            </ol>
-                            <p className="wizard-note">
-                              The <code>tortoise_*</code> tools appear once you authorize. The authorization belongs to your Tortoise account — remove the Tortoise connector any time in {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors.{web ? ' Claude connects from Anthropic\u2019s cloud — nothing is stored on a local machine.' : ''}
-                            </p>
-                          </>
-                        )
-                        // #3218: pasting the prompt is the SECOND half of the
-                        // manual connector flow (the connector exists first) —
-                        // it gets its own numbered block, on BOTH manual
-                        // surfaces (Claude Web and Claude Desktop).
-                        procedureTailTitle = 'Give Claude the Tortoise workflows'
-                        procedureTail = (
-                          <>
-                            <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
-                            {/* #2865: composed KEY-LESS — a connector surface
-                                never carries a key. */}
-                            <WizardPromptCard text={wizardWorkflowsText('', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
-                              onCopied={() => wizardBeacon(wizardConnectHarness, 'prompt')} />
-                          </>
-                        )
-                      }
-
+                      // The advance label follows the PRIMARY pick (the first ticked),
+                      // which is also the harness the later steps read.
+                      const primaryKeyless = HARNESS_OAUTH.includes(wizardHarness)
                       return (
                         <div className="harness-connect">
                           <div className="harness-chooser">
                             <p className="wizard-field-label">Your harness</p>
                             <div className="harness-families" role="group" aria-label="Harness">
-                              {HARNESS_FAMILIES.map((f) => (
-                                <button key={f.id} type="button"
-                                  className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
-                                  aria-pressed={activeFamily ? activeFamily.id === f.id : false}
-                                  onClick={() => {
-                                    setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
-                                    // #14907: a family click REVEALS its surfaces;
-                                    // it does not select one. The two-click rule
-                                    // is what makes "nothing selected yet" a
-                                    // truthful state on a multi-surface family.
-                                    // A selection that belongs to another family
-                                    // is dropped (its procedure is no longer on
-                                    // screen), and a single-surface family IS its
-                                    // surface, so that click is the selection.
-                                    setWizardFamilyOpen(f.id)
-                                    setWizardHarness((cur) => {
-                                      if (cur && (cur === f.id || f.surfaces.some((s) => s.id === cur))) return cur
-                                      return f.surfaces.length === 0 ? f.id : null
-                                    })
-                                  }}>
-                                  {f.name}
-                                </button>
-                              ))}
+                              {HARNESS_FAMILIES.map((f) => {
+                                // #14907 wave 3: the picker is a CHECKLIST. A family's
+                                // leaves are its surfaces, or itself when it has none.
+                                const leaves = f.surfaces.length > 0 ? f.surfaces.map((x) => x.id) : [f.id]
+                                const picked = leaves.filter((id) => wizardHarnesses.includes(id))
+                                const seen = leaves.some((id) => harnessConnectionEvidence(onboarding, id))
+                                return (
+                                  <button key={f.id} type="button"
+                                    className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
+                                    aria-pressed={picked.length > 0}
+                                    onClick={() => {
+                                      setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
+                                      // #14907: a family click REVEALS its surfaces; it
+                                      // does not select one. The two-click rule is what
+                                      // makes "nothing selected yet" a truthful state on
+                                      // a multi-surface family. A single-surface family
+                                      // IS its surface, so that click toggles it.
+                                      setWizardFamilyOpen(f.id)
+                                      if (f.surfaces.length === 0) toggleWizardHarness(f.id)
+                                    }}>
+                                    {f.name}
+                                    {/* #14907 wave 3 (DECISION 12): THE CHECKMARK. It shows
+                                        only where the server holds per-harness evidence for
+                                        one of this family's leaves — never inferred from
+                                        another harness, never from a self-reported client
+                                        name (the MCP spec says `clientInfo` is not verified
+                                        and `client_identity.py` already refuses to trust it),
+                                        and never for the three teach-human leaves, whose OAuth
+                                        attribution is the NEXT wave. */}
+                                    {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
+                                  </button>
+                                )
+                              })}
                             </div>
                             {activeFamily && surfaces.length > 0 && (
                               <div className="harness-surfaces" role="group" aria-label={`${activeFamily.name} surface`}>
-                                {surfaces.map((s) => (
-                                  <button key={s.id} type="button"
-                                    className={'harness-surface' + (wizardHarness === s.id ? ' active' : '')}
-                                    aria-pressed={wizardHarness === s.id}
-                                    onClick={() => { setWizardFamilyOpen(activeFamily.id); setWizardHarness(s.id); setWizardCopied(''); setCopiedStep(''); setWizardDurableError('') }}>
-                                    <span className="harness-surface-name">{s.name}</span>
-                                    {s.hint && <span className="harness-surface-hint">{s.hint}</span>}
-                                  </button>
-                                ))}
+                                {surfaces.map((sf) => {
+                                  const on = wizardHarnesses.includes(sf.id)
+                                  const seen = harnessConnectionEvidence(onboarding, sf.id)
+                                  return (
+                                    <button key={sf.id} type="button"
+                                      className={'harness-surface' + (on ? ' active' : '')}
+                                      aria-pressed={on}
+                                      onClick={() => { setWizardFamilyOpen(activeFamily.id); toggleWizardHarness(sf.id) }}>
+                                      <span className="harness-surface-name">
+                                        {sf.name}
+                                        {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
+                                      </span>
+                                      {sf.hint && <span className="harness-surface-hint">{sf.hint}</span>}
+                                    </button>
+                                  )
+                                })}
                               </div>
                             )}
                           </div>
-
-                          {/* #2912: KEY FIRST. The step used to caption "Give
-                              this prompt…" and then, with no key, replace the
-                              prompt with the mint CTA — telling the user to
-                              copy something that did not exist and putting the
-                              key instructions after the promise. The block
-                              order now matches the real dependency:
-                              key → procedure.
-                              PR-gate UX: the Codex Desktop surface is a SINGLE
-                              step (its key lives inside the config block), and
-                              an empty "1 Get your API key" would promise an
-                              action that does not exist there; with no key there
-                              is no procedure block to show either. */}
-                          {wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (
-                            /* #9660 owner ruling (2026-10-23): ChatGPT Web is a
-                               first-class journey, not a docs hand-off. Three
-                               numbered blocks so the order is visible: the
-                               connector is added in ChatGPT's own UI (the
-                               dashboard cannot do it), the skills are
-                               INSTALLED (one upload, one-time — the paste-only
-                               path re-read a document every chat), and the
-                               last block is the first job, which is the one
-                               thing the user actually wants from connecting.
-                               No key block: this leaf is key-less OAuth. */
-                            <>
-                              {/* #14907: the "Two minutes, all inside ChatGPT — no
-                                  API key and nothing to install on this machine."
-                                  headline is REMOVED (the spec bans it). The
-                                  paid-plan note and the three numbered blocks
-                                  stay. */}
-                              <p className="wizard-note">
-                                Custom connectors need a paid ChatGPT plan (<strong>Plus</strong> or higher).
-                              </p>
-                              <WizardBlock step={nextBlockStep()} title="Add the Tortoise connector">
-                                <p className="wizard-caption">
-                                  Open <code>chatgpt.com/plugins</code> → <strong>Add</strong> (top right) → <strong>Add custom MCP server</strong>, then fill in:
-                                </p>
-                                <ul className="wizard-fields">
-                                  <li>Name: <strong>Tortoise</strong></li>
-                                  <li>Connection: <strong>Server URL</strong></li>
-                                  <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
-                                    <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
-                                      onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
-                                  </li>
-                                  <li>Authentication: <strong>OAuth</strong> (the default)</li>
-                                  <li>Icon: optional — skip it</li>
-                                </ul>
-                                <p className="wizard-caption">
-                                  Tick <strong>I understand and want to continue</strong>, then click <strong>Create as a plugin</strong>. Now open
-                                  {' '}<code>chatgpt.com/settings/plugins-settings</code> → <strong>Tortoise</strong> → <strong>View details</strong> → <strong>Connect</strong>,
-                                  then confirm <strong>Connect Tortoise</strong> in the dialog it opens. Sign in to Tortoise, pick the Organization
-                                  you are onboarding — the page names it, or asks you to choose when your account can use more than one —
-                                  then click <strong>Authorize</strong>. That Organization is the one the connector writes to.
-                                </p>
-                              </WizardBlock>
-                              <WizardBlock step={nextBlockStep()} title="Install the Tortoise skills">
-                                <p className="wizard-caption">
-                                  One-time — after this they apply to every chat. Download the three files:
-                                </p>
-                                <ul className="wizard-fields">
-                                  {SKILL_ARCHIVE_NAMES.map((name) => (
-                                    <li key={name}>
-                                      <a href={skillArchiveUrl(name)} download>{name}.skill</a>
-                                    </li>
-                                  ))}
-                                </ul>
-                                <p className="wizard-caption">
-                                  Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together.
-                                </p>
-                                <p className="wizard-note">
-                                  To update one later, upload that file again and choose <strong>Replace existing</strong>. Pack and taxonomy changes need no update — your agent reads those from Tortoise.
-                                </p>
-                              </WizardBlock>
-                              <WizardBlock step={nextBlockStep()} title="Give it its first job">
-                                <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
-                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
-                                  onCopied={() => wizardBeacon(wizardConnectHarness, 'prompt')} />
-                              </WizardBlock>
-                            </>
-                          ) : wizardKeyless ? (
-                            /* #2865: a key-less OAuth leaf renders NO "1 Get
-                               your API key" block — its recipe needs no
-                               credential, so that step would promise an action
-                               that does not exist on these surfaces. #3218's
-                               numbered prompt block stays: the leaf's step
-                               count still matches its two parts
-                               (connector → prompt). */
-                            <>
-                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
-                                {procedure}
-                              </WizardBlock>
-                              {procedureTail && (
-                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
-                                  {procedureTail}
-                                </WizardBlock>
+                          {/* #14907 wave 3: ONE GROUP PER TICKED HARNESS, in
+                              tick order. Each carries its own blocks, its own status
+                              line and its own Re-check; a group is named above its
+                              blocks only when more than one is ticked (one harness is
+                              the common case and needs no heading). */}
+                          {wizardHarnesses.map((leaf) => (
+                            <div className="harness-connect-group" key={leaf}>
+                              {wizardHarnesses.length > 1 && (
+                                <p className="harness-group-title">{harnessDisplayName(leaf)}</p>
                               )}
-                            </>
-                          ) : wizardConnectHarness === 'codexDesktop' ? (
-                            <WizardBlock step={nextBlockStep()} title={harnessKey ? procedureTitle : 'Get your API key'}>
-                              {harnessKey ? (
-                                <>
-                                  {/* PR-gate follow-up: the merged block dropped
-                                      the only unrecoverable-key cue this surface
-                                      had — nothing else on it says the key is
-                                      unrecoverable after you leave. */}
-                                  <p className="wizard-caption">{WIZARD_CAPTIONS.keyPrivate}</p>
-                                  {/* #3218: same visibility + recovery statement
-                                      as the shared key row (this surface has no
-                                      row — its key IS the config block). */}
-                                  <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
-                                  {procedure}
-                                </>
-                              ) : wizardKeyAffordance}
-                            </WizardBlock>
-                          ) : (
-                            <>
-                              <WizardBlock step={nextBlockStep()} title="Get your API key">
-                                {harnessKey ? (
-                                  <>
-                                    <p className="wizard-caption">
-                                      This key connects {displayName} to {shownOrgName || 'your Organization'}. Keep it private.
-                                    </p>
-                                    {keyModeToggleable && (
-                                      <div className="key-pills">
-                                        <button type="button" className={wizardKeyMode === 'included' ? 'active' : ''}
-                                          aria-pressed={wizardKeyMode === 'included'}
-                                          onClick={() => setWizardKeyMode('included')}>
-                                          <strong>Key included in prompt</strong>
-                                          <span>Simple — easiest</span>
-                                        </button>
-                                        <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
-                                          aria-pressed={wizardKeyMode === 'separate'}
-                                          onClick={() => setWizardKeyMode('separate')}>
-                                          <strong>Key separate from prompt</strong>
-                                          <span>Manual — more secure</span>
-                                        </button>
-                                      </div>
-                                    )}
-                                    {keyDisplayRow}
-                                    {/* #3218: the visibility window + the
-                                        recovery path — the parenthetical that
-                                        used to sit beside the token ("shown
-                                        once") both misstated the behavior and
-                                        was too long for the row. Rendered for
-                                        EVERY mode, not only the separate-key
-                                        row: in the default 'included' mode the
-                                        key rides inside the step-2 prompt card,
-                                        so a note gated on the row would leave
-                                        the commonest path with no cue at all
-                                        (review cycle 1, P1). */}
-                                    <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
-                                  </>
-                                ) : (
-                                  /* #2865: only an owner/admin can mint
-                                     (POST /v1/team/keys is owner/admin-gated).
-                                     A member on a keyed leaf keeps the paste
-                                     escape they have today — never a mint CTA
-                                     that would 403. #3783: the same derivation
-                                     also routes an owner/admin who already has
-                                     a usable durable key to the existing-key
-                                     path instead of minting a second (which
-                                     spends the free tier's allowance). */
-                                  wizardKeyAffordance
-                                )}
-                              </WizardBlock>
-
-                              {/* #14907: the instructions are NEVER gated on a
-                                  key. Blocks 2 and 3 used to be wrapped in
-                                  `{harnessKey && (…)}`, so for the four keyed
-                                  harnesses nothing below "Get your API key"
-                                  rendered unless a key was in the browser's
-                                  memory — the only user who ever saw them was a
-                                  first-run org creator. The keyless prompt
-                                  variant already exists ("I'll give you the API
-                                  key when you need it"), and the prompt mode is
-                                  derived from the key actually being in hand. */}
-                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
-                                {procedure}
-                              </WizardBlock>
-                              {/* #3218: the tail renders ONLY for the
-                                  procedures that really have a third part
-                                  (Pi/Cursor and #3232 Claude Code/Codex
-                                  restart-and-verify; Claude Desktop/Web hand
-                                  Claude the workflows). Codex Desktop stays
-                                  single-block — a numbered heading with
-                                  nothing under it is the #2912 defect. */}
-                              {procedureTail && (
-                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
-                                  {procedureTail}
-                                </WizardBlock>
-                              )}
-                            </>
-                          )}
-                          {/* #14907 BLOCK 4 — the recording decision, moved
-                              here from the data-sources page (the wizard is
-                              where recording is first decided; the pages
-                              after this one are the ADDITIONAL sources).
-                              ONE switch, default ON, and it writes
-                              `session_recording` AND `capture_extract` in a
-                              single PATCH: a captured session that is not
-                              extracted is not "into memory", so two
-                              switches here would ask the same question
-                              twice. Shown only where a recorder exists.
-                              ⛔ RENDERED OUTSIDE the arm chain above, on
-                              purpose: it is the SAME decision for every leaf
-                              whose install writes a recorder, and an
-                              arm-local copy was reachable only from the
-                              final `else` branch — which left the
-                              `codexDesktop` leaf (its install IS the codex
-                              recorder) with no switch anywhere in onboarding.
-                              The gate is `HARNESS_RECORDER`, so a new
-                              recording-capable leaf is one entry. */}
-                          {/* #14918 review cycle 8: same ordinal on both arms, so the
-                              numbering does not skip when the projection arrives. */}
-                          {/* ⛔ #14918 review cycle 11: `!recordingStateKnown` is
-                              "not read yet" as well as "read failed" —
-                              `onboarding` starts null with `onboardingLoading`
-                              true, and the failure path is the one where
-                              `onboardingLoading` has already gone false. Without
-                              the `!onboardingLoading` arm, a user who picks a
-                              harness before the mount GET resolves sees a red
-                              "Couldn't load … refresh to try again" on a
-                              perfectly healthy page (and the connect step is
-                              where a resume lands, so this is the first thing
-                              they see). While it is loading, the block renders
-                              NOTHING for its arm — a loading line would be a
-                              second claim this page cannot support. */}
-                          {recordingCapable && !recordingStateKnown && !onboardingLoading && (
-                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
-                              <p className="error" role="alert">
-                                Couldn&apos;t load your Organization&apos;s capture settings — refresh to try again.
-                              </p>
-                            </WizardBlock>
-                          )}
-                          {recordingCapable && recordingStateKnown && (
-                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
-                              <div className="toggle-row">
-                                <button
-                                  type="button"
-                                  className="switch"
-                                  role="switch"
-                                  aria-checked={wizardRecordingOn}
-                                  data-on={wizardRecordingOn ? 'true' : 'false'}
-                                  aria-label="Extract agent sessions into memory"
-                                  onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
-                                  disabled={memoryBusy === 'sessions'}
-                                />
-                                <div className="toggle-body">
-                                  {/* ⛔ #14907 open P1, applied at #14918 cycle 16: this
-                                      paragraph asserted filing as a PRESENT FACT ("Tortoise
-                                      files the sessions …"), which the same page
-                                      contradicts two blocks above — for `claude`, `codex`
-                                      and `cursor` the setup prompt says filing is OFF
-                                      until `export TORTOISE_CAPTURE=1`
-                                      (`harnesses.js` HARNESS_CAPTURE_REQUIRES_OPT_IN), and
-                                      nothing is filed for ANY leaf until the recorder in
-                                      blocks 2/3 is installed. It describes the SETTING
-                                      now, and names the extra opt-in only for the leaves
-                                      that need it — a claim the page can support. */}
-                                  <p>
-                                    When on, sessions this machine records are filed to your
-                                    Organization&apos;s graph and extracted into memory.
-                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardConnectHarness]] && (
-                                      <> For {displayName} that also requires{' '}
-                                        <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
-                                    )}
-                                  </p>
-                                  <p>
-                                    This is the Organization-wide setting, not a per-machine one: off
-                                    stops session recording for every machine and member — not only this
-                                    one — and turns extraction off with it. It reads off whenever either
-                                    half is off, so an Organization that stores sessions without
-                                    extracting them shows off here too.
-                                  </p>
-                                  {/* GAP-7 (moved here by #14907): the
-                                      disclosure is product transparency, not
-                                      a consent gate — it states what is
-                                      recorded and where to view/delete it.
-                                      It used to sit on the data-sources
-                                      page, above sources this switch has
-                                      nothing to do with. */}
-                                  <p className="dim small integration-disclosure">
-                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
-                                    Settings → Captured sessions.
-                                  </p>
-                                  {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
-                                </div>
-                              </div>
-                            </WizardBlock>
-                          )}
-
-                          {/* #14907: the live connection line. `serverHarnessConnected`
-                              is the SERVER-observed edge (never a click), and it can
-                              land while the user is still on this page — the
-                              step-2 effect ABOVE polls for it (5 s, stopped on
-                              unmount or once the edge lands). The advance button
-                              is unchanged.
-                              ⛔ #14918 review cycle 6: a `role="status"` region
-                              mounted WITH its content is committed in ONE paint
-                              frame and is NOT announced — the a11y reason the
-                              done step mounts its region empty up front (see the
-                              #3428/#2937 note above). The REGION is therefore
-                              never gated on the pick, so on the path this rule
-                              protects (the edge landing while the user is on this
-                              page) it is already in the tree and only its CHILD
-                              arrives when the edge lands — which is what makes the
-                              announcement fire. The region does not survive the
-                              step, though — it is scoped to it — so a re-entry
-                              path remounts it rather than transitioning it; see
-                              below.
-                              ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
-                              corrections, both measured:
-                              (a) "just called" asserted RECENCY this input cannot
-                                  support. `serverHarnessConnected` is the standing
-                                  Organization-wide edge, so an org that connected
-                                  weeks ago was told its agent called *just now*
-                                  (reachable: resume → done → Back → Back renders
-                                  this line with nothing having called). The
-                                  recency word is gone.
-                              (b) the sentence printed with NO harness picked on
-                                  that same Back path — `wizardHarness` is null
-                                  there and the region sat AFTER the picker gate.
-                              ⛔ #14918 cycle 22 (post-merge review): (b) is fixed
-                              on the CHILD, not the region. Cycle 16 moved the
-                              region itself inside the picker gate, which silently
-                              broke the cycle-6 rule stated above: a gated region
-                              mounts in the SAME frame as its child when the edge
-                              is already known (an already-connected org → user
-                              picks a leaf), so the announcement never fires — the
-                              exact case the empty region exists for. The REGION
-                              is outside the gate again — never gated on the pick,
-                              so on the path this fixes (the edge landing while
-                              the user is on this page) it is already mounted and
-                              only its CHILD arrives. The picker requirement moved
-                              onto the CHILD condition below, so no sentence prints
-                              without a harness picked. On a RE-ENTRY path the
-                              whole connect subtree remounts (it is scoped to
-                              `wizardStep === 2`), so what happens there is the
-                              same test as on first arrival, not a special case:
-                              edge not landed yet → the remounted region is EMPTY
-                              and the child arrives later, so it is announced
-                              (the case this fix exists for); edge landed while
-                              the user was away → region and child commit in one
-                              frame, not announced, and nothing was waiting to
-                              be; no harness picked (resume, or a Back that lands
-                              with an unpicked fork — note (b) above records that
-                              same Back path) → no child renders at all. */}
-                          </>)}
-                          {/* #14907 WAVE 3 (DECISION 12) — THE LIVE STATUS STRIP.
-                              ⛔ It REPLACES the Organization-wide "Success. Your agent
-                              called Tortoise." line that used to sit here. That line
-                              had to be anonymous (it read the org-wide
-                              `harness-connected` edge, which records no harness —
-                              #14918 cycles 9-10), which is why it could not say which
-                              agent it meant. This one reads PER-HARNESS evidence
-                              (`harnessConnectionEvidence`: an install probe or a
-                              capture receipt for THIS harness, through its recorder
-                              seam), so it can finally name the harness the user
-                              picked — and `Re-check connection` re-reads the server
-                              on demand, because the user's next act after installing
-                              a recorder is to come back to this page and look.
-                              ⛔ NO STATUS when nothing is known: `onboarding === null`
-                              is "we have not read the Organization yet" (or the read
-                              failed), and printing "we haven't seen …" over an
-                              unread projection would be a claim about the user's
-                              machine drawn from our own missing data. No harness
-                              picked → nothing renders either (there is no subject).
-                              ⚠️ The region is not gated on the pick for the a11y
-                              reason cycles 6/22 record: a live region mounted WITH
-                              its content is committed in one paint frame and is not
-                              announced. Here the region and its child mount together
-                              with the pick, and what must be ANNOUNCED is the
-                              TRANSITION (not-seen → seen) while the user stays on
-                              the page — a text change inside a region that is
-                              already in the tree, which is exactly what fires. */}
-                          {wizardHarness && onboarding && (
-                            <div className="harness-connect-status">
-                              <div role="status">
-                                <p className="wizard-caption">
-                                  {harnessConnectionEvidence(onboarding, wizardConnectHarness)
-                                    ? harnessSeenLine(displayName)
-                                    : harnessNotSeenLine(displayName)}
-                                </p>
-                              </div>
-                              <button type="button" className="ghost small"
-                                onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
-                                {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
-                              </button>
+                              {renderHarnessGroup(leaf)}
                             </div>
-                          )}
+                          ))}
+
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
                             <div className="wizard-nav-actions">
                               <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness}>
-                                {wizardConnectBusy ? 'Checking…' : (wizardKeyless
+                                {wizardConnectBusy ? 'Checking…' : (primaryKeyless
                                   ? (HARNESS_CONTINUE_LABEL[wizardHarness] || "I've connected it — Continue →")
                                   /* #3232 HISTORY: the group USED to be keyed on the
                                      same derivation as the procedure split (`agentDriven2Step`),
