@@ -488,7 +488,11 @@ def _receipt(
     removed: int = 0,
     couplings_added: int = 0,
     mitigations: int = 0,
-    skipped: list[str] | None = None,
+    # One entry PER PAIR — `(count, reason)` — because the body aggregates them
+    # into one clause per reason (`_aggregate_skips`) and unpacks each pair.
+    # Annotated `list[str]` before #15432, which is what `mypy tortoise/` rejected
+    # as `str-unpack` at both unpack sites; every caller already passed pairs.
+    skipped: list[tuple[int, str]] | None = None,
     now_live: int | None = None,
     now_live_changed: bool = True,
     label: str | None = None,
