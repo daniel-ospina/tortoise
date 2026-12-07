@@ -483,8 +483,10 @@ def expected_block(
     ambient state), and the callers re-ask the SAME questions: one `shrink_problems()`
     call asks it once per archive entry (`_anchor_violations`), and every one of the
     surface suite's ~25 shrink rows asks it about the SAME committed blobs. Measured
-    (#14948, 2026-12-07): one `shrink_problems()` = 47.34 s, of which 43.8 s was 239
-    `ast.parse` calls here; the second and third call in the same process took **0.30 s**
+    (#14948, 2026-12-07): one `shrink_problems()` = 47.34 s, of which 43.8 s was 121
+    `ast.parse` calls here — and 239 across the whole call, since `expected_block` asks
+    once per archive entry (121 misses, one parse each) while the rest of the path parses
+    too; the second and third call in the same process took **0.30 s**
     with a content-keyed memo (121 entries). That is the whole reason
     `tests/test_surface_manifest.py` measured 1 284.8 s on a 16-core box — 4.5x its
     committed `durations` weight and the single largest pole in the suite, already
