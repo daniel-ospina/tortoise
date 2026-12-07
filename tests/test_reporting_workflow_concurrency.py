@@ -3001,7 +3001,22 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
         "ci.yml's `agent-infra-ci.with.lint-command`": _ruff_install_specs(ci_command),
         "python-ci.yml's `ruff` job": ruff_specs,
     }
+    # ⛔ A CARRIER IS GRADED BY THE PREDICATE THAT KNOWS ITS RULES, not by a bare
+    # `all(spec == pin)`. `_ruff_install_specs` reports `['uv sync']` for a
+    # `lint-command` of `uv sync`, which installs the pyproject dev group the pin is
+    # READ from and is therefore agreement — the bare form reds it, and it reds it
+    # BEFORE the clause below can say why (measured: `uv sync` failed at the generic
+    # message, so the specific one was unreachable and its comment claimed a
+    # tolerance the run above it refused). `_pinned_install_problem` is this file's
+    # own answer for exactly this question.
     for where, specs in carriers.items():
+        command = ci_command if where.startswith("ci.yml") else ""
+        if command.strip():
+            problem = _pinned_install_problem([command], pin)
+            assert problem is None, (
+                f"{where} is {command!r}: {problem}"
+            )
+            continue
         assert all(spec == f"ruff=={pin}" for spec in specs), (
             f"{where} installs {specs!r}, which does not pin the pyproject version "
             f"`ruff=={pin}` — PR lint would then run a different ruff than main lint "
@@ -3062,17 +3077,6 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
         "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
         "merges (#1503)"
     )
-
-    # ⛔ THE OTHER CARRIER'S OWN TEXT, which `all()` over an empty spec list passes: a
-    # NON-EMPTY `lint-command` that resolves its own ruff is the #1685/#2150 drift
-    # verbatim, so grade the command rather than only its parsed installs — this
-    # file's own predicate for it, which accepts `uv sync` (installs the pyproject
-    # dev group the pin is read from) and exactly the pin.
-    if ci_command.strip():
-        problem = _pinned_install_problem([ci_command], pin)
-        assert problem is None, (
-            f"ci.yml's `agent-infra-ci.with.lint-command` is {ci_command!r}: {problem}"
-        )
 
     # ⛔ The fork-PR skip guard is ALLOWED here and nothing else is: it is a property
     # of every `pull_request`-reachable job that steps a checkout (#15408/#15267), it

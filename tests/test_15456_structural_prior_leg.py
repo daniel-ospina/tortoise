@@ -153,6 +153,43 @@ class _EnrichBrokenProjection:
         return getattr(self._proj, name)
 
 
+class _MintingRefusedGraph:
+    """A real graph whose MINTING verb refuses the enrichment read.
+
+    `_enrich_point_priors` is a pure READ, and `query` is GRAPH.QUERY — the verb that
+    CREATES the named graph. This branch moved that read onto `ro_query`; nothing
+    pinned it, so regressing it was silently green (measured: 19 + 123 + 352 tests
+    across four files, all passing with the minting verb restored). Scoped to the
+    enrichment statement's own text so the traversal and the entity legs still answer —
+    the arm has to show a CLEAN report, not a failed one.
+    """
+
+    def __init__(self, graph):
+        self._graph = graph
+
+    def query(self, cypher, *args, **kwargs):
+        if "collect(DISTINCT o.name)" in str(cypher):
+            raise AssertionError(
+                "the enrichment read used the MINTING verb (`query`, GRAPH.QUERY) — "
+                "it is a pure read and must go through `ro_query`")
+        return self._graph.query(cypher, *args, **kwargs)
+
+    def ro_query(self, *args, **kwargs):
+        return self._graph.ro_query(*args, **kwargs)
+
+    def _query(self, *args, **kwargs):
+        return self._graph._query(*args, **kwargs)
+
+
+class _MintingRefusedProjection:
+    def __init__(self, proj):
+        self._proj = proj
+        self.g = _MintingRefusedGraph(proj.g)
+
+    def __getattr__(self, name):
+        return getattr(self._proj, name)
+
+
 @pytest.fixture()
 def live_backend(monkeypatch):
     """Make `search_graph` believe a real, searchable backend is live."""
@@ -834,6 +871,36 @@ def test_a_capped_seed_set_is_reported_as_narrowed(monkeypatch, live_backend, gr
     assert prior["seeds_capped"] is True, (
         "a narrowed traversal must SAY it was narrowed, or `entities` reads as "
         f"coverage it did not have; got {prior!r}")
+
+
+def test_the_enrichment_read_uses_the_read_verb(monkeypatch, live_backend, graph):
+    """The point-side enrichment must READ, never mint.
+
+    `query` is GRAPH.QUERY — the verb that CREATES the named graph — so a minting verb
+    on this path is a graph-minting defect waiting for an empty projection, which is
+    why the commit that moved it onto `ro_query` exists. No test pinned it: with the
+    verb regressed the whole suite stayed green, because the failure a wrong verb causes
+    is invisible on a graph that already exists.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    attached = graph.claim("Acme deploys on Fridays.", attached_to=acme)
+    candidate = graph.claim("Acme debugs daily.", attached_to=acme)
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": candidate, "content": "Acme debugs daily.",
+                          "kind": "statement"}])
+
+    search = v2.search_graph(
+        _SDK(_MintingRefusedProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "Acme debugs daily."}]}, "")
+
+    report = search["structural_prior"]
+    assert report["error"] is None, (
+        "the enrichment read must succeed through `ro_query`; got "
+        f"{report!r} — a minting-verb regression turns this into a recorded failure")
+    assert attached in _point_ids(search), (
+        "the attached prior must still be traversed after the enrichment read")
 
 
 # ── 9. the leg's BOUNDS are the bounds it claims ───────────────────────────

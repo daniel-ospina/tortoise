@@ -1882,15 +1882,15 @@ def _pass_ran(block: dict) -> bool | None:
     ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
     this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
     pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:16209`` and
-    ``edus = _edus_from_conversation(...)`` follows at ``:15971``, whose
-    ``if not edus:`` early return (``:15972``) emits literally ``"vet": {"enabled":
+    ``edus = _edus_from_conversation(...)`` follows at ``:16212``, whose
+    ``if not edus:`` early return (``:16213``) emits literally ``"vet": {"enabled":
     vet_enabled, "s2": {}, "union": {}}`` (``:16244``) — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
-    embed_list:`` (``:20039``) and ``if vet_enabled and complete_list:`` (``:16662``).
+    embed_list:`` (``:20039``) and ``if vet_enabled and complete_list:`` (``:16793``).
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open
-    exception path (``extractor_v2.py:15628-15631``). ``enabled: true`` therefore
+    exception path (``extractor_v2.py:15869-15872``). ``enabled: true`` therefore
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
