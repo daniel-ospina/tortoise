@@ -113,12 +113,20 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+# ⛔ THE KEY NAMES ARE DERIVED, never re-listed. `resolve_connection` iterates
+# `mcp_client._ENV_KEY_NAMES`, so a copy here is the fail-open #5200 grew once already: a third name
+# added upstream would be inherited by the child under `run` — a surviving ambient name shadows the
+# disposable store — and would resolve the PRODUCTION key, defeating the one property this tool
+# exists for. `mcp_selfcheck` derives its tuple for the same reason ("importing the tuple makes the
+# drift impossible rather than asserted").
+from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_KEY_NAMES
+
 DEFAULT_API_URL = "https://api.premiselabs.co"
 
 #: The names a client resolves a credential from, in the order `mcp_client` tries them. `run` removes
 #: every one of them from the child, because a single surviving name shadows `./.tortoise` — an
 #: exported key that silently wins is the ambience this tool exists to break.
-AMBIENT_KEY_NAMES = ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY")
+AMBIENT_KEY_NAMES: tuple[str, ...] = tuple(_CLIENT_KEY_NAMES)
 AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
@@ -186,16 +194,61 @@ def _repo_root() -> Path:
     return Path(top) if top else Path.cwd()
 
 
+def _existing_ancestor(path: Path) -> Path:
+    """The path itself if it exists, else its nearest existing ancestor (for `git -C`)."""
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            return candidate
+    return Path.cwd()
+
+
+def _refuse_a_committable_store(path: Path) -> None:
+    """An explicit store inside a git work tree must be IGNORED — otherwise the key is committable.
+
+    The default `./.tortoise` is covered by `.gitignore`, and `_plant` relies on that: it writes a
+    `mkstemp` sibling from the same name family precisely so a crash leaves something ignored. An
+    override is not covered by that reasoning, so a path such as `<checkout>/.tortoise-scratch`
+    would put a plaintext API key AND recovery token at a path `git add` happily takes.
+    """
+    try:
+        toplevel = subprocess.run(
+            ["git", "-C", str(_existing_ancestor(path)), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
+        if toplevel.returncode != 0 or not toplevel.stdout.strip():
+            return  # not inside a work tree: nothing to commit it into
+        ignored = subprocess.run(
+            ["git", "-C", toplevel.stdout.strip(), "check-ignore", "-q", "--", str(path)],
+            capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if ignored.returncode == 0:
+        return
+    raise Refused(
+        f"{STORE_ENV}={path} is inside the git work tree at {toplevel.stdout.strip()} and is NOT "
+        "ignored — planting there puts a plaintext key and recovery token at a COMMITTABLE path. "
+        "Add it to .gitignore, or point the override outside the work tree "
+        "(e.g. $HOME/.tortoise-scratch).")
+
+
 def _store_target() -> Path:
     """Where the scratch credential lives: the explicit override, else the checkout's `./.tortoise`.
 
     ⛔ ONE definition, because six call sites read it and the store is the thing every verb decides
-    on. An explicit override is an ABSOLUTE, cwd-independent path, so the `.tortoise resolves against
-    the CURRENT DIRECTORY` trap does not apply to it and `_note_cwd_store_gap` stays silent.
+    on. An explicit override must be ABSOLUTE: a relative one stays cwd-relative, so `status`/`run`
+    from a subdirectory would resolve a DIFFERENT file — silently turning "one mint per box" into
+    "one mint per cwd", re-spending the budget this exists to conserve. And it must not be a
+    committable path inside a work tree (see `_refuse_a_committable_store`).
     """
     override = (os.environ.get(STORE_ENV) or "").strip()
     if override:
-        return Path(override).expanduser()
+        path = Path(override).expanduser()
+        if not path.is_absolute():
+            raise Refused(
+                f"{STORE_ENV} must be an ABSOLUTE path (got {override!r}). A relative value stays "
+                "cwd-relative, so the verbs would disagree about which file they mean and the "
+                "one-mint-per-box property would silently become one mint per cwd.")
+        _refuse_a_committable_store(path)
+        return path
     return _repo_root() / SCRATCH_STORE
 
 

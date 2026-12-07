@@ -44,6 +44,23 @@ def _store(path, *, org_id, api_key="tt_scratch_key", minted=True):
     path.chmod(0o600)
 
 
+def _pin_scratch_env(monkeypatch, root):
+    """Pin EVERY input the tool resolves, so a test can never reach the box's real store.
+
+    ⛔ ONE definition, used by the fixture and by every `monkeypatch.undo()` site. `undo()` drops all
+    of the fixture's patches, so each re-establishment has to name every input — and the copy that
+    forgot `SCRATCH_TENANT_STORE` let `down` resolve and DELETE the box's real shared store, while a
+    box that had followed `AGENTS.md`'s `export` also got a live `tortoise signup` spent from pytest
+    (measured). A list repeated four times is a list that drifts; this one cannot.
+    """
+    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(scratch_tenant.STORE_ENV, raising=False)
+    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: root)
+    monkeypatch.setenv("HOME", str(root / "home"))
+    monkeypatch.chdir(root)
+
+
 @pytest.fixture
 def clean_env(monkeypatch, tmp_path):
     """A checkout with no store and no ambient credential — each test sets only what it needs.
@@ -52,12 +69,8 @@ def clean_env(monkeypatch, tmp_path):
     (a CI basetemp inside the tree would otherwise resolve to the worktree root and clobber a live
     lane's scratch store).
     """
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: tmp_path)
     (tmp_path / "home" / ".tortoise").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.chdir(tmp_path)
+    _pin_scratch_env(monkeypatch, tmp_path)
     return tmp_path
 
 
@@ -197,11 +210,10 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
         return subprocess.CompletedProcess(cmd, 1)
 
     monkeypatch.undo()
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
-    monkeypatch.setenv("HOME", str(clean_env / "home"))
-    monkeypatch.chdir(clean_env)
+    # Undo drops EVERY fixture patch, so this must re-pin all of them — `_pin_scratch_env` is the one
+    # list, because the copy that forgot `SCRATCH_TENANT_STORE` let `down` resolve and DELETE the
+    # box's real shared store (measured).
+    _pin_scratch_env(monkeypatch, clean_env)
     monkeypatch.setattr(scratch_tenant.subprocess, "run", broken_signup)
     assert scratch_tenant.main(["init", "--force"]) == 1
     assert (homes["home"] / ".tortoise" / "credentials.json").exists()
@@ -267,11 +279,10 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     # (i) a same-team mint is refused, and a cleanup that FAILS is reported as leaving a PRODUCTION
     #     credential behind — never with the "move that file, do not re-mint" advice.
     monkeypatch.undo()
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
-    monkeypatch.setenv("HOME", str(clean_env / "home"))
-    monkeypatch.chdir(clean_env)
+    # Undo drops EVERY fixture patch, so this must re-pin all of them — `_pin_scratch_env` is the one
+    # list, because the copy that forgot `SCRATCH_TENANT_STORE` let `down` resolve and DELETE the
+    # box's real shared store (measured).
+    _pin_scratch_env(monkeypatch, clean_env)
 
     def same_team_signup(cmd, cwd, env, check):
         home = pathlib.Path(env["HOME"])
@@ -295,11 +306,10 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     #     mint. The disclosed residual is a SIGKILL (or a second SIGINT) during the same-team
     #     CLEANUP; this is a different arm — a throwaway mint whose loss IS preventable.
     monkeypatch.undo()
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
-    monkeypatch.setenv("HOME", str(clean_env / "home"))
-    monkeypatch.chdir(clean_env)
+    # Undo drops EVERY fixture patch, so this must re-pin all of them — `_pin_scratch_env` is the one
+    # list, because the copy that forgot `SCRATCH_TENANT_STORE` let `down` resolve and DELETE the
+    # box's real shared store (measured).
+    _pin_scratch_env(monkeypatch, clean_env)
 
     def interrupted_after_save(cmd, cwd, env, check):
         fake_signup(cmd, cwd, env, check)
@@ -520,13 +530,10 @@ def test_down_removes_the_credential_or_refuses_without_a_traceback(clean_env, m
     #     the operator removes it deliberately. (The `--force` override exists for a store that is
     #     readable and merely unmarked: there the marker answers whose it is.)
     monkeypatch.undo()
-    # `undo()` also dropped the fixture's patches — re-establish them, or the tool resolves the REAL
-    # checkout (`_repo_root`) and the arm tests nothing while writing to a live lane's store.
-    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
-    monkeypatch.setenv("HOME", str(clean_env / "home"))
-    monkeypatch.chdir(clean_env)
+    # Undo drops EVERY fixture patch, so this must re-pin all of them — `_pin_scratch_env` is the one
+    # list, because the copy that forgot `SCRATCH_TENANT_STORE` let `down` resolve and DELETE the
+    # box's real shared store (measured).
+    _pin_scratch_env(monkeypatch, clean_env)
     target.write_text('{"api_key": "tt_trunc')  # the truncate-in-place shape, mid-write
     assert scratch_tenant.main(["down"]) == 1
     captured = capsys.readouterr()
@@ -730,6 +737,41 @@ def test_an_explicit_store_serves_every_checkout_on_the_box(clean_env, monkeypat
     )
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0, (
         "the explicit store was not the credential in force for the child")
+
+    # ⛔ ALL FOUR VERBS must agree on the target — pinning only `run` lets any other call site be
+    # reverted to `_repo_root() / SCRATCH_STORE` with the suite green, which is exactly the split the
+    # single `_store_target()` removed. `status` reports it, and a bare `down` REMOVES it: if `down`
+    # had its own idea of the target, the shared store would survive and some other file would go.
+    scratch_tenant.main(["status"])
+    assert scratch_tenant.main(["down"]) == 0, "down did not resolve the shared store"
+    assert not shared.exists(), (
+        "down resolved a DIFFERENT path than status/run — the four verbs disagree on the target")
+
+
+def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch, tmp_path, capsys):
+    """The override is a capability, so its two ways of quietly losing the guarantee are refused.
+
+    A RELATIVE override stays cwd-relative: `status`/`run` from a subdirectory would resolve another
+    file, silently turning one mint per box into one mint per cwd. And an override inside the work
+    tree that git does not ignore puts a plaintext key and recovery token at a COMMITTABLE path —
+    the default `./.tortoise` is covered by `.gitignore`, an override is not.
+    """
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, "rel-store")
+    assert scratch_tenant.main(["status"]) == 1, "a relative override was accepted"
+    assert "ABSOLUTE" in capsys.readouterr().err
+
+    # A real work tree that does NOT ignore the name the override points at.
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".gitignore").write_text(".tortoise\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=False, capture_output=True)
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(repo / ".tortoise-scratch"))
+    assert scratch_tenant.main(["status"]) == 1, "a committable store path was accepted"
+    assert "COMMITTABLE" in capsys.readouterr().err
+
+    # …and the same path is fine once it IS ignored, so the guard is about committability alone.
+    (repo / ".gitignore").write_text(".tortoise\n.tortoise-scratch\n")
+    assert scratch_tenant.main(["status"]) == 0, "an ignored override was refused"
 
 
 def test_a_producer_that_returns_before_renaming_keeps_the_mint(clean_env, monkeypatch):
