@@ -741,7 +741,7 @@ it was always the production one.
 uv run python tools/scratch_tenant.py init            # once per checkout: mint a throwaway tenant
 uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
 uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
-uv run python tools/scratch_tenant.py down            # remove the local credential
+uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
 ```
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
@@ -751,7 +751,11 @@ the key in the **project-local `./.tortoise`**, which is gitignored. `run` execu
 the *disposable* key in their place, because `resolve_connection` reads the environment first: one
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
 elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
-credential, or no `minted_by` marker).
+credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
+store `tortoise init --api-key` writes, which has no recovery token. **Scope:** this is the env-first
+resolution path every write probe uses; the two transmitting surfaces (session-start digest, per-turn
+volunteer reflex) deliberately resolve `include_env=False, global_only=True` and still read the global
+store under `run` — neither writes memory.
 
 **Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
 evidence. The observed writer was raw HTTP with a bearer token from the environment, so a

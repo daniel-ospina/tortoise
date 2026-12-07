@@ -410,3 +410,26 @@ def test_a_tool_only_diff_selects_this_pin():
         "was dropped or the prefix behaviour changed")
 
 
+
+
+def test_down_removes_only_a_store_this_tool_planted(clean_env, capsys):
+    """`./.tortoise` is ALSO where `tortoise init --api-key` writes the operator's own key, and that
+    store carries no `signup_token` — deleting it is unrecoverable, so `down` must not be the verb
+    that does it without a deliberate override."""
+    target = clean_env / ".tortoise"
+
+    # A store this tool did not plant survives the plain verb, and says why.
+    _store(target, org_id="org-operator", api_key="tt_operator_key", minted=False)
+    assert scratch_tenant.main(["down"]) == 1
+    assert target.exists(), "a store this tool did not plant must survive `down`"
+    assert "NOT planted by this tool" in capsys.readouterr().err
+
+    # --force is the deliberate override.
+    assert scratch_tenant.main(["down", "--force"]) == 0
+    assert not target.exists()
+
+    # A store it DID plant is removed by the plain verb.
+    _store(target, org_id="org-throwaway")
+    assert scratch_tenant.main(["down"]) == 0
+    assert not target.exists()
+    assert "throwaway tenant" in capsys.readouterr().out

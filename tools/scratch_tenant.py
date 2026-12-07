@@ -54,8 +54,16 @@ WHY THE STORE IS `./.tortoise`
 `~/.tortoise/credentials.json`. The project-local slot is therefore the one place a credential can be
 planted per-lane, per-worktree, without touching the box's identity — and it is gitignored, so it
 cannot be committed. What it cannot do is win against the environment, which is why `run` exists: it
-runs the child with the ambient names REMOVED, so the scratch credential is the only one resolvable.
-That is a deliberate act by the lane, not a default — which is the whole point of "not ambient".
+runs the child with the ambient names REMOVED, so the scratch credential is the one every ENV-FIRST
+resolver picks (`mcp_client.resolve_connection`, and `tortoise/__main__.py::_resolve_config_path` with
+`include_env=True`) — which is every surface a write probe uses.
+
+⛔ Scope, because "the credential in force" is not one question: the two TRANSMITTING surfaces — the
+session-start hosted digest and the per-turn volunteer reflex — deliberately resolve with
+`include_env=False, global_only=True` (`#2369` D1.2), so a repo-controlled `./.tortoise` cannot re-aim
+a transmitted prompt. They keep reading `~/.tortoise/credentials.json` under `run`, by design; neither
+writes memory. That is a deliberate act by the lane, not a default — which is the whole point of "not
+ambient".
 
 WHAT THIS TOOL REFUSES
 ----------------------
@@ -430,10 +438,12 @@ def _keep_stranded(store: Path, exc: BaseException) -> None:
 def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
     """Write the minted credential into the project-local store, atomically and at 0600.
 
-    ⛔ `write_text` + `chmod` is the shape `tortoise/__main__.py` (#3197) already rejected for this
-    exact file: the file is created at umask (0644) with the plaintext key in it, and the truncation
-    destroys a previously minted store if the write fails. One `O_EXCL` temp file at 0600 and an
-    `os.replace` gives neither window.
+    ⛔ `write_text` + `chmod` is the shape `tortoise/__main__.py::_cmd_signup` (#1708) already rejected
+    for the SAME KIND of file (the global `~/.tortoise/credentials.json`): the file is created at
+    umask (0644) with the plaintext key in it, and a failed write truncates the store. One `O_EXCL`
+    temp file at 0600 and an `os.replace` gives neither window. (The project-local writer,
+    `_cmd_init --api-key`, still uses that shape — which is one more reason `down` refuses a store
+    this tool did not plant; see `cmd_down`.)
     """
     # ⛔ Both inputs are RESOLVED BEFORE the producer runs (`cmd_init`) and passed in, so this function
     # is pure memory up to the moment the decision is made. Reading `~/.tortoise` or shelling out to
@@ -628,18 +638,33 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_down(args: argparse.Namespace) -> int:
-    """Remove the local credential. The throwaway tenant itself is left alone — there is no
-    key-authenticated org delete: `DELETE /v1/organizations/{org_id}` depends on a signed-in
-    SESSION (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token`. An
-    unreachable destructive verb would be worse than none.
+    """Remove the credential THIS tool planted. Nothing else.
+
+    ⛔ `./.tortoise` is ALSO the store `tortoise init --api-key` writes
+    (`tortoise/__main__.py::_cmd_init`), and that store holds a live key with no recovery token —
+    deleting it is unrecoverable. The `minted_by` marker is what separates the throwaway target from
+    the operator's own credential, so `down` requires it and `--force` is the deliberate override.
+    The throwaway tenant itself is left alone: there is no key-authenticated org delete
+    (`DELETE /v1/organizations/{org_id}` depends on a signed-in SESSION, so a `tt_` bearer gets
+    `401 Invalid session token`). An unreachable destructive verb would be worse than none.
     """
     target = _repo_root() / SCRATCH_STORE
     store = read_store(target) or {}
     if not store.get("api_key"):
         print(f"nothing to remove — no credential at {target}")
         return 0
-    target.unlink()
-    print(f"✔ removed {target} (the throwaway tenant is untouched; abandon it)")
+    if store.get("minted_by") != MINT_MARKER and not args.force:
+        raise Refused(
+            f"{target} was NOT planted by this tool (no `minted_by` marker) — it is a real "
+            "credential, and removing it is unrecoverable. Refusing; pass --force if you really "
+            "mean to delete that store.")
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise Refused(f"could not remove {target}: {exc}") from exc
+    print(f"✔ removed {target}"
+          + (" (a throwaway tenant's credential — the tenant is abandoned, not deleted)"
+             if store.get("minted_by") == MINT_MARKER else " (--force)"))
     return 0
 
 
@@ -663,6 +688,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.set_defaults(func=cmd_run)
 
     down_p = sub.add_parser("down", help="remove the local scratch credential")
+    down_p.add_argument("--force", action="store_true",
+                        help="remove a `./.tortoise` THIS tool did not plant (unrecoverable)")
     down_p.set_defaults(func=cmd_down)
     return parser
 

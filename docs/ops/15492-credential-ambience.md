@@ -155,7 +155,7 @@ ingest) — not re-proved here (one behaviour, one test).
 uv run python tools/scratch_tenant.py init          # once per checkout: mint a throwaway tenant
 uv run python tools/scratch_tenant.py status        # what is ambient here vs what `run` puts in force
 uv run python tools/scratch_tenant.py run -- …       # exercise the write path against it
-uv run python tools/scratch_tenant.py down           # remove the local credential
+uv run python tools/scratch_tenant.py down           # remove the credential this tool planted
 ```
 
 `init` mints through the **product's** `tortoise signup` verb, not a second producer (`#3713`); the
@@ -197,7 +197,10 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   `test_tenancy_spine.py`, not re-proved.
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
-- **No record data deleted.** `down` removes a local credential file and nothing else. There is no
+- **No record data deleted.** `down` removes **only a credential this tool planted** (the
+  `minted_by` marker) and nothing else — `./.tortoise` is also where `tortoise init --api-key` writes
+  the operator's own key, which has no recovery token, so `down` refuses that store unless given
+  `--force`. There is no
   org-delete: `DELETE /v1/organizations/{org_id}` depends on a signed-in SESSION
   (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token` — an unreachable
   destructive verb would be worse than none.
