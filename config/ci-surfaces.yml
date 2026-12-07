@@ -205,10 +205,10 @@ version: 1
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
 # which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
 # and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
-# packs seven shards at 946.2 s (a, c, d, e, f, g, i) and five at 946.1 s (b, h, j, k, l), so
-# `ceil(946.2/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eleven shards at 946.5 s (a, b, c, d, e, f, g, h, i, j, k) and one at 946.4 s (l), so
+# `ceil(946.5/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.2 = 2.0292) on every one of the twelve shards, so the two agree by construction
+# (1920 / 946.5 = 2.0285) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -223,54 +223,17 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` on the base this delta was measured against, that POOL
-# delta WAS ONE member ADDED (`test_mcp_surface_eval.py`, this lane's own suite) with an EMPTY reverse
-# difference — and at THIS head both directions are `[]`, because `main` registered it first — the two `#15147` rows (`test_15147_decision_state_table.py`,
-# `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
-# registration this lane once added is `main`'s now (`#15198`,
-# `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
-# on `durations` this delta ADDED ONE key of its own on that base (measured then: the keys-only-head set
-# was `['test_mcp_surface_eval.py']` while the keys-only-main and VALUE-diff sets were both `[]`; at
-# THIS head no key arrives by registration at all, and the 1,116 differing values across the 1,526
-# shared keys are the 2026-12-07 sweep re-cutting weights — a sweep is not a registration).
-# ⛔ THE SET DIFFERENCE AT THAT BASE WAS ONE ADDED member and ONE added `durations` key (the
-# reverse empty; at this head it is `[]` both ways, see the supersession note above), so this
-# tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# `six at 793.7 / six at 793.8` is the
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints `6/6` at
-# `795.4 / 795.3` — measured here, not read off another tree. ⛔ THE RE-PACK IS ATTRIBUTED, NOT
-# ASSUMED: deleting exactly this delta's ONE line
-# from this manifest (the `#15456` `core` registration, which carries no `durations` key) and
-# re-packing reproduces the
-# ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the
-# same 795.2 s and the same two at 795.1 s, measured on the tree with that one line removed), so the
-# move to `6/6` at `795.4 / 795.3` IS this delta's. `six at 793.7 / six at 793.8` is the
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is ONE member ADDED
-# (`test_15456_structural_prior_leg.py`, this lane's own suite) with an EMPTY reverse
-# difference — `test_mcp_surface_eval.py`, the row the fold that wrote this block added, is
-# `main`'s now, as are the two `#15147` rows (`test_15147_decision_state_table.py`,
-# `test_15147_event_lifecycle.py`) that arrived with `main`'s `#15179` landing, and the `#15170`
-# registration is `main`'s too (`#15198`,
-# `ea5ba926f28a`), so all of them sit in BOTH pools and are NOT this delta's — with nothing retired, and
-# on `durations` this delta adds NO key at all: its one registration carries no `durations` row, so
-# no existing key changes value and the keys-only-head, keys-only-main and VALUE-diff sets are all
-# `[]` (measured).
-# ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and NO added `durations` key (the
-# reverse is empty), so this
-# tree's emission is re-derived from ITS OWN pool rather than carried: that one row — packed at the
-# header default, since a file a PR ADDS has no junit reading yet — is
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints `10/2` at
-# `795.5 / 795.6` — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's ONE line from this manifest (the `#15456`
-# `core` registration) and re-packing reproduces the
-# `6/6` split `origin/main` emits — six at 795.3 and six at 795.4, the same names on both trees —
-# so the move to
-# `10/2` at `795.5 / 795.6` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
-# CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
-# `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `6/6 at 795.3 / 795.4` is **`origin/main` at THIS head**, not the fold's base:
-# an earlier cut swept both figures into one attribution, which is wrong for the second, and
-# the same cut had typed a `durations`-bearing delta as this one's, which is wrong the other way.
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
+# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
+# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
+# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
+# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
+# `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
+# `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
+# before this base — so none of them is this delta's, and none is quoted as a figure here.
+# ⛔ The emission is re-derived from THIS tree's own pool with `--emit-push-matrix`, never carried
+# from a fold's other side: EVERY prior attribution paragraph this one replaces stated a split for
+# a head that is no longer this one.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
