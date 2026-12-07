@@ -174,7 +174,9 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
     # store, CONTROL PLANE or OFF-BOX OBJECT STORE. ⛔ A FLOOR, not a proof (the same shape
     # `tests/test_9121_onboarding_residual_pins.py` carries on `main` from #15516): it reds when a
     # name the product declares LEAVES the tuple, and the record / service-key / mirror names are
-    # IMPORTED so a product rename cannot be missed. ⚠️ Its residual is stated rather than implied:
+    # IMPORTED so a product rename cannot be missed — except `TORTOISE_RECORD_SCRATCH_DSN` and
+    # `TORTOISE_AUDIT_DSN`, which the product does not export as constants and which this floor
+    # therefore holds instead. ⚠️ Its residual is stated rather than implied:
     # "which env names name a store" has no single product-side register to derive from, so a
     # destination nobody has listed yet is invisible here — that is how the Supabase control plane,
     # then the R2 object store, then the legacy `FALKORDB_*` graph trio each stayed unnamed until a

@@ -277,8 +277,12 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   `FALKORDB_PASSWORD` trio (`tortoise/__main__.py` honours it as a `docker://` graph target when
   `TORTOISE_DB_URI` is unset — and `run` removes that URI, so leaving the trio behind would hand the
   child a real graph by the fallback path) (`tools/scratch_tenant.py`, `AMBIENT_GRAPH_NAMES` +
-  `AMBIENT_CONTROL_NAMES` + `AMBIENT_STORE_NAMES`; the record, service-key and mirror names are
-  IMPORTED from the product's own constants so a rename cannot leave a stale copy here, and the
+  `AMBIENT_CONTROL_NAMES` + `AMBIENT_STORE_NAMES`; the primary record DSNs, the service-key and the
+  mirror names are IMPORTED from the product constants (`RECORD_DSN_ENV`,
+  `RECORD_BACKUP_DSN_ENV`, `_SERVICE_KEY_ENV`, `_MIRROR_REQUIRED`) so a rename cannot leave a stale
+  copy here; `TORTOISE_RECORD_SCRATCH_DSN` and `TORTOISE_AUDIT_DSN` have no product constant — one is
+  typed in `tortoise/__main__.py` and the other in `tortoise/audit_events.py`, neither exported — so
+  they are typed here and held to the product by the floor in `tests/test_scratch_tenant.py`. The
   primary `R2_*` set is COPIED — `tortoise/selfhost.py` is the server module, so importing it boots
   the app and `tortoise/auth` runs at import — and is held to the product by a source-level drift
   test). The credential is not the only
