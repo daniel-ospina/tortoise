@@ -179,7 +179,47 @@ Verified on `main`: S2 is called **once per arm**, with `edus=edus` — the **wh
 
 **⇒ For every realistic business document, the mapping stage sees 0 % of the raw text.** The S1 narrative is not "the main carrier" — for these sources it is the **only** carrier. Any earlier phrasing of "reduced" understates it: the split is binary at 8,000 characters.
 
-**This changes arm 1 from a constant to a design.** Lifting the cap on a 492,000-character source would ask the model to hold ≈123,000 tokens of raw text — so the arm must choose a mechanism: map over raw **chunks** (repeating S2 per chunk), or retrieve the **relevant raw passage** per candidate, or raise the cap to a measured ceiling that still fits the context window. Each has a different cost and a different failure mode, and the arm is only interpretable if it states which it used.
+### 4.2 Owner ruling: the cap must bound a PIECE, not the document
+
+> *"ok that's retarded, we should maybe divide the document into pieces but not disacrd an arbitarry portion of it"*
+
+**Ruled. Discarding everything above 8,000 characters is wrong in kind, not just in size.** The current behaviour
+does not truncate to a budget — it omits the whole block, so a 492,000-character document shows the mapping
+stage **nothing**. That is an arbitrary portion of the source disappearing, with no measurement of what it cost.
+
+**⇒ The design becomes: split the source into length-bounded pieces and map over every piece. Nothing is
+discarded for being long.** Concretely, `_SOURCE_TRANSCRIPT_CAP` stops being a gate on the whole document and
+becomes a bound on **one piece**: split the EDU stream into contiguous segments whose rendered text stays under
+it, and run the mapping stage once per segment.
+
+**⚠️ The repo already contains the parts; do not invent them.**
+
+| existing piece | what it gives us |
+|---|---|
+| `chunk_transcript(edus, target≈50)` | bounded **contiguous** segments of the EDU stream — already used to chunk **S1**, so the same call bounds the raw pieces |
+| `compile_stories()` + `_overlap_ratio` | cross-chunk **dedup** with a near-symmetric length guard, built for exactly this seam problem at S1 |
+| `_document_sections()` (the v3 document path) | the *structural* split — markdown `##` headings — already shipped; note it is heading-based only, so one long section is still unbounded on its own |
+
+**Pieces must be length-bounded, not heading-bounded.** `_document_sections` alone does not solve it: a document
+with three `##` headings and 400,000 characters is still three enormous sections.
+
+**Cost, stated before anything is built.** Mapping over every piece multiplies the S2 call count by
+`ceil(rendered_chars / piece_size)`:
+
+| source | chars | S2 calls today | S2 calls if every piece is mapped |
+|---|---|---|---|
+| ladder 1 | 55,000 | 1 (raw omitted) | ≈ 7 |
+| ladder 2 | 492,000 | 1 (raw omitted) | ≈ 62 |
+| ladder 3 | 85,000 | 1 (raw omitted) | ≈ 11 |
+
+**Extraction usage is customer-billed in tokens**, so this is a pricing decision as much as an engineering one:
+the arm must report spend, and piece size is the lever that trades cost against how much of the source the
+mapper ever sees.
+
+**Seams are the known failure mode.** An item spanning a boundary can be emitted twice or split in half. The S1
+path already handles this (`_overlap_ratio`) and S4 folds near-duplicates — but the arm must **measure** seam
+duplication rather than assume the merge absorbs it, and criterion 2 already forbids dropping anything the
+baseline kept, including at a boundary.
 
 ## 5. The loss function and the gate
 
@@ -207,7 +247,7 @@ designer); report the held-out result as **gating**.
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
-| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage see the raw source instead of only the S1 narrative | **Tests the epic's premise.** If recovering the raw at the mapping stage closes the loss, "fix the summariser's instruction" is the wrong project. ⚠️ **NOT a constant flip — see the quantified constraint below.** For a long source the raw does not merely get truncated, it is omitted **entirely**, so the arm needs a *mechanism* (chunked mapping, or a windowed/retrieved raw passage), not a bigger number. **Cost:** uncapped raw is 13k–123k tokens for the ladder's own sources, so measure spend and context fit, not only quality |
+| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage see the raw source instead of only the S1 narrative | **Tests the epic's premise.** If recovering the raw at the mapping stage closes the loss, "fix the summariser's instruction" is the wrong project. **Per the owner's ruling (§4.2) the arm is: split the source into length-bounded pieces and map over every one** — no portion discarded. **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
 | **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
 | **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
 | **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
