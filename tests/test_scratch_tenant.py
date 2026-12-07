@@ -147,29 +147,44 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
     production-write-credential-ambient failure one door over. Both halves are asserted, because the
     scrub must not be so wide that a lane cannot deliberately address the local graph.
     """
+    sentinel = "ambient-must-not-reach-the-child"
     _store(clean_env / ".tortoise", org_id="org-throwaway")
-    for name in scratch_tenant.AMBIENT_GRAPH_NAMES:
-        monkeypatch.setenv(name, "ambient-must-not-reach-the-child")
+    for name in scratch_tenant.AMBIENT_NAMES:
+        monkeypatch.setenv(name, sentinel)
     probe = clean_env / "probe.json"
     # ⛔ DERIVED FROM THE TUPLE, not re-listed: a probe that hard-lists the names can only catch a
-    # REMOVAL from `AMBIENT_GRAPH_NAMES`, never an omission FROM it — which is the defect this test's
-    # own review found one level up (the scratch DSN was scrubbed, the primary was inherited, and
-    # every test stayed green). The membership assertion below is the other half.
-    names = list(scratch_tenant.AMBIENT_GRAPH_NAMES)
+    # REMOVAL from the tuple, never an omission FROM it — which is the defect this test's own review
+    # found one level up (the scratch DSN was scrubbed, the primary was inherited, and every test
+    # stayed green). The membership assertion below is the other half.
+    names = list(scratch_tenant.AMBIENT_NAMES)
     child = (
         "import json, os\n"
         f"open({str(probe)!r}, 'w').write(json.dumps({{\n"
         f"    n: os.environ.get(n) for n in {names!r}}}))\n"
     )
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
-    assert set(json.loads(probe.read_text()).values()) == {None}, probe.read_text()
+    # ⛔ NOT `== {None}`: four of these names are deliberately RE-POPULATED with the DISPOSABLE value
+    # (the key pair and the URL pair), so the invariant is "no AMBIENT value survived", which is what
+    # the guarantee actually says — a stronger and more honest assertion than "the name is absent".
+    survived = {k: v for k, v in json.loads(probe.read_text()).items() if v == sentinel}
+    assert not survived, survived
 
-    # …and the tuple itself must name every surface that can point a writer at a real Postgres or
-    # graph: the completeness half, without which the scrub can be silently partial.
+    # …and the tuple itself must name every surface that can point a writer at a real graph, record
+    # store or CONTROL PLANE. ⛔ A FLOOR, not a proof (the shape this PR already applies at
+    # `tests/test_9121_onboarding_residual_pins.py`): it reds when a name the product declares LEAVES
+    # the tuple, and the two record names + the service-key names are IMPORTED so a product rename
+    # cannot be missed. ⚠️ Its residual is stated rather than implied: "which env names name a store"
+    # has no product-side register to derive from, so a destination nobody has listed yet is invisible
+    # here — that is how the Supabase control plane stayed unnamed until a review enumerated it.
     assert {
         "TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN",
-        "TORTOISE_RECORD_DSN", "TORTOISE_RECORD_BACKUP_DSN", "TORTOISE_AUDIT_DSN",
-    } <= set(scratch_tenant.AMBIENT_GRAPH_NAMES), scratch_tenant.AMBIENT_GRAPH_NAMES
+        "TORTOISE_AUDIT_DSN", "SUPABASE_URL",
+        scratch_tenant.RECORD_DSN_ENV,
+        scratch_tenant.RECORD_BACKUP_DSN_ENV,
+        *scratch_tenant._SERVICE_KEY_ENV,
+    } <= set(scratch_tenant.AMBIENT_NAMES), scratch_tenant.AMBIENT_NAMES
+    # …and the public half is a stated DECISION, not an omission.
+    assert "SUPABASE_ANON_KEY" not in scratch_tenant.AMBIENT_NAMES
 
     # …and a lane that WANTS the local graph states it, which is the point of the scrub.
     explicit = clean_env / "explicit.json"

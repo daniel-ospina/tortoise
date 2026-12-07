@@ -127,6 +127,7 @@ from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_KEY_NAMES
 #: sibling was listed, the PRIMARY was not).
 from tortoise.record_backup import RECORD_BACKUP_DSN_ENV
 from tortoise.record_writer import RECORD_DSN_ENV
+from tortoise.supabase_control import _SERVICE_KEY_ENV
 
 DEFAULT_API_URL = "https://api.premiselabs.co"
 
@@ -158,8 +159,20 @@ AMBIENT_GRAPH_NAMES = (
     "TORTOISE_AUDIT_DSN",
 )
 
+#: ⛔ The CONTROL PLANE is the third door, and it reaches FURTHER than either of the others: a
+#: service-role Supabase credential mints and revokes API keys and patches org rows
+#: (`tortoise/supabase_control.py` — `POST api_keys`, `revoke_api_key`, the org `PATCH`/`POST`),
+#: so an inherited one lets a child mint a key for the PRODUCTION org. Imported, not re-typed, for
+#: the same drift reason as the record names. `SUPABASE_ANON_KEY` is deliberately NOT here: it is the
+#: public half (`tortoise/consent_token.py`) that every browser holds, it grants nothing beyond what
+#: the anon client already may do, and scrubbing it would break a child that legitimately loads the
+#: public config while closing nothing.
+AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
+
 #: Every name `run`/`init` removes from a child — one tuple, so the scrub sites cannot drift apart.
-AMBIENT_NAMES: tuple[str, ...] = (*AMBIENT_KEY_NAMES, *AMBIENT_URL_NAMES, *AMBIENT_GRAPH_NAMES)
+AMBIENT_NAMES: tuple[str, ...] = (
+    *AMBIENT_KEY_NAMES, *AMBIENT_URL_NAMES, *AMBIENT_GRAPH_NAMES, *AMBIENT_CONTROL_NAMES
+)
 
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
@@ -1033,7 +1046,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     env["TORTOISE_MCP_URL"] = f"{base}/mcp/"
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) at {base} with the ambient "
-          f"credential, endpoint and graph-destination names removed: {' '.join(command)}",
+          f"credential, endpoint, graph-destination and control-plane names removed: "
+          f"{' '.join(command)}",
           file=sys.stderr)
     # ⛔ A NUL in any exported value makes `subprocess.run` raise `ValueError` ("embedded null
     # byte"), which is neither `OSError` nor `Refused` — so it escaped `main()` as a raw traceback.

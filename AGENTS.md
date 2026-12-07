@@ -759,13 +759,15 @@ the key in the **project-local `./.tortoise`**, which is gitignored. `run` execu
 `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
 the *disposable* key in their place, because `resolve_connection` reads the environment first: one
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
-elsewhere. ⛔ **The graph destinations are removed for the same reason** — `TORTOISE_DB_URI`,
-`TORTOISE_DB_PATH` and `TORTOISE_RECORD_SCRATCH_DSN` are scrubbed too, because the credential names
-are not the only door to a real graph: an experiment that constructs a `TortoiseSDK()` directly would
-write whatever graph the ambient DSN named, which is the same *production-credential-ambient* failure
-one door over. A lane that genuinely wants the local graph passes it explicitly
-(`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice rather than an
-inheritance. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+elsewhere. ⛔ **Every other write destination is removed for the same reason** — `run` scrubs the
+**graph, record and control-plane** names too (`AMBIENT_GRAPH_NAMES` + `AMBIENT_CONTROL_NAMES` in
+`tools/scratch_tenant.py`, which is the list to read rather than one to re-state here), because the
+credential names are not the only door to a real backend: an experiment that constructs a
+`TortoiseSDK()` directly would write whatever graph the ambient DSN named, and an inherited
+Supabase **service-role** key mints and revokes API keys on the production org — the same
+*production-credential-ambient* failure, two more doors along. A lane that genuinely wants the local
+graph passes it explicitly (`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice
+rather than an inheritance. `run` also refuses a store that is not a disposable target (same key or team as an ambient
 credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
 store `tortoise init --api-key` writes, which has no recovery token.
 

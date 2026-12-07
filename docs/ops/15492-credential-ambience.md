@@ -61,11 +61,14 @@ tenant, and the production credential is never the path of least resistance.
    credential in the **project-local** `./.tortoise` — the one store `mcp_client.resolve_connection`
    reads per-lane, per-checkout, and which is gitignored.
 3. **It is not ambient.** `resolve_connection` reads the environment **first**, so an exported key
-   shadows `./.tortoise`. `scratch_tenant.py run -- <cmd>` executes the child with
-   `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed**
-   and the *disposable* key put in their place — so the credential in force is the throwaway tenant's
-   even for a child that changes directory, where the cwd-relative `./.tortoise` would stop resolving
-   and the global store would answer instead. A deliberate act by the lane, which is the whole point.
+   shadows `./.tortoise`. `scratch_tenant.py run -- <cmd>` executes the child with the hosted
+   credential/URL seams **removed** and the *disposable* key put in their place — so the credential in
+   force is the throwaway tenant's even for a child that changes directory, where the cwd-relative
+   `./.tortoise` would stop resolving and the global store would answer instead. A deliberate act by
+   the lane, which is the whole point. **The scrubbed set is larger than those four names**, and the
+   list to read is `tools/scratch_tenant.py`'s `AMBIENT_NAMES` (built from `AMBIENT_KEY_NAMES`,
+   `AMBIENT_URL_NAMES`, `AMBIENT_GRAPH_NAMES`, `AMBIENT_CONTROL_NAMES`) — see the write-destination
+   bullet below for what the other three cover and why.
    **Scope, stated so the guarantee is not over-read:** this is the ENV-FIRST path (`mcp_client.
    resolve_connection`, and the CLI/SDK's `_resolve_config_path` with `include_env=True`) — every
    surface a write probe uses, including the capture/upload verbs (which exclude only `./.tortoise`).
@@ -131,7 +134,8 @@ And the property that matters — the disposable credential **cannot reach the p
 ```text
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
 → running against the disposable tenant (agent-59a88b) at https://api.premiselabs.co with the
-  ambient credential names removed: python isolation.py
+  ambient credential, endpoint, graph-destination and control-plane names removed:
+  python isolation.py
 credential in force: TORTOISE_API_KEY (present)  url: https://api.premiselabs.co/mcp/
 read  prod session    (404, '{"detail":"Session not found"}')
 write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph
@@ -265,16 +269,19 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   (`get_current_user`), so a `tt_` bearer gets `401 Invalid session token` — an unreachable
   destructive verb would be worse than none.
 - **Every write destination, not only the hosted one.** `run` removes the hosted credential/URL
-  seams AND the graph and record destinations that name a place to write:
+  seams AND the graph, record and control-plane destinations that name a place to write:
   `TORTOISE_DB_URI`, `TORTOISE_DB_PATH`, `TORTOISE_RECORD_SCRATCH_DSN`, `TORTOISE_RECORD_DSN`,
-  `TORTOISE_RECORD_BACKUP_DSN`, `TORTOISE_AUDIT_DSN` (`tools/scratch_tenant.py`,
-  `AMBIENT_GRAPH_NAMES` — the two record names are imported from the product's own constants so a
-  rename cannot leave a stale copy here). The credential is not the only door to a real graph: a
-  child that constructs a `TortoiseSDK()` directly would otherwise write whatever graph the ambient
-  DSN named, which is the same *production-credential-ambient* failure one door over. A lane that
-  genuinely wants the local graph **states it**: `run -- env TORTOISE_DB_URI=… <cmd>`. That makes the
-  destination a stated choice rather than an inheritance — which is the whole rule, applied to the
-  second door.
+  `TORTOISE_RECORD_BACKUP_DSN`, `TORTOISE_AUDIT_DSN`, `SUPABASE_URL` and both service-key spellings
+  (`tools/scratch_tenant.py`, `AMBIENT_GRAPH_NAMES` + `AMBIENT_CONTROL_NAMES`; the record and
+  service-key names are imported from the product's own constants so a rename cannot leave a stale
+  copy here). The credential is not the only door to a real backend: a child that constructs a
+  `TortoiseSDK()` directly would otherwise write whatever graph the ambient DSN named, and an
+  inherited Supabase service-role key mints and revokes API keys on the production org — the same
+  *production-credential-ambient* failure, two more doors along. `SUPABASE_ANON_KEY` is deliberately
+  NOT scrubbed: it is the public half every browser holds, so it closes nothing and would break a
+  child that legitimately loads the public config. A lane that genuinely wants the local graph
+  **states it**: `run -- env TORTOISE_DB_URI=… <cmd>`. That makes the destination a stated choice
+  rather than an inheritance — which is the whole rule, applied to the other doors.
 
   ⚠️ This paragraph used to say the opposite (*"`TORTOISE_DB_URI` and friends are NOT touched"*). It
   was TRUE when written and became FALSE when the review of this change closed that gap, so it is
