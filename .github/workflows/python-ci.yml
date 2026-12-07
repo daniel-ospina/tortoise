@@ -5901,6 +5901,14 @@ jobs:
   # LANDS on the line it names. Appending here shifts nothing above it; inserting
   # beside the other gate jobs would renumber all of them.
   ruff:
+    # #15475 added this job without the fork-PR guard #15267/#15408 made a property of EVERY
+    # `pull_request`-reachable job that steps an `actions/checkout`. It is pool-eligible through
+    # `ubuntu-latest` (all 18 pool runners carry that label), so without this arm a fork PR's own
+    # checked-out tree would be linted on a fleet box. The guard is a SKIP, not a rejection: a
+    # fork PR shows no red X, and a member push re-runs it. `tests/test_fork_pr_pool_guard.py`
+    # is the detector; a `skipped` ruff on a fork PR is tolerated by the aggregate's LEGS arm
+    # (the fork branch), so the required leg is not broken by this.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # A network install that feeds the REQUIRED aggregate, so it carries a bound:
     # without one a stalled PyPI would hold `python-ci-gate` red for the 360m
