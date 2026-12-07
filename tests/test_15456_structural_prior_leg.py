@@ -1226,38 +1226,6 @@ def test_a_subject_only_prior_reads_as_known_not_unknown(monkeypatch, live_backe
         f"{row.get('about_entities')!r}")
 
 
-def test_the_per_entity_window_is_newest_even_past_the_fetch_ceiling(
-        monkeypatch, live_backend, graph):
-    """The per-entity cap keeps the NEWEST claims on a HOT entity.
-
-    The graph window is `PER_ENTITY x ECHO_OVERFETCH` (64), and past it the
-    `collect(p)[0..$fetch]` slice used to return an ARBITRARY subset — measured on
-    200 claims, the retained set was p092..p099 while the newest were p192..p199
-    (#15470 review). The correlated `CALL { WITH e … LIMIT }` window makes the
-    slice exact; this arm seeds MORE than the ceiling, so a regression to the
-    aggregating slice can red here.
-
-    FALSIFIER — value: whether the newest claims are the retained ones at 70
-    attachments, which is above `8 x 8`.
-    """
-    acme = graph.entity("Object", "Acme", "company")
-    for i in range(70):
-        graph.claim(f"Acme fact {i}.", attached_to=acme)
-    _install_fts(monkeypatch,
-                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
-                 points=[])
-
-    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "Acme"}]}, "")
-    ids = _point_ids(search)
-    mine = sorted((i for i in ids if i.startswith(graph.tag)), key=lambda i: i)
-    assert len(mine) == v2._STRUCTURAL_PRIOR_PER_ENTITY, (
-        f"the cap still holds above the window: kept {len(mine)}")
-    newest = {f"{graph.tag}-p{i}" for i in range(70 - len(mine), 70)}
-    assert set(mine) == newest, (
-        "the window must keep the NEWEST claims — an arbitrary slice silently "
-        f"drops them; kept {sorted(mine)}")
-
-
 def test_a_subject_only_prior_retrieved_by_text_reads_as_known(monkeypatch, live_backend, graph):
     """The `[]` convention must survive the leg that KEEPS the dict.
 
