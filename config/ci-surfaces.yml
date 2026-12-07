@@ -333,7 +333,8 @@ version: 1
 # above, which is where that reading is stated) — `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
-# the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
+# the `#13989` arming measurement — is `main`'s REGISTRATION as well (`#15135` landed it; it carried
+# no `durations` row on `main`, so the row this head holds is the 2026-12-07 sweep's) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
 # delta measured ON THAT BASE is that one added member and nothing retired (at this head both
@@ -512,8 +513,8 @@ version: 1
 # fold's reading, NOT this head's: at THIS head the pool delta and the `durations` delta are both
 # stated ONCE, in the head-delta paragraph above, and neither is re-derived here. The two
 # `durations` rows this clause used to credit to the PR — `tests/test_15097_one_walk.py` and
-# `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — are
-# `main`'s (`#15125` added the two `surfaces.core` ENTRIES; the `durations` rows are later still,
+# `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 ON `main`,
+# re-cut on this head by the 2026-12-07 sweep — are `main`'s (`#15125` added the two `surfaces.core` ENTRIES; the `durations` rows are later still,
 # from `8b572fd36669` / `#15120` — so `#15125` registered the files and did NOT give them weights).
 # ⛔ AN EARLIER CUT OF THIS SENTENCE
 # said the maps were "IDENTICAL row for row, zero keys differing", and a later one said they
@@ -522,8 +523,9 @@ version: 1
 # `#14916`'s added row and its four retirements are
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
-# `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, so neither is this delta's — the ONE `durations` key this delta moved on the
+# `durations` rows — the pair the paragraph above names, both at the flat default on `main` and
+# re-cut here by the sweep — and those are `main`'s rows as well, so neither is this delta's — the
+# ONE `durations` key this delta moved on the
 # base it was cut against was its own new row. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
@@ -723,8 +725,10 @@ version: 1
 # reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
-# ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
-# flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
+# ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row is in BOTH maps
+# (`main`'s reads the flat default; this head's is the 2026-12-07 sweep's re-cut — no figure quoted,
+# since a weight beside an ungraded row re-stales), so no KEY difference names it and the value move
+# is the sweep's, not this delta's — the `#8694` sentence above already says that row is not this lane's.
 # ⛔ THE CHAIN BEHIND THIS HEAD'S SPLIT, newest first, each step bound to the landing that took it:
 # `#15144`'s landing (`4926b9f369f51`, `#15163`) registered the
 # `tests/test_15144_filing_discipline.py` row in `durations` (`sdk`, at the default weight) and
