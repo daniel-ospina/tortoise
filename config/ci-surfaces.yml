@@ -538,7 +538,8 @@ version: 1
 # `#14916`'s added row and its four retirements are
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
-# `durations` rows — the pair the paragraph above names, both at the flat default — and those are
+# `durations` rows — the pair the paragraph above names, both re-cut by the 2026-12-07 sweep, so no
+# figure is quoted here — and those are
 # `main`'s rows as well, so neither is this delta's — and NO `durations` key moves here at all (the
 # keys-only-head, keys-only-main and VALUE-diff sets are all `[]`; this delta's addition is a
 # registration only, so it takes the flat `DEFAULT_FAST_WEIGHT`). The
