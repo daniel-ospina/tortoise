@@ -152,12 +152,20 @@ def test_the_real_gate_observes_exactly_the_legs_its_table_names(guard):
     """`needs:` and the `LEGS` heredoc describe the SAME set in the real workflow."""
     needs, legs = guard.gate_legs()
     assert set(needs) == legs
-    # 13 since #9984 added `ci-introduced-failure`: the required check consumes the
-    # introduced-failure verdict as one more leg, so a red verdict is a leg the gate
-    # observes and names (it is the one failure that can never be deferred, since
-    # deferring it would make the verdict ask itself).
-    # 14 since #15475 added `ruff` as a leg of its own (a lint-red PR can no longer
-    # merge) — the count moves WITH the workflow, which is what this arm is for.
+    # 14 since #15475 made `ruff` a required leg: a lint-red PR can no longer merge, so
+    # the aggregate observes it and the LEGS table decides what a non-`success` result
+    # MEANS for it (it is NOT deferrable — see python-ci.yml's DEFERRABLE_LEGS).
+    #
+    # 13 before that, since #9984 added `ci-introduced-failure`: the required check
+    # consumes the introduced-failure verdict as one more leg, so a red verdict is a leg
+    # the gate observes and names (it is the one failure that can never be deferred,
+    # since deferring it would make the verdict ask itself).
+    #
+    # This integer is a deliberate tripwire, not the real assertion: `set(needs) == legs`
+    # above is the guarantee, and it already reds if a leg is added to one half only. The
+    # count exists so a new leg costs one conscious edit here — a leg can arrive with both
+    # halves in sync and still be a gate-shape change worth reading. Bump it WITH the
+    # citation for whatever added the leg; never silence it.
     assert len(needs) == len(legs) == 14, (
         "python-ci-gate's claim changed shape — update the enumeration's "
         "coverage accounting for the new leg")

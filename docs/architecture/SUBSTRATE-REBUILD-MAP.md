@@ -323,7 +323,7 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4710`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38680` and `_file_human_approval`'s `:38722`, one line each in a file this population already
+`tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4602` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
@@ -335,9 +335,11 @@ tortoise/mcp_server.py` prints as `35 1` and which sits above both anchors; re-d
 each move rather than by adding a constant); `sdk.py:38180` is a
 ``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38211`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38680` in `record_decision` (opening `:38660`;
-`:38679` is the `:Source` line immediately above it) and `:38722` in `_file_human_approval`
-(opening `:38700`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+`:Document` docstring lines are `:38686` in `record_decision` (opening `:38666`;
+`:38685` is the `:Source` line immediately above it) and `:38728` in `_file_human_approval`
+(opening `:38706`)**) — ⛔ RE-MEASURED BY CONTENT at this head (both anchors took a `+6` fold
+above them; nothing grades these two numbers — the pin that did was deleted, `AGENTS.md`'s
+line-number-citation rule, `#15350` family) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
 insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 175 higher in this tree —
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
 `TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here against

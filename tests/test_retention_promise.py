@@ -180,7 +180,20 @@ SCATTER_ALLOWLIST: dict[str, str] = {
     # days"), i.e. measurement data about a hand-built test population — it states
     # no window the product promises, and cannot link the canonical doc for a
     # reason the doc has nothing to say about.
-    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — quotes a fixture's fabricated contradiction text, not a product window",
+    # #15446's fixture census / #15474's re-audit. The windows this record quotes
+    # (Datadog 15 vs 30 days, Stripe 3 vs 7 days, and three sibling pairs over other
+    # VENDORS' numbers) are the DELIBERATE CONTRADICTIONS the hand-built `ctrl-` pairs
+    # exist to carry — that is what makes them contradictions, and it is the fixture's
+    # payload rather than a promise this product makes. The file states none of its
+    # own: every window it names belongs to a third party. Exempting the file beats
+    # rewording a quoted observation to satisfy a lint.
+    #
+    # ⛔ ONE ENTRY (#15480). `origin/main` carried this key TWICE — #15474 and #15484
+    # each added the exemption independently — so a dict literal silently kept only the
+    # last reason and `ruff` F601 reddened the newly-required `ruff` leg on every PR.
+    # Merging this branch into that main tripled it. The reasons are equivalent; they
+    # are stated once, here.
+    "docs/evidence/15446-fixtures-in-prod/README.md": "evidence record — quotes vendor windows as the deliberate contradiction fixtures (a third party's numbers, not a promise of ours) and states no retention promise of its own",
     "supabase/migrations/20260906000001_graphs_deleted_at.sql": "additive schema-history migration comment",
     # #7435: the docs-lint baseline snapshot. Machine-generated data — every
     # "claim" it appears to make is a linter finding's quoted context, copied

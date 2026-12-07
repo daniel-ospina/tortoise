@@ -5692,11 +5692,11 @@ def test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses(tmp_pa
     # the `ubuntu-24.04` axis unmoved. Measured, not assumed: with `security.yml` taken back out of
     # the tree the same probe returns 78 / 89, and "take the file out" is the only edit that can
     # attribute the +3 to this PR rather than to the base.
-    # Re-derived 2026-12-07 (81 -> 82) for `#15475`: `python-ci.yml`'s `ruff` is one more
-    # checkout-only `ubuntu-latest` job, and its `runs-on:` line carries no label-quoting
-    # comment — so this row and the pre-strip `N / M` (92 -> 93) move by ONE together, the
-    # `ubuntu-24.04` axis unmoved. Measured, not assumed: with `ruff` taken back out of the
-    # tree the same probe returns 81 / 92.
+    # Re-derived again 2026-12-07 (81 -> 82) for `#15475`: `python-ci.yml`'s `ruff` job is ONE
+    # checkout-only `ubuntu-latest` job contributing ONE pre-strip line (bare `runs-on:`, no
+    # label-quoting comment), so the runbook's row and its pre-strip `N / M` (92 -> 93) moved by
+    # ONE together, the `ubuntu-24.04` axis unmoved. Measured, not assumed: the same probe with
+    # the `ruff` job taken back out of the tree returns 81 / 92.
     assert counts["ubuntu-latest"] == 82, (
         "the `ubuntu-latest` job count moved (the runbook states it as a dated measurement, and "
         "this arm is what makes 'dated' honest) — re-derive the table and this number together, do "
