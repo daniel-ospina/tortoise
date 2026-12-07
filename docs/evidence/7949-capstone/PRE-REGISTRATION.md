@@ -410,7 +410,7 @@ environments are recorded in the evidence log:
   They do not share a default and the CONTROL must not pretend they do: `:1217` (`_vet_enabled`) and
   `:1154` (`_classify_later_enabled`) treat unset as off, but `:1228` (`_value_gate_enabled`) routes
   to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
-  (`is_truthy("1" if raw is None else raw)`), and `:15614` ORs the result into `vet_enabled` — so
+  (`is_truthy("1" if raw is None else raw)`), and `:15619` ORs the result into `vet_enabled` — so
   leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
   treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
   `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
@@ -1078,7 +1078,7 @@ steps:
     - step: S2.3
       condition: >-
         the S2 map left at least one candidate's kind missing or `unclassified`, so
-        `_collect_classify_items` (tortoise/extractor_v2.py:14222, `def _collect_classify_items`) had an item to hand the classifier;
+        `_collect_classify_items` (tortoise/extractor_v2.py:14227, `def _collect_classify_items`) had an item to hand the classifier;
         when the map types every candidate the pass has no work and neither classify pass runs
       idle_evidence: >-
         the run's own classify surface reads enabled=true with empty s2/union, the receipt's
@@ -1207,7 +1207,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | 90 of 90 m2 baseline | `tests/eval/write_path/baselines/m2.json` at this `fixtures_hash` |
 | 53/37, 7/8, 5/9, 21/8 split counts | the per-session sums above, partitioned by §2.1 |
 | 9 of 15 shape coverage (60%) | §1.3, `is_positively_bare_definite_description` |
-| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14222-14244` (`_collect_classify_items`, the collector's item set), `:16710` and `:16863` (the two `if items:` gates, one per classify pass) |
+| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14227-14249` (`_collect_classify_items`, the collector's item set), `:16715` and `:16868` (the two `if items:` gates, one per classify pass) |
 | 148 / 433 (0.34180), 148 / 383 (0.38642) | `capstone-measured-e0fc940b.log`'s `E3 census` block: `e3 label=Point nodes=338 anchored=141`, `Object 50/0`, `Event 45/7`, no `Document` written (§10.1) |
 | 141/150 (0.940000), 159 turn rows, 29 operator Points | the same census block's `point composition` line — reported, NOT adopted as E3's denominator (§10.1) |
 | 5/25 (20%) vs 13/25 (52%) recovered; 0.4800 raw absolute on n=25 | §10 @ `ecc7bc8ca` (run 1 losses 80.0%/48.0%) and `capstone-measured-e0fc940b.log`'s E5 row (§10.2) |
@@ -2170,9 +2170,9 @@ the condition; the gate reads the declaration below instead of asserting eight.
 
 ### 11.1 The finding, and what it is not
 
-`_collect_classify_items` (`tortoise/extractor_v2.py:14222-14244`) collects only candidates whose kind
+`_collect_classify_items` (`tortoise/extractor_v2.py:14227-14249`) collects only candidates whose kind
 is **missing or the `unclassified` sentinel**. Both classify passes are gated on that list being
-non-empty — `if items:` at `:16710` (the S2 pass) and `:16863` (the post-S4 pass). So S2.3 has work **iff the S2 map left
+non-empty — `if items:` at `:16715` (the S2 pass) and `:16868` (the post-S4 pass). So S2.3 has work **iff the S2 map left
 something untyped** — and that is a property of the candidate set, not of the pipeline's health. A
 corpus whose map assigns a concrete kind to every candidate legitimately idles the pass.
 
@@ -2216,7 +2216,7 @@ evidence or its evidence issue.
    run log, so making a step conditional is a reviewed edit to a hash-pinned artefact rather than a
    lane's local choice. A log whose declaration the frozen record does not confirm is **refused**.
 
-**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16723`, `classify(S2) failed` / `:16874`, `classify(union) failed`) leaves
+**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16728`, `classify(S2) failed` / `:16879`, `classify(union) failed`) leaves
 the *same* empty `s2`/`union` block as an idle pass — `#9823` measured that. Accepting a bare empty
 block would therefore hand a **crashed** classify pass the same verdict as a pass with nothing to do,
 which is the fail-open shape a gate may not have. The failure is visible: the extractor appends
@@ -3850,6 +3850,11 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
 
 ### 10.51 — `#15456`'s review rounds re-rank the structural prior leg, charge its window per ENTITY and bound the seed READ (`+588`/−`14`, net `+574`, of which `+211` follows §10.50) and move every live cite at or above `:7758` (2026-12-07, `#15456`)
+> ⛔ **SUPERSEDED by §10.52.** The numbers below describe the head §10.51 names; the
+> `#15470` round-3 review residue then inserted `+9`/−`4` (net `+5`) at and above
+> `:3348`, moving every live cite at or above `:3452` once more. Kept as the record of
+> what THAT delta did — re-pointing it would make it describe a revision it never
+> recorded.
 
 - **Why it exists.** Four review findings against the structural prior leg, all landing on the same
   statement in `extractor_v2.py`:
@@ -3911,4 +3916,40 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   WHICH attached claims reach `classify_consolidation`'s candidate set (they stop transcript from
   starving the window, and stop an arbitrary subset being kept); the leg still decides nothing, so
   no registered bar moves with it.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
+
+
+### 10.52 — `#15470`'s round-3 review residue stops a shading failure un-counting seeds, and removes the dead `about_entities` default (`+9`/−`4`, net `+5`) (2026-12-07, `#15456`)
+
+- **Why it exists.** Two findings from the review at `10f648a1d5`'s parent, both in
+  `_structural_prior_rows`:
+  1. **a shading failure un-counted seeds the graph had ANSWERED.** The `except` wrapped the
+     query AND the row loop, and subtracted the label's whole seed count — so a raise AFTER
+     the graph answered (the malformed row the `try` exists to swallow) reported
+     `entities: 0` beside the rows that same label had already contributed. `answered`
+     (`:3348`, `:3385`) now gates the decrement: only the query's own failure means no seed of
+     that label was traversed. `test_a_shading_failure_does_not_un_count_the_seeds_it_read`
+     reds when the guard is removed; the sibling arm for a FAILED label
+     (`test_a_failed_label_does_not_count_its_seeds_as_traversed`) still holds the other way.
+  2. **a second producer of `about_entities` survived as a dead default.** The
+     `else: … setdefault("about_entities", [])` branch could not fire on the success path (the
+     shared read sets the key on every row it covers, empty included), and the only path that
+     could reach it — no projection configured, where the enrichment returns `None` rather
+     than an error — is unreachable because the leg reports `no projection` and traverses
+     nothing. Deleted; the failure path already reports instead.
+- **The measured shift.** `+9`/−`4` in hunks at `:3348` and `:3385` (the `answered` flag), the
+  `except` body at `:3452`, and a DELETION at `:3494` (the dead `setdefault`, `3` lines).
+  **Every live cite at or above old `:3452` moved `+5`**; cites between old `:3348` and
+  `:3451` moved `+1` or `+2`; cites below `:3348` did not move. The carriers this entry names
+  are re-cut in the same commit, in `docs/evidence/7949-capstone/README.md`,
+  `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES` and
+  `docs/00_index.md`, together with `result["classify_later"]` `:17548` and `result["vet"]`
+  `:17558`, and the per-surface flag/early-return cites the probe publishes.
+- **Scope of this re-derivation.** LIVE cites only, by the rule §10.51 states: §10's history
+  keeps the head each entry names, commit-pinned cites are untouched, and §10.51 is marked
+  SUPERSEDED rather than rewritten.
+- **What moved: cites, and no criterion value.** No metric, denominator, threshold, class set,
+  corpus pin, split or salience pin is touched. Item 1 changes what the leg REPORTS about its
+  own reads; item 2 removes an unreachable default. The leg still decides nothing, so no
+  registered bar moves with it.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.

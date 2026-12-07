@@ -1324,7 +1324,10 @@ def test_a_failed_label_does_not_count_its_seeds_as_traversed(monkeypatch, live_
             return self._inner.ro_query(cypher, *args, **kwargs)
 
         def query(self, *args, **kwargs):
-            return self._inner.query(*args, **kwargs)
+            # `_query`, the post-sweep private spelling: an untyped `.query(` receiver
+            # is NEW residue to `tools/sdk_privatise.py`, which reds the required
+            # `surface-guard` leg (same reason the other doubles pass through this way).
+            return self._inner._query(*args, **kwargs)
 
         def _query(self, *args, **kwargs):
             return self._inner._query(*args, **kwargs)
@@ -1347,3 +1350,57 @@ def test_a_failed_label_does_not_count_its_seeds_as_traversed(monkeypatch, live_
         "only the Object bucket was traversed (2 buckets offered); a failed label's "
         f"seeds are not coverage — got {report!r}")
     assert attached in _point_ids(search), "the answered label's prior still arrives"
+
+
+def test_a_shading_failure_does_not_un_count_the_seeds_it_read(
+        monkeypatch, live_backend, graph):
+    """A raise AFTER the graph answered does not un-read the label's seeds.
+
+    The sibling arm above covers a label whose QUERY failed. This one covers the
+    other half, which has the opposite answer: the shading loop lives inside the
+    same `try` (so one malformed row cannot abort a capture), so a raise there
+    arrives at the same `except` — after the graph ANSWERED. Subtracting the
+    label's whole seed count there reports `entities: 0` beside the rows that label
+    had already contributed: the record reading as narrower than what it shipped.
+
+    FALSIFIER — value: `entities` after a shading raise on the only label that ran.
+    Delete the `answered` guard and it reads 0 with `ran: True` beside it.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    graph.claim("Acme debugs daily.", attached_to=acme)
+
+    class _ShortRow:
+        """Answers the traversal with a zero-length row: `r[0]` raises IndexError."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def ro_query(self, cypher, *args, **kwargs):
+            if "CALL" in str(cypher) and "(e:Object)" in str(cypher):
+                return type("R", (), {"result_set": [()]})()
+            return self._inner.ro_query(*args, **kwargs)
+
+        def query(self, *args, **kwargs):
+            # `_query`, the post-sweep private spelling: an untyped `.query(` receiver
+            # is NEW residue to `tools/sdk_privatise.py`, which reds the required
+            # `surface-guard` leg (same reason the other doubles pass through this way).
+            return self._inner._query(*args, **kwargs)
+
+        def _query(self, *args, **kwargs):
+            return self._inner._query(*args, **kwargs)
+
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[])
+    sdk = _SDK(graph.proj)
+    sdk._get_proj = lambda: type("P", (), {"g": _ShortRow(graph.proj.g)})()
+
+    search = v2.search_graph(sdk, {"entities": [{"name": "Acme"}]}, "")
+
+    report = search["structural_prior"]
+    assert "IndexError" in (report["error"] or ""), (
+        f"this arm needs the shading raise to be the reported failure; got {report!r}")
+    assert report["ran"] is True, f"the graph answered; got {report!r}"
+    assert report["entities"] == 1, (
+        "the label's seed WAS traversed — the graph answered — so a raise while "
+        f"shading its rows must not subtract it; got {report!r}")

@@ -3345,6 +3345,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # order. One row per (point, seed) pair is the query's own grain.
             "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, e.id"
         )
+        answered = False
         try:
             # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
             # GRAPH.QUERY — the verb that CREATES the named graph when it does
@@ -3381,6 +3382,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # that wording uses a projection whose read raises). Between the two, a run
             # that answered one label and failed another is PARTIAL and says so.
             report["ran"] = True
+            answered = True
             # ⛔ The shading is INSIDE the `try` on purpose: an `IndexError` on a
             # short row, or a result set that raises while iterating, would
             # otherwise escape this leg and abort the capture — the docstring's
@@ -3447,7 +3449,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                         per_seed.setdefault(eid, []).append((charge_key, rid))
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
-            report["entities"] -= len(ids)  # a failed label traversed none of its seeds
+            # ⛔ ONLY the QUERY's own failure means none of this label's seeds were
+            # traversed. A raise inside the shading loop comes AFTER the graph
+            # answered, so its rows are already in `found` and `report["rows"]`;
+            # subtracting every seed there reported `entities: 0, rows: n` — the
+            # record reading as narrower than the rows it shipped.
+            if not answered:
+                report["entities"] -= len(ids)
             continue
     # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, ON EACH ROW'S OWN KEY. The graph window
     # above is exact (correlated `CALL ... ORDER BY ... LIMIT`), so this is the
@@ -3491,9 +3499,6 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                      "rows' attachment sets are UNMEASURED, not absent")
         report["error"] = (f"{report['error']}; {_rows_msg}"
                            if report["error"] else _rows_msg)
-    else:
-        for _row in rows:
-            _row.setdefault("about_entities", [])
     report["rows"] = len(rows)
     # ⛔ PRESENT AND BOOLEAN ON EVERY PATH, like `seeds_capped`: initialised `False` in
     # the literal above and flipped here, because a key that exists only on a truncated
