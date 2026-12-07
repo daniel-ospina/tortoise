@@ -315,7 +315,7 @@ def knn_rows(client, graph, probe_vector, k=3):
     """Rows a KNN probe returns — the H3 detector for a VECTOR index.
 
     ⛔ Presence is not population, and for a vector index this is the ONLY probe that
-distinguishes them: #7846 §1 measured an ``OPERATIONAL`` index answering 0 rows over a
+    distinguishes them: #7846 §1 measured an ``OPERATIONAL`` index answering 0 rows over a
     graph whose embeddings were plain float lists. The query vector is a REAL document's
     embedding, so under cosine similarity the nearest neighbour is that document and a
     populated index cannot answer with nothing.

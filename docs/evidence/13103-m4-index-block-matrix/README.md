@@ -302,6 +302,11 @@ is, and each is named so a later lane can tell what produced these logs:
 - `build_other_tenant` was rewritten from the `falkordb` writer to a raw `execute_command` with a
   literal `UNWIND` — measurement-neutral: it builds the bystander's scenery, and nothing in it is
   timed;
+- `build()` in `fulltext_restore_cost.py` — the function that shapes every arm's MEASURED payload —
+  collapsed its two `writer.query` branches into one call with a concatenated `embedding_clause`,
+  in the same commit as the rewrite above. ⚠️ Measurement-neutral, and worth naming precisely
+  because this one is NOT bystander scenery: the built cypher is identical on both branches, and
+  every committed arm reaches it through the same `prepare(..., with_embeddings=True)`;
 - the two empty-sample / elevation refusals in §7 (and §9's note on the first) did not exist yet.
 
 ⚠️ The JSON key `dump_mb` is **retained, not a leftover**: it is a MiB figure under a MiB-ish name,

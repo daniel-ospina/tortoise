@@ -8,8 +8,11 @@ and hands that leg to M4.
 
 ``docs/evidence/12766-fulltext-restore/`` settled the fulltext leg and found that it
 **does** block (0.405 s restore / 358.9 ms bystander at 20 000 nodes, against a 0.011 s /
-8.8 ms index-free floor) but ~7x cheaper than the vector index was. That record names two
-things it could **not** do, and this harness exists for exactly those:
+8.8 ms index-free floor). ⚠️ That record puts the gap at **~7x**, but it measured the two
+indexes on DIFFERENT engines and payloads and says so — the figure is a direction, not a
+multiplier, and this record measures **5.45x** like-for-like (see 1. below). Quoting the
+~7x as a finding here would repeat the over-read this harness exists to correct. That
+record names two things it could **not** do, and this harness exists for exactly those:
 
 1. **Its vector comparison row is cross-engine and cross-payload.** #7846 measured the
    vector index on graph module **42201 over a 9.66 MB payload**; #12766 measured fulltext
