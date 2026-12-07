@@ -50,7 +50,11 @@ WHAT THIS PINS
    exist, the excluded module must be named OUTSIDE that list, and the list must
    not have been widened to include it. A widened list reds here (a module that
    does read the edge) and a NARROWED one reds too (the sentence would then claim
-   the lane over a smaller measurement than the one it states).
+   the lane over a smaller measurement than the one it states). Each sentence must
+   also state the scope it was measured over: `ranking.py` named as OUTSIDE the
+   file list, the recall door named as the reading path, and the LANE named. This
+   is the arm that is RED before the fix and GREEN after it — a test that passes
+   without the fix proves nothing.
    ⛔ The RE-RUN arm that lived here (`test_the_quoted_command_is_true_over_the_
    files_it_names`) was DELETED: it asserted that a quoted `rg -n 'aboutObject'`
    returns zero matches, and that made the TEST's subject the documents' prose —
@@ -59,25 +63,22 @@ WHAT THIS PINS
    the documentation-measuring class `AGENTS.md` deletes (`#15350` family). Nothing
    about the RULING is lost: it is the read sites that decide it, and those are
    graded by `tests/test_7948_about_object_read_sites.py`, which resolves each row
-   against the tree.
-2. `test_the_claim_names_the_module_it_excludes` — each sentence must state the
-   scope it was measured over: `ranking.py` named as OUTSIDE the file list, the
-   recall door named as the reading path, and the LANE named. This is the arm
-   that is RED before the fix and GREEN after it — a test that passes without the
-   fix proves nothing.
-3. `test_no_document_asserts_the_unscoped_claim` — the presence arms above cannot
+   against the tree. ⚠️ The two documents' quoted-command VERDICT was corrected in
+   the same change (#15474): both now state the 2026-09-23 result AND that a
+   re-run at `1ee18759234e` exits 0 with two PROSE hits, no read site.
+2. `test_no_document_asserts_the_unscoped_claim` — the presence arm above cannot
    catch a SECOND copy of the sentence elsewhere in the same document (that is
    how the extractor document carried it twice: a §13.6 verdict line and a §13.8
    answer). So the unscoped assertion is pinned as an ABSENCE, over the WHOLE TEXT
    of every document in `CLAIMS` (a per-line scan cannot see a reflowed copy). RED
    at the pre-fix head on both extractor lines.
-4. `test_the_excluded_module_really_reads_the_edge` — non-vacuity for arms 2 and
-   3: the named exclusions must actually read the edge, at HEAD, and must do it
+4. `test_the_excluded_module_really_reads_the_edge` — non-vacuity for arms 1 and
+   2: the named exclusions must actually read the edge, at HEAD, and must do it
    the WAY the sentences say (`ABOUT_EDGE_TYPES` joined into the query;
    `_ABOUT_TYPES` used inside each `recall_state` reader). Names alone would let a
    dead constant stand behind a citation.
 5. `test_the_widening_guard_fires_on_a_widened_file_list` — non-vacuity for arm
-   2's own widening guard, which compares path COMPONENTS: a measurement widened
+   1's own widening guard, which compares path COMPONENTS: a measurement widened
    to `tortoise/ranking.py` must be caught. The pre-fix spelling compared raw
    tokens, so that guard could never fire (fail-open; #9426 review P2).
 
@@ -86,7 +87,7 @@ NOT promised:
   (`tests/test_7948_about_object_read_sites.py`); this file pins the SCOPE of the
   headline sentences only, so it is independent of how many rows the table ends
   up carrying and does not have to be re-cut when that number moves. That is why
-  arm 3 pins the CLAIM SHAPE (`the primary search path does not read`) and not
+  arm 1 pins the CLAIM SHAPE (`the primary search path does not read`) and not
   the surrounding numerals.
 - The presence arms assert PRESENCE only, so an edit that says more than the
   minimum (a fuller citation, a re-derived count) stays green. The absence arm is
@@ -177,7 +178,7 @@ UNSCOPED_CLAIM_RE = re.compile(
 
 #: The three modules every copy of the claim quotes as the WHOLE of what was
 #: measured (the prose says so: *"the three files quoted below are the whole of
-#: what was measured"*). Parsing the list out of the sentence (arm 1) is what
+#: what was measured"*). Parsing the list out of the sentence is what
 #: keeps the claim re-runnable; this constant is what keeps it the SAME
 #: measurement — a list narrowed to one module would still re-run cleanly and
 #: still assert the lane, so nothing else here would notice that the sentence had
@@ -233,8 +234,10 @@ def _measured_files_include_excluded(files: list[str]) -> bool:
     was `EXCLUDED_MODULE not in files`, which is fail-open: a widened measurement
     writes `tortoise/ranking.py`, and that token is not equal to `"ranking.py"`,
     so the very event the arm exists to catch — "the claim's measured file list
-    now contains `ranking.py`" — sailed through it. Only arm 1 masked that, and
-    only for as long as `aboutObject` stays a literal in `ranking.py`.
+    now contains `ranking.py`" — sailed through it. The re-run arm that used to
+    mask this is deleted, so
+    `test_the_widening_guard_fires_on_a_widened_file_list` grades the comparison
+    directly rather than relying on a sibling.
     """
     return any(Path(f).name == EXCLUDED_MODULE for f in files)
 
