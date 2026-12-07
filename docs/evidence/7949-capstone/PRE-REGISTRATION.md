@@ -3852,8 +3852,9 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 ### 10.51 — `#15456`'s review rounds re-rank the structural prior leg, charge its window per ENTITY and bound the seed READ (`+588`/−`14`, net `+574`, of which `+211` follows §10.50) and move every live cite at or above `:7758` (2026-12-07, `#15456`)
 
 > ⛔ **SUPERSEDED by §10.52.** The numbers below describe the head §10.51 names; the
-> `#15470` round-3 review residue then inserted `+9`/−`4` (net `+5`) at and above
-> `:3348`, moving every live cite at or above `:3452` once more. Kept as the record of
+> `#15470` round-3 review residue then inserted `+9`/−`4` at and above `:3348`, moving cites
+> by `+1`/`+2` (up to old `:3450`), `+8` (old `:3451`-`:3496`) and `+5` (old `:3497` and above) —
+> see §10.52 for the measured bands. Kept as the record of
 > what THAT delta did — re-pointing it would make it describe a revision it never
 > recorded.
 
@@ -3939,8 +3940,11 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
      nothing. Deleted; the failure path already reports instead.
 - **The measured shift.** `+9`/−`4` in hunks at `:3348` and `:3385` (the `answered` flag), the
   `except` body at `:3452`, and a DELETION at `:3494` (the dead `setdefault`, `3` lines).
-  **Every live cite at or above old `:3452` moved `+5`**; cites between old `:3348` and
-  `:3451` moved `+1` or `+2`; cites below `:3348` did not move. The carriers this entry names
+  **The bands are measured, not rounded:** cites below old `:3348` did not move; `3348`-`3383`
+  moved `+1`; `3384`-`3450` moved `+2`; `3451`-`3496` moved **`+8`** (the `except`-body insertion
+  lands there); at or above old `:3497` moved `+5`. The boundary is `3497`, NOT `3452` — a cite
+  at old `:3451` moved `+8`, and rounding the band to `+5` from `:3452` is what produced the
+  round's mis-cuts. The carriers this entry names
   are re-cut in the same commit, in `docs/evidence/7949-capstone/README.md`,
   `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES` and
   `docs/00_index.md`, together with `result["classify_later"]` `:17548` and `result["vet"]`
