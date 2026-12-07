@@ -285,6 +285,16 @@ measurements are unaffected; a fresh run prints MiB and refuses rather than prin
 
 ## 9. What is NOT measured (residuals, stated rather than assumed)
 
+- ⛔ **There is no `RANGE` arm, so the range half of the §7 leg is NOT settled here.** The leg this
+  record answers is stated in `SEARCH-ARCHITECTURE.md` §7 as *"if a kept `db.idx.fulltext` — **or a
+  range** — index blocks a restore the way the vector index did"*, and `ARMS` carries four arms over
+  **VECTOR** and **FULLTEXT** only (`index_block_matrix.py`, `ARMS`). The ✅ in §7 was narrowed to the
+  fulltext half for this reason. What the range index actually costs is where it was measured, and
+  it is **partial**: #12766 §10 measures the range block at **90 000 nodes** (329 ms window, 217.6 ms
+  caught) and only calls 20 000 *consistent* with a block (80 ms window, 15.3 ms caught), and #12768
+  records that a payload-carried range index **answers short** after a restore — a correctness
+  surface that outranks the scheduling one this record is about. A later lane that needs the range
+  number should read those two, not this table.
 - **The 5 000-node fulltext block is undersampled** — see the ⚠️ in §3. The 50 ms poll bounds
   resolution, so blocks under ~100 ms are caught only by luck.
 - **The during-restore block is 0–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the

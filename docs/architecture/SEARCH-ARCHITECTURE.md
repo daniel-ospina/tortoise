@@ -552,8 +552,9 @@ scheduling question, not a feasibility one — *for the vector index***, which i
 removes. ⚠️ **The window KEEPS the fulltext index in the graph** (decision item 2, §6.2), so the index that
 stays is exactly the one that record did not measure: if a kept `db.idx.fulltext` — or a range — index blocks
 a restore the way the vector index did, then the window is a feasibility question again, and that leg is
-**M4's** to settle rather than this document's to assume. ✅ **M4 has now settled it — a kept fulltext index
-does block, and it is the CHEAPER index:** `docs/evidence/13103-m4-index-block-matrix/` measures all four arms
+**M4's** to settle rather than this document's to assume. ✅ **M4 has now settled the FULLTEXT half
+of it** — a kept fulltext index does block, and it is the CHEAPER index:
+`docs/evidence/13103-m4-index-block-matrix/` measures all four arms
 on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander issuing a real query on a
 **different graph**. At 20 000 nodes the other tenant is blocked **319.0 ms** by the kept fulltext index
 against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks
@@ -572,6 +573,14 @@ owns**, so it is a candidate remedy, not a settled one — the mechanism would b
 `restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
+
+⚠️ **The ✅ above covers the FULLTEXT half of that leg and NOT the range half.** The matrix carries no
+`RANGE` arm (§9 residual of the record), so *"the index that stays is exactly the one that record did
+not measure"* is now fully answered for `db.idx.fulltext` and only partially for a range index. The
+range answer stays where it was actually measured, and it is partial: #12766 §10 (a 90 000-node range
+block, 329 ms window / 217.6 ms caught, and *consistent* with — not measured as — a block at 20 000
+nodes) and #12768 (a payload-carried range index answers **short** after a restore — a correctness
+surface that outranks this scheduling one). Nothing here should be read as closing the range leg.
 
 **The unit of RESIDENCY is a CLOSED component, not a node.** A pinned hub whose neighbours were evicted
 pays for the node and still cannot complete the walk. Pinning closed neighbourhoods (1–2 hops) also
