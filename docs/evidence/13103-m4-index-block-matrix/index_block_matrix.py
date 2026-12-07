@@ -34,8 +34,10 @@ record names what it could **not** do, and this harness exists for exactly those
 The four arms, all KEPT across ``DUMP -> DEL -> RESTORE``:
 
     A  noindex          no index at all — the floor
-    B  vector-kept      CREATE VECTOR INDEX (the index §7/§12.1c REMOVES)
-    C  fulltext-kept    CREATE FULLTEXT INDEX (the index §7 decision item 2 KEEPS)
+    B  vector-kept      CREATE VECTOR INDEX (the index SEARCH-ARCHITECTURE §7 /
+                        STORAGE-ARCHITECTURE §12.1c REMOVES)
+    C  fulltext-kept    CREATE FULLTEXT INDEX (the index SEARCH-ARCHITECTURE §7
+                        decision item 2 KEEPS)
     D  both-kept        both — the arm nobody has measured
 
 ⛔ **The payload carries prose, search keys AND a 384-dim ``vecf32`` embedding in every

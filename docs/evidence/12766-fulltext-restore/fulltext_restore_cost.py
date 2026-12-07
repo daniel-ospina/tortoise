@@ -12,9 +12,9 @@ So this harness measures exactly that, in the #7846 record's shape
 (``docs/evidence/7846-indexed-graph-restore/README.md``) so the numbers are comparable:
 
     noindex            the FLOOR — same graph, same payload, no index at all
-    fulltext-kept      the index present across DUMP -> DEL -> RESTORE   (the §7 question)
+    fulltext-kept      the index present across DUMP -> DEL -> RESTORE   (the SEARCH-ARCHITECTURE.md §7 question)
     fulltext-dropped   dropped BEFORE the dump, re-created after         (the mitigation)
-    range-kept         the same question for a RANGE index (§7 names both)
+    range-kept         the same question for a RANGE index (SEARCH-ARCHITECTURE.md §7 names both)
     range-dropped      its mitigation
 
 ``VECTOR`` is supported as an index KIND by ``create_index``/``drop_index`` so a
@@ -22,14 +22,13 @@ like-for-like same-engine comparison can be built on top of this module
 (``docs/evidence/13103-m4-index-block-matrix/``); this harness's own arms stay
 text-only, because ``build()`` writes no embedding unless ``with_embeddings`` is asked
 for — the committed logs in ``docs/evidence/12766-fulltext-restore/README.md`` §9 are
-unchanged by that keyword. (⛔ **Section-reference convention in this file: a §N here is
-NEVER a bare number — the document is named inline at every use.** ``SEARCH-ARCHITECTURE.md``
-§7 for the architecture leg; ``docs/evidence/7846-indexed-graph-restore/README.md`` §1 for the
-populated-index gate; this record's README §4 for the bystander and this record's README §9
-for the committed logs. A bare §N was ambiguous here three ways round — this docstring cites
-BOTH records' READMEs, and this paragraph has just named the 13103 directory, whose own §3 IS
-a Results section and whose committed logs are the EMBEDDING runs, i.e. the opposite of
-keyword-neutral.)
+unchanged by that keyword. (⚠️ **Three documents' sections are in play in this file**, so
+each reference names its own: ``SEARCH-ARCHITECTURE.md`` §7 for the architecture leg,
+``docs/evidence/7846-indexed-graph-restore/README.md`` §1 for the populated-index gate, and
+*this record's* README for §4 (the bystander) and §9 (the committed logs). ⛔ Do not add a bare
+`§N` here — this docstring cites BOTH records' READMEs, and this paragraph has just named the
+13103 directory, whose own §3 IS a Results section and whose committed logs are the EMBEDDING
+runs, i.e. the opposite of keyword-neutral.)
 
 Every arm reports: DUMP / DEL / RESTORE step timings, the WHOLE cycle wall time, the worst
 bystander ``PING`` sampled on a second socket throughout, the post-restore index status and
@@ -435,7 +434,7 @@ def _timed(fn, *args):
 def cycle(client, graph, arm, kind, nodes, ready_docs):
     """DUMP -> DEL -> RESTORE (-> re-create when dropped), timed step by step.
 
-    The bystander spans the WHOLE cycle, in both arms — the §7 sentence is about a window
+    The bystander spans the WHOLE cycle, in both arms — the SEARCH-ARCHITECTURE.md §7 sentence is about a window
     of silence around the restore, not about the ``RESTORE`` command in isolation, and a
     cost that merely MOVED (e.g. into the re-create) would be invisible if it were only
     sampled around the restore.
@@ -475,7 +474,7 @@ def cycle(client, graph, arm, kind, nodes, ready_docs):
         # The WHOLE cycle, wall clock: DUMP through the last step this arm needs. Timed
         # here, not summed from the steps, so inter-step overhead cannot go missing.
         result["cycle_s"] = round(time.perf_counter() - cycle_started, 3)
-    # ⚠️ read the bystander AFTER its thread is joined (§4).
+    # ⚠️ read the bystander AFTER its thread is joined (this record's README §4).
     result.update(bystander.summary())
     if not bystander.latencies:
         # ⛔ A VACUOUS PASS, refused. `worst_ms` returns 0.0 for an empty sample set, so an

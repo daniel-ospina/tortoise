@@ -44,11 +44,11 @@ arm's cycle — not one baseline stretched across all four. The per-arm values a
 
 ## 1. The leg this settles, and why it was still open
 
-> ⛔ **Section-reference convention in this file.** A `§N` written bare refers to a section of
-> **this** README. A reference to another document names it (`SEARCH-ARCHITECTURE.md` §7,
-> `STORAGE-ARCHITECTURE.md` §12.1c). The two collide only on §7, which exists in both — this
-> README's §7 is "Reproducing" (the exit codes and the refusals), while the *leg* this record
-> answers lives in `SEARCH-ARCHITECTURE.md` §7.
+> **On section references.** A reference to another document names it in place
+> (`SEARCH-ARCHITECTURE.md` §7, `STORAGE-ARCHITECTURE.md` §12.1c). A bare `§N` in this README is
+> one of *this* file's own sections — ⚠️ except that both §7s are in play: this README's §7 is
+> "Reproducing" (the exit codes and the refusals), while the *leg* this record answers lives in
+> `SEARCH-ARCHITECTURE.md` §7 and is always named.
 
 `docs/architecture/SEARCH-ARCHITECTURE.md` §7's window **removes** the vector index from the graph
 (`docs/architecture/STORAGE-ARCHITECTURE.md` §12.1c) and **KEEPS** the fulltext index
@@ -142,7 +142,7 @@ Four readings:
    0.541 / 2.308 / 14.270 s — **+2.5 % / +6.7 % / +7.5 %** (from the unrounded log values;
    subtracting the 3-dp rounded figures would read +2.7 % at the low end), mildly super-additive at
    the larger sizes and never multiplicative. So keeping the fulltext index costs *on top of*
-   whatever the vector index costs, and removing the vector index (as §12.1c does) leaves the
+   whatever the vector index costs, and removing the vector index (as `STORAGE-ARCHITECTURE.md` §12.1c does) leaves the
    fulltext cost standing rather than absorbing it.
 4. **The cost is real at the top of the range.** 319 ms is a tail-latency event for every other
    tenant; **1.57 s at 90 000 nodes is not small**, and at that size the fulltext arm's own idle
@@ -206,10 +206,10 @@ vector index did; it is simply the cheaper of the two.
 That does **not** make "drop the fulltext index from the graph" the change the measurement
 supports, and the distinction is the point of this section:
 
-- **Moving text search out of the graph** (the §12.1c treatment the vector index gets) would be a
+- **Moving text search out of the graph** (the `STORAGE-ARCHITECTURE.md` §12.1c treatment the vector index gets) would be a
   real cost: fulltext search currently runs in-engine over the resident graph, and relocating it
   means a second text index with its own write path, its own consistency question and its own
-  fetch. **This record does not recommend that**, and it would be a **reopen of §6.2 decision item
+  fetch. **This record does not recommend that**, and it would be a **reopen of `SEARCH-ARCHITECTURE.md` §6.2 decision item
   2** argued on the issue — not a change this lane made.
 - **The cheap lever was measured by #12766, on THAT RECORD's payload — not on this one.** Dropping
   the fulltext index *before the `DUMP`* took the bystander to **10.6 ms / 41.2 ms** there, because
@@ -356,8 +356,8 @@ refuses rather than printing `—` or a non-elevated block.
 - **There is no `RANGE` arm, so the range half of the `SEARCH-ARCHITECTURE.md` §7 leg is NOT settled here.** The leg this
   record answers is stated in `SEARCH-ARCHITECTURE.md` §7 as *"if a kept `db.idx.fulltext` — **or a
   range** — index blocks a restore the way the vector index did"*, and `ARMS` carries four arms over
-  **VECTOR** and **FULLTEXT** only (`index_block_matrix.py`, `ARMS`). The ✅ in §7 was narrowed to the
-  fulltext half for this reason. What the range index actually costs is where it was measured, and
+  **VECTOR** and **FULLTEXT** only (`index_block_matrix.py`, `ARMS`). The ✅ in `SEARCH-ARCHITECTURE.md` §7 was narrowed to
+  the fulltext half for this reason. What the range index actually costs is where it was measured, and
   it is **partial**: #12766 §10 measures the range block at **90 000 nodes** (329 ms window, 217.6 ms
   caught) and only calls 20 000 *consistent* with a block (80 ms window, 15.3 ms caught), and #12768
   records that a payload-carried range index **answers short** after a restore — a correctness
