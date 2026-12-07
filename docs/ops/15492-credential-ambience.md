@@ -191,8 +191,9 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
 - **Not test bloat.** One test per behaviour, at the coarsest grain: `run` refuses a non-disposable
   store; `run` puts the disposable credential and endpoint in force (for a child that `cd`s); and the
   one failure that may discard a minted tenant's token is the deliberate refusal (a data-loss
-  invariant — a stranded, interrupted or non-zero-exit mint that SAVED a credential keeps the only
-  copy of its recovery token; a same-team refusal does not leave a production credential in `/tmp`). The scope half is pinned by
+  invariant — a stranded, interrupted or non-zero-exit mint that wrote key material keeps the only
+  copy of its recovery token, including the producer's own pre-rename `credentials.json.tmp-*`; a
+  same-team refusal does not leave a production credential in `/tmp`). The scope half is pinned by
   `test_tenancy_spine.py`, not re-proved.
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.

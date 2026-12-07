@@ -256,22 +256,32 @@ def _mint(argv: list[str]) -> int:
         try:
             completed = subprocess.run(cmd, cwd=tmp, env=env, check=False)
         except BaseException:
-            # ⛔ A Ctrl-C (or a supervisor's SIGINT) can land AFTER the producer saved the
-            # credential — that write is its LAST step, so the multi-second region where an interrupt
-            # actually arrives is here, not around `_plant`. Read the store before the `finally`
-            # decides the directory has nothing to lose; `read_store` never raises, and `keep` is set
-            # before the (fallible) warning.
-            if read_store(tmp / ISOLATED_STORE):
+            # ⛔ A Ctrl-C (or a supervisor's SIGINT) can land AFTER the producer wrote the credential
+            # — that write is its LAST step, so the multi-second region where an interrupt actually
+            # arrives is here, not around `_plant`. Look for key material before the `finally`
+            # decides the directory has nothing to lose; `keep` is set before the (fallible) warning.
+            if (material := _stranded_material(tmp)) is not None:
                 keep = True
-                _keep_stranded(tmp / ISOLATED_STORE,
-                               Refused("the signup producer was interrupted"))
+                _keep_stranded(material, Refused("the signup producer was interrupted"))
             raise
         minted = read_store(tmp / ISOLATED_STORE)
-        if not minted or not minted.get("api_key"):
+        material = _stranded_material(tmp)
+        if material is None:
             # Nothing to lose: no credential was saved, so the temp dir may go.
             raise Refused(
                 "the signup producer did not produce a usable credential "
                 f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
+        if not minted or not minted.get("api_key"):
+            # ⛔ Key material exists but is not at the final name: `signup` writes
+            # `credentials.json.tmp-<uuid>` (0600, the FULL config — key AND recovery token) and only
+            # then `os.replace`s it, so a kill inside that window leaves the tenant's only copy under
+            # the temp name. Reporting "nothing was written" there would discard it.
+            keep = True
+            _keep_stranded(material, Refused("the signup producer did not finish renaming its "
+                                             "credential into place"))
+            raise Refused(
+                "the signup producer minted a credential but did not finish writing it into place "
+                f"— it is in {material}, not planted")
         if completed.returncode != 0:
             # ⛔ The producer SAVED the credential and then exited non-zero — it does that when its
             # own stdout dies after `os.replace` (`tortoise/__main__.py::_cmd_signup` prints on the
@@ -304,6 +314,22 @@ def _mint(argv: list[str]) -> int:
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _stranded_material(tmp: Path) -> Path | None:
+    """The producer's key material in the isolated HOME — the store, or its pre-rename temp.
+
+    `signup` writes `credentials.json.tmp-<uuid>` (0600, the full config: `api_key` AND
+    `signup_token`) and only THEN `os.replace`s it into place; a kill inside that window leaves the
+    freshly minted tenant's only copy under the temp name. Testing the final name alone reads that as
+    "nothing was saved" and discards it. Never raises.
+    """
+    try:
+        candidates = sorted(p for p in (tmp / ISOLATED_STORE.parent).glob("credentials.json*")
+                            if p.is_file())
+    except OSError:
+        return None
+    return candidates[0] if candidates else None
 
 
 def _keep_stranded(store: Path, exc: BaseException) -> None:

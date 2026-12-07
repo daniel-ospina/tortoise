@@ -201,3 +201,19 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     with pytest.raises(KeyboardInterrupt):
         scratch_tenant.main(["init", "--force"])
     assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+
+    # (f) the kill lands INSIDE the producer's pre-rename window: `signup` writes
+    #     `credentials.json.tmp-<uuid>` (0600, key AND recovery token) and only then `os.replace`s
+    #     it, so the only copy is under the temp name. It must not be read as "nothing was saved".
+    def killed_before_rename(cmd, cwd, env, check):
+        homes["home"] = pathlib.Path(env["HOME"])
+        store = homes["home"] / ".tortoise"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "credentials.json.tmp-deadbeef").write_text(
+            json.dumps({"api_key": "tt_tmp_only", "signup_token": "tok"}))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", killed_before_rename)
+    with pytest.raises(KeyboardInterrupt):
+        scratch_tenant.main(["init", "--force"])
+    assert list((homes["home"] / ".tortoise").glob("credentials.json*"))
