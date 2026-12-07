@@ -201,6 +201,11 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     committed = json.loads(ARTIFACT.read_text())
     counts = committed["written_counts"]
     assert set(counts) >= {"direct", "mediated", "none"}, counts
+    # ⛔ Key presence alone is not the property this row exists for: a FLATTENED column
+    # (`{"direct": 0, "mediated": 0, "none": 49}`) would pass it while the direct edge the
+    # docstring above is about had vanished. Both carryings must still occur — a non-zero
+    # check, not a remembered count.
+    assert counts["direct"] and counts["mediated"], counts
     assert sum(v for k, v in counts.items() if not k.startswith("UNMEASURED")) == \
         committed["population"]["declared"], (
         "every declared row must have exactly one `written` cell — an "
