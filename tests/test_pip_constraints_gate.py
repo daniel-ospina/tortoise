@@ -155,6 +155,23 @@ def _tree(
     return root
 
 
+def _arm_dir(tmp_path: Path, prefix: str, ordinal: int) -> Path:
+    """A per-arm tree directory named by the arm's ORDINAL, never by ``hash()``.
+
+    ⛔ ``hash()`` of a ``str`` is SALTED PER PROCESS (``PYTHONHASHSEED``), so
+    ``abs(hash(body)) % 100000`` gave each arm an arbitrary bucket: 40 arms over
+    100000 buckets collide with probability ~0.75% per run, and a collision lands
+    the SECOND arm's ``_tree()`` on the FIRST arm's tree (``.github`` is mkdir'd
+    without ``exist_ok``, so it surfaces as a bare ``FileExistsError`` — measured
+    on #15491's ``test (d)``, reproduced at ``PYTHONHASHSEED=199``, bucket 31772).
+    Making that mkdir idempotent instead would be WORSE: the second arm would then
+    be asserted against a tree the first arm had already mutated. The arms are a
+    literal tuple, so its index is stable, unique by construction, and readable in
+    a failure.
+    """
+    return tmp_path / f"{prefix}{ordinal}"
+
+
 def _verdict(root: Path, capsys) -> tuple[int, str]:
     rc = GATE.main(["--repo-root", str(root)])
     return rc, capsys.readouterr().err
@@ -1159,7 +1176,7 @@ def test_the_round_eight_false_blocks_stay_fixed(tmp_path, capsys) -> None:
     file spelled as a shell step must (`$GITHUB_WORKSPACE/…`), an apt install of the `pip` PACKAGE
     (the vocabulary matched a package name, not an invocation), and a provable read with a TRAILING
     comment quoting the hazard."""
-    for body in (
+    for ordinal, body in enumerate((
         'uv pip install --constraint "$RUNNER_TEMP/torch-cpu-constraint.txt" -e .',
         'uv pip install --constraint "$GITHUB_WORKSPACE/.github/pip-constraints.txt" -e .',
         "sudo apt-get install -y --no-install-recommends python3-pip",
@@ -1167,9 +1184,9 @@ def test_the_round_eight_false_blocks_stay_fixed(tmp_path, capsys) -> None:
         '[ -n "$PIP_CONSTRAINT" ] || exit 1  # PIP_CONSTRAINT= must be set',
         'echo "never pass --isolated to pip"',
         'echo "we never use env -i with pip here"',
-    ):
+    )):
         root = _tree(
-            tmp_path / f"b{abs(hash(body)) % 100000}",
+            _arm_dir(tmp_path, "b", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 "      - run: |\n" + "".join(f"          {line}\n" for line in body.split("\n")),
@@ -1241,7 +1258,7 @@ def test_the_round_nine_false_blocks_stay_fixed(tmp_path, capsys) -> None:
     file spelled exactly as `install-cpu-torch` exports it (`${RUNNER_TEMP:-/tmp}/…`), and the
     `$PWD`/`$GITHUB_WORKSPACE` prefixes for the two vouched files — plus two informational echoes
     that only PRINT, one of them redirecting to the step summary."""
-    for body in (
+    for ordinal, body in enumerate((
         'uv pip install --constraint "${PIP_CONSTRAINT:?must be set}" -e .',
         'uv pip install --constraint "${PIP_CONSTRAINT:-}" -e .',
         'uv pip install --constraint "${RUNNER_TEMP:-/tmp}/torch-cpu-constraint.txt" -e .',
@@ -1305,9 +1322,9 @@ def test_the_round_nine_false_blocks_stay_fixed(tmp_path, capsys) -> None:
         "bash -version -c 'uv pip install -e .'",
         'echo "PIP_CONSTRAINT is set, never pass --isolated to pip"',
         'echo "we never pass --isolated to pip" >> "$GITHUB_STEP_SUMMARY"',
-    ):
+    )):
         root = _tree(
-            tmp_path / f"n{abs(hash(body)) % 100000}",
+            _arm_dir(tmp_path, "n", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 "      - run: |\n" + "".join(f"          {line}\n" for line in body.split("\n")),
@@ -1530,14 +1547,14 @@ def test_a_process_substitution_inside_a_pure_print_is_still_a_PROGRAM(tmp_path,
     redirect stripper. The inner program is recursed into instead, so the wrapper's own words
     cannot decide the verdict.
     """
-    for shape in (
+    for ordinal, shape in enumerate((
         "echo <(PIP_CONSTRAINT=/dev/null pip install -e .)",
         "echo <(pip install --isolated -e .)",
         "echo <(uv pip install -e .)",
         "printf x >(PIP_CONSTRAINT=/dev/null pip install -e .)",
-    ):
+    )):
         root = _tree(
-            tmp_path / f"ps{abs(hash(shape)) % 100000}",
+            _arm_dir(tmp_path, "ps", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 f"      - run: {shape}\n",
@@ -1662,7 +1679,7 @@ def test_an_ESCAPED_hash_is_data_not_a_comment(tmp_path, capsys) -> None:
     # TRUNCATES the shape at its first escaped space and the fixture would measure a body that no
     # longer contains the shadow (measured — every `.yml` in this tree wrote back just `echo done\\`).
     # The realistic form is `run: |`, which is also what a maintainer would write.
-    for shape, fragment in (
+    for ordinal, (shape, fragment) in enumerate((
         ('echo done\\ # ; echo "PIP_CONSTRAINT=/tmp/e" >> "$GITHUB_ENV"',
          "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`"),
         ("echo done\\ # ; pip install --isolated -e .",
@@ -1671,9 +1688,9 @@ def test_an_ESCAPED_hash_is_data_not_a_comment(tmp_path, capsys) -> None:
          "runs `uv pip` without `--frozen`"),
         ('echo "a \\" # " ; PIP_CONSTRAINT=/tmp/e pip install -e .',
          "assigns `PIP_CONSTRAINT`"),
-    ):
+    )):
         root = _tree(
-            tmp_path / f"esc{abs(hash(shape)) % 100000}",
+            _arm_dir(tmp_path, "esc", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
@@ -1775,15 +1792,15 @@ def test_ANSI_C_quoting_keeps_its_hash_and_uv_options_may_sit_either_side_of_pip
     Both controls stay green: `$'plain'` followed by a real comment is a comment, `uv pip list` is
     read-only, and `uv run pip install` runs pip itself (which DOES read `PIP_CONSTRAINT`).
     """
-    for shape, fragment in (
+    for ordinal, (shape, fragment) in enumerate((
         ("echo $'it\\'s # ' ; PIP_CONSTRAINT=/tmp/e pip install -e .", "assigns `PIP_CONSTRAINT`"),
         ("echo $'it\\'s # ' ; pip install --isolated -e .", "runs pip with `--isolated`"),
         ("uv --no-cache pip install -e .", "runs `uv pip` without"),
         ("uv pip -q install -e .", "runs `uv pip` without"),
         ("uv -q pip install -e .", "runs `uv pip` without"),
-    ):
+    )):
         root = _tree(
-            tmp_path / f"r31{abs(hash(shape)) % 100000}",
+            _arm_dir(tmp_path, "r31", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
@@ -1791,9 +1808,9 @@ def test_ANSI_C_quoting_keeps_its_hash_and_uv_options_may_sit_either_side_of_pip
         )
         _assert_red(root, capsys, fragment)
 
-    for shape in ("echo $'plain' # a real comment about PIP_CONSTRAINT", "uv pip list"):
+    for ordinal, shape in enumerate(("echo $'plain' # a real comment about PIP_CONSTRAINT", "uv pip list")):
         root = _tree(
-            tmp_path / f"ok{abs(hash(shape)) % 100000}",
+            _arm_dir(tmp_path, "ok", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n",
                 "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
