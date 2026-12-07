@@ -25186,7 +25186,13 @@ class TestCssDesktopReachAndSpecificity:
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
             # are the three-baseline split, the permitted rows leave all four
-            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`).
+            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). ONE
+            # EXCEPTION, stated rather than implied: `height: calc(100% - 2rem)`
+            # carries NO browser verdict — it is not in that measurement table.
+            # It is here because `_is_nonzero_percentage`'s own docstring claims
+            # this spelling (`:7274`), a rule that holds only while its
+            # `_PERCENT_RE.finditer` scan stays unanchored, and that rule had no
+            # other guard (#14948 review P2).
             # One per member of each declared set, so the sets are pinned whole.
             ("flex: 1", True),                 # GROW_PROPS: flex
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
