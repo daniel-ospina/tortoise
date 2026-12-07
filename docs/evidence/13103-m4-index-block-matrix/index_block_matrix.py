@@ -485,7 +485,7 @@ def _summary(results, nodes: int) -> None:
     print()
     header = (
         f"{'arm':15s} {'DUMP':>8s} {'RESTORE':>9s} {'cycle':>8s} "
-        f"{'DUMP blk':>9s} {'RESTORE blk':>12s} {'PING blk':>9s} {'samples':>8s}"
+        f"{'DUMP blk':>9s} {'RESTORE blk':>12s} {'PING blk':>9s} {'cycle samples':>13s}"
     )
     print(header)
     print("-" * len(header))
@@ -498,11 +498,16 @@ def _summary(results, nodes: int) -> None:
             f"{_fmt(r['during_dump']['query_worst_ms']):>9s} "
             f"{_fmt(r['during_restore']['query_worst_ms']):>12s} "
             f"{_fmt(r['during_restore']['ping_worst_ms']):>9s} "
-            f"{r['bystander_query_samples']:8d}"
+            f"{r['bystander_query_samples']:13d}"
         )
     print()
     print("'DUMP blk' / 'RESTORE blk' = worst OTHER-TENANT QUERY latency (ms) whose probe")
     print("overlapped that phase; 'PING blk' = the same for PING in the RESTORE phase.")
+    # ⛔ 'cycle samples' IS NOT THE COUNT THE BLOCK COLUMNS REST ON, and the unlabelled `samples`
+    # let a log-only reader pair 1870.3 ms with "samples 12" when that row's RESTORE reading came
+    # from ONE overlapping probe. §3 says this in prose; the table a reader actually reads did not.
+    print("'cycle samples' = the WHOLE-CYCLE bystander set; the DUMP/RESTORE columns rest on")
+    print("`during_dump`/`during_restore`'s own query_samples, which are 0-2 by design (§3).")
     print()
     for arm in ARM_ORDER:
         r = by_arm.get(arm)

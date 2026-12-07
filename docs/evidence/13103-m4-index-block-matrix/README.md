@@ -286,16 +286,26 @@ Exit 2 prints the refusal on stderr and never prints a table.
 | `matrix-42006-90000.log` | 90 000 nodes, four arms |
 
 Raw stdout: one JSON record per arm (with `during_dump` / `during_restore` / `idle_baseline`) plus
-the summary table, engine header on line 1, so each log names its own provenance. ⚠️ These logs
-predate four later harness changes, all of which leave every number where it is: three label-only
-edits — their summary line says `MB` for a **MiB** value, their JSON key is `dump_mb` for the same
-MiB figure, and their rendered baseline footer prints **one arm's** idle reading for all four (the
-JSON lines carry all four; only the footer is lossy, so a ratio computed from that footer can differ
-from §3's — divide by the arm's own `idle_baseline` in its JSON line) — plus a rewrite of
-`build_other_tenant` from the `falkordb` writer to a raw `execute_command` with a literal `UNWIND`
-(measurement-neutral: it builds the bystander's scenery, and nothing in it is timed), plus the two
-exit-2 refusals below/§2. Their measurements are unaffected; a fresh run prints MiB, names each
-arm's own baseline, and refuses rather than printing `—` or a non-elevated block.
+the summary table, engine header on line 1, so each log names its own provenance. ⚠️ **These logs
+predate later harness changes, and the list is not counted here** — a numeral kept against a list
+just drifts (the rule §7 states for the exit codes). Each change below leaves every number where it
+is, and each is named so a later lane can tell what produced these logs:
+
+- their summary line says `MB` for a **MiB** value (a label edit);
+- their rendered baseline footer prints **one arm's** idle reading for all four — the JSON lines
+  carry all four, only the footer is lossy, so a ratio computed from that footer can differ from
+  §3's (divide by the arm's own `idle_baseline` in its JSON line);
+- `build_other_tenant` was rewritten from the `falkordb` writer to a raw `execute_command` with a
+  literal `UNWIND` — measurement-neutral: it builds the bystander's scenery, and nothing in it is
+  timed;
+- the two empty-sample / elevation refusals in §7 (and §9's note on the first) did not exist yet.
+
+⚠️ The JSON key `dump_mb` is **retained, not a leftover**: it is a MiB figure under a MiB-ish name,
+kept because renaming a key in a record another lane may already cite costs more than the name does.
+It is a decision, not an un-finished edit.
+
+Their measurements are unaffected; a fresh run prints MiB, names each arm's own baseline, and
+refuses rather than printing `—` or a non-elevated block.
 
 ## 9. What is NOT measured (residuals, stated rather than assumed)
 
