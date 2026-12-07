@@ -235,14 +235,26 @@ def _rows_count(client, graph: str, cypher: str):
 
 
 def build_other_tenant(client) -> None:
-    """The bystander's own graph, on a DIFFERENT graph in the same instance."""
-    from falkordb import FalkorDB
+    """The bystander's own graph, on a DIFFERENT graph in the same instance.
 
-    writer = FalkorDB(host="127.0.0.1", port=h.PORT).select_graph(OTHER_GRAPH)
-    writer.query("MATCH (n) DETACH DELETE n")
+    ⛔ Built on the RAW client with an LITERAL ``UNWIND`` list, and this is the one place
+    in the harness where that is right. ``h.build`` needs the ``falkordb`` writer because
+    ``GRAPH.QUERY`` takes no ``CYPHER`` parameter tail on this engine (measured, #12766) —
+    but the payload here is a single integer per node, not a 90 000-row ``vecf32`` write,
+    and **nothing in it is timed**: this is the bystander's scenery, not a measured arm.
+    The literal form keeps the walk's ordinary-word receivers at their baseline (an
+    untyped ``writer.query`` here is a surface-guard ratchet row, tools/sdk_privatise.py
+    ``--check``) and the same raw shape the probe itself already uses below.
+    """
+    client.execute_command("GRAPH.QUERY", OTHER_GRAPH, "MATCH (n) DETACH DELETE n")
     for start in range(0, OTHER_NODES, h.BATCH):
-        rows = [{"k": i} for i in range(start, min(start + h.BATCH, OTHER_NODES))]
-        writer.query("UNWIND $rows AS r CREATE (n:Other {k: r.k})", {"rows": rows})
+        pairs = ",".join(
+            f"{{k:{i}}}" for i in range(start, min(start + h.BATCH, OTHER_NODES))
+        )
+        client.execute_command(
+            "GRAPH.QUERY", OTHER_GRAPH,
+            f"UNWIND [{pairs}] AS r CREATE (n:Other {{k: r.k}})",
+        )
 
 
 # ── index gates ─────────────────────────────────────────────────────────────
@@ -299,7 +311,7 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
         result["cycle_s"] = round(time.perf_counter() - started, 3)
     # ⚠️ Read the bystander AFTER its thread is joined: the one probe that spans the
     # block is still in flight when the restore returns (#12766 §4).
-    result.update(bystander.summary())
+    result |= bystander.summary()
     # ⛔ PHASE ATTRIBUTION, because the cycle contains TWO operations that block — DUMP
     # and RESTORE — and a whole-cycle number credits neither. In the COMMITTED 20 000-node
     # floor log the dump window costs a 104.8 ms query stall (107.5 ms PING) against a
@@ -368,7 +380,7 @@ def main(argv) -> int:
         socket_timeout=h.CLIENT_TIMEOUT_S, socket_connect_timeout=10.0,
     )
     header = h.engine_header(client)
-    h.ENGINE.update(header["start"])
+    h.ENGINE |= header["start"]
     header["start"]["payload"] = {
         "embedding_dim": h.EMBEDDING_DIM,
         "text_fields": ["content", "search_keys"],

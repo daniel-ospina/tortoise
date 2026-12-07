@@ -220,23 +220,24 @@ def build(client, graph, nodes, with_embeddings=False):
              "score": i}
             for i in range(start, min(start + BATCH, nodes))
         ]
+        # ⛔ ONE ``writer.query`` for both arms, with the SET clause chosen above it: two
+        # call sites here is a `writer.query` row ADDED to the surface-guard ratchet
+        # (tools/sdk_privatise.py `--check` reds on the count, and the embedded arm is not
+        # worth a residue row). The cypher differs only by the clause, so neither arm's
+        # measurement changes.
+        embedding_clause = ""
         if with_embeddings:
             for row in rows:
                 row["emb"] = [
                     float((row["i"] * 7919 + d * 104729) % 1000) / 1000.0
                     for d in range(EMBEDDING_DIM)
                 ]
-            writer.query(
-                "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
-                "search_keys: r.keys, score: r.score}) SET p.embedding = vecf32(r.emb)",
-                {"rows": rows},
-            )
-        else:
-            writer.query(
-                "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
-                "search_keys: r.keys, score: r.score})",
-                {"rows": rows},
-            )
+            embedding_clause = " SET p.embedding = vecf32(r.emb)"
+        writer.query(
+            "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
+            "search_keys: r.keys, score: r.score})" + embedding_clause,
+            {"rows": rows},
+        )
 
 
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
