@@ -169,7 +169,7 @@ So the honest statement, replacing the cycle-1 absolute:
 > discards the operating model, because the displacement target names the flow and not the steps.**
 
 **⇒ B′ is a targeted edit of named entries, not a rewrite** (§4), which makes it smaller and cheaper than
-cycle 1 implied — and no less necessary.
+cycle 1 implied — and no less necessary. ⛔ **B′ is two things, and Scope split them:** **5a** = the durable/ephemeral rule (in-scope) and **5b** = the step list + role→responsibility partition (**forbidden**; deferred to a reopen of `#11081`). **Only 5a survives into the epic**; the B′ reasoning below is retained as the argument for 5a and as the evidence a reopen would need.
 
 **What the code genuinely does not do** is let pack policy *compose with or displace* the global literal.
 There is **one partial exception**, and I must name it against my own recommendation: `run_s1` takes an
@@ -252,8 +252,8 @@ rather than re-deriving them from a session. Until that comment exists, the per-
 |---|---|---|---|
 | **A1** | **Shape-keyed profile emitting LABELS AND UNITS** (`actor · process step · hand-off · rule · decision · rationale`), steering the shared prompt by those labels | **LIVE — the permitted remnant of the brief** | The ruling forbids the text, not the axis, and its own constraint 1 endorses label-keying. **Not built**: nothing emits those labels or steers by them. Scope weighs it against B. |
 | **A2** | **Shape-keyed profile emitting PROMPT TEXT** (the brief's literal proposal) | **REJECTED — contradiction test** | Forbidden by the 2026-11-10 ruling. Route is a reopen of `#11081`, not a build. |
-| **B** | **Make the process filter domain policy a pack can override** — lift the `S1_TMPL` literal into a core **default** `memory_granularity` entry a pack's declaration displaces, and reconcile the `{anti_routine}` slot | **RECOMMENDED, only together with B′** | Inside the least-contested reading of the carve-out; reuses two shipped seams; no per-source branch, registry or fork. ⚠️ **Alone it fails** — see §5.0. |
-| **B′** | **Extend the packs' durable lists** with the coordination steps they currently mark ephemeral (approval/hand-off steps, role→responsibility) — **a targeted edit of named entries**, since the flow and ownership fragments already exist (§2.4) | **REQUIRED COMPANION to B** | Without it the packs declare the flow and still discard the steps. Not shipped until B's ruling (§11 surface 2) — **B′ without B is alternative E**, which this table rejects. |
+| **B** | **Make the process filter domain policy a pack can override** — lift the `S1_TMPL` literal into a core **default** `memory_granularity` entry a pack's declaration displaces, and reconcile the `{anti_routine}` slot | **RECOMMENDED, together with B′'s rule half (5a) only** | Inside the least-contested reading of the carve-out; reuses two shipped seams; no per-source branch, registry or fork. ⚠️ **Alone it fails** — see §5.0. |
+| **B′** | **Extend the packs' durable lists** with the coordination steps they currently mark ephemeral (approval/hand-off steps, role→responsibility) — **a targeted edit of named entries**, since the flow and ownership fragments already exist (§2.4) | ⛔ **SPLIT BY SCOPE — only its RULE half (5a) survives; not the step list (5b)** | Without it the packs declare the flow and still discard the steps. ⚠️ **Scope re-read the 2026-11-10 ruling: the approval/hand-off step list and the role→responsibility partition are FORBIDDEN prompt text (*"a call's action items"*, *"whichever pack declares it"*) and are deferred to a reopen of `#11081` (5b). Only the durable/ephemeral RULE edit (5a) is in scope.** See §11 surface 3 — **B′ without B is alternative E**, which this table rejects. |
 | **C** | **Fix `docs_miner.py` instead** | **DEMOTED to a route-coverage question** | `docs_miner` is a markdown-corpus miner (`extract_claims` is *"Pure: no graph, no IO, no model"*) and `ingest.py` is the legacy v1 CLI — **not** the business-document route. Documents are **filed** on a batch/indexer path that **embeds and files without extracting** (§2.3); the evidenced extraction route is the **measurement arm**, and a production one is the open prerequisite (A2b). The premise is therefore not void, but it is not yet wired either. Residual: *which customer route*. |
 | **D** | **Stop filtering at S1; let the existing salience gates drop noise** (`S2.2b` VET/DISCARD, `S6a` EMBED-DECISION) | **REJECTED as primary, kept as fallback** | The architecture already separates *keep the row* from *keep the vector*, so the instinct is sound — but a noisier narrative degrades the very mapping it feeds, and it is a much larger change. |
 | **E** | **Rely on `extraction.valueGate` / `promptFragments` addition alone** (keep-lists, S1 untouched) | **REJECTED as insufficient** | Addition cannot cancel a hard-coded global prohibition. That is the current failing state. |
@@ -292,7 +292,7 @@ asks (does the pack block win against the prohibition as text).
 **are** a business process's operating model — and none declares an approval/hand-off **step list** or a
 role→responsibility partition. A reader who fixes the *mechanism* and not the *content* would ship a
 prompt that composes correctly and a vocabulary that still discards the answer. **That is why B′ is not
-optional, and why the eval must grade A-class items rather than "did the prompt change land".**
+optional, and why the eval must grade A-class items rather than "did the prompt change land".** ⚠️ **But B′ is split (see §4): only its rule half (5a) is in-scope.** So the honest form of this claim is *"the **rule** half is not optional"* — if 5a alone does not close the gap A8 names, that is a **finding to report** and the step-list half is the **reopen's** case, not this epic's work.
 
 ### 5.1 The remaining reasons, argued straight
 
@@ -398,7 +398,7 @@ owner time rather than engineering time. That is a live alternative for Scope, n
 
 The epic's **problem** is validated: a global, non-overridable process filter exists in three stage
 contracts, the median document has no raw fallback, and the packs' own policies discard the coordination
-steps. **PROCEED** hands off to Research, which now begins with **two live mechanism candidates (B+B′,
+steps. **PROCEED** hands off to Research, which now begins with **two live mechanism candidates (B + B′'s rule half 5a,
 A1)** instead of the one the brief named.
 
 > ⚠️ **A deliberate departure from the skill's routing, recorded here with its reason.** `epic-align`
@@ -414,7 +414,7 @@ A1)** instead of the one the brief named.
 
 1. **A1 — shape-keyed labels/units** — **live**: permitted by the ruling's own constraint 1; unbuilt; Scope weighs it against B.
 2. **A2 — shape-keyed prompt text** (the brief) — rejected: forbidden by the 2026-11-10 ruling; adoption over a decision is never the route.
-3. **B + B′ — per-pack domain policy displacing a global default, plus the content to displace to** — recommended; B alone fails on §5.0, and B′ alone is alternative E.
+3. **B + B′'s rule half (5a) — per-pack domain policy displacing a global default, plus the rule content to displace to** — recommended; B alone fails on §5.0, and the step-list half (5b) is **out of scope** (forbidden; reopen `#11081`). B′ alone is alternative E.
 4. **C — fix `docs_miner`** — demoted: documents are **filed** on a batch/indexer path that **embeds and files without extracting** (§2.3); the evidenced extraction route is the measurement arm, and wiring a production one is the open prerequisite (A2b), not a footnote.
 5. **D — stop filtering at S1** — rejected as primary, kept as fallback.
 6. **E — `valueGate` keep-lists only** — rejected: addition cannot cancel a global prohibition.
@@ -438,15 +438,14 @@ on the probe; "urgent" argued on value-propagation (§7), not on a blocking reco
 | **A5** | An eval can be built cheaply enough to be trusted | **MEDIUM** | the ladder seeds the gold set; grading design is Scope's. ⚠️ **Circularity risk: ladder-as-gold-set grades itself — Scope must break it.** |
 | **A6** | Missing an A is far worse than capturing an E — so the metric is weighted | **HIGH** | owner-stated decision; treat as given, code it asymmetrically |
 | **A7** | Chunk size is not the dominant cause | **MEDIUM-HIGH** | true of `chunk_size`; ⚠️ **explicitly NOT claimed of `_S1_MAX_TOKENS`** |
-| **A8** | The packs' durable lists express the operating model | **PARTLY FALSE TODAY** | they name the flow and ownership; they mark the coordination steps ephemeral and declare no hand-off step list. B′ closes this. |
+| **A8** | The packs' durable lists express the operating model | **PARTLY FALSE TODAY** | they name the flow and ownership; they mark the coordination steps ephemeral and declare no hand-off step list. **B′ was to close this.** **5a addresses the rule; the step-list half (5b) is out of scope — so A8 is only PARTLY closeable inside this epic** (the residue is the reopen's case). |
 | **A9** | The ladder's three sources represent the source class | **LOW-MEDIUM** | add at least one non-decision-dense business source at Scope |
 
 **Recommendation:** Proceed, and spend the first day **locating the cause rather than fixing it** — read
 one real S1 story for a real business document, **render the composed S1 prompt and read the pack block
 against the prohibition** (A3, no code), and check whether the 1,500-token cap or `ANTI_ROUTINE_EXCLUSION`
-is doing the deleting. Then scope **B′ (the named entries) before B**, because a mechanism with nothing to
-displace *to* is the failure mode this epic is most likely to ship — and **B′ is written, not shipped,
-until surface 2 rules**, since B′ without B is alternative E.
+is doing the deleting. Then scope **B′'s rule entries (5a) before B**, because a mechanism with nothing to
+displace *to* is the failure mode this epic is most likely to ship. ⚠️ **The step-list half (5b) is NOT scheduled here** — it is forbidden by the 2026-11-10 ruling and is the reopen's case; surface 2 rules on A4 (whether the rule edit is domain policy), not on 5b.
 
 ---
 
@@ -478,15 +477,23 @@ until surface 2 rules**, since B′ without B is alternative E.
 
 ## 11. Surfaces for the Scope gate (owner decisions, in priority order)
 
-1. **The axis** — per-source (as `#14936` records) or per-pack (+B′)? If per-source *prompt text*, the
+1. **The axis** — per-source (as `#14936` records) or per-pack (+B′'s rule half, 5a)? If per-source *prompt text*, the
    route is a reopen of `#11081`; do not build in the meantime.
 2. **A4's judgement** — is "de-emphasize process" *domain policy* (allowed → overridable core default) or
-   *source-shaped instruction* (forbidden → reopen)? **B and B′ are both gated on this.**
-3. **The content** (B′) — which coordination steps become durable, and in which packs (a named edit list).
+   *source-shaped instruction* (forbidden → reopen)? **B and 5a are gated on this; 5b is not gated here — it is FORBIDDEN and lives in the `#11081` reopen.**
+3. ~~**The content** (B′) — which coordination steps become durable, and in which packs~~ — ⛔ **this surface
+   no longer exists**; see the note below the list.
 4. **The metric** — confirm the asymmetric weighting, and rule on the ladder-as-gold-set circularity.
 5. **A1 vs B** — if label-keyed profiles are permitted and cheaper, is B the right change at all?
 6. **The eval's substrate** — the production document route does not reach extraction today (§2.3). Rule
    whether wiring it (`#14415` P3) is in this epic, a dependency epic, or satisfied by the capture path.
+
+⛔ **Surface 3 (the content, B′) is SUPERSEDED, not open.** Align scheduled the named coordination-step
+entries here as an owner surface. **Scope resolved it against the record:** the *durable/ephemeral rule*
+half is in-scope (scope 5a) and the *step list + role→responsibility partition* half is **forbidden** by
+the 2026-11-10 ruling — it names *"a call's action items"*, *"whichever pack declares it, and however the
+pack names its domain"* — and is deferred to a **reopen of `#11081`** (scope 5b). **Do not schedule 5b
+from this document.** See `2026-12-01-issue-14936-epic-scope.md` §1 item 5 and §9 D2–D3.
 
 ## 12. Non-goals carried forward (owner-set, relayed unless noted)
 
