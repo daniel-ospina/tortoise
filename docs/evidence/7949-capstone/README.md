@@ -244,8 +244,8 @@ renders them: `sdk.py:12401` (the meta fold), `sdk.py:12682` (the
 references-edge writer), `sdk.py:2367` (`_TURN_WRITE_CYPHER`), `edges.py:467`
 (`_DERIVATION_REFERENCES_LABELS`), `edges.py:494-503` (`_anchor_on_create` / `_DERIVATION_ANCHOR_SET`,
 re-derived by this bundle to `774`/`782`), `edges.py:2168-2192` (`link_source_to_event`),
-`tortoise/extractor_v2.py:8303-8310` (the **classify-later** surface, as the S2.3 cause string cites
-it), and `tortoise/extractor_v2.py:8313-8317` (the **VET** surface, as the S2.2 cause string cites
+`tortoise/extractor_v2.py:8278-8285` (the **classify-later** surface, as the S2.3 cause string cites
+it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 cause string cites
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
 positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
@@ -913,8 +913,8 @@ removal/relocation (**#5333**).
 by a probe with two defects this bundle has since fixed — it printed an arm it never set (so it
 measured the default-OFF population under a log declaring both passes ON) and it counted the E3
 anchor in one direction (so its `:Event 0/41` contradicted its own `references=7/7`). `7c9c34d84`
-fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12230` for the meta
-fold, `:12511` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
+fixed both, but its envelope was stale: every `tortoise/sdk.py` line it cited (`:12205` for the meta
+fold, `:12486` for `link_source_to_event`, `:2306-2331` for `_TURN_WRITE_CYPHER`) had moved under
 it when `main` advanced, so the one instruction it carried for #9116 — "the fix targets
 `sdk.py:12205`" — pointed into unrelated code. `8a8bbcba2` fixed
 the OFF-block witness hazard, but its rule accepted `enabled: true` on its own — and `enabled` is the
@@ -923,8 +923,8 @@ made V5 pass on a step nobody observed; its derivation figure was also circular 
 defined by the link it measures). `6020cbd5f` (the stamped run THIS one replaces) fixed that rule but
 left two prose defects this round repairs: its flag-on/no-activity cause was templated for the surface
 NAME while every citation in it was the VET pass's, so the S2.3 line sent a reader to code the
-classify pass never runs (`classify_later` at `:10670`, its `if classify_later and …` / `if items:`
-gates at `:10808`/`:10811`/`:10933`/`:10943`), and its absent-surface cause asserted "so the pass RAN"
+classify pass never runs (`classify_later` at `:10645`, its `if classify_later and …` / `if items:`
+gates at `:10783`/`:10786`/`:10908`/`:10918`), and its absent-surface cause asserted "so the pass RAN"
 from the forced-and-read-back flag alone — the very equation `_pass_ran` rejects — so an unobserved
 step read as a pass that ran and was merely hidden. Keeping any of them alongside the corrected run
 would leave two artifacts claiming to be THE measurement. **Superseding is how a row moves: re-run the probe, DELETE
@@ -1197,7 +1197,7 @@ way: a table whose rows carry the literal string `HEAD` is red by this repo's ow
 
 The pipeline's OWN path WAS `TortoiseSDK.capture_session` (**DELETED by #4282**, 2026-10-27 —
 this bundle's probes now drive the private `sdk._capture_session`) →
-`sdk._extract_session_v2` (`sdk.py:21281`; called at `:20182`) →
+`sdk._extract_session_v2` (`sdk.py:21281`; called at `:20157`) →
 `extractor_v2.extract_session_v2` (`extractor_v2.py:16159`), which calls, in one pass.
 
 📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds WAS

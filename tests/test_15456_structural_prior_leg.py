@@ -947,6 +947,57 @@ def test_both_enrichment_failures_are_reported_not_just_one(
         f"`error or _rows_msg` loses it silently; got {error!r}")
 
 
+def test_a_zero_seed_run_composes_with_the_already_set_enrichment_failure(
+        monkeypatch, live_backend, graph):
+    """The zero-seed message must not EVICT an already-set enrichment failure.
+
+    Sibling of the arm above, one branch further out. When NO entity seed is
+    traversed at all, `search_graph` still has to say the seed legs FAILED — and
+    at that point `error` can already carry the point-seed enrichment failure,
+    which names the OTHER unmeasured half. The two are different gaps of the same
+    starved traversal, so a flat assignment at the zero-seed branch reports one
+    and silently drops the other.
+
+    FALSIFIER — value: both messages in `error` on a run that traversed 0 seeds.
+    Restore the flat assignment at the zero-seed branch (the `=` instead of the
+    compose) and the enrichment message disappears; every other arm stays green,
+    which is why this branch needed its own falsifier.
+    """
+    graph.claim("Acme deploys on Fridays.")
+    candidate = graph.claim("Acme deploys on Fridays.")
+
+    _install_fts(monkeypatch,
+                 entities=[],
+                 points=[{"id": candidate, "content": "Acme deploys on Fridays.",
+                          "kind": "statement"}])
+    _stub = v2._fts_rows
+
+    def _fts(sdk, entity_type, query, limit=3, *, session_id=None):
+        # The FIRST leg must answer (a first-query failure degrades the whole
+        # search); a LATER entity leg fails — which is how a capture whose entity
+        # queries all failed arrives here with empty seeds.
+        if entity_type == "object" and "zeta" in str(query).lower():
+            raise RuntimeError("object leg timeout")
+        return _stub(sdk, entity_type, query, limit=limit, session_id=session_id)
+
+    monkeypatch.setattr(v2, "_fts_rows", _fts)
+
+    search = v2.search_graph(
+        _SDK(_EnrichBrokenProjection(graph.proj)),
+        {"entities": [{"name": "Acme"}, {"name": "Zeta"}],
+         "points": [{"content": "Acme deploys on Fridays."}]}, "")
+
+    report = search["structural_prior"]
+    error = report["error"] or ""
+    assert report["entities"] == 0, (
+        f"this arm needs a zero-seed run; got {report!r}")
+    assert "point-seed enrichment did not run" in error, (
+        "the enrichment failure is set BEFORE the zero-seed branch and must "
+        f"survive it; got {error!r}")
+    assert "the legs that supply seed entities FAILED" in error, (
+        f"the zero-seed gap must still be reported; got {error!r}")
+
+
 def test_both_label_failures_are_reported_not_just_the_last(
         monkeypatch, live_backend, graph):
     """One compose rule, a THIRD site: the per-LABEL traversal loop.

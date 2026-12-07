@@ -3972,7 +3972,9 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
      branch. Both sites now COMPOSE, which is the rule the rows' enrichment failure already
      followed. `test_both_label_failures_are_reported_not_just_the_last` reds when the label site
      is restored to a flat assignment; reverting it leaves every earlier arm green, which is why
-     the site needed its own falsifier.
+     the site needed its own falsifier — and the zero-seed site has one too,
+     `test_a_zero_seed_run_composes_with_the_already_set_enrichment_failure`, whose own revert reds
+     that arm and nothing else.
   2. **the documented shape was short of the shipped one.** The in-function note and the `Returns`
      block named three and four members of a report that carries six — `seeds_capped` and
      `rows_capped` were missing from both, so a consumer reading the contract could not see the
@@ -3988,9 +3990,21 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   compose note, `+10`), `:3850` (the `Returns` shape, `+4`), `:4090` (the zero-seed compose, `+6`),
   `:4150` (the report-shape note, `+4`) and `:8004` (the set identity, `+1`); the two hunks at old
   `:3835` and `:4085` are 1:1 and move nothing.
-- **The bands, measured rather than rounded:** cites below old `:3451` did not move; `3451`-`3860`
-  moved `+10`; `3861`-`4104` moved `+14`; `4105`-`4169` moved `+20`; `4170`-`8009` moved `+24`; at
-  or above old `:8010` moved `+25`. The boundary at `8010` is the last hunk, not a rounding.
+- **The bands, measured rather than rounded:** cites at or below old `:3451` did not move;
+  `3452`-`3850` moved `+10`; `3851`-`4090` moved `+14`; `4091`-`4153` moved `+20`;
+  `4154`-`8009` moved `+24`; at or above old `:8010` moved `+25`. The boundary at `8010` is the
+  last hunk, not a rounding. ⚠️ The first cut of this list named the WRONG EDGES (`3451`-`3860`,
+  `3861`-`4104`, `4105`-`4169`): each boundary was one line late, so an entry in the last line of
+  a hunk band read as moved by the NEXT band's delta. Re-derived by `difflib` opcodes AND checked
+  by CONTENT (`:3850` → `:3860`, `:4090` → `:4104`, `:4153` → `:4173`), not by adding an offset.
+- ⛔ **The first cut of that re-cut crossed a FILE BOUNDARY, and this is the second time.** It
+  applied `extractor_v2.py`'s `+25` to every `:NNNN` token in the bundle, so seven cites into files
+  that never moved (`projection/__init__.py`, `hosted_api.py`, `sdk.py`) were shifted and two
+  addresses QUOTED FROM A HISTORICAL LOG were re-pointed — one of them contradicting its own next
+  sentence, which still quoted the old number. The rule is the one a previous round already paid
+  for: **a content map belongs to the file it maps**, frozen stamps and recorded pasts are not
+  shifted, and `:NNNN`-shaped tokens that are not cites (ports, URIs) are not shifted either. All
+  seven were restored to their pre-delta values and re-checked by CONTENT, not by arithmetic.
 - **The carriers this entry names are re-cut in the same commit**, in
   `docs/evidence/7949-capstone/README.md`,
   `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES`, `docs/00_index.md` and
