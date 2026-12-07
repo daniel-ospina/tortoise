@@ -244,6 +244,12 @@ def _mint(argv: list[str]) -> int:
     validates a stored key before minting, and an inherited production key could make it "reuse" the
     production tenant instead of minting a new one.
     """
+    # ⛔ Resolved BEFORE the producer runs, so `_plant` is pure memory once a mint exists: the ambient
+    # identity is a `~/.tortoise` READ and the repo root a `git rev-parse` SUBPROCESS — both
+    # interruptible, and an interrupt there would have to decide the keep/delete verdict while holding
+    # the only copy of a fresh token.
+    root = _repo_root()
+    ambient = ambient_identity() or {}
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
     tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
@@ -258,16 +264,21 @@ def _mint(argv: list[str]) -> int:
         except BaseException:
             # ⛔ A Ctrl-C (or a supervisor's SIGINT) can land AFTER the producer wrote the credential
             # — that write is its LAST step, so the multi-second region where an interrupt actually
-            # arrives is here, not around `_plant`. Look for key material before the `finally`
-            # decides the directory has nothing to lose; `keep` is set before the (fallible) warning.
+            # arrives is here. Look for key material before the `finally` decides the directory has
+            # nothing to lose; `keep` is set before the (fallible) warning.
             if (material := _stranded_material(tmp)) is not None:
                 keep = True
                 _keep_stranded(material, Refused("the signup producer was interrupted"))
             raise
+        # ⛔ From here to the plant, EVERY step touches the only copy of the mint, and `read_store` /
+        # `_stranded_material` do real file I/O — a signal delivered inside either would reach the
+        # `finally` with the old `keep = False` and delete it. So the DEFAULT after the producer has
+        # returned is KEEP; only a PROVEN absence (below) or a completed plant may discard it.
+        keep = True
         minted = read_store(tmp / ISOLATED_STORE)
         material = _stranded_material(tmp)
         if material is None:
-            # Nothing to lose: no credential was saved, so the temp dir may go.
+            keep = False  # proven: the producer wrote nothing, so the dir holds nothing
             raise Refused(
                 "the signup producer did not produce a usable credential "
                 f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
@@ -298,12 +309,16 @@ def _mint(argv: list[str]) -> int:
         # is 2 teams/IP/24h. If planting fails, deleting it strands a tenant that cannot be recovered
         # — so the directory is KEPT and named.
         try:
-            return _plant(minted)
-        except Refused as exc:
-            if not isinstance(exc, PlantFailed):
-                raise  # a DECISION, not a loss — the finally may discard the temp dir
+            rc = _plant(minted, ambient=ambient, root=root)
+        except PlantFailed as exc:
             keep = True  # the DECISION, before anything fallible runs
-            _keep_stranded(tmp / ISOLATED_STORE, exc)
+            _keep_stranded(material, exc)
+            raise
+        except Refused:
+            # The same-team DECISION: a production credential must not linger in `/tmp`. `_plant` has
+            # resolved everything before the producer ran, so this decision is reached without an
+            # interruptible step in between — nothing to lose, nothing to leak.
+            keep = False
             raise
         except BaseException:
             # ANY other failure after a successful mint (Ctrl-C, an OSError inside a hook) leaves the
@@ -311,6 +326,8 @@ def _mint(argv: list[str]) -> int:
             # deliberate same-team refusal above.
             keep = True
             raise
+        keep = False  # planted: the store holds the key AND the recovery token
+        return rc
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -346,7 +363,7 @@ def _keep_stranded(store: Path, exc: BaseException) -> None:
               "do not re-mint.", file=sys.stderr)
 
 
-def _plant(minted: dict) -> int:
+def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
     """Write the minted credential into the project-local store, atomically and at 0600.
 
     ⛔ `write_text` + `chmod` is the shape `tortoise/__main__.py` (#3197) already rejected for this
@@ -354,13 +371,17 @@ def _plant(minted: dict) -> int:
     destroys a previously minted store if the write fails. One `O_EXCL` temp file at 0600 and an
     `os.replace` gives neither window.
     """
-    ambient = ambient_identity() or {}
+    # ⛔ Both inputs are RESOLVED BEFORE the producer runs (`cmd_init`) and passed in, so this function
+    # is pure memory up to the moment the decision is made. Reading `~/.tortoise` or shelling out to
+    # `git rev-parse` here would put an interruptible window between "the mint exists" and
+    # "keep-or-delete it" — and a signal there either strands the only copy of the token (throwaway
+    # mint) or leaves the box's PRODUCTION credential in `/tmp` (same-team mint), silently.
     if ambient.get("org_id") and minted.get("org_id") == ambient.get("org_id"):
         raise Refused(
             "the minted credential belongs to the SAME team as this box's ambient credential "
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written. Re-run with --force to mint a fresh team.")
-    target = _repo_root() / SCRATCH_STORE
+    target = root / SCRATCH_STORE
     payload = json.dumps({
         # `minted_by` records that this tool planted the store; it is one of three checks `run`
         # makes, never the only one (a self-declared literal is not provenance).

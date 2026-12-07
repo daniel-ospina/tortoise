@@ -145,7 +145,7 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     monkeypatch.setattr(scratch_tenant.subprocess, "run", fake_signup)
 
     def refuse(exc):
-        def _raise(_minted):
+        def _raise(_minted, **_kwargs):
             raise exc
         return _raise
 
@@ -217,3 +217,18 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     with pytest.raises(KeyboardInterrupt):
         scratch_tenant.main(["init", "--force"])
     assert list((homes["home"] / ".tortoise").glob("credentials.json*"))
+
+    # (g) the interrupt lands in the decision region AFTER the producer returned — the store is read
+    #     back there, which is real file I/O, so "keep" must already be the default by then.
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", fake_signup)
+    real_read_store = scratch_tenant.read_store
+
+    def interrupted_read(path):
+        if "tortoise-scratch-" in str(path):
+            raise KeyboardInterrupt
+        return real_read_store(path)
+
+    monkeypatch.setattr(scratch_tenant, "read_store", interrupted_read)
+    with pytest.raises(KeyboardInterrupt):
+        scratch_tenant.main(["init", "--force"])
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()
