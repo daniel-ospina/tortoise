@@ -2535,7 +2535,7 @@ to answer.
 > This entry's `tortoise/projection/__init__.py:14257-14259` window is untouched by `#12067`
 > (that diff has no hunk in `projection/__init__.py`), so it stayed the live value through
 > §10.28; §10.29 then measured it at `:14274-14276` for the merged tree that record shipped
-> with, and the probe's own cite (`capstone_measure.py`, re-pointed to `:14281-14283` in the same
+> with, and the probe's own cite (`capstone_measure.py`, re-pointed to `:15175-15177` in the same
 > commit as this line) is what carries the live window.
 >
 - **What redded.** `probes/capstone_measure.py:2989` carried
@@ -3028,11 +3028,11 @@ to answer.
 - **Why it exists.** The `#12304` cite sweep found `probes/capstone_measure.py:3317` citing
   `tortoise/projection/__init__.py:14274-14276`, which carries `"inputs": inputs}` — seven lines
   ABOVE the anchor — so `test_the_bundles_cites_resolve_where_the_bundle_says_they_do` was red on it.
-  The probe's cite is re-derived to `:14281-14283`. §10.27's own rule is that the probe's cite and
+  The probe's cite is re-derived to `:15175-15177`. §10.27's own rule is that the probe's cite and
   this document's cite are re-pointed TOGETHER so they cannot disagree about this anchor; moving one
   and leaving the other is what §10.26/§10.27 were written about.
 - **New value — MEASURED at this entry's own head by opening the lines:**
-  `tortoise/projection/__init__.py:14281-14283` — `14272` is
+  `tortoise/projection/__init__.py:14272-14274` — `14272` is
   `# Ensure pointKind is present (operators often lack it)`, `14273` is
   `if "pointKind" not in clean:` and `14274` is `clean["pointKind"] = ""`, the same three-line
   window §10.25 (`14225`), §10.26 (`14245`) and §10.27 (`14248-14250`) each measured for their own

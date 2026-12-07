@@ -2869,5 +2869,6 @@ which this row does not touch).
 tests/test_extractor_v2.py` — 397 passed, 0 skipped (the `test_lane` sidecar is what serves
 `TORTOISE_DB_URI`, so the graph-backed arms RUN here instead of skipping — a URI-less run
 reports `396 passed, 1 skipped`, which is that box's state and not the tree's);
-`tools/cypher_inventory.py --check` — `25 pinned counts match` (the row adds no Cypher
-statement, so no pin moves).
+`tools/cypher_inventory.py --check` — `25 pinned counts match` after the re-cut (this row's own
+leg DOES move pins — `sites` 1339→1340, `adjacency` 295→296 (`read` 194→195) and `ast_door_calls`
+1614→1615 — re-cut by RUNNING the tool, per `CYPHER-INVENTORY.src.md` §0);
