@@ -268,8 +268,11 @@ uses**.
 per-entity `entity '<name>' — identity UNRESOLVED … HELD, not created` form and **7** are the per-capture
 `S3 HOLD (#10997): N candidate(s) held — identity UNRESOLVED` summary · **15**
 `operator endpoint HELD not minted (#10997 S3 HOLD)` · **7** `S3 HOLD (#11653)`. The §8 table's
-"held-entity warnings" column is the **21** `identity UNRESOLVED` lines (14 + 7); the **14** per-entity ones
-equal `held_entities` on every row;
+"held-entity warnings" column is the **21** `identity UNRESOLVED` lines (14 + 7). ⛔ **The per-entity count is
+*not* equal to `held_entities` on every row of that table** — measured per receipt, the two agree on three runs
+(root 8/8, `before` 11/11, this run 14/14) and differ on two (`after` 15 lines vs 16, `c70009dbbb` 9 vs 10).
+The equality is therefore stated for this run only, which is one of the three where it holds; ⛔ **the cause of
+the two differences is not measured here**, so none is offered.
 
 - `resolution '<name>' → <id> VETOED (kind_conflict)` — the identity door proposes an id of the **wrong
   kind**. Measured: pass-2 doc-05 resolves the **organization** names `ColdPath Logistics` → `1a24d08b065`
