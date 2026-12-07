@@ -9,8 +9,15 @@ labelled by hand, and states where each label comes from. The rule is simple:
 
 The unit of record is **the labelled case**, not the script that scores it. A
 mechanism will be replaced — that is the point of measuring it — and when it is,
-the labels are what survive. So each eval file is self-describing and carries, at
-the top level:
+the labels are what survive. So each LABELLED eval file is self-describing and
+carries, at the top level:
+
+⛔ `mcp-surface/` is the exception, and it is stated here rather than left to its
+own README: it is a PASS/FAIL CONTRACT TABLE (one line per live tool, asserting the
+answer the tool's contract states), not a labelled judgement set, so it carries
+`CASES` and none of the keys below. It has no bands, no `arguable` cases and no
+failure-type split, because nothing in it is a judgement a careful reader could
+defend two ways — it either matches the tool's shipped answer or it does not.
 
 | key | what it must say |
 |---|---|
@@ -41,11 +48,16 @@ Two conventions are not optional:
 |---|---|---|
 | [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
 | [`claim-relations/`](claim-relations/README.md) | 41 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`mcp-surface/`](mcp-surface/README.md) | 27 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
-`claim-relations/` is the narrow one this issue is about, and it is the only one
-whose runner exercises the **shipped** legs rather than a prototype.
+`claim-relations/` is the narrow one this issue is about. It is no longer the only
+one whose runner exercises the **shipped** legs rather than a prototype —
+`mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
+tenant transport, over the same seed the capstone suite uses — while
+`business-mapping/` remains the prototype one (`evals/business-mapping/run_constraints.py`
+imports nothing from `tortoise/`).
 
 ## Running
 
@@ -67,3 +79,8 @@ is the mode that must not regress.
    matching; several measure the mechanism.
 4. Add the failure-count split to the runner, not just accuracy.
 5. Register it in the table above.
+
+⛔ Steps 2–4 are the LABELLED-eval rules and do not apply to `mcp-surface/`
+(see the exception above): a contract table has one wording per tool, no failure
+types to split, and no `source_of_truth` beyond the shipped answer it asserts.
+Steps 1 and 5 do apply to it.

@@ -1,6 +1,16 @@
 """ONE resolver for `file.py:LINE` citation pins — the drift is NAMED, not re-derived.
 
-⛔ THE PROBLEM THIS EXISTS FOR. An absolute line number is **derived data stored as
+⛔⛔ STATUS 2026-12-06 — NOTHING CALLS THIS MODULE ANY MORE. Every importer was deleted with
+the address pins it served: `tests/test_7949_capstone_measure.py` (the bundle sweep) and
+`tests/test_7949_capstone_verdict_check.py` (the README/probe cite rules). It is KEPT, not
+deleted, only because `CONTRIBUTING.md`'s `OVERRIDES:` address-pin carve-out keeps it — so
+read the rest of this docstring as the REASON the carve-out exists, not as a description of
+live machinery, and do not read any number in it as current (a number typed into prose goes
+stale on the next insertion; that is the defect this module names). WIRING IT BACK IS A
+DECISION, not a cleanup: an address pin a customer-facing artefact needs is still legal, and
+a consumer-less resolver is the owner's call recorded in `CONTRIBUTING.md`.
+
+⛔ THE PROBLEM THIS EXISTED FOR. An absolute line number is **derived data stored as
 a literal**, so every commit above it invalidates it:
 
     #10226 deleted 1,759 lines from tortoise/sdk.py  -> every cite below it drifted
@@ -25,9 +35,10 @@ fold, which is why it is green):
     "core:occurrence"))…'. The thing it names '"stats": _capture_stats_with_step_witness'
     is at sdk.py:19485 — re-point the cite to that line (do not delete it).
 
-So a drift stays RED (the doc's number is still checked, exactly as before: the
-assertion is NOT weakened to "the file exists") and the repair becomes mechanical:
-copy the line the message names. The next lane does not read `sdk.py` at all.
+So, while a pin existed, a drift stayed RED (the doc's number was still checked: the
+assertion was NOT weakened to "the file exists") and the repair became mechanical:
+copy the line the message names. That is the behaviour the surviving address pins in the
+two capstone test files would get from this module if anyone wired it back to them.
 
 ⚠️ THE LIMIT, stated so no reader over-reads this. A doc that stores a number can
 still go stale; making it structurally impossible is the SYMBOL form, which the repo
@@ -56,9 +67,11 @@ from __future__ import annotations
 #:   exact  — the line, stripped, IS the anchor (a one-line block terminator)
 ANCHOR_KINDS = ("line", "def", "exact")
 
-#: How many non-nearest candidates `locate_hint` enumerates. A count is always stated;
-#: only the list is bounded, so a generic structural anchor (`exact '}'` matches 102
-#: lines of `sdk.py`, `exact ')'` 465) cannot turn the actionable message into a wall.
+#: How many non-nearest candidates `locate_hint` enumerates. The count is always stated;
+#: only the LIST is bounded, so a generic structural anchor (an `exact` `)` or `}`), which
+#: matches far more lines than a message should list, cannot turn the actionable message into a wall. ⛔ No
+#: tree count is quoted here on purpose: a number typed into prose is unpinnable and
+#: goes stale on the next insertion, which is the defect this module exists to name.
 _MAX_OTHER_CANDIDATES = 8
 
 
@@ -84,11 +97,11 @@ def locate_hint(source_lines, anchor: str, kind: str = "line",
     cited number is the one the passage means, and it is named first. The other
     candidates are printed too — an anchor that matches two lines is a weak anchor
     and the reader has to see that, not have it averaged away — but the list is CAPPED
-    (#13033 review P3): `rows` uses `("exact", ")")` and `_BUNDLE_RULES` uses
-    `("exact", "}")` as an end spec, and those match 465 and 102 lines in `sdk.py`,
-    so an uncapped list produced a 1 KB "nearest of 465 candidates" wall on exactly the
-    structural closers where the advice is vacuous. The count is always stated; only the
-    enumeration is bounded, and the truncation says so.
+    (#13033 review P3): a coarse anchor (an `exact` `)` or `}` end spec) matches far more
+    lines than a message should list, so an uncapped list produced a wall of candidate line
+    numbers on exactly the structural closers where the advice is vacuous. The
+    count is always stated; only the enumeration is bounded, and the truncation says so.
+    ⛔ No tree count is quoted: a number in prose is unpinnable (it went stale here twice).
     """
     found = anchor_lines(source_lines, anchor, kind)
     if not found:

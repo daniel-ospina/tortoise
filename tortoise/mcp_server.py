@@ -2628,9 +2628,12 @@ def _take_graph_argument(name: str,
 _GRAPH_DISCLOSURE_KEY = "graph_resolution"
 
 #: The #9494 staleness stamp on a tool reply's ``_meta``. The value is
-#: ``code_freshness.check()`` — the SAME shape ``tortoise_health`` serves under
-#: ``server_code``, deliberately: one stamp, two doors, so a reader never has to
-#: learn a second vocabulary to ask "is this process serving the repo?".
+#: ``code_freshness.stamp()`` — the SAME shape ``tortoise_health`` serves under
+#: ``server_code`` (both are ``check()``'s dict), deliberately: one stamp, two
+#: doors, so a reader never has to learn a second vocabulary to ask "is this
+#: process serving the repo?". The difference between the two doors is CADENCE,
+#: not shape: health measures on demand, this door republishes at most once per
+#: ``code_freshness.STAMP_TTL_S`` because it is charged to every reply.
 #:
 #: ⛔ AN ABSENT KEY IS NOT "FRESH" — it means the process predates this
 #: measurement (or could not make one). Serving ``{stale: false}`` on a clean
@@ -2989,9 +2992,28 @@ def _disclose_server_code(result: Any) -> Any:
     refusal's ``meta`` contract exact (``{tortoise_wait_bound: True}``), which
     four suites assert as an equality.
 
-    ``check()`` is measured on EVERY successful dispatch (~0.55 ms for 80 tracked
-    modules, measured on this tree). That cost is paid to stat files, not to read
-    them: digests are computed only for a mismatched stat.
+    ``code_freshness.stamp()`` AND NOT ``check()`` — this door is paid on EVERY
+    successful dispatch, and ``check()`` sweeps every tracked file (~0.55 ms for
+    80 tracked modules on a laptop, about half of it the ``sys.modules`` walk).
+    Measured on CI, that per-call sweep is not a rounding error: it took the two
+    standing fast-path budgets over their limit — the telemetry wrapper's
+    incremental median (budget **0.5 ms**, measured **1.695 ms**,
+    ``tests/test_mcp_telemetry.py::TestOverhead::
+    test_instrumentation_cost_is_bounded_relative_to_the_seam``) and the
+    wait-bound seam's (budget **1.5 ms**, measured **3.353 ms**,
+    ``tests/test_transport_wait_bound.py::
+    test_mcp_wait_bound_fast_path_overhead_is_bounded``).
+
+    ``stamp()`` is the SAME measurement and the SAME dict, republished at most
+    once per ``code_freshness.STAMP_TTL_S`` (1 s), so the stamp a caller reads is
+    at most one second old (the cache is keyed on when the measurement STARTED,
+    not when it finished — see ``code_freshness.stamp``) and the sweep runs once
+    a second instead of once a call. That lag is invisible for what is being
+    reported — a module file changes when a human or git touches the tree, not
+    between adjacent tool calls — while a per-call sweep is a tax on the whole
+    surface. ``check()`` itself stays EXACT, which is what the pull doors
+    (``tortoise_health``, ``serve_health``) and the freshness tests use: the
+    cadence is the hot path's, not the measurement's.
 
     ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
     payload through pydantic, which is both a cost and a hazard (review finding,
@@ -3010,9 +3032,9 @@ def _disclose_server_code(result: Any) -> Any:
     if not isinstance(result, ToolResult) or getattr(result, "is_error", False):
         return result
     try:
-        stamp = _code_freshness.check()
+        stamp = _code_freshness.stamp()
     except Exception:  # never turn a measurement bug into a failed tool call
-        _log.debug("code_freshness.check failed at the MCP seam", exc_info=True)
+        _log.debug("code_freshness.stamp failed at the MCP seam", exc_info=True)
         return result
     meta = dict(getattr(result, "meta", None) or {})
     tortoise_meta = meta.get("tortoise")
@@ -4262,18 +4284,25 @@ def _detail_envelope(status: int, detail: object) -> dict:
     out: dict = {"error": _render_detail(detail), "status": status}
     if not isinstance(detail, Mapping):
         return out
-    code = detail.get("code")
-    if not (isinstance(code, str) and code):
-        code = detail.get("error_code")
-    if isinstance(code, str) and code:
-        out["error_code"] = code
-    for key, value in detail.items():
-        if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
-            # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
-            # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
-            # REFUSAL reaches the client classified as a crash. Both halves of one
-            # envelope must be renderable.
-            out[key] = _jsonable(value)
+    # ⛔ THE TYPED BLOCK IS GUARDED TOO (review P2). `_render_detail` is total, but this
+    # body reads the SAME mapping with `.get`/`.items` — and a refusal handler that
+    # raises replaces the refusal with a crash. A payload that defeats the reader loses
+    # its typed block; the sentence survives, which is the whole point of `error`.
+    try:
+        code = detail.get("code")
+        if not (isinstance(code, str) and code):
+            code = detail.get("error_code")
+        if isinstance(code, str) and code:
+            out["error_code"] = code
+        for key, value in detail.items():
+            if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
+                # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
+                # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
+                # REFUSAL reaches the client classified as a crash. Both halves of one
+                # envelope must be renderable.
+                out[key] = _jsonable(value)
+    except Exception:  # the second place a broad catch is the point
+        return out
     return out
 
 
