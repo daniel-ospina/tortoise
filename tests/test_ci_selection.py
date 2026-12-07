@@ -23388,8 +23388,16 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     # regex pins the one value that is correct: the PR's own base, with the fallback that makes a
     # `push` event work (`github.base_ref` is empty there, and the bare form renders `origin/`,
     # which resolves to nothing and exits 2 on every push to `main`).
+    # ⛔ BOTH SPELLINGS, OR THE "EXACTLY ONCE" RULE IS DEFEATED BY THE ROUTE IT NAMES.
+    # argparse accepts `--base-ref=VALUE` as well as `--base-ref VALUE`, and still keeps the LAST
+    # occurrence — so a space-only extraction read `… --base-ref "<the right value>"
+    # --base-ref=origin/main` as ONE argument (GREEN) while argparse resolved `origin/main`, the
+    # wrong epoch, on the required check. It also false-RED the single legitimate `=` spelling.
+    # Measured both ways; the digest pin this replaces caught the duplicate because it required the
+    # command verbatim, which is why the property form has to name both spellings. `--dir` is
+    # matched with its `=` form for the same reason (see the `--dir` arm below).
     base_args = [re.sub(r"\s+", "", a)
-                 for a in re.findall(r"--base-ref\s+(\"[^\"]*\"|\S+)", run)]
+                 for a in re.findall(r"--base-ref(?:=|\s+)(\"[^\"]*\"|\S+)", run)]
     assert base_args == ['"origin/${{github.base_ref||\'main\'}}"'], (
         "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
         f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
