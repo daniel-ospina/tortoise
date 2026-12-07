@@ -855,3 +855,67 @@ def test_a_planted_mint_is_one_run_accepts(clean_env, monkeypatch):
     )
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0, (
         "`init` reported a usable store that `run` then refused — the two disagree")
+
+
+def test_a_blank_key_is_not_a_credential_by_the_products_rule(clean_env, monkeypatch):
+    """A whitespace-only `api_key` is ABSENT to the product, so every verb must treat it that way.
+
+    `mcp_client` treats a blank/whitespace value as absent — "never as an empty credential" — and
+    `tortoise signup`'s resolver strips the env key for the same reason. With a truthiness test here,
+    `run` exported `TORTOISE_API_KEY="  "`, the child's resolver read it as unset and fell through
+    `./.tortoise` to the global store — the PRODUCTION key — while the banner announced the
+    disposable tenant. That is the one property this tool exists for, defeated silently, so the child
+    must never launch and `init` must not bless the store.
+    """
+    _store(clean_env / ".tortoise", org_id="org-throwaway", api_key="   ")
+    sentinel = clean_env / "child-ran"
+
+    assert scratch_tenant.main(
+        ["run", "--", sys.executable, "-c", f"open({str(sentinel)!r}, 'w').write('x')"]) == 1, (
+        "`run` accepted a store whose key is blank — the child would resolve the ambient key")
+    assert not sentinel.exists(), "the child LAUNCHED against a store whose key is blank"
+    assert scratch_tenant.main(["init"]) == 1, "`init` blessed a store whose key is blank"
+
+
+def test_the_committability_guard_fails_closed_when_git_cannot_answer(clean_env, monkeypatch, tmp_path):
+    """A `git` fault must REFUSE, not read as "outside every repo".
+
+    `rev-parse` exits non-zero both for "not in a repository" (safe: allow) and for a real git fault
+    (unknown: refuse). Reading the exit code alone is a fail-OPEN — a corrupt index or a
+    dubious-ownership refusal licensed a committable store and `init` planted there and exited 0.
+    The filesystem decides which case it is, so a fault inside a work tree is refused.
+    """
+    repo = tmp_path / "repo-with-git"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(repo / "store"))
+    monkeypatch.setattr(scratch_tenant, "_git", lambda *_a, **_k: None)
+
+    assert scratch_tenant.main(["status"]) == 1, (
+        "a git fault inside a work tree was read as 'not a repository' (fail-OPEN)")
+
+
+def test_git_reads_do_not_inherit_an_ambient_git_dir(clean_env, monkeypatch):
+    """An inherited `GIT_DIR` must not change what the guard asks about.
+
+    `_repo_root` scrubs the same names: a `GIT_DIR` / `GIT_WORK_TREE` in the environment makes git
+    answer about a DIFFERENT checkout, which produced a false BLOCK on a safe store path — and a
+    false block on the sanctioned destination is what sends a lane back to the ambient credential.
+    """
+    monkeypatch.setenv("GIT_DIR", "/nonexistent/other-gitdir")
+    monkeypatch.setenv("GIT_WORK_TREE", "/nonexistent/other-tree")
+
+    here = pathlib.Path(__file__).resolve().parent
+    answered = scratch_tenant._git(["rev-parse", "--is-inside-work-tree"], here)
+    assert answered is not None and answered.returncode == 0, (
+        "the git read inherited GIT_DIR and answered about a different checkout")
+
+
+def test_a_nul_in_the_store_is_a_refusal_not_a_traceback(clean_env):
+    """A NUL makes `subprocess.run` raise `ValueError`, which `main()` does not catch.
+
+    `main()` catches only `Refused`, so an unguarded exec turns this into a raw traceback — the
+    class already closed for `read_store` (`RecursionError`) and `_unlink_store` (`OSError`).
+    """
+    _store(clean_env / ".tortoise", org_id="org-throwaway", api_key="tt_a\x00b")
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "pass"]) == 1, (
+        "a NUL-bearing key raised out of main() instead of refusing")

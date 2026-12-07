@@ -364,6 +364,20 @@ def ambient_credentials() -> list[dict]:
     return found
 
 
+def _has_usable_key(store: dict) -> bool:
+    """Is this store's `api_key` a credential? THE PRODUCT'S rule, not truthiness.
+
+    ⛔ `mcp_client` and `tortoise/__main__` both treat a blank or whitespace value as ABSENT — "never
+    as an empty credential", and "empty/whitespace env TORTOISE_API_KEY (.strip()) is treated as
+    unset". A truthiness test here therefore classified `api_key: "  "` as a REAL credential: `run`
+    announced the disposable tenant and exported `TORTOISE_API_KEY="  "`, the child's resolver read
+    that as unset and fell through `./.tortoise` to the global store — the PRODUCTION key — while the
+    banner claimed isolation. That is the one property this tool exists for, defeated silently. The
+    tool and the resolver must not hold two stories about one file.
+    """
+    return bool(str(store.get("api_key") or "").strip())
+
+
 def _presence(value: object) -> str:
     """`present` / `<none>` — the key ITSELF never reaches a stream, not even a prefix.
 
@@ -461,7 +475,19 @@ def _mint(argv: list[str], *, target: Path) -> int:
                 f"      (any checkout's `{SCRATCH_STORE}` works — `run` accepts it), or set\n"
                 f"      `{STORE_ENV}` to ONE absolute path so every checkout shares a single mint,\n"
                 "      then wait for the window.")
-        if not minted or not minted.get("api_key"):
+        if minted and not _has_usable_key(minted):
+            # ⛔ A credential whose `api_key` is blank/whitespace is not a credential the product
+            # would resolve — planting it would print ✔ for a store `run` then cannot use, and the
+            # child would fall through to the global (production) store. Kept, like every other
+            # post-mint refusal: the isolated HOME is the only copy.
+            keep = True
+            _keep_stranded(tmp / ISOLATED_STORE,
+                           Refused("the minted credential carries no usable api_key"))
+            raise PlantFailed(
+                "the signup producer returned a credential with no usable `api_key` (blank or "
+                f"whitespace), so the child would fall through to the global store. It is in "
+                f"{tmp / ISOLATED_STORE}, not planted.")
+        if not minted:
             # ⛔ Key material exists but is not at the final name: `signup` writes
             # `credentials.json.tmp-<uuid>` (0600, the FULL config — key AND recovery token) and only
             # then `os.replace`s it, so a kill inside that window leaves the tenant's only copy under
@@ -759,7 +785,7 @@ def _store_state(target: Path) -> tuple[str, dict]:
     store = read_store(target)
     if store is None:
         return ("unreadable" if (target.exists() or target.is_symlink()) else "absent"), {}
-    if not store.get("api_key"):
+    if not _has_usable_key(store):
         return "no-key", store
     return "keys", store
 
@@ -857,7 +883,7 @@ def _note_cwd_store_gap() -> None:
 def _ambient_conflict(scratch: dict) -> str | None:
     """Why this store is NOT a disposable target, or None. The one decision `run` and `status` share,
     so the diagnostic can never say "isolated: yes" about a store the guard refuses."""
-    if not scratch.get("api_key"):
+    if not _has_usable_key(scratch):
         return "no credential"
     if not scratch.get("org_id"):
         return "the store records no org_id, so it cannot be shown to be a different tenant"
@@ -939,11 +965,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"→ running against the disposable tenant "
           f"({scratch.get('org_name') or scratch.get('org_id')}) at {base} with the ambient "
           f"credential names removed: {' '.join(command)}", file=sys.stderr)
+    # ⛔ A NUL in any exported value makes `subprocess.run` raise `ValueError` ("embedded null
+    # byte"), which is neither `OSError` nor `Refused` — so it escaped `main()` as a raw traceback.
+    # A NUL-bearing key cannot be a credential the product resolves, so refuse it by name, and widen
+    # the handler below for the same class.
+    for name in (*AMBIENT_KEY_NAMES, "TORTOISE_API_URL", "TORTOISE_MCP_URL"):
+        if "\0" in str(env.get(name) or ""):
+            raise Refused(
+                f"the store at {_store_target()} supplies a value for {name} containing a NUL "
+                "byte, which cannot be a usable credential or URL. Refusing to run rather than "
+                "starting a child that the OS would reject mid-exec.")
     try:
         # The CALLER's cwd is kept: relative arguments must mean what they meant before, and the
         # credential/endpoint no longer depend on where the child is.
         return subprocess.run(command, env=env, check=False).returncode
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise Refused(f"cannot execute {command[0]!r}: {exc}") from exc
 
 
