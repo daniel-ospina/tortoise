@@ -593,3 +593,65 @@ def test_init_never_overwrites_a_store_it_did_not_plant(clean_env, monkeypatch, 
     assert scratch_tenant.main(["init"]) == 1
     assert target.exists()
     assert "could not be read" in capsys.readouterr().err
+
+
+def test_a_present_store_is_never_reported_absent_by_any_verb(clean_env, capsys):
+    """A `./.tortoise` that PARSES but carries no `api_key` is the `#1756` recoverable state.
+
+    It may hold the only copy of a recovery token, so calling it "no credential" is the worst answer
+    of the three. `down --force` is the override; a bare `down` refuses, and `status`/`run`/`init`
+    all name it as PRESENT.
+    """
+    target = clean_env / ".tortoise"
+    target.write_text(json.dumps({"api_url": "https://api.premiselabs.co",
+                                  "signup_token": "st_only_copy"}))
+
+    assert scratch_tenant.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "absent — run `init`" not in out, out
+    assert "carries no `api_key`" in out, out
+
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN')"]) == 1
+    captured = capsys.readouterr()
+    assert "MUST NOT RUN" not in captured.out, captured
+    assert "carries no `api_key`" in captured.err, captured.err
+
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert "recovery token" in capsys.readouterr().err
+    assert target.exists()
+
+    # A bare `down` refuses; `--force` is the deliberate override and says what it removed.
+    assert scratch_tenant.main(["down"]) == 1
+    assert "carries no `api_key`" in capsys.readouterr().err
+    assert target.exists()
+
+    assert scratch_tenant.main(["down", "--force"]) == 0
+    assert not target.exists()
+    assert "carried no `api_key`" in capsys.readouterr().out
+
+
+def test_a_mint_without_an_org_id_is_not_planted(clean_env, monkeypatch, capsys):
+    """A ✔ must mean `run` accepts the store — and `run` refuses a store with no `org_id`.
+
+    The producer's contract admits such a mint (it requires only a `key`), so planting it would
+    print ✔ for a target the guard then rejects, after spending one of the 2 mints/IP/24h. The
+    isolated HOME must survive so the tenant and its `signup_token` stay recoverable.
+    """
+    homes: dict = {}
+
+    def orgless_signup(cmd, cwd, env, check):
+        homes["home"] = pathlib.Path(env["HOME"])
+        store = homes["home"] / ".tortoise" / "credentials.json"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({"api_key": "tt_new", "signup_token": "st_only_copy"}))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", orgless_signup)
+    assert scratch_tenant.main(["init", "--force"]) == 1
+
+    captured = capsys.readouterr()
+    assert "planted" not in captured.out, captured.out
+    assert "no org_id" in captured.err, captured.err
+    assert not (clean_env / ".tortoise").exists(), "an unusable store must not be planted"
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists(), (
+        "the tenant's only copy must be kept so it stays recoverable")

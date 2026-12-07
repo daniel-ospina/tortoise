@@ -468,6 +468,15 @@ def _plant(minted: dict, *, ambient: dict, root: Path) -> int:
             f"(org_id {minted.get('org_id')}). A production credential is not a disposable target — "
             "nothing was written.")
     target = root / SCRATCH_STORE
+    # ⛔ A mint with no `org_id` cannot be shown to be a DIFFERENT tenant, so `_ambient_conflict`
+    # refuses it — planting it would print a ✔ for a store `run` then rejects, and spend one of the
+    # 2 mints/IP/24h on an unusable target. The producer's contract admits it (it requires only a
+    # `key` in the mint response), so it is checked here, where `PlantFailed` keeps and names the
+    # isolated HOME so the tenant and its `signup_token` are recoverable.
+    if not minted.get("org_id"):
+        raise PlantFailed(
+            "the minted credential carries no org_id, so it cannot be shown to be a different "
+            f"tenant — `run` would refuse it. Nothing was written to {target}.")
     # ⛔ LAST-RESORT overwrite guard (the live one is in `cmd_init`, before the mint, so a refusal
     # there costs no mint). Replacing an operator's own `./.tortoise` — what `tortoise init --api-key`
     # writes, with no recovery token — is unrecoverable, so an unreadable or unmarked store is never
@@ -534,12 +543,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     # `--force` — must never replace what this tool did not plant. The refusal is BEFORE the mint on
     # purpose: failing after it would strand the tenant's only `signup_token` and cost one of the
     # 2 mints/IP/24h.
-    existing = read_store(target)
-    if existing is None and (target.exists() or target.is_symlink()):
+    state, existing = _store_state(target)
+    if state == "unreadable":
         raise Refused(
             f"{target} exists but could not be read as a credential store. Refusing to overwrite "
             "it — fix or remove it yourself, then re-run.")
-    if existing is not None and existing.get("minted_by") != MINT_MARKER:
+    if state == "no-key":
+        # ⛔ A store that parses but has no `api_key` may hold a RECOVERY TOKEN (#1756), so the
+        # "no recovery token" wording below does not apply to it, and it is still not ours to
+        # overwrite.
+        raise Refused(
+            f"{target} exists and carries no `api_key` — it may hold a recovery token, so it is "
+            "NOT absent and `init` will not overwrite it (`tortoise signup` can recover it, or "
+            "remove the file yourself).")
+    if state in ("keys", "no-key") and existing.get("minted_by") != MINT_MARKER:
         raise Refused(
             f"{target} was NOT planted by this tool (no `minted_by` marker) — it is a real "
             "credential, and it has no recovery token, so overwriting it is unrecoverable. Move or "
@@ -566,6 +583,58 @@ def cmd_init(args: argparse.Namespace) -> int:
     return rc
 
 
+def _store_state(target: Path) -> tuple[str, dict]:
+    """ONE classifier for every verb: `absent` | `unreadable` | `no-key` | `keys`, plus the store.
+
+    ⛔ `absent` is the ONLY state that may be answered with "nothing here". Two of the others were
+    each answered as absent by some verb before this existed:
+
+    * `unreadable` — a file that is there and does not parse. `read_store`'s `None` folds it into
+      "missing", so `down`/`init` hard-coded `target.exists() or target.is_symlink()` and
+      `status`/`run` did not. That is how the same file got two different stories.
+    * `no-key` — a file that PARSES but carries no usable `api_key`. Not hypothetical: the product
+      names it as the recoverable config-loss state (`tortoise/__main__.py::_token_only_config_path`,
+      "#1756" — a `./.tortoise` holding a `signup_token` and no key) and `_resolve_config_path`
+      raises `_ConfigError` for it rather than treating it as absent. Reporting it as absent is the
+      worst of the three: the operator is told there is no credential at a file that holds the only
+      copy of a recovery token.
+
+    Three inline copies of this logic had already drifted apart; one classifier is what stops that.
+    """
+    store = read_store(target)
+    if store is None:
+        return ("unreadable" if (target.exists() or target.is_symlink()) else "absent"), {}
+    if not store.get("api_key"):
+        return "no-key", store
+    return "keys", store
+
+
+def _unlink_store(target: Path) -> None:
+    """Remove one local credential file, or REFUSE — never a traceback.
+
+    ⛔ `Refused`'s contract is "a refusal the operator can act on — never a traceback", and `main`
+    catches ONLY `Refused`. An unwrapped `unlink` on a read-only checkout, an immutable file or a
+    cleared directory turns the one destructive verb in this tool into a raw `PermissionError` stack
+    frame, with the credential still on disk — the opposite of both halves.
+    """
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise Refused(
+            f"could not remove {target}: {exc} — the credential is still there.") from exc
+
+
+#: What each non-`keys` state SAYS. Kept beside the classifier so a verb cannot invent its own story.
+_NON_KEY_STATE_LINE = {
+    "absent": "  absent — run `init` to mint a disposable tenant",
+    "unreadable": ("  PRESENT but unreadable — not a credential store this tool can report on, and "
+                   "NOT absent. Fix or remove it yourself."),
+    "no-key": ("  PRESENT but carries no `api_key` — not usable as a disposable target. It may hold "
+               "a recovery token (the recoverable state `tortoise signup` handles); it is NOT "
+               "absent."),
+}
+
+
 def _unreadable_store(target: Path) -> bool:
     """A store that is THERE but cannot be read — the state `read_store` folds into `None`.
 
@@ -580,26 +649,17 @@ def _unreadable_store(target: Path) -> bool:
 def cmd_status(args: argparse.Namespace) -> int:
     ambient = ambient_identity() or {}
     target = _repo_root() / SCRATCH_STORE
-    if _unreadable_store(target):
-        print("ambient (what a bare `python -c` on this box resolves):")
-        print(f"  key    {_presence(ambient.get('api_key'))}  via "
-              f"{ambient.get('source') or '~/.tortoise/credentials.json'}")
-        print(f"scratch target ({target}):")
-        print("  PRESENT but unreadable — this is not a credential store this tool can report on, and "
-              "it is NOT absent. Fix or remove it yourself.")
-        # ⛔ Named HERE too, not only on the success path: "absent, run `init`" printed from a
-        # subdirectory is advice to mint at a store the caller's own cwd cannot resolve.
-        _note_cwd_store_gap()
-        return 0
-    scratch = scratch_store() or {}
+    state, scratch = _store_state(target)
     print("ambient (what a bare `python -c` on this box resolves):")
     print(f"  key    {_presence(ambient.get('api_key'))}  via "
           f"{ambient.get('source') or '~/.tortoise/credentials.json'}")
     print(f"  org    {ambient.get('org_name') or ambient.get('org_id') or '<unknown>'}")
     print(f"  url    {ambient.get('api_url') or '<default>'}")
     print(f"scratch target ({target}):")
-    if not scratch.get("api_key"):
-        print("  absent — run `init` to mint a disposable tenant")
+    if state != "keys":
+        print(_NON_KEY_STATE_LINE[state])
+        # ⛔ Named on EVERY early return, not only the success path: "absent, run `init`" printed
+        # from a subdirectory is advice to mint at a store the caller's own cwd cannot resolve.
         _note_cwd_store_gap()
         return 0
     print(f"  key    {_presence(scratch.get('api_key'))}")
@@ -670,13 +730,19 @@ def _ambient_conflict(scratch: dict) -> str | None:
 
 def _guard_scratch_is_disposable() -> dict:
     target = _repo_root() / SCRATCH_STORE
-    if _unreadable_store(target):
+    state, store = _store_state(target)
+    if state == "unreadable":
         # ⛔ Not "no credential": there IS something there. The pre-fix wording advised `init`,
         # which then refuses to overwrite it — a loop with two different stories about one file.
         raise Refused(
             f"{target} exists but could not be read as a credential store — refusing to run "
             "against it. Fix or remove it yourself (an unreadable store is not an absent one).")
-    scratch = scratch_store() or {}
+    if state == "no-key":
+        raise Refused(
+            f"{target} exists but carries no `api_key` — refusing to run against it. It may hold a "
+            "recovery token, so it is NOT absent; `tortoise signup` can recover it, or remove the "
+            "file yourself.")
+    scratch = store
     conflict = _ambient_conflict(scratch)
     if conflict == "no credential":
         raise Refused(
@@ -746,18 +812,27 @@ def cmd_down(args: argparse.Namespace) -> int:
     `401 Invalid session token`). An unreachable destructive verb would be worse than none.
     """
     target = _repo_root() / SCRATCH_STORE
-    store = read_store(target)
-    if store is None:
+    state, store = _store_state(target)
+    if state == "unreadable":
         # ⛔ "Could not read" is not "absent": the verb's contract is removal, and reporting an
         # unreadable store as nothing-to-remove leaves a credential the operator asked to delete.
-        if target.exists() or target.is_symlink():
-            raise Refused(
-                f"{target} exists but could not be read as a credential store — refusing to report "
-                "it as absent. Fix or remove it yourself.")
+        raise Refused(
+            f"{target} exists but could not be read as a credential store — refusing to report "
+            "it as absent. Fix or remove it yourself.")
+    if state == "absent":
         print(f"nothing to remove — no credential at {target}")
         return 0
-    if not store.get("api_key"):
-        print(f"nothing to remove — no credential at {target}")
+    if state == "no-key":
+        # ⛔ PARSES but carries no `api_key` — the `#1756` token-only state, which may hold the only
+        # copy of a recovery token. Present, unmarked, so it is not "nothing to remove": `--force` is
+        # the deliberate override, and the message says what was removed. (An UNREADABLE store is
+        # refused even then — we cannot establish what it is.)
+        if not args.force:
+            raise Refused(
+                f"{target} exists but carries no `api_key` (it may hold a recovery token) — "
+                "refusing to report it as absent. Pass --force to remove it.")
+        _unlink_store(target)
+        print(f"✔ removed {target} (--force; it carried no `api_key`)")
         return 0
     if store.get("minted_by") != MINT_MARKER and not args.force:
         raise Refused(

@@ -158,7 +158,9 @@ tests/test_scratch_tenant.py::test_down_removes_the_credential_or_refuses_withou
 tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin PASSED
 tests/test_scratch_tenant.py::test_down_removes_only_a_store_this_tool_planted PASSED
 tests/test_scratch_tenant.py::test_init_never_overwrites_a_store_it_did_not_plant PASSED
-12 passed
+tests/test_scratch_tenant.py::test_a_present_store_is_never_reported_absent_by_any_verb PASSED
+tests/test_scratch_tenant.py::test_a_mint_without_an_org_id_is_not_planted PASSED
+14 passed
 ```
 
 The scope half is pinned once, against a **real minted key**, by
@@ -209,9 +211,11 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   agrees with `run` about what is disposable (a ✔ from `init` cannot bless a store `run` refuses);
   `status` never renders key material; `down` removes only a store this tool planted, refuses one it
   did not, and refuses rather than tracebacking or reporting a live store as "no credential";
-  **neither writer destroys a store it did not plant** (`down` refuses one it did not mint, `init`
-  refuses to overwrite one, and an unreadable store is never reported as absent by ANY verb —
-  `status`, `run`, `init` and `down` all separate "missing" from "there but unreadable"); the cwd gap
+  **neither writer destroys a store it did not plant BY DEFAULT** (`down` refuses one it did not
+  mint — `down --force` is the deliberate override; `init` refuses one without the marker even under
+  `--force` — and a present store is never reported as absent by ANY verb: `status`, `run`, `init`
+  and `down` all separate "missing" from "there but unreadable" and from "there but no `api_key`");
+  the cwd gap
   is named (`./.tortoise` resolves against the caller's directory, so a store at the checkout root is
   invisible from a subdirectory); the plant is private
   and never modifies an existing store in place; the one failure that may discard a minted tenant's
