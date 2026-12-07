@@ -855,10 +855,10 @@ jobs:
     #
     # #6142: the last-failed PRE-PHASE adds a second bounded pytest run before
     # the gating one, so this outer cap must cover
-    # ~7m setup + <=10m pre-phase + the shard's own watchdog + ~10s grace +
+    # ~7m setup + <=5m pre-phase + the shard's own watchdog + ~10s grace +
     # tail. 90m covers that worst case with margin, so the gating run can never
     # be cut short by the runner cap on a push that carries last-failed state
-    # (the pre-phase's own 10m watchdog bounds the extra wall — see the run
+    # (the pre-phase's own 5m watchdog bounds the extra wall — see the run
     # step). This outer cap therefore bounds SETUP plus the pre-phase, not a
     # fixed 55m gating budget.
     timeout-minutes: 90
@@ -1041,8 +1041,8 @@ jobs:
       #
       # ARM 2, ARITHMETICALLY (`docs/ops/ci-wall-clock.md` §2: `cap >= SUM x 1.5`
       # and the `test` cap stays 90 ⇒ SUM <= 60 m). The measured `test` SUM without
-      # any cache-write term is 50.64 m on the 2026-11-30 map — 10 m last-failed
-      # pre-phase + 27 m emitted worst shard watchdog + 6 m embedder + 3.03 m
+      # any cache-write term is 50.64 m on the 2026-12-07 map — 5 m last-failed
+      # pre-phase + 32 m emitted worst shard watchdog + 6 m embedder + 3.03 m
       # `Set up job` + 4.23 m of uncapped pre-suite + 0.38 m last-failed save — so
       # <= 9.36 m is available; this shape takes 8 (1 m prune + 7 m save), SUM 58.64,
       # x 1.5 = 87.96. ⛔ EVERY NUMERAL ABOVE IS A SNAPSHOT, not a derivation: this
@@ -1052,7 +1052,7 @@ jobs:
       # --emit-push-matrix`'s, and §2's copy in `docs/ops/ci-wall-clock.md` is held to
       # it by `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`
       # (parsing §2's `the emitted <N> m per-shard watchdog`) — THIS paragraph is NOT
-      # pin-read. (History: 32 m at `fast_shards: 9`; #11602 → 10 → 28 m; #11576 → 11 → 27 m; the 2026-11-23 sweep re-packed 11 shards back to 28 m; the 2026-11-30 sweep broke 11 at 29 m, so #14899 → 12 → 27 m. ⛔ THAT LINE STAYS ONE LINE ON PURPOSE: a net +1 here moves every `python-ci.yml:<line>` citation in the tree (`_WALL_CLOCK_CITATION_ANCHORS`, `_CACHE_FAMILY_CITATION_RE`), so re-cut this paragraph to the SAME line count.)
+      # pin-read. (History: 32 m at `fast_shards: 9`; #11602 → 10 → 28 m; #11576 → 11 → 27 m; the 2026-11-23 sweep re-packed 11 shards back to 28 m; the 2026-11-30 sweep broke 11 at 29 m, so #14899 → 12 → 27 m; the 2026-12-07 sweep re-packed 12 to 32 m, which the pre-phase 10 -> 5 m absorbs — the 50.64 m sub-total is unchanged. ⛔ THAT LINE STAYS ONE LINE ON PURPOSE: a net +1 here moves every `python-ci.yml:<line>` citation in the tree (`_WALL_CLOCK_CITATION_ANCHORS`, `_CACHE_FAMILY_CITATION_RE`), so re-cut this paragraph to the SAME line count.)
       #
       # WHY SPLIT RATHER THAN JUST BOUND 3.88 GB, at its real size: the degraded
       # uplink this run measured is 0.9 MB/s sustained (3,019,898,880 B in 3,412 s),
@@ -1400,7 +1400,7 @@ jobs:
         # from the shard's own packed estimate) — the old literal 55m meant a
         # hung 6.6-minute shard was detected ~8× later than it should be.
         # #6142 keeps that invariant: the last-failed pre-phase below has its
-        # OWN 10m watchdog (never the shard's gating one) and the job cap is
+        # OWN 5m watchdog (never the shard's gating one) and the job cap is
         # sized for setup + pre-phase + gating, so the gating run always keeps
         # its full shard budget.
         # #964: liveness heartbeat. pytest writes to $PYTEST_LOG (for
@@ -1598,10 +1598,10 @@ jobs:
           fi
           if [ -n "${LF_NODEIDS[*]}" ]; then
             echo "last-failed fast-fail: re-running ${#LF_NODEIDS[@]} test(s) that failed on the previous push"
-            # Its OWN watchdog (10m), NOT the shard's gating watchdog
+            # Its OWN watchdog (5m), NOT the shard's gating watchdog
             # (`matrix.watchdog_minutes`): a handful of last-failed tests must
-            # never eat the gating run's budget.
-            timeout -s INT -k 10 10m stdbuf -oL python -m pytest "${LF_NODEIDS[@]}" -v --timeout=300 -m 'not track_b and not live and not integration' --maxfail=20 -r fEs --durations=15 --junitxml="$PYTEST_JUNIT_LF" -o junit_family=xunit1 > "$PYTEST_LOG" 2>&1
+            # never eat the gating budget; rc 124/137 is fail-open below.
+            timeout -s INT -k 10 5m stdbuf -oL python -m pytest "${LF_NODEIDS[@]}" -v --timeout=300 -m 'not track_b and not live and not integration' --maxfail=20 -r fEs --durations=15 --junitxml="$PYTEST_JUNIT_LF" -o junit_family=xunit1 > "$PYTEST_LOG" 2>&1
             LF_RC=$?
             echo "last-failed fast-fail phase: rc=$LF_RC"
             # #6142 P2: rc 4 means pytest could not FIND one of the nodeids and
@@ -1665,7 +1665,7 @@ jobs:
             fi
             # FAIL-OPEN on 0 (passed — the full half still runs), 4/5 (nothing
             # collected: a nodeid vanished or the marker deselected it) and
-            # 2/124/137 (interrupted, or the PRE-PHASE watchdog fired — 10m on
+            # 2/124/137 (interrupted, or the PRE-PHASE watchdog fired — 5m on
             # a handful of tests is not a verdict, so the full run decides, and
             # the job cap is sized to hold it). Anything else — 1 (a real
             # failure), 3 (internal error) — is a failing pre-phase.

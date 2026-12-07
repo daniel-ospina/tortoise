@@ -246,8 +246,8 @@ write the same 3.6 GB archive on a cold key — it is whether the shipped cap al
 SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the refresh's
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
-parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 10 m
-last-failed pre-phase + the emitted **27 m** per-shard
+parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
+last-failed pre-phase + the emitted **32 m** per-shard
 watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
@@ -255,8 +255,9 @@ whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions
 plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
 90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **27 m** at
-the 2026-11-30 head (`--emit-push-matrix` reads 27 m on all twelve shards); the last re-cut recorded
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m** at
+the 2026-12-07 head (`--emit-push-matrix` reads 32 m on all twelve shards — the sweep re-packed the
+worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
 the watchdog: it read **26 m** until #10999 registered its own fast suite
@@ -398,7 +399,7 @@ class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
 ~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (10 + 27 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
+`60 − (5 + 32 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
 2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
 `13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
 the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
@@ -439,7 +440,7 @@ one-tree's-numbers-under-another-tree's-sha error this paragraph exists to recor
 emitted number (`grep -rn '721\.' tests/ tools/` finds no pin), so re-derive it with
 `--emit-push-matrix` at the sha the sentence names.
 
-**`ci.yml` — five of the seven required contexts had no cap at all**
+**`ci.yml` — five of the seven required contexts had no cap at all** — "seven" is an EPOCH, not the current cardinality: seven was the set when this was measured on 2026-10-27, and it is NINE since #15291 promoted `secrets (gitleaks)` and `dependencies (dependency-review)` (`docs/ci/required-contexts.json`). A denominator written into a heading outlives the set it divided; the five rows below are the measurement and are unaffected.
 
 | job (required context) | n | p50 | p95 | max | cap |
 | --- | --- | --- | --- | --- | --- |

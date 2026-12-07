@@ -107,7 +107,7 @@ Live use::
 from `.mergify.yml` and carries check NAMES only, while `ci_verdict`'s ``GroupVerdict``
 carries the app SLUG (not its numeric id), so a required name is satisfied by a
 same-named ``success`` from another app. Inert in this repo — GitHub Actions is the only
-publisher of all seven names — and closing it needs an ``app.id`` on ``GroupVerdict``, i.e.
+publisher of all nine names — and closing it needs an ``app.id`` on ``GroupVerdict``, i.e.
 a change to the ONE check-run reading (#5042) rather
 than a second grouping here.
 

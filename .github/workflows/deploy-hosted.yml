@@ -77,7 +77,7 @@ on:
       # i.e. in `tortoise/record_projection.py`, already listed above. Editing a
       # file the reader DOES read is rejected by `check-migration-append-only
       # diff` (migrations are append-only) — a red on every migration-touching
-      # PR, though NOT one of `main`'s seven required contexts, so that half is
+      # PR, though NOT one of `main`'s nine required contexts, so that half is
       # enforced by review rather than by branch protection. Listing the tree
       # here would add no coverage and cost a RED push run per migrations-only
       # merge: `supabase-deploy` deploys on `workflow_dispatch` only, so this

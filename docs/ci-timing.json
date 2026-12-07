@@ -412,261 +412,342 @@
       "passed_run_id": "45071394329",
       "run_id": "43792641690",
       "test": "tests/test_7949_capstone_verdict_check.py::test_the_readmes_line_citations_resolve_to_the_symbols_they_name"
-    },
-    {
-      "failed_at": "2026-11-16T04:44:19Z",
-      "passed_at": "2026-11-23T05:52:50Z",
-      "passed_run_id": "45071394329",
-      "run_id": "43792641690",
-      "test": "tests/test_demo_session_read_exclusion_8290.py::test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot"
     }
   ],
-  "failed_tests": [],
+  "failed_tests": [
+    "tests/test_13094_graphevent_home.py::test_the_export_scan_cites_open_on_the_statements_they_name",
+    "tests/test_9399_search_path_claim_scope.py::test_the_quoted_command_is_true_over_the_files_it_names",
+    "tests/test_capstone_preregistration_9075.py::test_ci_runs_the_ordering_half_on_full_history",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[`continue-on-error: true`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[`if: false`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `; exit 0` tail]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `shell:` override]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `working-directory:`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a decoy `PIP_CONSTRAINT` value]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level PATH shim]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `LD_PRELOAD` hook]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `container:`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `continue-on-error: true`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `defaults.run.shell`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `defaults.run.working-directory`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `if:`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a silenced gate step hidden behind a decoy]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a step-level PATH shim]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a trailing `|| true`]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level PATH shim]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level `BASH_ENV` hook]",
+    "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level `PYTHONPATH` hook]",
+    "tests/test_ci_check_repair.py::test_the_floor_citations_RESOLVE_to_what_they_claim_at_this_head",
+    "tests/test_ci_runner_x64_install.py::test_the_correlated_probe_figure_is_the_same_naive_count_at_this_head",
+    "tests/test_ci_runner_x64_install.py::test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses",
+    "tests/test_demo_session_read_exclusion_8290.py::test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot",
+    "tests/test_fork_pr_pool_guard.py::test_every_pull_request_reachable_checkout_job_carries_the_skip_guard",
+    "tests/test_fork_pr_pool_guard.py::test_no_runs_on_value_changed",
+    "tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states[tortoise_review_link_candidates]",
+    "tests/test_required_set_sync.py::test_the_real_gate_observes_exactly_the_legs_its_table_names",
+    "tests/test_retention_promise.py::test_no_unlinked_retention_claims",
+    "tests/test_substrate_map.py::test_the_move_lists_second_copy_cites_the_lines_that_carry_document"
+  ],
   "files": {
-    "test_10000_narrative_record_home.py": {
-      "max_ms": 5340.0,
-      "tests": 1,
-      "total_ms": 5340.0
-    },
     "test_10000_turns_record_only.py": {
-      "max_ms": 9460.0,
+      "max_ms": 9700.0,
       "tests": 1,
-      "total_ms": 9460.0
-    },
-    "test_10017_cache_tier.py": {
-      "max_ms": 7300.0,
-      "tests": 1,
-      "total_ms": 7300.0
+      "total_ms": 9700.0
     },
     "test_10047_record_every_lane.py": {
-      "max_ms": 17500.0,
+      "max_ms": 10540.0,
       "tests": 1,
-      "total_ms": 17500.0
+      "total_ms": 10540.0
+    },
+    "test_10121_recency_tie.py": {
+      "max_ms": 2870.0,
+      "tests": 1,
+      "total_ms": 2870.0
     },
     "test_10368_terminal_create_fold.py": {
-      "max_ms": 7210.0,
+      "max_ms": 7360.0,
       "tests": 1,
-      "total_ms": 7210.0
+      "total_ms": 7360.0
+    },
+    "test_10371_nonpoint_lifecycle_guard.py": {
+      "max_ms": 3960.0,
+      "tests": 1,
+      "total_ms": 3960.0
     },
     "test_10892_served_liveness.py": {
-      "max_ms": 16309.999999999998,
+      "max_ms": 16290.0,
       "tests": 1,
-      "total_ms": 16309.999999999998
+      "total_ms": 16290.0
     },
     "test_11609_structural_blockers.py": {
-      "max_ms": 18940.0,
+      "max_ms": 19700.0,
       "tests": 4,
-      "total_ms": 70090.0
+      "total_ms": 72340.0
     },
     "test_11641_runtime_vector_label.py": {
-      "max_ms": 33420.0,
+      "max_ms": 14210.0,
       "tests": 1,
-      "total_ms": 33420.0
+      "total_ms": 14210.0
     },
     "test_11653_s3_hold_not_add.py": {
-      "max_ms": 8880.0,
-      "tests": 4,
-      "total_ms": 21540.0
+      "max_ms": 8530.0,
+      "tests": 2,
+      "total_ms": 13740.0
     },
-    "test_11691_vector_leg_budget.py": {
-      "max_ms": 2310.0,
+    "test_11682_quote_indexed.py": {
+      "max_ms": 7580.0,
       "tests": 1,
-      "total_ms": 2310.0
+      "total_ms": 7580.0
     },
     "test_11702_absent_belief_state.py": {
-      "max_ms": 16100.000000000002,
+      "max_ms": 15330.0,
       "tests": 1,
-      "total_ms": 16100.000000000002
+      "total_ms": 15330.0
     },
-    "test_12184_ranker_entity_signals.py": {
-      "max_ms": 3140.0,
+    "test_11823_propagation_cap_signal.py": {
+      "max_ms": 6210.0,
       "tests": 1,
-      "total_ms": 3140.0
+      "total_ms": 6210.0
     },
     "test_12592_supersede_door.py": {
-      "max_ms": 5110.0,
+      "max_ms": 7010.0,
       "tests": 1,
-      "total_ms": 5110.0
+      "total_ms": 7010.0
     },
-    "test_13035_goal_ending_consistency.py": {
-      "max_ms": 3280.0,
+    "test_12943_cache_leg.py": {
+      "max_ms": 4880.0,
       "tests": 1,
-      "total_ms": 3280.0
+      "total_ms": 4880.0
     },
     "test_13093_entity_door.py": {
-      "max_ms": 3940.0,
-      "tests": 1,
-      "total_ms": 3940.0
-    },
-    "test_13098_cypher_inventory.py": {
-      "max_ms": 38260.0,
-      "tests": 2,
-      "total_ms": 48420.0
-    },
-    "test_13528_read_never_blocks_on_embedder.py": {
-      "max_ms": 7930.0,
-      "tests": 5,
-      "total_ms": 39260.0
-    },
-    "test_13629_entity_vector_retire.py": {
-      "max_ms": 14190.0,
-      "tests": 3,
-      "total_ms": 36370.0
-    },
-    "test_13685_entity_vector_backfill.py": {
-      "max_ms": 2350.0,
-      "tests": 1,
-      "total_ms": 2350.0
-    },
-    "test_14002_record_only_journal.py": {
-      "max_ms": 35190.0,
-      "tests": 3,
-      "total_ms": 47350.0
-    },
-    "test_14125_retired_name_calls.py": {
-      "max_ms": 73340.0,
-      "tests": 2,
-      "total_ms": 110800.0
-    },
-    "test_14186_embedder_seam_batching.py": {
-      "max_ms": 6350.0,
-      "tests": 1,
-      "total_ms": 6350.0
-    },
-    "test_14192_read_wave_tool.py": {
-      "max_ms": 9340.0,
-      "tests": 1,
-      "total_ms": 9340.0
-    },
-    "test_14232_ingest_ack_split.py": {
-      "max_ms": 61610.0,
-      "tests": 1,
-      "total_ms": 61610.0
-    },
-    "test_4314_inert_hooks.py": {
-      "max_ms": 20110.0,
-      "tests": 1,
-      "total_ms": 20110.0
-    },
-    "test_4921_construct_lock.py": {
-      "max_ms": 60050.0,
-      "tests": 3,
-      "total_ms": 109570.0
-    },
-    "test_6211_ep_anchor.py": {
-      "max_ms": 9370.0,
-      "tests": 1,
-      "total_ms": 9370.0
-    },
-    "test_7948_about_object_read_sites.py": {
-      "max_ms": 16890.0,
-      "tests": 3,
-      "total_ms": 44610.0
-    },
-    "test_7949_capstone_verdict_check.py": {
-      "max_ms": 6260.0,
-      "tests": 1,
-      "total_ms": 6260.0
-    },
-    "test_8066_served_skill_relay_ratchet.py": {
-      "max_ms": 38470.0,
-      "tests": 1,
-      "total_ms": 38470.0
-    },
-    "test_8447_truncation_marker.py": {
-      "max_ms": 13320.0,
-      "tests": 4,
-      "total_ms": 38050.0
-    },
-    "test_9078_record_written_by_production_path.py": {
-      "max_ms": 30060.0,
-      "tests": 2,
-      "total_ms": 59810.0
-    },
-    "test_9124_declared_live_doors.py": {
-      "max_ms": 34780.0,
-      "tests": 5,
-      "total_ms": 61590.0
-    },
-    "test_9192_tenant_armed_by_request.py": {
-      "max_ms": 6780.0,
-      "tests": 2,
-      "total_ms": 13240.0
-    },
-    "test_9397_about_edge_properties.py": {
-      "max_ms": 34760.0,
-      "tests": 1,
-      "total_ms": 34760.0
-    },
-    "test_9567_record_capstone.py": {
-      "max_ms": 16440.0,
-      "tests": 1,
-      "total_ms": 16440.0
-    },
-    "test_acl_graph_users.py": {
-      "max_ms": 6780.0,
-      "tests": 1,
-      "total_ms": 6780.0
-    },
-    "test_batch_gate.py": {
       "max_ms": 5710.0,
       "tests": 1,
       "total_ms": 5710.0
     },
-    "test_battery_corpus.py": {
-      "max_ms": 8460.0,
+    "test_13098_cypher_inventory.py": {
+      "max_ms": 62940.0,
+      "tests": 2,
+      "total_ms": 78800.0
+    },
+    "test_13224_cold_embedder_write_bound.py": {
+      "max_ms": 6250.0,
       "tests": 1,
-      "total_ms": 8460.0
+      "total_ms": 6250.0
+    },
+    "test_13528_read_never_blocks_on_embedder.py": {
+      "max_ms": 7890.0,
+      "tests": 5,
+      "total_ms": 38980.0
+    },
+    "test_13629_entity_vector_retire.py": {
+      "max_ms": 16260.000000000002,
+      "tests": 2,
+      "total_ms": 29700.0
+    },
+    "test_14002_record_only_journal.py": {
+      "max_ms": 55750.0,
+      "tests": 2,
+      "total_ms": 64540.0
+    },
+    "test_14125_retired_name_calls.py": {
+      "max_ms": 120580.0,
+      "tests": 2,
+      "total_ms": 181940.0
+    },
+    "test_14186_embedder_seam_batching.py": {
+      "max_ms": 5380.0,
+      "tests": 1,
+      "total_ms": 5380.0
+    },
+    "test_14192_read_wave_tool.py": {
+      "max_ms": 9820.0,
+      "tests": 2,
+      "total_ms": 15160.0
+    },
+    "test_14232_ingest_ack_split.py": {
+      "max_ms": 61320.0,
+      "tests": 1,
+      "total_ms": 61320.0
+    },
+    "test_14852_edge_direction.py": {
+      "max_ms": 4710.0,
+      "tests": 1,
+      "total_ms": 4710.0
+    },
+    "test_2199_decide_calibration.py": {
+      "max_ms": 5400.0,
+      "tests": 1,
+      "total_ms": 5400.0
+    },
+    "test_4314_inert_hooks.py": {
+      "max_ms": 20130.0,
+      "tests": 1,
+      "total_ms": 20130.0
+    },
+    "test_4921_construct_lock.py": {
+      "max_ms": 60040.0,
+      "tests": 3,
+      "total_ms": 110900.0
+    },
+    "test_6211_ep_anchor.py": {
+      "max_ms": 4100.0,
+      "tests": 3,
+      "total_ms": 11360.0
+    },
+    "test_6211_ep_result_shape.py": {
+      "max_ms": 2300.0,
+      "tests": 1,
+      "total_ms": 2300.0
+    },
+    "test_7948_about_object_read_sites.py": {
+      "max_ms": 29490.0,
+      "tests": 4,
+      "total_ms": 89570.0
+    },
+    "test_7949_c2_door.py": {
+      "max_ms": 14390.0,
+      "tests": 1,
+      "total_ms": 14390.0
+    },
+    "test_7949_capstone_verdict_check.py": {
+      "max_ms": 6940.0,
+      "tests": 1,
+      "total_ms": 6940.0
+    },
+    "test_8057_probe_embedder_mask.py": {
+      "max_ms": 11910.0,
+      "tests": 1,
+      "total_ms": 11910.0
+    },
+    "test_8066_served_skill_relay_ratchet.py": {
+      "max_ms": 24360.0,
+      "tests": 1,
+      "total_ms": 24360.0
+    },
+    "test_8447_truncation_marker.py": {
+      "max_ms": 13790.0,
+      "tests": 1,
+      "total_ms": 13790.0
+    },
+    "test_9068_pack_gate_residuals.py": {
+      "max_ms": 7830.0,
+      "tests": 1,
+      "total_ms": 7830.0
+    },
+    "test_9078_record_written_by_production_path.py": {
+      "max_ms": 31490.0,
+      "tests": 2,
+      "total_ms": 62110.0
+    },
+    "test_9124_declared_live_doors.py": {
+      "max_ms": 53630.0,
+      "tests": 4,
+      "total_ms": 90650.0
+    },
+    "test_9192_tenant_armed_by_request.py": {
+      "max_ms": 4510.0,
+      "tests": 2,
+      "total_ms": 8960.0
+    },
+    "test_9397_about_edge_properties.py": {
+      "max_ms": 95140.0,
+      "tests": 4,
+      "total_ms": 142180.0
+    },
+    "test_9567_record_capstone.py": {
+      "max_ms": 24100.0,
+      "tests": 1,
+      "total_ms": 24100.0
+    },
+    "test_9649_update_entity_point_lifecycle.py": {
+      "max_ms": 5760.0,
+      "tests": 1,
+      "total_ms": 5760.0
+    },
+    "test_9664_premise_census.py": {
+      "max_ms": 8890.0,
+      "tests": 1,
+      "total_ms": 8890.0
+    },
+    "test_about_edges.py": {
+      "max_ms": 4430.0,
+      "tests": 1,
+      "total_ms": 4430.0
+    },
+    "test_abuse_integration.py": {
+      "max_ms": 5010.0,
+      "tests": 1,
+      "total_ms": 5010.0
+    },
+    "test_battery_corpus.py": {
+      "max_ms": 7320.0,
+      "tests": 1,
+      "total_ms": 7320.0
+    },
+    "test_battery_executor_v2.py": {
+      "max_ms": 3510.0,
+      "tests": 1,
+      "total_ms": 3510.0
     },
     "test_battery_exposure_liveness.py": {
-      "max_ms": 10890.0,
+      "max_ms": 7640.0,
       "tests": 1,
-      "total_ms": 10890.0
+      "total_ms": 7640.0
     },
     "test_battery_setup.py": {
-      "max_ms": 88020.0,
-      "tests": 4,
-      "total_ms": 178900.0
+      "max_ms": 72300.0,
+      "tests": 5,
+      "total_ms": 153530.0
     },
-    "test_billing.py": {
-      "max_ms": 4210.0,
+    "test_body_cap_sweep.py": {
+      "max_ms": 60300.0,
+      "tests": 3,
+      "total_ms": 180710.0
+    },
+    "test_bounded_raw_clients_3065.py": {
+      "max_ms": 11110.0,
       "tests": 1,
-      "total_ms": 4210.0
+      "total_ms": 11110.0
     },
-    "test_capture_loop_responsiveness.py": {
-      "max_ms": 13290.0,
-      "tests": 2,
-      "total_ms": 18380.0
+    "test_capture_phase_d_dedup.py": {
+      "max_ms": 3500.0,
+      "tests": 1,
+      "total_ms": 3500.0
     },
     "test_capture_secret_redaction_4911.py": {
-      "max_ms": 8600.0,
+      "max_ms": 7220.0,
       "tests": 1,
-      "total_ms": 8600.0
+      "total_ms": 7220.0
+    },
+    "test_ci_import_closure.py": {
+      "max_ms": 62970.0,
+      "tests": 1,
+      "total_ms": 62970.0
     },
     "test_ci_preview_isolation.py": {
-      "max_ms": 10340.0,
-      "tests": 4,
-      "total_ms": 41190.0
+      "max_ms": 10330.0,
+      "tests": 6,
+      "total_ms": 61600.0
     },
     "test_ci_selection.py": {
-      "max_ms": 43560.0,
-      "tests": 4,
-      "total_ms": 82610.0
+      "max_ms": 38720.0,
+      "tests": 5,
+      "total_ms": 75790.0
     },
     "test_ci_timing.py": {
-      "max_ms": 19830.0,
+      "max_ms": 15860.0,
       "tests": 8,
-      "total_ms": 105610.0
+      "total_ms": 83380.0
     },
     "test_client_surface.py": {
-      "max_ms": 12830.0,
+      "max_ms": 17760.0,
       "tests": 1,
-      "total_ms": 12830.0
+      "total_ms": 17760.0
     },
     "test_commit_endpoint.py": {
-      "max_ms": 4710.0,
-      "tests": 2,
-      "total_ms": 9370.0
+      "max_ms": 5380.0,
+      "tests": 1,
+      "total_ms": 5380.0
     },
     "test_config.py": {
       "max_ms": 4000.0,
@@ -674,149 +755,164 @@
       "total_ms": 4000.0
     },
     "test_consolidation_4way.py": {
-      "max_ms": 5300.0,
-      "tests": 2,
-      "total_ms": 10090.0
+      "max_ms": 3860.0,
+      "tests": 3,
+      "total_ms": 11330.0
     },
     "test_decide.py": {
-      "max_ms": 5070.0,
+      "max_ms": 11170.0,
       "tests": 1,
-      "total_ms": 5070.0
-    },
-    "test_demo_session_read_exclusion_8290.py": {
-      "max_ms": 4800.0,
-      "tests": 1,
-      "total_ms": 4800.0
+      "total_ms": 11170.0
     },
     "test_deploy_workflow.py": {
-      "max_ms": 37820.0,
+      "max_ms": 43480.0,
       "tests": 1,
-      "total_ms": 37820.0
+      "total_ms": 43480.0
     },
     "test_derived_names.py": {
-      "max_ms": 19410.0,
+      "max_ms": 21160.0,
       "tests": 2,
-      "total_ms": 35450.0
+      "total_ms": 38410.0
     },
     "test_destructive_wipe_guard.py": {
-      "max_ms": 22260.0,
+      "max_ms": 33730.0,
       "tests": 1,
-      "total_ms": 22260.0
+      "total_ms": 33730.0
+    },
+    "test_docs_lint_baseline.py": {
+      "max_ms": 4350.0,
+      "tests": 1,
+      "total_ms": 4350.0
     },
     "test_dod_5090_probe.py": {
-      "max_ms": 19440.0,
+      "max_ms": 28350.0,
       "tests": 2,
-      "total_ms": 37410.0
-    },
-    "test_dr_endpoints.py": {
-      "max_ms": 4120.0,
-      "tests": 1,
-      "total_ms": 4120.0
+      "total_ms": 53300.0
     },
     "test_embed_writer_register.py": {
-      "max_ms": 17410.0,
-      "tests": 6,
-      "total_ms": 74520.0
+      "max_ms": 28900.0,
+      "tests": 4,
+      "total_ms": 82710.0
     },
     "test_embedded_concurrency.py": {
-      "max_ms": 37700.0,
-      "tests": 5,
-      "total_ms": 76290.0
+      "max_ms": 38500.0,
+      "tests": 3,
+      "total_ms": 62390.0
     },
     "test_embedded_evidence.py": {
-      "max_ms": 3770.0,
+      "max_ms": 3380.0,
       "tests": 1,
-      "total_ms": 3770.0
+      "total_ms": 3380.0
     },
     "test_embedded_lifecycle.py": {
-      "max_ms": 12030.0,
-      "tests": 14,
-      "total_ms": 123030.0
+      "max_ms": 10100.0,
+      "tests": 12,
+      "total_ms": 102240.0
     },
     "test_entity_identity.py": {
-      "max_ms": 11150.0,
+      "max_ms": 11130.0,
       "tests": 1,
-      "total_ms": 11150.0
+      "total_ms": 11130.0
+    },
+    "test_env_truthy.py": {
+      "max_ms": 13290.0,
+      "tests": 2,
+      "total_ms": 26460.0
     },
     "test_ep_local_395.py": {
-      "max_ms": 5690.0,
+      "max_ms": 8910.0,
       "tests": 1,
-      "total_ms": 5690.0
+      "total_ms": 8910.0
     },
     "test_ep_selector.py": {
-      "max_ms": 27580.0,
+      "max_ms": 19360.0,
       "tests": 1,
-      "total_ms": 27580.0
+      "total_ms": 19360.0
     },
-    "test_epic903_hosted.py": {
-      "max_ms": 2700.0,
+    "test_epic903_fixtures.py": {
+      "max_ms": 4110.0,
       "tests": 1,
-      "total_ms": 2700.0
+      "total_ms": 4110.0
     },
-    "test_epic903_modes.py": {
-      "max_ms": 3460.0,
+    "test_epic903_lifecycle.py": {
+      "max_ms": 4940.0,
       "tests": 2,
-      "total_ms": 6890.0
+      "total_ms": 9850.0
     },
     "test_epic903_scheduler.py": {
-      "max_ms": 19150.0,
+      "max_ms": 15750.0,
       "tests": 1,
-      "total_ms": 19150.0
+      "total_ms": 15750.0
     },
     "test_epic903_warmstart.py": {
-      "max_ms": 10430.0,
-      "tests": 4,
-      "total_ms": 39520.0
+      "max_ms": 8690.0,
+      "tests": 6,
+      "total_ms": 45320.0
     },
     "test_event_store.py": {
-      "max_ms": 6930.0,
+      "max_ms": 5140.0,
       "tests": 2,
-      "total_ms": 9730.0
+      "total_ms": 7270.0
     },
     "test_export_cli.py": {
-      "max_ms": 6690.0,
+      "max_ms": 6120.0,
       "tests": 1,
-      "total_ms": 6690.0
+      "total_ms": 6120.0
     },
     "test_extractor_cost_measure.py": {
-      "max_ms": 9900.0,
-      "tests": 2,
-      "total_ms": 17120.0
+      "max_ms": 16180.0,
+      "tests": 3,
+      "total_ms": 35960.0
     },
     "test_extractor_v2.py": {
-      "max_ms": 3850.0,
+      "max_ms": 5700.0,
       "tests": 2,
-      "total_ms": 7210.0
+      "total_ms": 10960.0
     },
-    "test_extractor_v4_citation_rot.py": {
-      "max_ms": 5030.0,
-      "tests": 2,
-      "total_ms": 7590.0
+    "test_fly_secret_drift.py": {
+      "max_ms": 11020.0,
+      "tests": 1,
+      "total_ms": 11020.0
+    },
+    "test_fork_pr_pool_guard.py": {
+      "max_ms": 59180.0,
+      "tests": 1,
+      "total_ms": 59180.0
     },
     "test_fork_safety_3845.py": {
-      "max_ms": 6010.0,
+      "max_ms": 8840.0,
       "tests": 1,
-      "total_ms": 6010.0
+      "total_ms": 8840.0
+    },
+    "test_from_uri_userinfo.py": {
+      "max_ms": 7810.0,
+      "tests": 1,
+      "total_ms": 7810.0
     },
     "test_github_index_lifecycle.py": {
-      "max_ms": 17020.0,
+      "max_ms": 15800.0,
       "tests": 1,
-      "total_ms": 17020.0
+      "total_ms": 15800.0
+    },
+    "test_github_indexer.py": {
+      "max_ms": 84970.0,
+      "tests": 9,
+      "total_ms": 249610.0
     },
     "test_graph_diagnostics.py": {
-      "max_ms": 18570.0,
-      "tests": 1,
-      "total_ms": 18570.0
+      "max_ms": 13050.0,
+      "tests": 2,
+      "total_ms": 19520.0
     },
     "test_guard.py": {
-      "max_ms": 9950.0,
-      "tests": 3,
-      "total_ms": 24570.0
+      "max_ms": 6920.0,
+      "tests": 1,
+      "total_ms": 6920.0
     },
     "test_hosted_api.py": {
-      "max_ms": 5220.0,
-      "tests": 4,
-      "total_ms": 16310.0
+      "max_ms": 5180.0,
+      "tests": 5,
+      "total_ms": 20000.0
     },
     "test_hosted_volunteer_context.py": {
       "max_ms": 9600.0,
@@ -824,247 +920,321 @@
       "total_ms": 9600.0
     },
     "test_import_endpoint.py": {
-      "max_ms": 60230.0,
-      "tests": 2,
-      "total_ms": 120380.0
+      "max_ms": 60100.0,
+      "tests": 1,
+      "total_ms": 60100.0
     },
     "test_incident_kinds.py": {
-      "max_ms": 6330.0,
+      "max_ms": 8380.0,
       "tests": 1,
-      "total_ms": 6330.0
+      "total_ms": 8380.0
     },
-    "test_index_cli.py": {
-      "max_ms": 3050.0,
-      "tests": 2,
-      "total_ms": 5860.0
-    },
-    "test_index_directory.py": {
-      "max_ms": 3440.0,
+    "test_ingest_mode.py": {
+      "max_ms": 4120.0,
       "tests": 1,
-      "total_ms": 3440.0
+      "total_ms": 4120.0
     },
     "test_ingest_v2_consolidation.py": {
-      "max_ms": 15530.0,
+      "max_ms": 15510.0,
       "tests": 1,
-      "total_ms": 15530.0
+      "total_ms": 15510.0
     },
     "test_longmem_runner.py": {
-      "max_ms": 10820.0,
-      "tests": 3,
-      "total_ms": 24340.0
-    },
-    "test_longmem_usage_e2e.py": {
-      "max_ms": 7850.0,
-      "tests": 1,
-      "total_ms": 7850.0
+      "max_ms": 11750.0,
+      "tests": 8,
+      "total_ms": 43400.0
     },
     "test_main_guards.py": {
-      "max_ms": 26570.0,
+      "max_ms": 31390.0,
       "tests": 1,
-      "total_ms": 26570.0
+      "total_ms": 31390.0
     },
     "test_markers.py": {
-      "max_ms": 12890.0,
+      "max_ms": 13220.0,
       "tests": 2,
-      "total_ms": 22920.0
+      "total_ms": 24550.0
     },
-    "test_mergify_config_guard.py": {
-      "max_ms": 7300.0,
+    "test_metering_capture_usage_reader.py": {
+      "max_ms": 7490.0,
       "tests": 1,
-      "total_ms": 7300.0
+      "total_ms": 7490.0
+    },
+    "test_migrate_db.py": {
+      "max_ms": 6250.0,
+      "tests": 1,
+      "total_ms": 6250.0
     },
     "test_monitoring.py": {
       "max_ms": 4050.0,
-      "tests": 5,
-      "total_ms": 16280.0
+      "tests": 3,
+      "total_ms": 10260.0
     },
     "test_oauth_consent_bridge.py": {
-      "max_ms": 15910.0,
+      "max_ms": 23870.0,
       "tests": 2,
-      "total_ms": 19380.0
+      "total_ms": 28940.0
     },
-    "test_onboarding_seed_endpoint.py": {
-      "max_ms": 5760.0,
+    "test_onboarding_selfhost_w12.py": {
+      "max_ms": 60480.0,
       "tests": 1,
-      "total_ms": 5760.0
+      "total_ms": 60480.0
     },
     "test_openclaw_seam.py": {
-      "max_ms": 41430.0,
+      "max_ms": 43530.0,
       "tests": 1,
-      "total_ms": 41430.0
-    },
-    "test_operator_alert.py": {
-      "max_ms": 8300.0,
-      "tests": 1,
-      "total_ms": 8300.0
+      "total_ms": 43530.0
     },
     "test_orchestrator_harness_retained.py": {
-      "max_ms": 14310.0,
+      "max_ms": 19740.0,
       "tests": 2,
-      "total_ms": 28570.0
+      "total_ms": 37500.0
+    },
+    "test_pack_manifest_store_extraction.py": {
+      "max_ms": 6520.0,
+      "tests": 1,
+      "total_ms": 6520.0
+    },
+    "test_pack_registry_gaps.py": {
+      "max_ms": 5520.0,
+      "tests": 1,
+      "total_ms": 5520.0
     },
     "test_pack_shipping_wheel.py": {
-      "max_ms": 22230.0,
+      "max_ms": 27460.0,
       "tests": 1,
-      "total_ms": 40700.0
+      "total_ms": 50640.0
     },
     "test_pi_capture_hooks.py": {
-      "max_ms": 16580.0,
+      "max_ms": 16329.999999999998,
       "tests": 1,
-      "total_ms": 16580.0
+      "total_ms": 16329.999999999998
     },
     "test_pi_volunteer_seam.py": {
-      "max_ms": 17450.0,
+      "max_ms": 14440.0,
       "tests": 7,
-      "total_ms": 94800.0
+      "total_ms": 75860.0
     },
     "test_platform_seams.py": {
-      "max_ms": 20020.0,
-      "tests": 7,
-      "total_ms": 92730.0
+      "max_ms": 14230.0,
+      "tests": 6,
+      "total_ms": 63840.0
     },
     "test_quota.py": {
-      "max_ms": 16620.0,
+      "max_ms": 21390.0,
       "tests": 1,
-      "total_ms": 16620.0
+      "total_ms": 21390.0
     },
     "test_reaper.py": {
-      "max_ms": 13450.0,
-      "tests": 9,
-      "total_ms": 88640.0
+      "max_ms": 13490.0,
+      "tests": 6,
+      "total_ms": 59600.0
     },
     "test_registry_integrity.py": {
-      "max_ms": 3550.0,
+      "max_ms": 6840.0,
       "tests": 1,
-      "total_ms": 3550.0
+      "total_ms": 6840.0
     },
     "test_relationships_bounded.py": {
-      "max_ms": 11670.0,
+      "max_ms": 8860.0,
       "tests": 3,
-      "total_ms": 31490.0
+      "total_ms": 22210.0
     },
     "test_rerank_pool.py": {
-      "max_ms": 17940.0,
+      "max_ms": 16219.999999999998,
       "tests": 1,
-      "total_ms": 17940.0
+      "total_ms": 16219.999999999998
     },
-    "test_retention_promise.py": {
-      "max_ms": 5890.0,
-      "tests": 1,
-      "total_ms": 5890.0
+    "test_retrieval.py": {
+      "max_ms": 10650.0,
+      "tests": 2,
+      "total_ms": 18380.0
     },
     "test_runner_tool_contract.py": {
-      "max_ms": 11520.0,
+      "max_ms": 14250.0,
       "tests": 1,
-      "total_ms": 11520.0
+      "total_ms": 14250.0
     },
     "test_s4_reeemit_tax.py": {
-      "max_ms": 10730.0,
+      "max_ms": 9830.0,
       "tests": 1,
-      "total_ms": 10730.0
+      "total_ms": 9830.0
     },
     "test_selfhost_health_probe_executor.py": {
       "max_ms": 5500.0,
-      "tests": 1,
-      "total_ms": 5500.0
+      "tests": 2,
+      "total_ms": 9300.0
     },
     "test_session_schema_3554.py": {
-      "max_ms": 7850.0,
+      "max_ms": 8330.0,
       "tests": 1,
-      "total_ms": 7850.0
+      "total_ms": 8330.0
     },
     "test_session_verify.py": {
-      "max_ms": 20730.0,
+      "max_ms": 20340.0,
       "tests": 6,
-      "total_ms": 94570.0
+      "total_ms": 90410.0
     },
     "test_skip_guard.py": {
-      "max_ms": 18850.0,
+      "max_ms": 16840.0,
       "tests": 3,
-      "total_ms": 55390.0
+      "total_ms": 49880.0
     },
     "test_smoke_embedded.py": {
-      "max_ms": 63660.0,
+      "max_ms": 53130.0,
       "tests": 1,
-      "total_ms": 63660.0
+      "total_ms": 53130.0
     },
     "test_source_inheritance_own.py": {
-      "max_ms": 54500.0,
-      "tests": 1,
-      "total_ms": 54500.0
-    },
-    "test_spa_dependency_overrides.py": {
-      "max_ms": 35120.0,
-      "tests": 1,
-      "total_ms": 35120.0
+      "max_ms": 34340.0,
+      "tests": 3,
+      "total_ms": 41940.0
     },
     "test_state_value_verbatim_10360.py": {
-      "max_ms": 14380.0,
-      "tests": 2,
-      "total_ms": 16690.0
+      "max_ms": 20190.0,
+      "tests": 1,
+      "total_ms": 20190.0
     },
     "test_store_sync_worker.py": {
-      "max_ms": 19170.0,
+      "max_ms": 19610.0,
       "tests": 5,
-      "total_ms": 94820.0
+      "total_ms": 96330.0
     },
     "test_surface_manifest.py": {
-      "max_ms": 21620.0,
+      "max_ms": 38300.0,
       "tests": 6,
-      "total_ms": 71210.0
+      "total_ms": 128220.0
     },
     "test_tmpdir_hygiene_4096.py": {
-      "max_ms": 20390.0,
+      "max_ms": 31710.0,
       "tests": 1,
-      "total_ms": 20390.0
+      "total_ms": 31710.0
+    },
+    "test_tool_registry.py": {
+      "max_ms": 10680.0,
+      "tests": 1,
+      "total_ms": 10680.0
+    },
+    "test_tool_risk_tiers.py": {
+      "max_ms": 4950.0,
+      "tests": 2,
+      "total_ms": 8370.0
+    },
+    "test_tripwire.py": {
+      "max_ms": 12880.0,
+      "tests": 1,
+      "total_ms": 12880.0
+    },
+    "test_unjournaled_mutation_class.py": {
+      "max_ms": 3180.0,
+      "tests": 1,
+      "total_ms": 3180.0
     },
     "test_uri_env_mutations_declared.py": {
-      "max_ms": 18720.0,
-      "tests": 2,
-      "total_ms": 36020.0
+      "max_ms": 36610.0,
+      "tests": 3,
+      "total_ms": 74730.0
     },
     "test_uri_requiring_selection.py": {
-      "max_ms": 109420.0,
+      "max_ms": 183910.0,
       "tests": 1,
-      "total_ms": 109420.0
+      "total_ms": 183910.0
     },
     "test_usage_signal.py": {
-      "max_ms": 8220.0,
+      "max_ms": 13550.0,
       "tests": 3,
-      "total_ms": 20470.0
+      "total_ms": 28690.0
     },
     "test_v4_declared_mechanisms.py": {
-      "max_ms": 14350.0,
+      "max_ms": 21930.0,
       "tests": 1,
-      "total_ms": 14350.0
+      "total_ms": 21930.0
+    },
+    "test_value_extractor.py": {
+      "max_ms": 4910.0,
+      "tests": 1,
+      "total_ms": 4910.0
     },
     "test_w4_why_enrichment.py": {
-      "max_ms": 12770.0,
+      "max_ms": 9280.0,
       "tests": 1,
-      "total_ms": 12770.0
+      "total_ms": 9280.0
     },
     "test_website_static.py": {
-      "max_ms": 38300.0,
+      "max_ms": 57800.0,
       "tests": 1,
-      "total_ms": 38300.0
+      "total_ms": 57800.0
     },
     "test_why_layer_rate.py": {
-      "max_ms": 11780.0,
+      "max_ms": 13210.0,
       "tests": 3,
-      "total_ms": 34610.0
+      "total_ms": 38120.0
     },
-    "test_window_quality_m2.py": {
-      "max_ms": 2350.0,
+    "test_worktree_report.py": {
+      "max_ms": 4780.0,
       "tests": 1,
-      "total_ms": 2350.0
+      "total_ms": 4780.0
     },
-    "test_write_verb.py": {
-      "max_ms": 5580.0,
+    "test_write_doors_9068.py": {
+      "max_ms": 3610.0,
       "tests": 1,
-      "total_ms": 5580.0
+      "total_ms": 3610.0
     }
   },
   "history": [
+    {
+      "branch": "main",
+      "conclusion": "failure",
+      "counts": {
+        "error": 0,
+        "failed": 32,
+        "passed": 63842,
+        "skipped": 372,
+        "xfailed": 16,
+        "xpassed": 0
+      },
+      "created_at": "2026-12-06T23:11:18Z",
+      "event": "push",
+      "failed_tests": [
+        "tests/test_13094_graphevent_home.py::test_the_export_scan_cites_open_on_the_statements_they_name",
+        "tests/test_9399_search_path_claim_scope.py::test_the_quoted_command_is_true_over_the_files_it_names",
+        "tests/test_capstone_preregistration_9075.py::test_ci_runs_the_ordering_half_on_full_history",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[`continue-on-error: true`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[`if: false`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `; exit 0` tail]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `shell:` override]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a `working-directory:`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a decoy `PIP_CONSTRAINT` value]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level PATH shim]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `LD_PRELOAD` hook]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `container:`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `continue-on-error: true`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `defaults.run.shell`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `defaults.run.working-directory`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a job-level `if:`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a silenced gate step hidden behind a decoy]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a step-level PATH shim]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a trailing `|| true`]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level PATH shim]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level `BASH_ENV` hook]",
+        "tests/test_capstone_preregistration_9075.py::test_the_ci_pin_rejects_every_silencing_idiom[a workflow-level `PYTHONPATH` hook]",
+        "tests/test_ci_check_repair.py::test_the_floor_citations_RESOLVE_to_what_they_claim_at_this_head",
+        "tests/test_ci_runner_x64_install.py::test_the_correlated_probe_figure_is_the_same_naive_count_at_this_head",
+        "tests/test_ci_runner_x64_install.py::test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses",
+        "tests/test_demo_session_read_exclusion_8290.py::test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot",
+        "tests/test_fork_pr_pool_guard.py::test_every_pull_request_reachable_checkout_job_carries_the_skip_guard",
+        "tests/test_fork_pr_pool_guard.py::test_no_runs_on_value_changed",
+        "tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states[tortoise_review_link_candidates]",
+        "tests/test_required_set_sync.py::test_the_real_gate_observes_exactly_the_legs_its_table_names",
+        "tests/test_retention_promise.py::test_no_unlinked_retention_claims",
+        "tests/test_substrate_map.py::test_the_move_lists_second_copy_cites_the_lines_that_carry_document"
+      ],
+      "killed": true,
+      "run_id": "47714672133",
+      "sample_time": "2026-12-07T04:38:01Z",
+      "sha": "18166c3a73a5c6e56758cdac42002829ab6e7d95",
+      "steps_max_job_ms": 1489000,
+      "steps_total_ms": 18802000
+    },
     {
       "branch": "main",
       "conclusion": "failure",
@@ -1400,8 +1570,8 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 302,
-        "skipped": 42,
+        "passed": 346,
+        "skipped": 43,
         "xfailed": 0,
         "xpassed": 0
       },
@@ -1415,9 +1585,9 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 605,
+        "passed": 663,
         "skipped": 0,
-        "xfailed": 1,
+        "xfailed": 0,
         "xpassed": 0
       },
       "error": null,
@@ -1429,9 +1599,9 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 5297,
-        "skipped": 6,
+        "failed": 1,
+        "passed": 4480,
+        "skipped": 28,
         "xfailed": 0,
         "xpassed": 0
       },
@@ -1445,9 +1615,9 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 4552,
-        "skipped": 32,
-        "xfailed": 0,
+        "passed": 4001,
+        "skipped": 29,
+        "xfailed": 4,
         "xpassed": 0
       },
       "error": null,
@@ -1460,9 +1630,9 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 5451,
-        "skipped": 10,
-        "xfailed": 2,
+        "passed": 4813,
+        "skipped": 6,
+        "xfailed": 0,
         "xpassed": 0
       },
       "error": null,
@@ -1475,7 +1645,7 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 636,
+        "passed": 612,
         "skipped": 2,
         "xfailed": 0,
         "xpassed": 0
@@ -1489,8 +1659,8 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 754,
+        "failed": 4,
+        "passed": 1080,
         "skipped": 3,
         "xfailed": 0,
         "xpassed": 0
@@ -1505,8 +1675,8 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 889,
-        "skipped": 3,
+        "passed": 655,
+        "skipped": 2,
         "xfailed": 0,
         "xpassed": 0
       },
@@ -1535,13 +1705,13 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 4690,
-        "skipped": 13,
-        "xfailed": 1,
+        "passed": 3831,
+        "skipped": 4,
+        "xfailed": 2,
         "xpassed": 0
       },
       "error": null,
-      "killed": true,
+      "killed": false,
       "leg": "pytest-log-test-d",
       "log": "pytest.log",
       "summary_seen": true
@@ -1549,10 +1719,10 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 4240,
-        "skipped": 24,
-        "xfailed": 4,
+        "failed": 2,
+        "passed": 5743,
+        "skipped": 6,
+        "xfailed": 0,
         "xpassed": 0
       },
       "error": null,
@@ -1565,24 +1735,24 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 0,
-        "skipped": 0,
-        "xfailed": 0,
+        "passed": 5151,
+        "skipped": 22,
+        "xfailed": 1,
         "xpassed": 0
       },
       "error": null,
       "killed": false,
       "leg": "pytest-log-test-f",
       "log": "pytest.log",
-      "summary_seen": false
+      "summary_seen": true
     },
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 5726,
-        "skipped": 74,
-        "xfailed": 3,
+        "failed": 1,
+        "passed": 5488,
+        "skipped": 10,
+        "xfailed": 1,
         "xpassed": 0
       },
       "error": null,
@@ -1594,9 +1764,9 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 4227,
-        "skipped": 17,
+        "failed": 2,
+        "passed": 5068,
+        "skipped": 22,
         "xfailed": 0,
         "xpassed": 0
       },
@@ -1609,10 +1779,10 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 5383,
-        "skipped": 20,
-        "xfailed": 0,
+        "failed": 20,
+        "passed": 1973,
+        "skipped": 38,
+        "xfailed": 1,
         "xpassed": 0
       },
       "error": null,
@@ -1624,10 +1794,10 @@
     {
       "counts": {
         "error": 0,
-        "failed": 0,
-        "passed": 4730,
-        "skipped": 12,
-        "xfailed": 2,
+        "failed": 1,
+        "passed": 4375,
+        "skipped": 112,
+        "xfailed": 0,
         "xpassed": 0
       },
       "error": null,
@@ -1640,13 +1810,13 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 5141,
-        "skipped": 76,
-        "xfailed": 0,
+        "passed": 5562,
+        "skipped": 7,
+        "xfailed": 6,
         "xpassed": 0
       },
       "error": null,
-      "killed": false,
+      "killed": true,
       "leg": "pytest-log-test-k",
       "log": "pytest.log",
       "summary_seen": true
@@ -1654,8 +1824,23 @@
     {
       "counts": {
         "error": 0,
+        "failed": 1,
+        "passed": 4471,
+        "skipped": 12,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "error": null,
+      "killed": false,
+      "leg": "pytest-log-test-l",
+      "log": "pytest.log",
+      "summary_seen": true
+    },
+    {
+      "counts": {
+        "error": 0,
         "failed": 0,
-        "passed": 1055,
+        "passed": 668,
         "skipped": 4,
         "xfailed": 0,
         "xpassed": 0
@@ -1670,9 +1855,9 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 1803,
-        "skipped": 15,
-        "xfailed": 0,
+        "passed": 1007,
+        "skipped": 0,
+        "xfailed": 1,
         "xpassed": 0
       },
       "error": null,
@@ -1685,8 +1870,8 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 1246,
-        "skipped": 2,
+        "passed": 1263,
+        "skipped": 19,
         "xfailed": 0,
         "xpassed": 0
       },
@@ -1700,9 +1885,9 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 560,
-        "skipped": 4,
-        "xfailed": 1,
+        "passed": 1500,
+        "skipped": 3,
+        "xfailed": 0,
         "xpassed": 0
       },
       "error": null,
@@ -1715,7 +1900,7 @@
       "counts": {
         "error": 0,
         "failed": 0,
-        "passed": 800,
+        "passed": 1054,
         "skipped": 0,
         "xfailed": 0,
         "xpassed": 0
@@ -1744,27 +1929,27 @@
   ],
   "outcome": {
     "error": 0,
-    "failed": 0,
+    "failed": 32,
     "killed": true,
-    "passed": 58125,
-    "skipped": 359,
-    "xfailed": 14,
+    "passed": 63842,
+    "skipped": 372,
+    "xfailed": 16,
     "xpassed": 0
   },
   "sampled_run": {
     "conclusion": "failure",
-    "created_at": "2026-11-29T18:46:10Z",
-    "head_sha": "f8c750259cf24f7a2dd447895c4f3249edc84196",
-    "run_id": "46297096840",
-    "sample_time": "2026-11-30T04:38:33Z",
-    "selection": "event=push&branch=main, exclude_pull_requests=true, cancelled skipped; this sample IS run 46297096840 (created 2026-11-29T18:46:10Z), and it is not re-labelled as a newer run"
+    "created_at": "2026-12-06T23:11:18Z",
+    "head_sha": "18166c3a73a5c6e56758cdac42002829ab6e7d95",
+    "run_id": "47714672133",
+    "sample_time": "2026-12-07T04:38:01Z",
+    "selection": "event=push&branch=main, exclude_pull_requests=true, cancelled skipped; this sample IS run 47714672133 (created 2026-12-06T23:11:18Z), and it is not re-labelled as a newer run"
   },
   "schema_version": 1,
   "steps": {
     "canary-streak": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
@@ -1814,12 +1999,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Complete job"
       }
     ],
@@ -1831,7 +2016,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 42000,
+        "duration_ms": 44000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -1846,7 +2031,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Tiered selection"
       },
       {
@@ -1856,7 +2041,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Non-gating lanes \u2014 what this gate does NOT run (#10194)"
       },
       {
@@ -1866,7 +2051,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 7000,
         "name": "Capstone pre-registration gate \u2014 the ordering half (#9075)"
       },
       {
@@ -1876,7 +2061,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
       {
@@ -1893,7 +2078,7 @@
     "ci-introduced-failure": [
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Set up job"
       },
       {
@@ -1903,7 +2088,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 5000,
         "name": "Check out the shared CI predicate (pinned,"
       },
       {
@@ -1918,7 +2103,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Check out the shared CI predicate (pinned,"
       },
       {
@@ -1940,17 +2125,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 14000,
         "name": "Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Install pyyaml"
       },
       {
@@ -1961,11 +2146,16 @@
       {
         "conclusion": "success",
         "duration_ms": 1000,
+        "name": "pip constraints agree with the lock (#15284)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
         "name": "Deployment config STATES both switches (#12926 \u2014 why: tools/embed_switch_gate.py)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 6000,
         "name": "Mergify protection invariants (config guard, #5215)"
       },
       {
@@ -1975,7 +2165,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Required-set sync (#6144)"
       },
       {
@@ -1995,24 +2185,24 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Complete job"
       }
     ],
     "packs-compile": [
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 13000,
         "name": "Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Run actions/setup-python@v5"
       },
       {
@@ -2022,7 +2212,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 25000,
+        "duration_ms": 21000,
         "name": "Install package"
       },
       {
@@ -2054,8 +2244,50 @@
       },
       {
         "conclusion": "failure",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Aggregate matrix result"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "ruff": [
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 14000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Install ruff (CI-pinned == the version the baseline was measured on)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "ruff check . (repo config \u2014 E/F/B/UP/I/SIM/RUF,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
@@ -2071,7 +2303,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 41000,
+        "duration_ms": 50000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -2086,22 +2318,22 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 20000,
+        "duration_ms": 24000,
         "name": "Install"
       },
       {
         "conclusion": "success",
-        "duration_ms": 24000,
+        "duration_ms": 34000,
         "name": "The baseline's recorded cut commit resolves"
       },
       {
         "conclusion": "success",
-        "duration_ms": 145000,
+        "duration_ms": 121000,
         "name": "The archive's restore anchors resolve and hold their frozen bodies"
       },
       {
         "conclusion": "success",
-        "duration_ms": 53000,
+        "duration_ms": 75000,
         "name": "The privatisation sweep's check reports no typed reference left"
       },
       {
@@ -2111,12 +2343,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "The surface cannot expand without an explicit human decision"
       },
       {
         "conclusion": "success",
-        "duration_ms": 23000,
+        "duration_ms": 33000,
         "name": "The ordering lint (AC13), and the committed surface may only shrink with a record"
       },
       {
@@ -2136,7 +2368,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -2148,7 +2380,7 @@
     "test (a)": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
@@ -2158,7 +2390,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 11000,
+        "duration_ms": 4000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -2168,27 +2400,27 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 0,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 4000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 21000,
+        "duration_ms": 24000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
         "conclusion": "success",
-        "duration_ms": 32000,
+        "duration_ms": 43000,
         "name": "Install package + test extras"
       },
       {
@@ -2203,12 +2435,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 6000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 8000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2218,7 +2450,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 39000,
+        "duration_ms": 58000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
@@ -2237,8 +2469,8 @@
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 412000,
+        "conclusion": "failure",
+        "duration_ms": 544000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -2278,12 +2510,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 2000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -2297,12 +2529,12 @@
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-node@v4"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
@@ -2320,7 +2552,7 @@
     "test (b)": [
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Set up job"
       },
       {
@@ -2340,47 +2572,47 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 29000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 11000,
+        "duration_ms": 24000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 3000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
         "conclusion": "success",
-        "duration_ms": 7000,
+        "duration_ms": 4000,
         "name": "Install package + test extras"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Reap ABANDONED redislite litter (#1005 /"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 8000,
+        "duration_ms": 6000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 5000,
+        "duration_ms": 7000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2390,7 +2622,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 73000,
+        "duration_ms": 59000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
@@ -2410,7 +2642,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 780000,
+        "duration_ms": 681000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -2430,7 +2662,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
       },
       {
@@ -2465,12 +2697,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Run actions/setup-node@v4"
       },
       {
@@ -2485,7 +2717,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Complete job"
       }
     ],
@@ -2502,7 +2734,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 7000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -2522,7 +2754,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
@@ -2532,7 +2764,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 41000,
+        "duration_ms": 55000,
         "name": "Install package + test extras"
       },
       {
@@ -2552,7 +2784,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 8000,
+        "duration_ms": 9000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2582,7 +2814,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 785000,
+        "duration_ms": 896000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -2622,12 +2854,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -2664,7 +2896,7 @@
     "test (d)": [
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 3000,
         "name": "Set up job"
       },
       {
@@ -2674,12 +2906,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Run actions/setup-python@v5"
       },
       {
@@ -2689,17 +2921,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 21000,
+        "duration_ms": 19000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 55000,
+        "duration_ms": 13000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 57000,
+        "duration_ms": 2000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -2719,12 +2951,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 7000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 3000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2734,7 +2966,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 76000,
+        "duration_ms": 66000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
@@ -2754,7 +2986,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1110000,
+        "duration_ms": 961000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -2794,22 +3026,22 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 4000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 0,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 7000,
+        "conclusion": "skipped",
+        "duration_ms": 0,
         "name": "Save uv dependency cache (#11063, BOUNDED)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2841,12 +3073,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Resolve per-job pytest artifact paths (#10028)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 15000,
+        "duration_ms": 13000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -2856,27 +3088,27 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 1000,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 6000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 5000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 21000,
+        "duration_ms": 25000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
         "conclusion": "success",
-        "duration_ms": 29000,
+        "duration_ms": 46000,
         "name": "Install package + test extras"
       },
       {
@@ -2886,17 +3118,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 6000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 14000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -2906,7 +3138,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 42000,
+        "duration_ms": 51000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
@@ -2925,8 +3157,8 @@
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 680000,
+        "conclusion": "failure",
+        "duration_ms": 837000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -2936,7 +3168,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
@@ -2971,7 +3203,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 2000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -2981,16 +3213,16 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-node@v4"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
@@ -3008,7 +3240,7 @@
     "test (f)": [
       {
         "conclusion": "success",
-        "duration_ms": 21000,
+        "duration_ms": 4000,
         "name": "Set up job"
       },
       {
@@ -3018,57 +3250,57 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 2000,
         "name": "Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 0,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 47000,
+        "duration_ms": 19000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 81000,
+        "duration_ms": 21000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 25000,
+        "duration_ms": 3000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
         "conclusion": "success",
-        "duration_ms": 58000,
+        "duration_ms": 7000,
         "name": "Install package + test extras"
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 0,
         "name": "Reap ABANDONED redislite litter (#1005 /"
       },
       {
         "conclusion": "success",
-        "duration_ms": 25000,
+        "duration_ms": 4000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 57000,
+        "duration_ms": 6000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 33000,
+        "duration_ms": 7000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -3078,12 +3310,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 677000,
+        "duration_ms": 69000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Canary producer (epic"
       },
       {
@@ -3097,8 +3329,8 @@
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "failure",
-        "duration_ms": 1697000,
+        "conclusion": "success",
+        "duration_ms": 1218000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -3108,7 +3340,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 2000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
@@ -3118,7 +3350,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
       },
       {
@@ -3133,17 +3365,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 0,
         "name": "Assert no redislite orphans (issue"
       },
       {
         "conclusion": "success",
-        "duration_ms": 51000,
+        "duration_ms": 1000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 11000,
+        "duration_ms": 0,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -3153,34 +3385,34 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 5000,
+        "duration_ms": 0,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
-        "conclusion": "skipped",
-        "duration_ms": 0,
+        "conclusion": "success",
+        "duration_ms": 1000,
         "name": "Post Run actions/setup-node@v4"
       },
       {
-        "conclusion": "skipped",
+        "conclusion": "success",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 0,
         "name": "Complete job"
       }
     ],
     "test (g)": [
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 0,
         "name": "Set up job"
       },
       {
@@ -3190,7 +3422,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 15000,
+        "duration_ms": 14000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -3200,12 +3432,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 0,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 7000,
+        "duration_ms": 5000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
@@ -3220,7 +3452,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 28000,
+        "duration_ms": 31000,
         "name": "Install package + test extras"
       },
       {
@@ -3230,17 +3462,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 2000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 3000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 12000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -3250,7 +3482,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 49000,
+        "duration_ms": 35000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
@@ -3264,13 +3496,13 @@
         "name": "Restore pytest last-failed state (#6142)"
       },
       {
-        "conclusion": "skipped",
+        "conclusion": "success",
         "duration_ms": 0,
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 795000,
+        "conclusion": "failure",
+        "duration_ms": 605000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -3280,7 +3512,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
@@ -3310,12 +3542,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -3325,16 +3557,16 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 1000,
+        "conclusion": "skipped",
+        "duration_ms": 0,
         "name": "Post Run actions/setup-node@v4"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
@@ -3352,7 +3584,7 @@
     "test (h)": [
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Set up job"
       },
       {
@@ -3362,7 +3594,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 3000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -3377,12 +3609,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 20000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 9000,
+        "duration_ms": 12000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
@@ -3402,361 +3634,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 7000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Compute docker URI (epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 72000,
-        "name": "Generate coverage manifest (expected nodeids, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Canary producer (epic"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Restore pytest last-failed state (#6142)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Provide rsync for the deploy-step tests (#7026)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1050000,
-        "name": "Run fast test suite (slow files run in the test-slow job)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Save pytest last-failed state (#6142)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 2000,
-        "name": "Upload pytest log (measurement artifact,"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Upload canary-producer artifacts (producer shard only,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump redislite-hygiene end-sweep decision (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump tolerated tempdir-cleanup leaks (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Assert no redislite orphans (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Stop FalkorDB services (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Prune the uv cache before saving it (#11063)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Save uv dependency cache (#11063, BOUNDED)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-node@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Complete job"
-      }
-    ],
-    "test (i)": [
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Set up job"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Resolve per-job pytest artifact paths (#10028)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 13000,
-        "name": "Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
         "duration_ms": 4000,
-        "name": "Run actions/setup-node@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Restore pip dependency cache (#7612, read-only \u2014"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 4000,
-        "name": "Restore uv dependency cache (#7612, read-only \u2014"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 17000,
-        "name": "Run ./.github/actions/install-cpu-torch"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 30000,
-        "name": "Install package + test extras"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Reap ABANDONED redislite litter (#1005 /"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 4000,
-        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 12000,
-        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Compute docker URI (epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 40000,
-        "name": "Generate coverage manifest (expected nodeids, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Canary producer (epic"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Restore pytest last-failed state (#6142)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Provide rsync for the deploy-step tests (#7026)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 644000,
-        "name": "Run fast test suite (slow files run in the test-slow job)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Save pytest last-failed state (#6142)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Upload pytest log (measurement artifact,"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Upload canary-producer artifacts (producer shard only,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump redislite-hygiene end-sweep decision (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump tolerated tempdir-cleanup leaks (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Assert no redislite orphans (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Stop FalkorDB services (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Prune the uv cache before saving it (#11063)"
-      },
-      {
-        "conclusion": "skipped",
-        "duration_ms": 0,
-        "name": "Save uv dependency cache (#11063, BOUNDED)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-node@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Post Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Complete job"
-      }
-    ],
-    "test (j)": [
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Set up job"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Resolve per-job pytest artifact paths (#10028)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 2000,
-        "name": "Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Run actions/setup-node@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 12000,
-        "name": "Restore pip dependency cache (#7612, read-only \u2014"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 13000,
-        "name": "Restore uv dependency cache (#7612, read-only \u2014"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Run ./.github/actions/install-cpu-torch"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Install package + test extras"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Reap ABANDONED redislite litter (#1005 /"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 5000,
-        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -3780,13 +3668,13 @@
         "name": "Restore pytest last-failed state (#6142)"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 1123000,
+        "conclusion": "failure",
+        "duration_ms": 1222000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -3821,7 +3709,179 @@
       },
       {
         "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Assert no redislite orphans (issue"
+      },
+      {
+        "conclusion": "success",
         "duration_ms": 1000,
+        "name": "Stop FalkorDB services (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 10000,
+        "name": "Prune the uv cache before saving it (#11063)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save uv dependency cache (#11063, BOUNDED)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "test (i)": [
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Resolve per-job pytest artifact paths (#10028)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 16000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 9000,
+        "name": "Restore pip dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 5000,
+        "name": "Restore uv dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 21000,
+        "name": "Run ./.github/actions/install-cpu-torch"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 32000,
+        "name": "Install package + test extras"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Reap ABANDONED redislite litter (#1005 /"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 11000,
+        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Compute docker URI (epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 45000,
+        "name": "Generate coverage manifest (expected nodeids, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Canary producer (epic"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Restore pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Provide rsync for the deploy-step tests (#7026)"
+      },
+      {
+        "conclusion": "failure",
+        "duration_ms": 459000,
+        "name": "Run fast test suite (slow files run in the test-slow job)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 2000,
+        "name": "Upload pytest log (measurement artifact,"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Upload canary-producer artifacts (producer shard only,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump redislite-hygiene end-sweep decision (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump tolerated tempdir-cleanup leaks (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
         "name": "Assert no redislite orphans (issue"
       },
       {
@@ -3831,7 +3891,351 @@
       },
       {
         "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Prune the uv cache before saving it (#11063)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save uv dependency cache (#11063, BOUNDED)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "test (j)": [
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Resolve per-job pytest artifact paths (#10028)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 2000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 20000,
+        "name": "Restore pip dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 13000,
+        "name": "Restore uv dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 2000,
+        "name": "Run ./.github/actions/install-cpu-torch"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 6000,
+        "name": "Install package + test extras"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Reap ABANDONED redislite litter (#1005 /"
+      },
+      {
+        "conclusion": "success",
         "duration_ms": 3000,
+        "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 7000,
+        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Compute docker URI (epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 81000,
+        "name": "Generate coverage manifest (expected nodeids, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Canary producer (epic"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Restore pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Provide rsync for the deploy-step tests (#7026)"
+      },
+      {
+        "conclusion": "failure",
+        "duration_ms": 1333000,
+        "name": "Run fast test suite (slow files run in the test-slow job)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 2000,
+        "name": "Upload pytest log (measurement artifact,"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Upload canary-producer artifacts (producer shard only,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump redislite-hygiene end-sweep decision (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump tolerated tempdir-cleanup leaks (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Assert no redislite orphans (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Stop FalkorDB services (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 10000,
+        "name": "Prune the uv cache before saving it (#11063)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save uv dependency cache (#11063, BOUNDED)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "test (k)": [
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Resolve per-job pytest artifact paths (#10028)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 13000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Run actions/setup-node@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Restore pip dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Restore uv dependency cache (#7612, read-only \u2014"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 26000,
+        "name": "Run ./.github/actions/install-cpu-torch"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 55000,
+        "name": "Install package + test extras"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Reap ABANDONED redislite litter (#1005 /"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 6000,
+        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 8000,
+        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Compute docker URI (epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 64000,
+        "name": "Generate coverage manifest (expected nodeids, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Canary producer (epic"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Restore pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Provide rsync for the deploy-step tests (#7026)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 998000,
+        "name": "Run fast test suite (slow files run in the test-slow job)"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Save pytest last-failed state (#6142)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Upload pytest log (measurement artifact,"
+      },
+      {
+        "conclusion": "skipped",
+        "duration_ms": 0,
+        "name": "Upload canary-producer artifacts (producer shard only,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump redislite-hygiene end-sweep decision (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump tolerated tempdir-cleanup leaks (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Assert no redislite orphans (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Stop FalkorDB services (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 2000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -3865,10 +4269,10 @@
         "name": "Complete job"
       }
     ],
-    "test (k)": [
+    "test (l)": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
@@ -3883,32 +4287,32 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 3000,
         "name": "Run actions/setup-node@v4"
       },
       {
         "conclusion": "success",
-        "duration_ms": 7000,
+        "duration_ms": 4000,
         "name": "Restore pip dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 5000,
+        "duration_ms": 3000,
         "name": "Restore uv dependency cache (#7612, read-only \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 20000,
+        "duration_ms": 28000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
         "conclusion": "success",
-        "duration_ms": 28000,
+        "duration_ms": 56000,
         "name": "Install package + test extras"
       },
       {
@@ -3918,17 +4322,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 1000,
         "name": "Restore HF embedding model (BAAI/bge-small-en-v1.5) (#11063)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 5000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 14000,
+        "duration_ms": 9000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -3938,12 +4342,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 43000,
+        "duration_ms": 61000,
         "name": "Generate coverage manifest (expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Canary producer (epic"
       },
       {
@@ -3957,8 +4361,8 @@
         "name": "Provide rsync for the deploy-step tests (#7026)"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 702000,
+        "conclusion": "failure",
+        "duration_ms": 1083000,
         "name": "Run fast test suite (slow files run in the test-slow job)"
       },
       {
@@ -3968,7 +4372,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
@@ -3998,12 +4402,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 2000,
         "name": "Prune the uv cache before saving it (#11063)"
       },
       {
@@ -4017,12 +4421,12 @@
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-node@v4"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
@@ -4050,7 +4454,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 13000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4060,12 +4464,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 5000,
         "name": "Restore pip dependency caches (#7612, RESTORE-ONLY \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 26000,
+        "duration_ms": 19000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4075,37 +4479,37 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 40000,
+        "duration_ms": 30000,
         "name": "Install package + test extras"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Reap ABANDONED redislite litter (#1005 /"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 6000,
+        "duration_ms": 4000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 16000,
+        "duration_ms": 11000,
         "name": "Generate coverage manifest (carve-out \u2014 expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 499000,
+        "duration_ms": 439000,
         "name": "Run carve-out suite (embedded, URI unset \u2014 E2E-4)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 7000,
+        "duration_ms": 4000,
         "name": "Temp-dir guard tests (TMPDIR unset \u2014 the GitHub-runner spelling condition, #3776)"
       },
       {
@@ -4125,7 +4529,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Upload carve-out log (measurement artifact,"
       },
       {
@@ -4140,7 +4544,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -4152,17 +4556,17 @@
     "test-carve-out (b)": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Resolve per-job pytest artifact paths (#10280)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 14000,
+        "duration_ms": 12000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4172,12 +4576,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 8000,
+        "duration_ms": 6000,
         "name": "Restore pip dependency caches (#7612, RESTORE-ONLY \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 22000,
+        "duration_ms": 21000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4187,7 +4591,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 31000,
+        "duration_ms": 35000,
         "name": "Install package + test extras"
       },
       {
@@ -4197,32 +4601,32 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 2000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 5000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 9000,
+        "duration_ms": 13000,
         "name": "Generate coverage manifest (carve-out \u2014 expected nodeids, epic"
       },
       {
-        "conclusion": "success",
-        "duration_ms": 398000,
+        "conclusion": "failure",
+        "duration_ms": 527000,
         "name": "Run carve-out suite (embedded, URI unset \u2014 E2E-4)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 6000,
         "name": "Temp-dir guard tests (TMPDIR unset \u2014 the GitHub-runner spelling condition, #3776)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Skip-fail guard (carve-out, epic"
       },
       {
@@ -4241,18 +4645,18 @@
         "name": "Upload carve-out log (measurement artifact,"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
-        "conclusion": "success",
+        "conclusion": "skipped",
         "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -4274,7 +4678,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 3000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4289,7 +4693,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 20000,
+        "duration_ms": 18000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4299,7 +4703,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 32000,
+        "duration_ms": 35000,
         "name": "Install package + test extras"
       },
       {
@@ -4309,7 +4713,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
@@ -4319,12 +4723,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 13000,
         "name": "Generate coverage manifest (carve-out \u2014 expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 468000,
+        "duration_ms": 437000,
         "name": "Run carve-out suite (embedded, URI unset \u2014 E2E-4)"
       },
       {
@@ -4354,7 +4758,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
@@ -4386,7 +4790,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 4000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4396,12 +4800,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 6000,
         "name": "Restore pip dependency caches (#7612, RESTORE-ONLY \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 25000,
+        "duration_ms": 16000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4411,7 +4815,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 39000,
+        "duration_ms": 29000,
         "name": "Install package + test extras"
       },
       {
@@ -4421,22 +4825,22 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 5000,
+        "duration_ms": 4000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 8000,
+        "duration_ms": 13000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 28000,
+        "duration_ms": 22000,
         "name": "Run live concurrency tests (real FalkorDB sidecar)"
       },
       {
@@ -4446,12 +4850,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Validate docker-compose.yml (ports + header edits)"
       },
       {
@@ -4461,7 +4865,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
@@ -4476,7 +4880,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/setup-python@v5"
       },
       {
@@ -4493,12 +4897,12 @@
     "test-d14-hosted-api": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 16000,
+        "duration_ms": 13000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4508,12 +4912,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 8000,
+        "duration_ms": 3000,
         "name": "Cache pip dependency caches (#7612)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 19000,
+        "duration_ms": 29000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4523,12 +4927,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 26000,
+        "duration_ms": 49000,
         "name": "Install package + test extras"
       },
       {
         "conclusion": "success",
-        "duration_ms": 277000,
+        "duration_ms": 605000,
         "name": "Run the embedded_only marker selection (URI unset \u2014"
       },
       {
@@ -4538,7 +4942,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 0,
         "name": "Upload D14 log (measurement artifact,"
       },
       {
@@ -4565,12 +4969,12 @@
     "test-record-postgres": [
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 4000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4580,22 +4984,22 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 5000,
         "name": "Restore pip dependency caches (#7612, RESTORE-ONLY \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Heal the pip prefix (pool-runner stash residue,"
       },
       {
         "conclusion": "success",
-        "duration_ms": 23000,
+        "duration_ms": 26000,
         "name": "Install package + the postgres extra"
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 8000,
         "name": "Pin the PostgreSQL CLIENT to the servers' major (#12051)"
       },
       {
@@ -4610,12 +5014,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 141000,
+        "duration_ms": 201000,
         "name": "Run the record's Postgres legs (armed \u2014"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "The DB legs RAN, not skipped (#9551)"
       },
       {
@@ -4630,7 +5034,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 6000,
         "name": "Run the cache-graph declaration's end-to-end legs (#13337 \u2014 both stores)"
       },
       {
@@ -4655,7 +5059,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Provision FalkorDB for the cache-graph end-to-end legs (#13337)"
       },
       {
@@ -4665,7 +5069,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -4677,17 +5081,17 @@
     "test-slow (a)": [
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Resolve per-job pytest artifact paths (#10028)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 4000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -4697,12 +5101,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 4000,
         "name": "Cache pip dependency caches (#7612)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 18000,
+        "duration_ms": 27000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -4712,32 +5116,32 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 27000,
+        "duration_ms": 49000,
         "name": "Install package + test extras"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Reap ABANDONED redislite litter (#1005 /"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 4000,
+        "duration_ms": 6000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Drift guard \u2014 the expanded legs cover the gating slow pool (#1471/#9539/#10194)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 9000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -4752,7 +5156,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 266000,
+        "duration_ms": 531000,
         "name": "Run slow test suite \u2014 leg a (known-slow files,"
       },
       {
@@ -4777,7 +5181,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
@@ -4787,7 +5191,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
@@ -4802,7 +5206,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -4814,143 +5218,6 @@
     "test-slow (b)": [
       {
         "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Set up job"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Resolve per-job pytest artifact paths (#10028)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 10000,
-        "name": "Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 3000,
-        "name": "Cache pip dependency caches (#7612)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 23000,
-        "name": "Run ./.github/actions/install-cpu-torch"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Heal the pip prefix (pool-runner stash residue,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 29000,
-        "name": "Install package + test extras"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Reap ABANDONED redislite litter (#1005 /"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 4000,
-        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Drift guard \u2014 the expanded legs cover the gating slow pool (#1471/#9539/#10194)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 10000,
-        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Compute docker URI (epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 12000,
-        "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 374000,
-        "name": "Run slow test suite \u2014 leg b (known-slow files,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Skip-fail guard (slow legs, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump tolerated tempdir-cleanup leaks (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Assert no redislite orphans (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Upload pytest log (measurement artifact,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Stop FalkorDB services (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Post Cache pip dependency caches (#7612)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Complete job"
-      }
-    ],
-    "test-slow (c)": [
-      {
-        "conclusion": "success",
         "duration_ms": 1000,
         "name": "Set up job"
       },
@@ -4958,147 +5225,10 @@
         "conclusion": "success",
         "duration_ms": 0,
         "name": "Resolve per-job pytest artifact paths (#10028)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 11000,
-        "name": "Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Run actions/setup-python@v5"
       },
       {
         "conclusion": "success",
         "duration_ms": 5000,
-        "name": "Cache pip dependency caches (#7612)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 23000,
-        "name": "Run ./.github/actions/install-cpu-torch"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Heal the pip prefix (pool-runner stash residue,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 34000,
-        "name": "Install package + test extras"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Reap ABANDONED redislite litter (#1005 /"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 2000,
-        "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 4000,
-        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Drift guard \u2014 the expanded legs cover the gating slow pool (#1471/#9539/#10194)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 13000,
-        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Compute docker URI (epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 12000,
-        "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 442000,
-        "name": "Run slow test suite \u2014 leg c (known-slow files,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Skip-fail guard (slow legs, epic"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Dump tolerated tempdir-cleanup leaks (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Assert no redislite orphans (issue"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Upload pytest log (measurement artifact,"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Stop FalkorDB services (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Cache pip dependency caches (#7612)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/setup-python@v5"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Post Run actions/checkout@v4"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Complete job"
-      }
-    ],
-    "test-slow (d)": [
-      {
-        "conclusion": "success",
-        "duration_ms": 1000,
-        "name": "Set up job"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 0,
-        "name": "Resolve per-job pytest artifact paths (#10028)"
-      },
-      {
-        "conclusion": "success",
-        "duration_ms": 4000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -5113,7 +5243,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 28000,
+        "duration_ms": 22000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -5148,7 +5278,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 14000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -5158,12 +5288,286 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 11000,
         "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 659000,
+        "duration_ms": 478000,
+        "name": "Run slow test suite \u2014 leg b (known-slow files,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Skip-fail guard (slow legs, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump tolerated tempdir-cleanup leaks (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Assert no redislite orphans (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Upload pytest log (measurement artifact,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Stop FalkorDB services (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Cache pip dependency caches (#7612)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "test-slow (c)": [
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Resolve per-job pytest artifact paths (#10028)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 11000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Cache pip dependency caches (#7612)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 21000,
+        "name": "Run ./.github/actions/install-cpu-torch"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Heal the pip prefix (pool-runner stash residue,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 40000,
+        "name": "Install package + test extras"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Reap ABANDONED redislite litter (#1005 /"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Drift guard \u2014 the expanded legs cover the gating slow pool (#1471/#9539/#10194)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 11000,
+        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Compute docker URI (epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 9000,
+        "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 366000,
+        "name": "Run slow test suite \u2014 leg c (known-slow files,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Skip-fail guard (slow legs, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Dump tolerated tempdir-cleanup leaks (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Assert no redislite orphans (issue"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Upload pytest log (measurement artifact,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Stop FalkorDB services (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Cache HF embedding model (BAAI/bge-small-en-v1.5)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Cache pip dependency caches (#7612)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Post Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Complete job"
+      }
+    ],
+    "test-slow (d)": [
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Set up job"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Resolve per-job pytest artifact paths (#10028)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 17000,
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 1000,
+        "name": "Run actions/setup-python@v5"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 8000,
+        "name": "Cache pip dependency caches (#7612)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 21000,
+        "name": "Run ./.github/actions/install-cpu-torch"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Heal the pip prefix (pool-runner stash residue,"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 31000,
+        "name": "Install package + test extras"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Reap ABANDONED redislite litter (#1005 /"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 3000,
+        "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 4000,
+        "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Drift guard \u2014 the expanded legs cover the gating slow pool (#1471/#9539/#10194)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 15000,
+        "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 0,
+        "name": "Compute docker URI (epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 11000,
+        "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
+      },
+      {
+        "conclusion": "success",
+        "duration_ms": 401000,
         "name": "Run slow test suite \u2014 leg d (known-slow files,"
       },
       {
@@ -5188,12 +5592,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -5213,7 +5617,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -5225,7 +5629,7 @@
     "test-slow (e)": [
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 3000,
         "name": "Set up job"
       },
       {
@@ -5235,7 +5639,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 15000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -5245,12 +5649,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 3000,
+        "duration_ms": 8000,
         "name": "Cache pip dependency caches (#7612)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 26000,
+        "duration_ms": 22000,
         "name": "Run ./.github/actions/install-cpu-torch"
       },
       {
@@ -5260,7 +5664,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 43000,
+        "duration_ms": 30000,
         "name": "Install package + test extras"
       },
       {
@@ -5270,12 +5674,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 3000,
         "name": "Cache HF embedding model (BAAI/bge-small-en-v1.5)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 5000,
+        "duration_ms": 4000,
         "name": "Embedding model REQUIRED (BAAI/bge-small-en-v1.5) \u2014 dense retrieval leg"
       },
       {
@@ -5285,7 +5689,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 10000,
+        "duration_ms": 14000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -5295,12 +5699,12 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 10000,
         "name": "Generate coverage manifest (slow legs \u2014 expected nodeids, epic"
       },
       {
         "conclusion": "success",
-        "duration_ms": 548000,
+        "duration_ms": 358000,
         "name": "Run slow test suite \u2014 leg e (known-slow files,"
       },
       {
@@ -5320,7 +5724,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 2000,
         "name": "Upload pytest log (measurement artifact,"
       },
       {
@@ -5330,7 +5734,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Post Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
@@ -5345,7 +5749,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Run actions/setup-python@v5"
       },
       {
@@ -5362,17 +5766,17 @@
     "test-track-b": [
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Set up job"
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Resolve per-job pytest artifact paths (#10280)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 12000,
+        "duration_ms": 13000,
         "name": "Run actions/checkout@v4"
       },
       {
@@ -5387,17 +5791,17 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 22000,
+        "duration_ms": 36000,
         "name": "Install"
       },
       {
         "conclusion": "success",
-        "duration_ms": 13000,
+        "duration_ms": 9000,
         "name": "Provision FalkorDB services on ephemeral host ports (#6673)"
       },
       {
         "conclusion": "success",
-        "duration_ms": 2000,
+        "duration_ms": 3000,
         "name": "Generate coverage manifest (track-b, epic"
       },
       {
@@ -5422,7 +5826,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 1000,
+        "duration_ms": 0,
         "name": "Stop FalkorDB services (#6673)"
       },
       {
@@ -5437,7 +5841,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 0,
+        "duration_ms": 1000,
         "name": "Post Run actions/checkout@v4"
       },
       {
@@ -5454,7 +5858,7 @@
       },
       {
         "conclusion": "success",
-        "duration_ms": 16000,
+        "duration_ms": 15000,
         "name": "Run actions/checkout@v4"
       },
       {

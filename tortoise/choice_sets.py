@@ -1,0 +1,2111 @@
+"""Choice sets — the grammar, the journal, the write path and the reads (#15195).
+
+The design is `docs/architecture/CHOICE-SETS.md`; this module is its engine
+half. §3 is the grammar, §4 what each charge stores, §6 the write path, §7.4–§7.6
+the reads and refusals, §9 the verification table.
+
+One primitive: a **set** — a source entity, its members, and a charge derived
+from one of six closed words.
+
+    (Tortoise)  ──[competesWith · NAND]──▶ {Primitive, Mem0, Zep}
+    (ProductA)  ──[hasPart      · IMPL]──▶ {vector recall, hybrid ranking}
+    (market)    ──[participants · none]──▶ {Tortoise, Primitive, Mem0}
+
+What this module OWNS, and why each part is not optional:
+
+* **The journal is the membership, the ``hasMember`` edges are its carrier.**
+  A `:GraphEvent` row per write (`SetCreated` / `MemberAdded` / `MemberRetired`),
+  registered in ``sdk._GRAPH_EVENT_TYPES`` so the graph half lands, written with
+  ``id=<setId>`` so the JSONL half lands, and replayed by a real fold arm in both
+  graph engines so a rebuild cannot resurrect a retired member or forget a live
+  one. ⛔ Without the replay arm a single set write makes ``rebuild_all`` /
+  ``restore`` / ``recover_from_log`` RAISE (#3585 R8 fail-closed on an unknown
+  record type) — the append door and the replay door are two separate registries
+  and this module needs both.
+
+* **``memberAdded`` carries a SNAPSHOT of the operator ids attributable to that
+  ``(setId, member)``** — the complete current set, never a delta. The set's
+  inventory is the UNION of those snapshots, which is what lets retirement delete
+  exactly one set's pairs when two sets price the same pair, and what makes a
+  rebuild reproduce the mapping (`_create_operator` takes no properties, so
+  nothing else could survive).
+
+* **Two-arm resolvability.** A set is resolvable iff (a) IDENTITY — its source
+  node exists and still carries ≥1 ``hasMember`` edge — and (b) LIVENESS — the
+  fold shows ≥1 live member. (b) alone would make a source-deleted set look
+  alive; (a) alone would make a drained set look alive beside a live peer on the
+  same source.
+
+* **The write path is the only place that gates a caller.** Expansion (a currency
+  write re-deriving pairs) SKIPS what the pre-flight would refuse and reports the
+  skip in that write's own receipt, because a promotion has no reply to carry a
+  third part.
+
+The MCP surface is NOT wired here: a new tool or a ``graph_overview`` section is
+a surface change needing the owner's approval and a ``config/surface-manifest.yml``
+cut (`CONTRIBUTING.md`). The two entry points an MCP tool would call are
+:func:`set_write` and :func:`read_choices`; :class:`TortoiseSDK` exposes them as
+the private ``_choice_set_write`` / ``_choice_set_read`` doors.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+_logger = logging.getLogger(__name__)
+
+#: The lane every write in this module declares at the projection's write handle
+#: (§17.1). One lane name for the whole feature: the set write path, the
+#: expansion re-derivation and the delete cascade are one writer.
+WRITE_LANE = "choice-sets"
+
+#: The mint-or-find lock (§6.4). Re-entrant because a set write may cascade into
+#: its own helpers (an expansion deletes before it re-records) and the delete
+#: cascade shares it. Per-process, with the stated residual documented at
+#: :func:`set_write`.
+_WRITE_LOCK = threading.RLock()
+
+# ── §3 · the grammar ────────────────────────────────────────────────────────
+#
+# The six words are CLOSED and each maps to exactly ONE charge, which is why the
+# write path takes no `charge` argument (a caller could otherwise supply a
+# contradicting one) and why a charge can never change in place: changing the
+# charge means a different word, i.e. `retire` + `add`.
+WORD_CHARGES: dict[str, str] = {
+    "competesWith": "NAND",
+    "options": "NAND",
+    "hasPart": "IMPL",
+    "participants": "none",
+    "partner": "none",
+    "chosen": "none",
+}
+
+#: Ordered, so an error message lists the closed set in a stable order.
+WORDS: tuple[str, ...] = tuple(WORD_CHARGES)
+
+NONE_CHARGE = "none"
+
+#: The three source buckets the closed table distinguishes (§3). ``entity``
+#: covers product AND organisation, which the table gives the SAME three
+#: combinations — so the buckets are three, not four.
+MARKET = "market"
+DECISION = "decision"
+ENTITY = "entity"
+
+PERMITTED: dict[str, frozenset[tuple[str, str]]] = {
+    MARKET: frozenset({(NONE_CHARGE, "participants")}),
+    DECISION: frozenset({
+        ("NAND", "options"),
+        # feature-vs-feature exclusion sources at the DECISION EVENT, never at
+        # the product whose (product, feature) pair already carries `hasPart`.
+        ("NAND", "competesWith"),
+        (NONE_CHARGE, "chosen"),
+    }),
+    ENTITY: frozenset({
+        ("NAND", "competesWith"),
+        ("IMPL", "hasPart"),
+        (NONE_CHARGE, "partner"),
+    }),
+}
+
+# ── §6.4 · the journal records ──────────────────────────────────────────────
+SET_CREATED = "SetCreated"
+MEMBER_ADDED = "MemberAdded"
+MEMBER_RETIRED = "MemberRetired"
+
+JOURNAL_TYPES: tuple[str, ...] = (SET_CREATED, MEMBER_ADDED, MEMBER_RETIRED)
+
+#: The payload fields each kind carries, ALONGSIDE ``setId`` + ``recordKind``.
+#: ONE declaration: the emit path writes them and the replay arm reconstructs
+#: them from the JSONL record, so the two cannot disagree about the shape.
+JOURNAL_FIELDS: dict[str, tuple[str, ...]] = {
+    SET_CREATED: ("source", "word", "charge"),
+    MEMBER_ADDED: ("member", "operator_ids"),
+    MEMBER_RETIRED: ("member",),
+}
+
+RECORD_KIND = {
+    SET_CREATED: "setCreated",
+    MEMBER_ADDED: "memberAdded",
+    MEMBER_RETIRED: "memberRetired",
+}
+
+SET_ID_PREFIX = "cs_"
+
+# ── §7.6 · the fifteen refusal states, each with its own third part ────────
+#
+# The third part is the PERFORMABLE repair (AX rule 2): a state without one is a
+# caller left with no route. `detail` varies per call; the repair does not.
+REFUSAL_ANCHOR_ABSENT = "anchor absent"
+REFUSAL_ANCHOR_AMBIGUOUS = "anchor ambiguous"
+REFUSAL_GRAPH_UNREADABLE = "graph unreadable"
+REFUSAL_UNKNOWN_SET = "unknown set or word"
+REFUSAL_MEMBER_UNRESOLVED = "member unresolved"
+REFUSAL_SOURCE_UNRESOLVED = "source unresolved"
+REFUSAL_SOURCE_AS_MEMBER = "source listed as a member"
+REFUSAL_TWO_RATIFIED = "two ratified options"
+REFUSAL_MARKET_CHARGED = "market source charged"
+REFUSAL_PAIR_PRICED = "pair already priced"
+REFUSAL_BARE_EDGE = "pair carries a bare edge"
+REFUSAL_AMBIGUOUS_SET = "ambiguous set"
+REFUSAL_DERIVED_OVER_ASSERTED = "derived over asserted"
+REFUSAL_WORD_NOT_PERMITTED = "word not permitted for this source"
+REFUSAL_JOURNAL_UNAVAILABLE = "journal unavailable"
+
+
+def _refusal(state: str, detail: str, repair: str) -> str:
+    """One refusal line: the state, exactly what failed, and what to do."""
+    return f"{state}: {detail} — {repair}"
+
+
+class SchemaUsageError(ValueError):
+    """A usage error, NOT one of §7.6's fifteen states.
+
+    §7.1/§7.4 pin these as schema rejections that emit NO refusal text: an empty
+    ``members: []``, ``set`` on ``add``/``merge``/``browse``, ``participants``
+    with neither ``set`` nor ``source``, ``decision`` with neither ``set`` nor
+    ``decision``. Reporting one as a §7.6 state would tell a caller to perform a
+    repair for a call that was never well-formed.
+    """
+
+
+# ── the fold ────────────────────────────────────────────────────────────────
+
+@dataclass
+class SetState:
+    """One set's folded state — the journal read, never a stored property."""
+
+    set_id: str
+    source: str
+    word: str
+    charge: str
+    #: member id → the COMPLETE operator-id snapshot for that (setId, member).
+    live: dict[str, list[str]] = field(default_factory=dict)
+    #: members whose LAST member record was a retirement.
+    retired: set[str] = field(default_factory=set)
+
+    @property
+    def inventory(self) -> list[str]:
+        """The UNION of the live snapshots — every operator this set owns."""
+        seen: dict[str, None] = {}
+        for ids in self.live.values():
+            for oid in ids:
+                seen.setdefault(oid, None)
+        return list(seen)
+
+    def snapshot_for(self, member: str) -> list[str]:
+        return list(self.live.get(member, ()))
+
+
+def fold_journal(rows: Iterable[JournalRow]) -> dict[str, SetState]:
+    """Fold the journal rows into ``{setId: SetState}`` (§6.4).
+
+    TWO fold rules, because the records are keyed differently:
+
+    * ``setCreated`` folds **per setId**, last record wins — it is the
+      enumeration anchor, and the only record a ``none`` set ever has;
+    * the member records fold **per ``(setId, member)``**, last record wins, and
+      a ``memberAdded`` AFTER a ``memberRetired`` **resurrects** the member (a
+      mistaken retirement is recoverable, which is what makes a re-run of an
+      interrupted ``merge`` a replay rather than a second write).
+    """
+    sets: dict[str, SetState] = {}
+    for row in rows:
+        payload = row.payload or {}
+        set_id = payload.get("setId")
+        if not set_id:
+            continue
+        if row.type == SET_CREATED:
+            source = payload.get("source")
+            word = payload.get("word")
+            charge = payload.get("charge")
+            if not (source and word and charge):
+                continue
+            prev = sets.get(set_id)
+            state = SetState(set_id=set_id, source=source, word=word,
+                             charge=charge)
+            if prev is not None:
+                # A re-emitted `setCreated` keeps whatever the member records
+                # already said (nothing is lost by the anchor being re-stated).
+                state.live = prev.live
+                state.retired = prev.retired
+            sets[set_id] = state
+        elif row.type == MEMBER_ADDED:
+            state = sets.get(set_id)
+            member = payload.get("member")
+            if state is None or not member:
+                continue
+            state.retired.discard(member)
+            state.live[member] = list(payload.get("operator_ids") or [])
+        elif row.type == MEMBER_RETIRED:
+            state = sets.get(set_id)
+            member = payload.get("member")
+            if state is None or not member:
+                continue
+            state.live.pop(member, None)
+            state.retired.add(member)
+    return sets
+
+
+# ── the journal readers/writer ──────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class JournalRow:
+    seq: int
+    event_id: str
+    type: str
+    payload: dict
+
+
+def read_journal(proj) -> list[JournalRow]:
+    """Every journal row, in journal order (§6.4's record carrier).
+
+    The carrier is the ``:GraphEvent`` label ``_emit_event`` actually writes: the
+    ``seq`` counter orders the records, so "last record wins" is a fold over this
+    list. ``event_id`` is the tiebreak (a ULID, so it orders by mint time) —
+    ``seq`` is allocated atomically per graph and is the primary order.
+    """
+    rows = proj.g.query(
+        "MATCH (e:GraphEvent) WHERE e.type IN $types "
+        "RETURN e.seq, e.event_id, e.type, e.payload "
+        "ORDER BY e.seq, e.event_id",
+        params={"types": list(JOURNAL_TYPES)},
+    ).result_set
+    out: list[JournalRow] = []
+    for seq, event_id, type_, raw in rows or []:
+        if not type_:
+            continue
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        except (TypeError, ValueError):
+            # An unreadable payload is not a set record we can fold; it is
+            # skipped rather than guessed at, and named.
+            _logger.warning(
+                "choice_sets: unreadable journal payload for %r (%r) — skipped",
+                type_, event_id)
+            continue
+        out.append(JournalRow(seq=int(seq or 0), event_id=str(event_id or ""),
+                              type=str(type_), payload=payload))
+    return out
+
+
+def _emit_journal(sdk, kind: str, set_id: str, **fields) -> None:
+    """Append ONE journal record to BOTH halves (§6.4's append door).
+
+    ``id=<setId>`` is what makes the JSONL replay half land: ``_emit_event``
+    writes the graph store for a type in ``_GRAPH_EVENT_TYPES`` and the journal
+    half only when an ``id``/``point`` is supplied — an unregistered kind, or a
+    registered one with no id, is a silent no-op.
+
+    ⛔ The payload fields ride ``**fields`` as well as ``payload``: the graph row
+    carries the dict, and the JSONL row carries the same names at top level, so
+    the replay arm can rebuild the record. Without that the replayed journal would
+    hold rows whose fields are all missing.
+    """
+    payload = {"setId": set_id, "recordKind": RECORD_KIND[kind], **fields}
+    sdk._emit_event(kind, payload, id=set_id, **payload)
+
+
+# ── node reads ──────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class NodeInfo:
+    id: str
+    labels: tuple[str, ...]
+    props: dict
+
+    @property
+    def kind(self) -> str:
+        """The node's LOCAL kind name, lowercased, without its namespace.
+
+        The four layer properties are read in the order Subject → Object →
+        Event → Point's own, because a node carries exactly one in practice and
+        the order only decides the case where a hybrid carries two.
+        """
+        for prop in ("eventKind", "objectKind", "subjectKind", "pointKind"):
+            value = self.props.get(prop)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower().rsplit(":", 1)[-1]
+        return ""
+
+    @property
+    def display(self) -> str:
+        for prop in ("name", "content", "subject", "title"):
+            value = self.props.get(prop)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return self.id
+
+
+def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+    """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
+
+    ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
+    ``MATCH (n {id:$id})``: the indexes are per-(label, property), so dropping the
+    label turns every one of these reads into a full scan (the #7853 rule the
+    whole package follows).
+    """
+    from .live import epistemic_label_queries
+
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return {}
+    out: dict[str, NodeInfo] = {}
+    for query in epistemic_label_queries(
+            "MATCH (n:{label}) WHERE n.id IN $ids "
+            "RETURN n.id, labels(n), properties(n)"):
+        for node_id, labels, props in proj.g.query(
+                query, params={"ids": wanted}).result_set:
+            if not node_id or node_id in out:
+                continue
+            out[str(node_id)] = NodeInfo(
+                id=str(node_id),
+                labels=tuple(lbl for lbl in (labels or ()) if lbl),
+                props=dict(props or {}),
+            )
+    return out
+
+
+def _bucket_of(node: NodeInfo | None) -> str:
+    """Which row of §3's closed table this source falls in.
+
+    ``market`` and ``decision`` are the two kinds the table treats differently
+    from a plain entity; every other kind — product, organisation, a feature, a
+    kindless Point — takes the ``entity`` row. That is the PERMISSIVE default on
+    purpose: the table's job here is to make the three PROHIBITIONS unwritable
+    (a charged market, ``options``/``chosen`` at a product, ``partner`` at a
+    market), and refusing an unkinded entity would invent a restriction §3 does
+    not state.
+    """
+    from .lifecycle_vocabulary import names_a_decision
+
+    if node is None:
+        return ENTITY
+    kind = node.kind
+    if names_a_decision(kind):
+        return DECISION
+    if kind == "market":
+        return MARKET
+    return ENTITY
+
+
+def _currency(node: NodeInfo | None) -> tuple[bool, str | None]:
+    """``(is_current, bucket_word)`` for one node, from the SHIPPED axes.
+
+    The seven words of §7.5 (plus a terminal stage's own id) all come from
+    ``live.ending_axes`` — the ONE declaration of the currency rule — so this
+    renderer cannot drift from the predicate the reads filter with. A missing
+    node is NOT current and has no word of its own; the caller decides what that
+    means (a hidden member is reported ``retired``, §7.5's eighth form).
+    """
+    from .live import TERMINAL_EXCLUDED_STATUSES, ending_axes
+
+    if node is None:
+        return False, None
+    status = node.props.get("status")
+    axes = ending_axes(
+        status, bool(node.props.get("outdated")),
+        is_closed=node.props.get("isClosed"),
+        stage_slot=node.props.get("pipelineSlot"),
+    )
+    if not axes:
+        return True, None
+    if "status" in axes and (status or "") in TERMINAL_EXCLUDED_STATUSES:
+        return False, str(status)
+    if "outdated" in axes:
+        return False, "outdated"
+    if "isClosed" in axes:
+        return False, "closed"
+    stage = node.props.get("pipelineStageId") or node.props.get("pipelineSlot")
+    return False, str(stage or "terminal")
+
+
+def _priceable(node: NodeInfo | None) -> bool:
+    """Does this member PRICE pairs? — current AND not a draft (§6.3).
+
+    ⛔ A `draft` member is counted in `N members` but prices NO pairs until it is
+    promoted: a draft is CURRENT (not-yet-published, not dead) and EP-INERT, and
+    `_live_only(include_draft=False)` is the shipped way to say both. Reads pass
+    `include_draft=True` (§7.5 — a draft is RETURNED for labelling); the pair
+    projection must not, or `n + C(n,2)` would count a member that carries no
+    belief at all.
+    """
+    from .live import DRAFT_STATUS
+
+    if node is None or not _currency(node)[0]:
+        return False
+    return str(node.props.get("status") or "") != DRAFT_STATUS
+
+
+def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
+    """Sources that still carry ≥1 ``hasMember`` edge — §6.1's IDENTITY arm.
+
+    ⛔ The BARE edge survives a retirement and is never a liveness signal: this
+    answers "is this still a set at all", never "does it still have members".
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return set()
+    rows = proj.g.query(
+        "MATCH (s)-[:hasMember]->() WHERE s.id IN $ids RETURN DISTINCT s.id",
+        params={"ids": wanted},
+    ).result_set
+    return {str(r[0]) for r in rows or [] if r and r[0]}
+
+
+# ── receipts (§6.3) ─────────────────────────────────────────────────────────
+
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return singular if count == 1 else (plural or singular + "s")
+
+
+def _aggregate_skips(
+    skipped: list[tuple[int, str]] | None,
+) -> list[tuple[int, str]]:
+    """Collapse per-pair skip entries into ONE ``(count, reason)`` per reason."""
+    if not skipped:
+        return []
+    order: list[str] = []
+    counts: dict[str, int] = {}
+    for count, reason in skipped:
+        if reason not in counts:
+            counts[reason] = 0
+            order.append(reason)
+        counts[reason] += count
+    return [(counts[reason], reason) for reason in order]
+
+
+def _receipt(
+    *,
+    marker: str | None = None,
+    create: tuple[int, str, str] | None = None,
+    retired: int = 0,
+    added: int = 0,
+    already: int = 0,
+    removed: int = 0,
+    couplings_added: int = 0,
+    mitigations: int = 0,
+    skipped: list[str] | None = None,
+    now_live: int | None = None,
+    now_live_changed: bool = True,
+    label: str | None = None,
+    force_retired: bool = False,
+) -> str:
+    """Render one receipt — §6.3's pinned clause order, in ONE place.
+
+    ⛔ THE ORDER IS THE CONTRACT: ``retired`` · ``added`` · ``N already present``
+    · ``N couplings removed`` · ``N couplings added`` · ``N mitigations lost`` ·
+    ``N pairs skipped`` · ``now N live`` · the label. Every clause whose count is
+    zero is omitted WHOLE — count and noun together, never the noun alone.
+
+    The two exceptions, both stated by §6.3 rather than discovered here:
+
+    * the create form is its own shape (``set created · N member(s) · <charge> ·
+      <word> · [N couplings added]``) and carries NO ``now N live`` and no label;
+    * a ``retire`` that retires nothing emits ``retired 0`` ALONE (that is what
+      ``force_retired`` is for, since a zero count is otherwise omitted), and
+      appends ``now 0 live`` only when the addressed set ends drained.
+    """
+    # ⛔ ONE clause PER REASON (§6.3 pins `N pairs skipped`). Each refused pair is
+    # discovered one at a time, so the callers hand us one entry per PAIR; two
+    # pairs skipped for the same cause must render `2 pairs skipped · <reason>`,
+    # never two `1 pair skipped` clauses — that would be a third shape the design
+    # does not list, and it would report the count wrong.
+    skipped = _aggregate_skips(skipped)
+    parts: list[str] = []
+    if marker:
+        parts.append(marker)
+    if create is not None:
+        members, charge, word = create
+        parts.append(f"{members} {_plural(members, 'member')}")
+        parts.append(charge.lower())
+        parts.append(word)
+        if couplings_added:
+            parts.append(f"{couplings_added} couplings added")
+        for count, reason in skipped or ():
+            parts.append(_skip_clause(count, reason, combined=False))
+        return " · ".join(parts)
+    counts = 0
+    if force_retired:
+        parts.append("retired 0")
+        counts += 1
+    elif retired:
+        parts.append(f"retired {retired}")
+        counts += 1
+    if added:
+        parts.append(f"added {added}")
+        counts += 1
+    if already:
+        parts.append(f"{already} already present")
+        counts += 1
+    if removed:
+        parts.append(f"{removed} couplings removed")
+        counts += 1
+    if couplings_added:
+        parts.append(f"{couplings_added} couplings added")
+        counts += 1
+    if mitigations:
+        parts.append(f"{mitigations} {_plural(mitigations, 'mitigation')} lost")
+        counts += 1
+    for count, reason in skipped or ():
+        # Two shapes, both pinned by §6.3: combined (`N pairs skipped (<reason>)`)
+        # when the receipt already carries counts, standalone
+        # (`N pairs skipped · <reason>`) when the skip IS the receipt — which is
+        # exactly what a currency write that only skipped produces.
+        parts.append(_skip_clause(count, reason, combined=bool(counts)))
+    if now_live is not None and now_live_changed:
+        parts.append(f"now {now_live} live")
+    if label:
+        parts.append(label)
+    return " · ".join(parts)
+
+
+def _skip_clause(count: int, reason: str, *, combined: bool) -> str:
+    """One skip clause in the shape the receipt it joins requires (§6.3).
+
+    ``N pairs skipped · <reason>`` standalone; ``N pairs skipped (<reason>)``
+    combined with counts on the same currency write. Singular is
+    ``1 pair skipped``.
+    """
+    noun = _plural(count, "pair")
+    head = f"{count} {noun} skipped"
+    return f"{head} ({reason})" if combined else f"{head} · {reason}"
+
+
+# ── the write path (§6) ─────────────────────────────────────────────────────
+
+@dataclass
+class WriteTarget:
+    """Where a write lands: an existing set, or the (source, word) to mint."""
+
+    set_id: str | None
+    source: str
+    word: str
+    charge: str
+    state: SetState | None
+
+
+def _set_id(sdk) -> str:
+    return SET_ID_PREFIX + sdk._ulid()[-8:].lower()
+
+
+def _label_for(verb: str, node: NodeInfo | None) -> str:
+    """``<participle> <display>`` — the operation label, last in a receipt."""
+    return f"{verb} {node.display if node else '?'}"
+
+
+def _op_label(verb: str, node_id: str) -> str:
+    """``<participle> <entity>`` where the entity is the id prefixed by its label.
+
+    §6.3's examples use a bare display for a set write (``promoting
+    product:zep`` names an ID). The id is what the caller sent and what a retry
+    must re-send, so the label carries it verbatim.
+    """
+    return f"{verb} {node_id}"
+
+
+# The present participles §6.3/§9 pin for a currency write's label.
+LABEL_PROMOTE = "promoting"
+LABEL_DEPRECATE = "deprecating"
+LABEL_INVALIDATE = "invalidating"
+LABEL_RETRACT = "retracting"
+LABEL_ARCHIVE = "archiving"
+LABEL_SUPERSEDE = "superseding"
+LABEL_DELETE = "deleting"
+LABEL_MERGE = "merging into"
+
+
+def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
+    """Resolve an entity reference (id OR name) to ONE id.
+
+    Returns ``(id, ambiguous)``. ``(None, False)`` = nothing matched;
+    ``(None, True)`` = two or more live carriers matched — ``member unresolved``
+    covers both (``<name>`` matched 0 or 2+ entities).
+
+    ⛔ NOT ``entity_identity.resolve_entity_id``, and that is not a shortcut: that
+    resolver is scoped to ``_IDENTITY_LABELS`` — ``("Object", "Subject")`` — the
+    two labels that carry a ``name`` natural key. A choice set's members are
+    routinely ``:Point`` claims, and its source is routinely an ``:Event`` decision,
+    so it is the WRONG key space: routing through it answered ``source unresolved``
+    for a perfectly good Point id (measured). The same rule is kept — exact id
+    first, then a NAME over CURRENT holders, exactly one wins, two or more refuse —
+    over the four epistemic labels and their own text properties.
+    """
+    from .live import EPISTEMIC_LABELS
+
+    if not isinstance(token, str) or not token.strip():
+        return None, False
+    value = token.strip()
+    # 1. an exact ID is unambiguous even when its carrier is terminal.
+    by_id = read_nodes(proj, [value])
+    if value in by_id:
+        return value, False
+    # 2. a NAME over current holders — `name` for an Object/Subject, `content`
+    #    for a Point claim, `subject` for an Event.
+    holders: dict[str, NodeInfo] = {}
+    for label in EPISTEMIC_LABELS:
+        rows = proj.g.query(
+            f"MATCH (n:{label}) "
+            "WHERE toLower(coalesce(n.name, '')) = toLower($v) "
+            "OR toLower(coalesce(n.content, '')) = toLower($v) "
+            "OR toLower(coalesce(n.subject, '')) = toLower($v) "
+            "RETURN n.id, properties(n)",
+            params={"v": value},
+        ).result_set
+        for node_id, props in rows or []:
+            if not node_id:
+                continue
+            node = NodeInfo(id=str(node_id), labels=(label,),
+                            props=dict(props or {}))
+            if _currency(node)[0]:
+                holders.setdefault(node.id, node)
+    if len(holders) > 1:
+        return None, True
+    if holders:
+        return next(iter(holders)), False
+    return None, False
+
+
+def _resolve_anchor(proj) -> tuple[str | None, str | None]:
+    """The seeded organisation anchor — ``(id, refusal)``.
+
+    §7.1/§7.3: omitting ``source`` resolves the SEEDED ORGANISATION ANCHOR, and
+    ``anchor absent`` is the refusal when none exists. Omission is not absence, so
+    the two never fire on one call.
+
+    The anchor is the onboarding seed's Subject (``subjectKind`` organization).
+    Two anchors with DIFFERENT names are reported as ``anchor ambiguous`` with both
+    names; two whose names collide are reported with their ids, which is the only
+    thing that distinguishes them (§7.6).
+    """
+    from .onboarding import seed as _seed
+
+    rows = proj.g.query(
+        "MATCH (s:Subject) WHERE toLower(coalesce(s.subjectKind, '')) "
+        "CONTAINS $kind RETURN s.id, properties(s)",
+        params={"kind": _seed.ORG_ANCHOR_KIND},
+    ).result_set
+    anchors = [(str(r[0]), dict(r[1] or {})) for r in rows or [] if r and r[0]]
+    if not anchors:
+        return None, _refusal(
+            REFUSAL_ANCHOR_ABSENT,
+            "no organisation anchor is recorded, and `source` was omitted",
+            "run the two-prompt onboarding seed so `source` can default to us")
+    if len(anchors) == 1:
+        return anchors[0][0], None
+    names = [str(props.get("name") or "").strip() for _id, props in anchors]
+    if len(set(n.lower() for n in names)) == len(names):
+        shown = ", ".join(n or "<unnamed>" for n in names)
+        repair = ("say which is us — by name (`source=<name>`)")
+    else:
+        shown = ", ".join(f"{name or '<unnamed>'} ({node_id})"
+                          for (node_id, _p), name in zip(anchors, names,
+                                                         strict=True))
+        repair = ("say which is us — by id, because the names are identical "
+                  "(`source=<id>`)")
+    return None, _refusal(
+        REFUSAL_ANCHOR_AMBIGUOUS,
+        f"{len(anchors)} organisation anchors are recorded: {shown}",
+        repair)
+
+
+def _grammar_refusal(bucket: str, charge: str, word: str,
+                     node: NodeInfo | None) -> str | None:
+    """§3's closed table, as a refusal or ``None``.
+
+    ``market source charged`` is its own state (the word's derived charge is not
+    ``none`` and the source is a market); every OTHER mismatch is ``word not
+    permitted for this source``. The two never fire on one call.
+    """
+    permitted = PERMITTED[bucket]
+    if (charge, word) in permitted:
+        return None
+    kind = (node.kind if node else "") or bucket
+    if bucket == MARKET and charge != NONE_CHARGE:
+        return _refusal(
+            REFUSAL_MARKET_CHARGED,
+            f"{word!r} derives charge {charge!r} and the source is a market "
+            f"({kind}) — a market carries no stored belief",
+            "record the market with `none` (word `participants`); to assert "
+            "exclusion among its participants, source a `NAND` set at your "
+            "product")
+    allowed = ", ".join(sorted(f"{w} ({c})" for c, w in permitted))
+    return _refusal(
+        REFUSAL_WORD_NOT_PERMITTED,
+        f"{word!r} is not permitted for a {kind!r} source — the permitted "
+        f"combinations there are {allowed}",
+        "use a permitted word for this source")
+
+
+def _words_by_set(sets: dict[str, SetState]) -> dict[str, list[str]]:
+    """``{operator_id: [setIds]}`` — which set(s) the journal owns an operator for."""
+    out: dict[str, list[str]] = {}
+    for state in sets.values():
+        for oid in state.inventory:
+            out.setdefault(oid, []).append(state.set_id)
+    return out
+
+
+def _pairs_for_charge(charge: str, source: str,
+                      members: list[str]) -> list[tuple[str, str]]:
+    """The pairs a charge prices over ``members`` (§6.1).
+
+    ``source↔member`` for every charged set, **plus** ``member↔member`` for
+    ``NAND`` only. An ``IMPL`` set prices the source against each member and never
+    prices members against each other, so `hasPart` does not make features support
+    one another. A set of n members is therefore ``n + C(n,2)`` for ``NAND`` and
+    ``n`` for ``IMPL`` — and every pair is written as a 2-INPUT operator, so the
+    engine's n-ary star never appears (§4).
+    """
+    if charge == NONE_CHARGE:
+        return []
+    pairs = [(source, m) for m in members]
+    if charge == "NAND":
+        for i, a in enumerate(members):
+            for b in members[i + 1:]:
+                pairs.append((a, b))
+    return pairs
+
+
+def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
+    """``{operator_id: [pairs it prices]}`` for the journal's own operators."""
+    from .ep import TortoiseEP
+
+    wanted = [i for i in dict.fromkeys(op_ids) if i]
+    out: dict[str, list[tuple[str, str]]] = {}
+    if not wanted:
+        return out
+    rows = proj.g.query(
+        "MATCH (o:Point) WHERE o.id IN $ids AND o.op_type IS NOT NULL "
+        "OPTIONAL MATCH (o)-[r:IMPL|NAND]->(p) "
+        "RETURN o.id, o.op_type, o.direction, collect(p.id), collect(r.idx)",
+        params={"ids": wanted},
+    ).result_set
+    for op_id, op_type, direction, endpoints, idxs in rows or []:
+        if not op_id:
+            continue
+        ids = [str(e) for e in (endpoints or []) if e]
+        if not ids:
+            out[str(op_id)] = []
+            continue
+        from .live import direction_flows
+
+        fwd, bwd = direction_flows(direction)
+        # The operator edge list is (source at idx 0, targets after) when idx is
+        # recoverable; without idx the endpoint order the driver returned is the
+        # best available and is only used for a 2-input operator, where the pair
+        # is unordered anyway.
+        ordered = ids
+        if idxs and len(idxs) == len(ids) and all(i is not None for i in idxs):
+            ordered = [e for _i, e in sorted(zip(idxs, ids, strict=True),
+                                             key=lambda t: t[0])]
+        out[str(op_id)] = [
+            tuple(p) for p in TortoiseEP._factor_pairs(
+                str(op_type or ""), ordered, bool(fwd and bwd))
+        ]
+    return out
+
+
+def _claim_classes(proj, ids: Iterable[str]) -> dict[str, set[str]]:
+    """``{id: {"asserted"|"derived"}}`` for the :Point endpoints among ``ids``.
+
+    ``claimClass`` is a ``:Point`` property, so a ``:Subject``/``:Object``/
+    ``:Event`` endpoint is not a claim and carries no class — reading its absence
+    as "asserted" would refuse a derived point wired to an Object, a shape #7902
+    made writable (#2351). Only ``:Point`` rows participate.
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return {}
+    rows = proj.g.query(
+        "MATCH (n:Point) WHERE n.id IN $ids "
+        "RETURN n.id, coalesce(n.claimClass, 'asserted')",
+        params={"ids": wanted},
+    ).result_set
+    out: dict[str, set[str]] = {}
+    for node_id, cls in rows or []:
+        if node_id:
+            out.setdefault(str(node_id), set()).add(str(cls))
+    return out
+
+
+def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
+                  own_operator_ids: set[str],
+                  sets: dict[str, SetState]
+                  ) -> tuple[str, str] | None:
+    """The pre-flight for ONE pair — ``(refusal, skip_reason)``, or ``None``.
+
+    The reader is the engine's SHARED one (``_mechanism_pair_conflicts``, the
+    judgement ``ingest`` runs as Phase-1 validation): the population is
+    ``operators AND direct_edge findings``, because the engine raises on a bare
+    ``IMPL``/``NAND`` edge too. This set's own operators are subtracted by their
+    JOURNAL-RECORDED ids, which is the only mapping that distinguishes two sets
+    pricing one pair.
+
+    ⛔ It is the COMPLETE set of raises: a create-time refusal added later must be
+    added here, or the "nothing is touched" guarantee is false.
+
+    TWO renderings of ONE judgement, returned together because §6.3 pins both and
+    they are not the same sentence: a refusal is a three-part reply (state · what
+    failed · what to do), while a SKIP is a count plus a short REASON
+    (``already priced by Tortoise · competesWith (cs_7f2)``, ``carries a bare NAND
+    edge``, ``priced by operator pt_9a1 (no set)``, ``a derived claim cannot be
+    coupled to an asserted one (#2351)``). Deriving the reason from the refusal's
+    body produced a sentence where the design pins a phrase.
+    """
+    from . import claim_class as _claim_class
+    from .sdk import _mechanism_pair_conflicts
+
+    a, b = pair
+    findings = _mechanism_pair_conflicts(proj, [(a, b)], charge)
+    for kind, other, shared, operator_id in findings:
+        if kind == "operator" and operator_id in own_operator_ids:
+            # This set's own operator: the same mechanism on the same pair is
+            # written again (§6.1's accepted double-price), never refused.
+            continue
+        if kind == "direct_edge":
+            return (
+                _refusal(
+                    REFUSAL_BARE_EDGE,
+                    f"{shared} carries a bare {other} edge of a different type "
+                    f"(written by `link_entities`, no set)",
+                    "remove the direct edge first, then record the claim in a "
+                    "set if you still want it coupled"),
+                f"carries a bare {other} edge",
+            )
+        owning = [sid for sid in _words_by_set(sets).get(operator_id, [])
+                  if sid]
+        if owning:
+            state = sets[owning[0]]
+            where = (f"in set {state.source} · {state.word} ({state.set_id})")
+            repair = ("when a set owns it: move the entity out of that set, or "
+                      "record it there")
+            reason = (f"already priced by {state.source} · {state.word} "
+                      f"({state.set_id})")
+        else:
+            where = f"by operator {operator_id} (no set)"
+            repair = ("when no set owns it: delete that operator, or keep the "
+                      "claim and do not couple the pair")
+            reason = f"priced by operator {operator_id} (no set)"
+        return (
+            _refusal(
+                REFUSAL_PAIR_PRICED,
+                f"{shared} already carries a different mechanism {other} {where}",
+                repair),
+            reason,
+        )
+    # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
+    # leg. Asked with the direction this writer uses (`<->`), so BOTH legs flow.
+    classes = _claim_classes(proj, (a, b))
+    if _claim_class.direction_blocks_create(
+            "<->", classes.get(a), classes.get(b)):
+        return (
+            _refusal(
+                REFUSAL_DERIVED_OVER_ASSERTED,
+                f"one end of {[a, b]} is a derived claim and the other an "
+                f"asserted one, on a flowing leg (#2351)",
+                "couple it to an object or an asserted claim instead — a derived "
+                "claim cannot bear a set coupling"),
+            "a derived claim cannot be coupled to an asserted one (#2351)",
+        )
+    return None
+
+
+def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
+                          word: str) -> str | None:
+    """Create one 2-input operator for a priced pair; ``None`` if it did not land.
+
+    The label is the SET'S WORD (§6.1): a declared predicate raises no
+    ``undeclared_relation`` warning, and any non-null label defeats the ingest
+    door's ``o.label IS NULL`` exact-hit, so a second set cannot silently reuse
+    the first set's operator. Two sets with the SAME charge over the same pair
+    therefore price it twice — bounded, visible in the coupling count, and what
+    keeps deletion scoped to the set that created each operator.
+    """
+    created = sdk._create_operator(
+        charge, pair[0], [pair[1]], label=word, direction="<->")
+    if not created:
+        return None
+    return str(created.get("id") or "") or None
+
+
+def _mitigations_of(proj, operator_ids: Iterable[str]) -> set[str]:
+    """Distinct mitigation Points reached FROM these operators (§6.2).
+
+    The shape is ``(operator)-[:mitigated_by]->(mitigation)`` — the operator is
+    the SOURCE — and "mitigations lost" counts each DISTINCT mitigation once, so
+    one damping two deleted operators counts once.
+    """
+    wanted = [i for i in dict.fromkeys(operator_ids) if i]
+    if not wanted:
+        return set()
+    rows = proj.g.query(
+        "MATCH (o:Point)-[:mitigated_by]->(m:Point) WHERE o.id IN $ids "
+        "RETURN DISTINCT m.id",
+        params={"ids": wanted},
+    ).result_set
+    return {str(r[0]) for r in rows or [] if r and r[0]}
+
+
+def _delete_operators(sdk, operator_ids: Iterable[str]) -> tuple[int, int]:
+    """Delete these operators; ``(count removed, distinct mitigations lost)``."""
+    wanted = [i for i in dict.fromkeys(operator_ids) if i]
+    if not wanted:
+        return 0, 0
+    proj = sdk._get_proj()
+    mitigations = _mitigations_of(proj, wanted)
+    removed = 0
+    for op_id in wanted:
+        if sdk._delete_point(op_id):
+            removed += 1
+    return removed, len(mitigations)
+
+
+def _snapshot_members(proj, source: str, members: list[str], charge: str,
+                      owned: Iterable[str]) -> dict[str, list[str]]:
+    """Which of THIS SET'S operators are incident to each member (§6.4).
+
+    Read from the PAIR SHAPE **restricted to the ids the journal already owns plus
+    the ones this call minted** — never from every operator over these endpoints.
+    A peer set over the same pair carries the same label and the same mechanism,
+    so a read by shape alone could attribute the peer's operator to this set; the
+    owned-id restriction is the only thing that keeps the mapping per-set, which
+    is what makes deleting one set's pairs leave the peer's coupling live.
+
+    A ``member↔member`` pair is attributed to BOTH ends: the union is what makes
+    the 5-member retirement's ``5 removed`` correct (1 source pair + 4 incident
+    member pairs).
+    """
+    out: dict[str, list[str]] = {m: [] for m in members}
+    if charge == NONE_CHARGE or not members:
+        return out
+    pairs = _pairs_for_charge(charge, source, members)
+    by_pair: dict[frozenset, str] = {}
+    for op_id, priced in _priced_pairs_of_operator(proj, owned).items():
+        for pair in priced:
+            by_pair.setdefault(frozenset(pair), op_id)
+    for pair in pairs:
+        op_id = by_pair.get(frozenset(pair))
+        if op_id is None:
+            continue
+        a, b = pair
+        if a == source:
+            if b in out:
+                out[b].append(op_id)
+            continue
+        for end in (a, b):
+            if end in out:
+                out[end].append(op_id)
+    return out
+
+
+# ── the write path ─────────────────────────────────────────────────────────
+
+def _existing_sets_for(sets: dict[str, SetState], source: str,
+                       word: str) -> list[SetState]:
+    """Every set with this ``(source, word)`` and ≥1 live member (§6.4)."""
+    return [s for s in sets.values()
+            if s.source == source and s.word == word and s.live]
+
+
+def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
+    """Filter to sets passing BOTH arms of §6.1's resolvability predicate."""
+    candidates = [s for s in states if s.live]
+    if not candidates:
+        return []
+    edges = _source_edge_ids(proj, [s.source for s in candidates])
+    return [s for s in candidates if s.source in edges]
+
+
+def _write_membership(sdk, proj, state: SetState, members: list[str]
+                      ) -> tuple[int, int, list[str]]:
+    """Write the edges + journal rows for these members.
+
+    Returns ``(added, already_present, newly_added_member_ids)``. The bare
+    ``hasMember`` edge is the CARRIER: one per member, no properties, appending is
+    adding one edge and there is no arity to widen (§6).
+    """
+    added: list[str] = []
+    already = 0
+    for member in members:
+        if member in state.live:
+            already += 1
+            continue
+        proj.create_edge(state.source, member, "hasMember")
+        _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
+                      operator_ids=list(state.live.get(member, ()) or ()))
+        state.live[member] = list(state.live.get(member, ()) or ())
+        state.retired.discard(member)
+        added.append(member)
+    return len(added), already, added
+
+
+def _expand(sdk, proj, state: SetState, members: list[str],
+            sets: dict[str, SetState]) -> tuple[int, list[tuple[int, str]], list[str]]:
+    """Create the pairs this set is missing.
+
+    Returns ``(couplings added, [(count, reason)] skips, [new operator ids])``.
+
+    EXPANSION IS A DIFF (§6.1): it adds the pairs that are missing and deletes
+    only the pairs the fold no longer produces, so unchanged pairs and their
+    mitigations survive any re-derivation. A pair the pre-flight would refuse is
+    SKIPPED (a caller write is refused instead, in `_add`/`_merge`, before any
+    journal record exists).
+    """
+    if state.charge == NONE_CHARGE:
+        return 0, [], []
+    # Only PRICEABLE members price pairs, so the write that adds a draft creates no
+    # coupling for it and the promotion is what does (§6.1/§6.3).
+    live = _current_member_ids(proj, state)
+    desired = _pairs_for_charge(state.charge, state.source, live)
+    own = set(state.inventory)
+    priced = _priced_pairs_of_operator(proj, own)
+    have: set[frozenset] = set()
+    for pairs in priced.values():
+        for pair in pairs:
+            have.add(frozenset(pair))
+    created: list[str] = []
+    skipped: list[tuple[int, str]] = []
+    for pair in desired:
+        if frozenset(pair) in have:
+            continue
+        refusal = _pair_refusal(sdk, proj, pair, state.charge, own, sets)
+        if refusal is not None:
+            skipped.append((1, refusal[1]))
+            continue
+        op_id = _create_pair_operator(sdk, pair, state.charge, state.word)
+        if op_id:
+            created.append(op_id)
+            have.add(frozenset(pair))
+    return len(created), skipped, created
+
+
+def _record_snapshots(sdk, proj, state: SetState,
+                      members: Iterable[str] | None = None,
+                      extra_ops: Iterable[str] = ()) -> None:
+    """Re-record ``memberAdded`` for these members with their CURRENT ids.
+
+    §6.4: a write that creates ZERO new pairs still re-records the unmodified
+    snapshot — last-wins replaces snapshot with snapshot, which is what makes the
+    journal idempotent and keeps the union from naming a deleted operator.
+
+    ``extra_ops`` carries the ids this call just minted: ``state.inventory`` is
+    derived FROM the snapshots, so it does not yet know them.
+    """
+    live = [m for m in (state.live if members is None else members) if m]
+    if not live:
+        return
+    owned = list(dict.fromkeys(list(state.inventory) + list(extra_ops)))
+    snapshots = _snapshot_members(proj, state.source, list(state.live),
+                                  state.charge, owned)
+    for member in live:
+        ids = snapshots.get(member, [])
+        state.live[member] = ids
+        _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
+                      operator_ids=ids)
+
+
+def set_write(sdk, **kwargs) -> dict:
+    """The ``set`` verb's ONE entry point (§6) — mint-or-find's process lock.
+
+    ⛔ MINT-OR-FIND IS A LOCK, KEYED BY NOTHING: the design asks for "a
+    resolve-or-mint lock keyed on ``(sourceId, word)`` — the shape
+    ``entity_identity`` already uses — so two simultaneous appends cannot mint two
+    sets". One RE-ENTRANT process lock is the honest implementation of that shape
+    here: the whole write (fold → resolve → pre-flight → records) must be atomic or
+    the second writer folds a journal that does not yet contain the first writer's
+    ``setCreated``, mints a second id for one ``(source, word)``, and the ambiguity
+    refusal fires on the NEXT call over a graph that was never simultaneous in any
+    user-visible sense.
+
+    ⚠️ STATED RESIDUAL, not a guarantee: the lock is PER-PROCESS, so a
+    cross-process race can still mint a duplicate. The duplicate is then VISIBLE as
+    two live sets sharing ``(source, word)``, mint-or-find REFUSES naming both ids,
+    and the repair is ``retire`` addressed by ``set`` with the member ids the
+    refusal printed.
+    """
+    with _WRITE_LOCK:
+        return _set_write(sdk, **kwargs)
+
+
+def _set_write(sdk, *, operation: str, word: str | None = None,
+              source: str | None = None, members: list[str] | None = None,
+              retire: list[str] | None = None,
+              set_id: str | None = None) -> dict:
+    """The ``set`` verb (§6). One function, so the MCP layer can call it later.
+
+    Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an
+    exception: the fifteen states are replies (§7.6), and a caller that branches
+    on an exception cannot render one. A SCHEMA usage error raises
+    :class:`SchemaUsageError` — §7.1 pins those as emitting no refusal text at all.
+    """
+    if operation not in ("add", "retire", "merge"):
+        raise SchemaUsageError(
+            f"`operation` must be one of 'add', 'retire', 'merge'; got "
+            f"{operation!r}")
+    if set_id is not None and operation != "retire":
+        # §7.1: `set` on `add`/`merge` is a schema usage error — the parameter is
+        # not accepted for those operations, and mint-or-find is what refuses an
+        # ambiguous (source, word) there.
+        raise SchemaUsageError(
+            f"`set` is not accepted on operation={operation!r}: mint-or-find "
+            f"resolves the set by `(source, word)`. Pass `set` only on "
+            f"operation='retire'")
+    if operation in ("add", "merge") and not members:
+        # An empty list names nothing to do — a schema usage error, never a
+        # silent no-op that could litter the journal with a drained set.
+        raise SchemaUsageError(
+            f"`members: []` is a usage error: operation={operation!r} names "
+            f"nothing to do")
+    if word is None and set_id is None:
+        raise SchemaUsageError(
+            f"`word` is required unless `set` is given (closed set: "
+            f"{', '.join(WORDS)})")
+    if word is not None and word not in WORD_CHARGES:
+        raise SchemaUsageError(
+            f"unknown word {word!r} — the word list is closed: "
+            f"{', '.join(WORDS)}")
+    if set_id is None and not source and word is None:
+        raise SchemaUsageError("`source` or `word` is required")
+
+    # ── journal availability (§6.4, `journal unavailable`) ────────────────
+    # A journal-less SDK STILL writes the graph rows (`_emit_event` gates that
+    # half on `_GRAPH_EVENT_TYPES` alone), so a read in the same session would
+    # work — and NOTHING replays them: after the first rebuild every set reads
+    # empty, permanently. A set whose membership cannot survive a rebuild is not a
+    # set, so the verb REFUSES rather than writing one, and it writes nothing at
+    # all (no edge, no operator, no receipt).
+    if sdk._get_event_log() is None:
+        return {"ok": False, "receipt": _refusal(
+            REFUSAL_JOURNAL_UNAVAILABLE,
+            "this build cannot record the set's membership — no event log is "
+            "armed, so nothing could survive a rebuild",
+            "arm the event log (`TORTOISE_EVENT_LOG_BASE_DIR`) or use a hosted "
+            "graph, then retry")}
+
+    proj = sdk._get_proj()
+    try:
+        rows = read_journal(proj)
+    except Exception as exc:  # a read failure is a NAMED state, not a crash
+        return {"ok": False, "receipt": _refusal(
+            REFUSAL_GRAPH_UNREADABLE,
+            f"the graph could not be read ({type(exc).__name__}: {exc})",
+            "retry; persistent = outage")}
+    sets = fold_journal(rows)
+
+    charge = WORD_CHARGES[word] if word else None
+
+    # ── addressing ────────────────────────────────────────────────────────
+    if set_id is not None:
+        state = sets.get(set_id)
+        if state is None or (word is not None and state.word != word):
+            return {"ok": False, "receipt": _unknown_set(set_id, word)}
+        if operation == "retire":
+            return _retire(sdk, proj, state, retire, sets)
+        # `set` reaches only `retire` (guarded above).
+    if not source:
+        anchor, refusal = _resolve_anchor(proj)
+        if refusal:
+            return {"ok": False, "receipt": refusal}
+        source_id = anchor
+    else:
+        source_id, ambiguous = _resolve_reference(proj, source)
+        if ambiguous:
+            return {"ok": False, "receipt": _refusal(
+                REFUSAL_SOURCE_UNRESOLVED,
+                f"the supplied source {source!r} matched 2+ entities",
+                "pass an entity id, omit `source` to use the seeded "
+                "organisation anchor, or address the set with `set`")}
+        if source_id is None:
+            return {"ok": False, "receipt": _refusal(
+                REFUSAL_SOURCE_UNRESOLVED,
+                f"the supplied source {source!r} matched no entity",
+                "pass an entity id, omit `source` to use the seeded "
+                "organisation anchor, or address the set with `set`")}
+
+    nodes = read_nodes(proj, [source_id])
+    source_node = nodes.get(source_id)
+    bucket = _bucket_of(source_node)
+    refusal = _grammar_refusal(bucket, charge, word, source_node)
+    if refusal:
+        return {"ok": False, "receipt": refusal}
+
+    # MINT-OR-FIND uses §6.1's TWO-ARM predicate: a set whose source carries no
+    # `hasMember` edge is NOT resolvable, so the next `add` MINTS rather than
+    # resurrecting a stale id. `retire` is the other rule (§7.1): it addresses a
+    # `setCreated` record with live members, resolvable or not, so its own list is
+    # the fold's live sets.
+    live_sets = _existing_sets_for(sets, source_id, word)
+    candidates = _resolvable(proj, live_sets)
+    if len(candidates) > 1:
+        return {"ok": False,
+                "receipt": _ambiguous_set(candidates, operation)}
+
+    if operation == "retire":
+        if len(live_sets) > 1:
+            return {"ok": False,
+                    "receipt": _ambiguous_set(live_sets, operation)}
+        if not live_sets:
+            # §7.1: `unknown set or word` is the NO-RECORD state only. A set whose
+            # `setCreated` record exists but whose live members are all retired is
+            # the OTHER state — `retired 0` (§6.3's carve-out) — and a re-run of a
+            # completed retire must reach it, or the caller is told the set does
+            # not exist and has no route to discover it (a drained set is not
+            # resolvable, so `browse` cannot show its id).
+            # Presence in `sets` IS the `setCreated` record (§6.1), so an entry with
+            # no live member is a recorded-but-drained set, not a missing one.
+            drained = [s for s in sets.values()
+                       if s.source == source_id and s.word == word
+                       and not s.live]
+            if drained:
+                return _retire(sdk, proj, drained[0], retire, sets)
+            return {"ok": False, "receipt": _unknown_set(
+                f"({source_id}, {word})", word)}
+        return _retire(sdk, proj, live_sets[0], retire, sets)
+
+    # ── resolution, which runs BEFORE either half of a write ──────────────
+    unresolved: list[str] = []
+    resolved: list[str] = []
+    for token in members or ():
+        member_id, ambiguous = _resolve_reference(proj, token)
+        if member_id is None or ambiguous:
+            unresolved.append(token)
+            continue
+        if member_id == source_id:
+            return {"ok": False, "receipt": _refusal(
+                REFUSAL_SOURCE_AS_MEMBER,
+                f"{source_id} is the set's source, and a source cannot be its "
+                f"own member (a self-pair)",
+                "drop it from the list")}
+        resolved.append(member_id)
+    resolved = list(dict.fromkeys(resolved))
+    if not resolved:
+        # A write that resolves NO members writes NOTHING: no setCreated row, no
+        # edge, no operator — so a retry cannot litter the journal with drained
+        # sets.
+        return {"ok": False, "receipt": _member_lines(unresolved)}
+
+    member_kinds = read_nodes(proj, resolved)
+    refusal = _member_kind_refusal(bucket, word, source_node, member_kinds)
+    if refusal:
+        return {"ok": False, "receipt": refusal}
+
+    if word == "chosen":
+        # §5/§7.6 — a decision may ratify SEVERAL options only when it records no
+        # `NAND` options set (a pool). The check is on the state the write would
+        # LEAVE, so it fires before anything is touched. ⛔ It runs for `merge`
+        # TOO: `merge` adds `members` to the same set, so a merge that leaves two
+        # option-members ratified is the same grammar state, and §7.6's precedence
+        # judges grammar states before any write on EVERY operation.
+        candidates_for_state = [c for c in candidates if c.word == word]
+        refusal = _two_ratified(source_id, sets,
+                                [m for m in resolved if m not in set(retire or ())],
+                                candidates_for_state,
+                                dropping=set(retire or ()))
+        if refusal:
+            return {"ok": False, "receipt": refusal}
+    if operation == "merge":
+        return _merge(sdk, proj, source_id, word, charge, resolved, retire,
+                      candidates, sets, unresolved)
+    return _add(sdk, proj, source_id, word, charge, resolved, candidates,
+                sets, unresolved)
+
+
+def _unknown_set(addressed: str, word: str | None) -> str:
+    """``unknown set or word`` — the state's two causes, both named (§7.6)."""
+    asked = f" of the kind {word!r}" if word else ""
+    return _refusal(
+        REFUSAL_UNKNOWN_SET,
+        f"{addressed} names no set{asked} — either no `setCreated` record "
+        f"exists, or the record's word is not the selector's",
+        "run `browse`, which prints each set's `setId`, and pass the one you "
+        "want — or omit `set` to resolve by source")
+
+
+def _ambiguous_set(candidates: list[SetState], operation: str) -> str:
+    """``ambiguous set`` — naming both ids, and (on add/merge) their members.
+
+    §7.6: on a read or ``retire`` the repair is ``set=<setId>``. On
+    ``add``/``merge`` — where ``set`` is not a parameter — the refusal NAMES EACH
+    CANDIDATE SET'S LIVE MEMBER IDS, because that is the only surface that can for
+    a word with no read selector.
+    """
+    ids = ", ".join(s.set_id for s in candidates)
+    if operation in ("add", "merge"):
+        listed = "; ".join(
+            f"{s.set_id}: {', '.join(sorted(s.live))}" for s in candidates)
+        repair = (
+            f"retire the duplicate's members by id — "
+            f"`retire(set=<dupId>, retire=[<those ids>])` — which addresses it "
+            f"by `set` and empties it. The live members are — {listed}")
+    else:
+        repair = ("pass `set=<setId>` — browse prints each set's id — to "
+                  "address one")
+    return _refusal(
+        REFUSAL_AMBIGUOUS_SET,
+        f"{len(candidates)} live sets share this (source, word): {ids}",
+        repair)
+
+
+def _member_lines(unresolved: list[str]) -> str:
+    """The ``member unresolved`` lines of a partial (or empty) write."""
+    return "\n".join(
+        _refusal(REFUSAL_MEMBER_UNRESOLVED,
+                 f"{name!r} matched 0 or 2+ entities",
+                 "pass the id, or disambiguate; the other members still land "
+                 "and are expanded")
+        for name in unresolved)
+
+
+def _member_kind_refusal(bucket: str, word: str, source_node: NodeInfo | None,
+                         members: dict[str, NodeInfo]) -> str | None:
+    """§3's ONE member-kind restriction: feature-vs-feature at the product.
+
+    ``NAND`` · ``competesWith`` on a **product** source is refused when the
+    members are that product's own features — the only case with a reason, since
+    those pairs already carry ``hasPart``. ⛔ That is the ONLY member-kind
+    restriction; a member of any other kind is permitted.
+
+    Two arms, one rule: the member's own kind (a ``feature`` at a ``product``) and
+    the journal's own knowledge (a member of a live ``hasPart`` set over this
+    source), so an unkinded feature is caught by the second.
+    """
+    if bucket != ENTITY or word != "competesWith":
+        return None
+    if not any(m.kind == "feature" for m in members.values()):
+        return None
+    if source_node is None or source_node.kind != "product":
+        return None
+    shown = ", ".join(sorted(i for i, m in members.items() if m.kind == "feature"))
+    return _refusal(
+        REFUSAL_WORD_NOT_PERMITTED,
+        f"the members {shown} are this product's own features, and such pairs "
+        f"already carry `hasPart`",
+        "source the comparison at the decision event — a feature-vs-feature "
+        "exclusion sources there, never at the product")
+
+
+def _coopetition_notice(proj, sets: dict[str, SetState], source: str,
+                        members: Iterable[str]) -> list[str]:
+    """``<member> is also in <word> · N sets over it`` (§6.3, §9).
+
+    It fires on ANY write after which the member is in ≥2 live sets over that
+    source — ``add`` and ``merge`` included, not only creation — and it is
+    APPENDED after the write's own standard line, never instead of it.
+    """
+    nodes = read_nodes(proj, members)
+    out: list[str] = []
+    for member in dict.fromkeys(members):
+        peers = [s for s in _resolvable(
+            proj, (s for s in sets.values()
+                   if s.source == source and member in s.live))]
+        if len(peers) < 2:
+            continue
+        words = list(dict.fromkeys(s.word for s in peers))
+        shown = nodes[member].display if member in nodes else member
+        out.append(
+            f"{shown} is also in {', '.join(words)} · {len(peers)} sets over it")
+    return out
+
+
+def _add(sdk, proj, source_id: str, word: str, charge: str,
+         resolved: list[str], candidates: list[SetState],
+         sets: dict[str, SetState], unresolved: list[str]) -> dict:
+    """``add`` — mint or reuse, then expand (§6.1, §6.3)."""
+    from .projection import _cache_write_authorized
+
+    minting = not candidates
+    state = (SetState(set_id=_set_id(sdk), source=source_id, word=word,
+                      charge=charge) if minting else candidates[0])
+
+    # ── the pre-flight, over EXACTLY the pairs this write will create ──────
+    new_members = [m for m in resolved if m not in state.live]
+    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
+    priceable = [m for m in list(state.live) + new_members
+                 if _priceable(nodes.get(m))]
+    desired = ([] if not _priceable(nodes.get(source_id)) else
+               _pairs_for_charge(charge, source_id, priceable))
+    priced = _priced_pairs_of_operator(proj, state.inventory)
+    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    own = set(state.inventory)
+    for pair in desired:
+        if frozenset(pair) in have:
+            continue
+        refusal = _pair_refusal(sdk, proj, pair, charge, own, sets)
+        if refusal is not None:
+            # ⛔ On failure NOTHING is touched: no journal record, no edge, no
+            # operator — and the `member unresolved` lines are SUPPRESSED,
+            # because a refusal is reported ALONE (§6.3, §7.6).
+            return {"ok": False, "receipt": refusal[0]}
+
+    with _cache_write_authorized(WRITE_LANE):
+        if minting:
+            _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
+                          word=word, charge=charge)
+            sets[state.set_id] = state
+        added, already, _new = _write_membership(sdk, proj, state, resolved)
+        couplings, skipped, created_ops = _expand(sdk, proj, state, resolved, sets)
+        # ⛔ EVERY live member re-records, not only the ones this call named: a
+        # newly added member's `member↔member` pairs are incident to members that
+        # are not in `resolved`, and their snapshots must name them or a later
+        # retirement leaves an operator with a deleted input (§6.4).
+        _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+
+    live_now = len([m for m in state.live if m])
+    lines: list[str] = []
+    if minting:
+        lines.append(_receipt(marker="set created",
+                              create=(live_now, charge, word),
+                              couplings_added=couplings, skipped=skipped))
+    else:
+        lines.append(_receipt(
+            marker="set reused", added=added, already=already,
+            couplings_added=couplings, skipped=skipped,
+            now_live=live_now, now_live_changed=bool(added),
+        ))
+    if unresolved:
+        lines.append(_member_lines(unresolved))
+    lines.extend(_coopetition_notice(proj, sets, source_id, resolved))
+    return {"ok": True, "receipt": "\n".join(lines),
+            "set_id": state.set_id}
+
+
+def _retire(sdk, proj, state: SetState, retire: list[str] | None,
+            sets: dict[str, SetState]) -> dict:
+    """``retire`` — end these memberships and delete THIS set's pairs (§6.2)."""
+    from .projection import _cache_write_authorized
+
+    if retire is not None and not isinstance(retire, list):
+        raise SchemaUsageError("`retire` must be a list of member ids")
+    wanted = [r for r in dict.fromkeys(retire or ()) if r]
+    targets = [m for m in wanted if m in state.live]
+    removed = 0
+    lost: set[str] = set()
+    with _cache_write_authorized(WRITE_LANE):
+        for member in targets:
+            ops = [oid for oid in state.snapshot_for(member) if oid]
+            # The mitigation read runs BEFORE the delete: after it, the operator
+            # that carried the edge is gone and the count would be zero.
+            lost |= _mitigations_of(proj, ops)
+            _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=member)
+            state.live.pop(member, None)
+            state.retired.add(member)
+            n, _m = _delete_operators(sdk, ops)
+            removed += n
+        if targets:
+            _record_snapshots(sdk, proj, state)
+    live_now = len([m for m in state.live if m])
+    drained = live_now == 0
+    if not targets:
+        # §6.3's carve-out: a retire that retires NOTHING emits `retired 0`
+        # alone — even though zero — and appends `now 0 live` only when the
+        # addressed set ends drained.
+        line = _receipt(force_retired=True, now_live=live_now,
+                        now_live_changed=drained)
+    else:
+        line = _receipt(retired=len(targets), removed=removed,
+                        mitigations=len(lost), now_live=live_now,
+                        now_live_changed=True)
+    return {"ok": True, "receipt": line, "set_id": state.set_id}
+
+
+def _merge(sdk, proj, source_id: str, word: str, charge: str,
+           resolved: list[str], retire: list[str] | None,
+           candidates: list[SetState], sets: dict[str, SetState],
+           unresolved: list[str]) -> dict:
+    """``merge`` = ``retire`` then ``add``, in ONE receipt (§6.2).
+
+    ⛔ The set is resolved ONCE at entry and that ``setId`` is carried through
+    BOTH halves, so retiring every member inside the call does not drain it: the
+    add half lands on the SAME ``setId``. (§6.4's drain rule applies to a set
+    found drained AT ENTRY, never to one drained by its own call.)
+
+    A ``merge`` finding no ``setCreated`` record — or one with no LIVE members at
+    entry — IS a create: it emits the create form and carries NO operation label.
+    """
+    from .projection import _cache_write_authorized
+
+    minting = not candidates
+    state = (SetState(set_id=_set_id(sdk), source=source_id, word=word,
+                      charge=charge) if minting else candidates[0])
+    retire_ids = [r for r in dict.fromkeys(retire or ()) if r]
+    retire_targets = [m for m in retire_ids if m in state.live]
+    new_members = [m for m in resolved if m not in state.live]
+
+    # The pre-flight runs BEFORE any journal record, edge or operator, over the
+    # pairs this write will CREATE — the same priceable projection expansion uses.
+    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
+    priceable = [m for m in list(state.live) + new_members
+                 if m not in retire_targets and _priceable(nodes.get(m))]
+    desired = ([] if not _priceable(nodes.get(source_id)) else
+               _pairs_for_charge(charge, source_id, priceable))
+    priced = _priced_pairs_of_operator(proj, state.inventory)
+    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    own = set(state.inventory)
+    for pair in desired:
+        if frozenset(pair) in have:
+            continue
+        refusal = _pair_refusal(sdk, proj, pair, charge, own, sets)
+        if refusal is not None:
+            return {"ok": False, "receipt": refusal[0]}
+
+    removed = 0
+    lost: set[str] = set()
+    with _cache_write_authorized(WRITE_LANE):
+        if minting:
+            _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
+                          word=word, charge=charge)
+            sets[state.set_id] = state
+        for member in retire_targets:
+            ops = [oid for oid in state.snapshot_for(member) if oid]
+            lost |= _mitigations_of(proj, ops)
+            _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=member)
+            state.live.pop(member, None)
+            state.retired.add(member)
+            n, _m = _delete_operators(sdk, ops)
+            removed += n
+        added, already, _new = _write_membership(sdk, proj, state, resolved)
+        couplings, skipped, created_ops = _expand(sdk, proj, state, resolved, sets)
+        _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+
+    live_now = len([m for m in state.live if m])
+    lines: list[str] = []
+    if minting:
+        lines.append(_receipt(marker="set created",
+                              create=(live_now, charge, word),
+                              couplings_added=couplings, skipped=skipped))
+    else:
+        lines.append(_receipt(
+            retired=len(retire_targets), added=added, already=already,
+            removed=removed, couplings_added=couplings,
+            mitigations=len(lost), skipped=skipped, now_live=live_now,
+            now_live_changed=bool(added or retire_targets),
+            label=_op_label(LABEL_MERGE, source_id),
+        ))
+    if unresolved:
+        lines.append(_member_lines(unresolved))
+    lines.extend(_coopetition_notice(proj, sets, source_id, resolved))
+    return {"ok": True, "receipt": "\n".join(lines), "set_id": state.set_id}
+
+
+# ── the reads (§7.4) ────────────────────────────────────────────────────────
+
+def read_choices(sdk, *, read: str, source: str | None = None,
+                 set_id: str | None = None,
+                 decision: str | None = None) -> dict:
+    """The four reads, selected by ``read`` (§7.4). The second MCP seam.
+
+    ``read`` is an ENUMERATED selector, not a set of optional arguments: two of
+    the reads are otherwise selected by the same ``source`` and would be
+    indistinguishable (§7.1).
+
+    ``browse`` takes no ``source`` and no ``set`` — it lists every set, so a set
+    filter would return one line. ``participants`` has NO anchor default
+    (``source`` is required unless ``set`` is given), because it is written only at
+    a market and the organisation anchor could never hold one. ``decision``
+    requires ``decision`` unless ``set`` is given.
+    """
+    if read not in ("browse", "competitors", "participants", "decision"):
+        raise SchemaUsageError(
+            f"`read` must be one of 'browse', 'competitors', 'participants', "
+            f"'decision'; got {read!r}")
+    if read == "browse":
+        if source is not None:
+            raise SchemaUsageError(
+                "`source` is not accepted on read='browse' — it lists every "
+                "set; use read='competitors' or 'participants' for one source")
+        if set_id is not None:
+            raise SchemaUsageError(
+                "`set` is not accepted on read='browse' — it lists every set")
+        return _read_browse(sdk)
+    if read == "participants" and source is None and set_id is None:
+        raise SchemaUsageError(
+            "read='participants' requires `source` (the market) unless `set` "
+            "is given — a participants set is written only at a market, so the "
+            "organisation anchor could never hold one")
+    if read == "decision" and decision is None and set_id is None:
+        raise SchemaUsageError(
+            "read='decision' requires `decision` unless `set` is given")
+    proj = sdk._get_proj()
+    try:
+        sets = fold_journal(read_journal(proj))
+    except Exception as exc:  # a read failure is a NAMED state, not a crash
+        return {"ok": False, "receipt": _refusal(
+            REFUSAL_GRAPH_UNREADABLE,
+            f"the graph could not be read ({type(exc).__name__}: {exc})",
+            "retry; persistent = outage")}
+    if read == "competitors":
+        return _read_competitors(proj, sets, source, set_id, "competesWith")
+    if read == "participants":
+        return _read_participants(proj, sets, source, set_id)
+    return _read_decision(proj, sets, decision, set_id)
+
+
+def _set_by_id(sets: dict[str, SetState], set_id: str,
+               word: str) -> tuple[SetState | None, str | None]:
+    """Resolve a caller-supplied ``set`` — including the WORD TEST, which runs FIRST.
+
+    §7.4: ``unknown set or word`` means the caller's ``set`` id names no set of the
+    kind asked for — no ``setCreated`` record, **or** a record whose word is not
+    the selector's. The word test therefore runs BEFORE any emptiness check: a
+    mismatch is that state even when the set is drained or its source gone.
+    """
+    state = sets.get(set_id)
+    if state is None:
+        return None, _unknown_set(set_id, word)
+    if state.word != word:
+        return None, _unknown_set(set_id, word)
+    return state, None
+
+
+def _read_browse(sdk) -> dict:
+    """One line per (resolvable) set: **source | word | charge | count | setId**."""
+    proj = sdk._get_proj()
+    sets = fold_journal(read_journal(proj))
+    resolvable = _resolvable(proj, sets.values())
+    if not resolvable:
+        return {"ok": True, "receipt": (
+            'no sets recorded · start one with '
+            'set(operation="add", source=<your product>, members=[…], '
+            'word="competesWith")'), "lines": []}
+    resolvable.sort(key=lambda s: (s.word, s.source, s.set_id))
+    nodes = read_nodes(proj, [s.source for s in resolvable])
+    members_all = [m for s in resolvable for m in s.live]
+    member_nodes = read_nodes(proj, members_all)
+    lines: list[str] = []
+    total = 0
+    for state in resolvable:
+        node = nodes.get(state.source)
+        current, word_ended = _currency(node)
+        shown = node.display if node else state.source
+        if not current and word_ended:
+            shown = f"{shown} ({word_ended})"
+        live = [m for m in state.live
+                if _currency(member_nodes.get(m))[0]]
+        total += len(live)
+        lines.append(f"{shown} | {state.word} | {state.charge.lower()} | "
+                     f"{len(live)} {_plural(len(live), 'member')} | "
+                     f"{state.set_id}")
+    lines.append(f"{len(resolvable)} {_plural(len(resolvable), 'set')} · "
+                 f"{total} {_plural(total, 'member')} across them")
+    return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
+
+
+def _addressed_set(proj, sets: dict[str, SetState], source: str | None,
+                   set_id: str | None, word: str) -> tuple[SetState | None, str | None]:
+    """The one set a read addresses — by ``set`` (word-tested) or by ``(source, word)``."""
+    if set_id is not None:
+        return _set_by_id(sets, set_id, word)
+    if not source:
+        anchor, refusal = _resolve_anchor(proj)
+        if refusal:
+            return None, refusal
+        source_id = anchor
+    else:
+        source_id, ambiguous = _resolve_reference(proj, source)
+        if ambiguous or source_id is None:
+            return None, _refusal(
+                REFUSAL_SOURCE_UNRESOLVED,
+                f"the supplied source {source!r} matched "
+                f"{'2+ entities' if ambiguous else 'no entity'}",
+                "pass an entity id, omit `source` to use the seeded "
+                "organisation anchor, or address the set with `set`")
+    candidates = _resolvable(proj, _existing_sets_for(sets, source_id, word))
+    if len(candidates) > 1:
+        return None, _ambiguous_set(candidates, "read")
+    if not candidates:
+        return None, None
+    return candidates[0], None
+
+
+def _hidden_clause(hidden: dict[str, int]) -> str | None:
+    """``N ended (<word> <count>, …)`` — every rendered bucket, never silent.
+
+    The eight forms of §7.5 (five ending statuses, the legacy ``outdated`` flag,
+    ``isClosed``, a terminal stage's own id) plus the journal's ``memberRetired``
+    all render through :func:`_currency` / the fold, so a bucket cannot be
+    unnameable here.
+    """
+    if not hidden:
+        return None
+    total = sum(hidden.values())
+    shown = ", ".join(f"{word} {count}" for word, count in sorted(hidden.items()))
+    return f"{total} ended ({shown})"
+
+
+def _member_buckets(proj, state: SetState) -> tuple[list[str], dict[str, int]]:
+    """Split a set's live fold into ``(current members, hidden bucket counts)``.
+
+    Reads use the SHIPPED currency predicate with ``include_draft=True``: a draft
+    is RETURNED for labelling rather than hidden, and the predicate's other axes
+    still exclude every terminal state. A member whose NODE is gone folds as
+    ``retired`` — the journal's own word for an ended membership — and is counted
+    rather than returned as a live member with no node.
+    """
+    nodes = read_nodes(proj, list(state.live))
+    current: list[str] = []
+    hidden: dict[str, int] = {}
+    for member in state.live:
+        node = nodes.get(member)
+        is_current, word = _currency(node)
+        if node is None:
+            hidden["retired"] = hidden.get("retired", 0) + 1
+            continue
+        if is_current:
+            current.append(member)
+            continue
+        key = word or "ended"
+        hidden[key] = hidden.get(key, 0) + 1
+    return current, hidden
+
+
+def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
+                      set_id: str | None, word: str) -> dict:
+    """``N competitors`` + one line per competitor with its shared-set count."""
+    state, refusal = _addressed_set(proj, sets, source, set_id, word)
+    if refusal:
+        return {"ok": False, "receipt": refusal}
+    if state is None:
+        # A read whose SOURCE has no set is an EMPTY RECEIPT, not a refusal.
+        return {"ok": True, "receipt": "0 competitors", "lines": []}
+    current, hidden = _member_buckets(proj, state)
+    nodes = read_nodes(proj, current)
+    lines = [f"{len(current)} {_plural(len(current), 'competitor')}"]
+    for member in current:
+        # §3: "the number of live sets whose membership contains BOTH" — including
+        # sets we do not source. A `participants` set is sourced by a market, so a
+        # source-filtered count renders every such overlap as `shares 0 sets with us`
+        # (§7.4's own examples are market-sourced).
+        # "contains BOTH": a set's SOURCE is a participant of its own set, so
+        # `s.source == state.source` satisfies the first end; a set sourced
+        # elsewhere (`participants` is sourced by a MARKET) needs us in its
+        # membership. Either way the member must be live in it.
+        shared = [s for s in _resolvable(
+            proj, (s for s in sets.values()
+                   if (s.source == state.source or state.source in s.live)
+                   and member in s.live))]
+        shown = nodes[member].display if member in nodes else member
+        if not shared:
+            lines.append(f"{shown} · shares 0 sets with us")
+            continue
+        listed = ", ".join(f"{s.word} ({_display(s.source, nodes, proj)})"
+                           for s in shared)
+        lines.append(f"{shown} · shares {len(shared)} "
+                     f"{_plural(len(shared), 'set')} with us: {listed}")
+    clause = _hidden_clause(hidden)
+    if clause:
+        lines.append(clause)
+    return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
+
+
+def _display(node_id: str, nodes: dict[str, NodeInfo], proj) -> str:
+    node = nodes.get(node_id)
+    if node is None:
+        node = read_nodes(proj, [node_id]).get(node_id)
+    return node.display if node else node_id
+
+
+def _read_participants(proj, sets: dict[str, SetState], source: str | None,
+                       set_id: str | None) -> dict:
+    """``N candidates · not competitors`` + ``<member> · in participants (<source>)``.
+
+    The candidate form keeps its DISCRIMINATOR so a candidate count cannot be read
+    as a competitor count; the zero form is ``0 candidates · not competitors``.
+    """
+    state, refusal = _addressed_set(proj, sets, source, set_id, "participants")
+    if refusal:
+        return {"ok": False, "receipt": refusal}
+    if state is None:
+        return {"ok": True, "receipt": "0 candidates · not competitors",
+                "lines": []}
+    current, hidden = _member_buckets(proj, state)
+    nodes = read_nodes(proj, current)
+    source_node = read_nodes(proj, [state.source]).get(state.source)
+    shown_source = source_node.display if source_node else state.source
+    lines = [f"{len(current)} candidates · not competitors"]
+    for member in current:
+        shown = nodes[member].display if member in nodes else member
+        lines.append(f"{shown} · in participants ({shown_source})")
+    clause = _hidden_clause(hidden)
+    if clause:
+        lines.append(clause)
+    return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
+
+
+def _read_decision(proj, sets: dict[str, SetState], decision: str | None,
+                   set_id: str | None) -> dict:
+    """``options: N (nand) · chosen: M — a, b`` + one line per option.
+
+    ⛔ A ``set``-addressed read resolves the decision EVENT from that set's
+    ``setCreated.source`` and reads ``chosen`` at that source, so the receipt
+    always carries BOTH halves. A supplied ``decision`` is ignored then — ``set``
+    is the only addressing input.
+    """
+    if set_id is not None:
+        state, refusal = _set_by_id(sets, set_id, "options")
+        if refusal:
+            return {"ok": False, "receipt": refusal}
+        decision_id = state.source
+    else:
+        decision_id, ambiguous = _resolve_reference(proj, decision or "")
+        if ambiguous or decision_id is None:
+            return {"ok": False, "receipt": _refusal(
+                REFUSAL_SOURCE_UNRESOLVED,
+                f"the decision {decision!r} matched "
+                f"{'2+ entities' if ambiguous else 'no entity'}",
+                "pass an entity id, or address the options set with `set`")}
+    options = [s for s in _resolvable(proj, _existing_sets_for(
+        sets, decision_id, "options"))]
+    if len(options) > 1:
+        return {"ok": False, "receipt": _ambiguous_set(options, "read")}
+    option_state = options[0] if options else None
+    chosen_states = [s for s in _resolvable(proj, _existing_sets_for(
+        sets, decision_id, "chosen"))]
+
+    option_members: list[str] = []
+    hidden: dict[str, int] = {}
+    if option_state is not None:
+        option_members, hidden = _member_buckets(proj, option_state)
+    chosen_members: list[str] = []
+    for state in chosen_states:
+        current, more = _member_buckets(proj, state)
+        chosen_members.extend(current)
+        for word, count in more.items():
+            hidden[word] = hidden.get(word, 0) + count
+    chosen_members = list(dict.fromkeys(chosen_members))
+
+    nodes = read_nodes(proj, option_members + chosen_members)
+    charge = (option_state.charge if option_state else WORD_CHARGES["options"])
+    head = f"options: {len(option_members)} ({charge.lower()})"
+    if chosen_members:
+        names = ", ".join(nodes[m].display if m in nodes else m
+                          for m in chosen_members)
+        head += f" · chosen: {len(chosen_members)} — {names}"
+    else:
+        head += " · chosen: none"
+    lines = [head]
+    for member in option_members:
+        shown = nodes[member].display if member in nodes else member
+        lines.append(f"{shown} · in options ({option_state.set_id})")
+    clause = _hidden_clause(hidden)
+    if clause:
+        lines.append(clause)
+    return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
+
+
+# ── the delete cascade (§6.1) ───────────────────────────────────────────────
+
+def delete_cascade(sdk, node_id: str) -> str | None:
+    """Close every membership and delete every owned pair before a hard delete.
+
+    A hard-deleted member folds as a RETIREMENT in EVERY set it was in (§6.1):
+    ``delete_point`` on a live member is not a ``memberRetired`` record, so the
+    fold would still call it live, and the ``hasMember`` edge carries no ``setId``,
+    so the fold is the only way to find the member's sets. Deleting a SOURCE closes
+    EVERY set it sources — ``memberRetired`` for every live member of each, and all
+    of their operators — which is what makes the no-revival guarantee TRUE rather
+    than merely asserted.
+
+    Returns ONE receipt carrying the summed counts, or ``None`` when this node is
+    not a set's member and not a set's source.
+    """
+    from .projection import _cache_write_authorized
+
+    proj = sdk._get_proj()
+    sets = fold_journal(read_journal(proj))
+    as_member = [s for s in sets.values() if node_id in s.live]
+    as_source = [s for s in sets.values() if s.source == node_id]
+    if not as_member and not as_source:
+        return None
+    removed = 0
+    lost: set[str] = set()
+    touched: list[SetState] = []
+    with _cache_write_authorized(WRITE_LANE):
+        for state in as_member:
+            ops = [oid for oid in state.snapshot_for(node_id) if oid]
+            lost |= _mitigations_of(proj, ops)
+            _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=node_id)
+            state.live.pop(node_id, None)
+            state.retired.add(node_id)
+            n, _m = _delete_operators(sdk, ops)
+            removed += n
+            touched.append(state)
+        for state in as_source:
+            if state in touched:
+                continue
+            # A SOURCE delete closes the fold of EVERY set sourced at the entity
+            # — `memberRetired` for every live member of each — BEFORE the
+            # `DETACH DELETE`. That is a FOLD CLOSE, not a bucket: the set is
+            # gone, so its members are hidden for no member-level reason and no
+            # §7.5 word applies. It is also what makes the no-revival guarantee
+            # true rather than merely asserted (a re-created source id would
+            # otherwise find these `memberAdded` rows still folding live).
+            owned = sorted(set(state.inventory))
+            lost |= _mitigations_of(proj, owned)
+            for member in list(state.live):
+                _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=member)
+                state.live.pop(member, None)
+                state.retired.add(member)
+            n, _m = _delete_operators(sdk, owned)
+            removed += n
+            touched.append(state)
+        for state in touched:
+            if state.source != node_id:
+                _record_snapshots(sdk, proj, state)
+    nodes = read_nodes(proj, [node_id])
+    node = nodes.get(node_id)
+    kind = (node.labels[0].lower() if node and node.labels else "entity")
+    parts: list[str] = []
+    if removed:
+        parts.append(f"{removed} couplings removed")
+    if lost:
+        parts.append(f"{len(lost)} {_plural(len(lost), 'mitigation')} lost")
+    parts.append(f"deleting {kind}:{node_id}")
+    return " · ".join(parts)
+
+
+# ── the currency re-derivation hook (§6.1) ─────────────────────────────────
+
+def rederive_for_currency(sdk, node_id: str,
+                          verb: str) -> str | None:
+    """Re-derive every set this node participates in after a currency change.
+
+    The re-derivation hook is every transition that CHANGES a member's or a
+    source's currency — promote, deprecate, invalidate, retract, archive and
+    supersede — because expansion is the fold's projection and a DIFF: it adds the
+    pairs that are missing and deletes only the pairs the fold no longer produces,
+    so unchanged pairs and their mitigations survive any re-derivation.
+
+    ⛔ EXPANSION DOES NOT GATE A CURRENCY WRITE. A promotion or a cascade has no
+    caller and no reply to carry a third part, so a pair the pre-flight would
+    refuse is SKIPPED — the currency write completes — and the skip is reported in
+    that write's own receipt as a COUNT PLUS THE REASON.
+    """
+    from .projection import _cache_write_authorized
+
+    proj = sdk._get_proj()
+    sets = fold_journal(read_journal(proj))
+    members_of = [s for s in sets.values() if node_id in s.live]
+    sources_of = [s for s in sets.values() if s.source == node_id]
+    if not members_of and not sources_of:
+        return None
+    added = 0
+    removed = 0
+    lost: set[str] = set()
+    skipped: list[tuple[int, str]] = []
+    touched: dict[str, SetState] = {}
+    for state in members_of + sources_of:
+        touched.setdefault(state.set_id, state)
+    with _cache_write_authorized(WRITE_LANE):
+        for state in touched.values():
+            current = _current_member_ids(proj, state)
+            desired = _pairs_for_charge(state.charge, state.source, current)
+            wanted = {frozenset(p) for p in desired}
+            own = set(state.inventory)
+            priced = _priced_pairs_of_operator(proj, own)
+            have: dict[frozenset, list[str]] = {}
+            for op_id, pairs in priced.items():
+                for pair in pairs:
+                    have.setdefault(frozenset(pair), []).append(op_id)
+            # delete only the pairs the fold no longer produces — the DIFF, so a
+            # pair that stays keeps its operator id and its mitigations.
+            stale = sorted({op_id for pair, op_ids in have.items()
+                            if pair not in wanted for op_id in op_ids})
+            if stale:
+                lost |= _mitigations_of(proj, stale)
+                n, _m = _delete_operators(sdk, stale)
+                removed += n
+            created_ops: list[str] = []
+            for pair in desired:
+                if frozenset(pair) in have:
+                    continue
+                refusal = _pair_refusal(sdk, proj, pair, state.charge,
+                                        own - set(stale), sets)
+                if refusal is not None:
+                    skipped.append((1, refusal[1]))
+                    continue
+                op_id = _create_pair_operator(sdk, pair, state.charge,
+                                              state.word)
+                if op_id:
+                    created_ops.append(op_id)
+                    added += 1
+            _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+    if not (added or removed or skipped):
+        return None
+    return _receipt(couplings_added=added, removed=removed,
+                    mitigations=len(lost), skipped=skipped,
+                    label=_op_label(verb, node_id))
+
+
+def _two_ratified(source_id: str, sets: dict[str, SetState],
+                  resolved: list[str],
+                  chosen_candidates: list[SetState],
+                  dropping: set[str] | None = None) -> str | None:
+    """``two ratified options`` — evaluated on the state the write would LEAVE.
+
+    §5: a POOL approves several at once and excludes nothing — it records
+    ``chosen`` with several members and NO ``options`` set, which is why this
+    refusal applies ONLY to a decision whose ``chosen`` members are themselves
+    members of its ``NAND`` ``options`` set.
+    """
+    options = [s for s in sets.values()
+               if s.source == source_id and s.word == "options" and s.live]
+    if not options:
+        return None
+    option_members = set(options[0].live)
+    chosen = set(resolved)
+    if chosen_candidates:
+        chosen |= set(chosen_candidates[0].live)
+    # A `merge`'s retire half leaves the set: the state the write would LEAVE is
+    # the reason this is evaluated here and not on the journal as it stands.
+    chosen -= set(dropping or ())
+    ratified = sorted(option_members & chosen)
+    if len(ratified) < 2:
+        return None
+    return _refusal(
+        REFUSAL_TWO_RATIFIED,
+        f"`chosen` names {', '.join(ratified)}, all members of this decision's "
+        f"NAND options set",
+        "pick one — for a pool, record no `options` set")
+
+
+def _current_member_ids(proj, state: SetState) -> list[str]:
+    """The set's live fold members that are CURRENT — the pair projection's input.
+
+    A non-current SOURCE projects NO pairs (§6.1): the set's operators are deleted
+    and counted, while its memberships still render.
+    """
+    source_node = read_nodes(proj, [state.source]).get(state.source)
+    if not _priceable(source_node):
+        return []
+    nodes = read_nodes(proj, list(state.live))
+    return [m for m in state.live
+            if m in nodes and _priceable(nodes[m])]
+
+
+# ── the rename receipt (§7.7 W5) ───────────────────────────────────────────
+
+RENAME_RECEIPT = "sets unchanged"
+
+
+def rename_note(sdk, node_id: str) -> str | None:
+    """``sets unchanged`` — an entity update that touched no set state.
+
+    §7.7's W5: *"The name changed"* → the entity is updated, and the receipt says
+    the sets did not move. It is emitted only when the node actually participates
+    in a set (as a source or as a live member), so an ordinary update on an
+    unrelated node gains no line at all — the receipt exists to answer *"did my
+    rename disturb the landscape?"*, and answering it about a node that is in no
+    set would be noise on every property write in the graph.
+    """
+    try:
+        proj = sdk._get_proj()
+        sets = fold_journal(read_journal(proj))
+    except Exception:  # a bookkeeping read must never fail an update
+        return None
+    if any(s.source == node_id or node_id in s.live for s in sets.values()):
+        return RENAME_RECEIPT
+    return None
