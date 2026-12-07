@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-surface-1796670723-p1517559-2fd5c1bc",
+  "_sha": "dd1627a882979ef022b3f3bce0ec2d1289988c11",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-surface.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15147-surface"
+    },
+    {
+      "kind": "sha",
+      "value": "702a6c3277c9d31a4c90b7f845f0cd4757780a45"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-surface"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8848,
+  "ended_at": 1796679571,
+  "exit_code": 0,
+  "heartbeat_at": 1796679571,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-surface-1796670723-p1517559-2fd5c1bc",
+  "lease_until": 1796716171,
+  "pid": 1517559,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796670723,
+  "state": "DONE",
+  "tag": "15147-surface",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-surface"
+}
