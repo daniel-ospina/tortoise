@@ -216,37 +216,17 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` on the base this delta was measured against, that POOL
-# delta WAS ONE member ADDED (`test_mcp_surface_eval.py`, this lane's own suite) with an EMPTY reverse
-# difference — and at THIS head both directions are `[]`, because `main` registered it first — the two `#15147` rows (`test_15147_decision_state_table.py`,
-# `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
-# registration this lane once added is `main`'s now (`#15198`,
-# `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
-# on `durations` this delta ADDED ONE key of its own on that base (measured then: the keys-only-head set
-# was `['test_mcp_surface_eval.py']` while the keys-only-main and VALUE-diff sets were both `[]`; at
-# THIS head no key arrives by registration at all, and the 1,116 differing values across the 1,526
-# shared keys are the 2026-12-07 sweep re-cutting weights — a sweep is not a registration).
-# ⛔ THE SET DIFFERENCE AT THAT BASE WAS ONE ADDED member and ONE added `durations` key (the
-# reverse empty; at this head it is `[]` both ways, see the supersession note above), so this
-# tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints the two
-# groups the graded emission clause above states — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting the file's two registrations (BOTH `main`'s since `#15434`) and its
-# one `durations` key from this manifest and re-packing reproduces the
-# `ten at 942.5 / two at 942.4` split on THIS map (measured: `a`-`i` and `l` at 942.5 s, `j`/`k` at
-# 942.4 s, the same 32 m watchdog on every one of them), so the move to the split the graded
-# emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
-# CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
-# `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` was **`origin/main` from the fold's OWN landing `e5b1fda84d`
-# (`#15173`) until `#15434` registered the file at `571700e90e`** — twenty-two landings, the
-# manifest byte-identical across the last seven of them — so it is neither the fold's base
-# (`b0c304f4a9`, which emits `8/4`) nor this head's reading: an earlier cut swept both figures into one attribution, which
-# is wrong for the second, and the same cut had typed that `10/2` as this DELTA's, which is wrong
-# the other way. ⛔ NO `793.x` / `794.x` / `795.x` ANCHOR IN THIS PASSAGE IS CURRENT: the 2026-12-07
-# sweep re-cut ~1,500 `durations` values at once, so it moved every one of them (and `origin/main`
-# emits a different split now than the one the fold cut against) — each is bound to the revision it
-# was read at, and the CURRENT reading of either tree is the verb's.
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
+# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
+# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
+# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
+# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
+# `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
+# `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
+# before this base — so none of them is this delta's, and none is quoted as a figure here.
+# ⛔ The emission is re-derived from THIS tree's own pool with `--emit-push-matrix`, never carried
+# from a fold's other side: EVERY prior attribution paragraph this one replaces stated a split for
+# a head that is no longer this one.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
@@ -11464,6 +11444,23 @@ surfaces:
   # production adapter's attribute contract — no DB, no graph, no docker, no network, no
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
+  # #15456: S3's STRUCTURAL prior leg — `search_graph` traverses from the entities
+  # the capture resolved (and from the entities a candidate point is attached to)
+  # via `aboutObject`/`aboutSubject`, instead of asking only whether the new
+  # sentence's wording ranks a prior inside the 40-row full-text window. Its
+  # subject is `tortoise/extractor_v2.py`, which NO `SOURCE_PATTERNS` entry names
+  # and which therefore resolves to `core` ALONE — measured with the shipped
+  # selector at this head: `--changed-files tortoise/extractor_v2.py` ->
+  # `surfaces: ["core"]`. So `core` is the only row that runs these pins on the
+  # one diff class that can break them; registering it anywhere else would leave
+  # `--integrity` green (`tools/ci_selection.py` MANIFEST DRIFT red is what an
+  # unlisted file produces) while every `extractor_v2.py` diff ran nothing.
+  # Hermetic on both lanes: the graph is the session's `shared_proj` (the
+  # sanctioned URI-aware construction — embedded by default, the lane's server
+  # when `TORTOISE_DB_URI` is set, so no `RAW_EMBEDDED_ALLOWLIST` /
+  # `TEST_NO_REDIRECT_STEMS` entry is owed), the FTS legs are stubbed, and there
+  # is no model call and no provider key.
+  - test_15456_structural_prior_leg.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
