@@ -185,8 +185,11 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     `(o1)-[:p]->(o2)`. A census asking only "written?" hides that the direct
     Object→Object class is a real edge (`dev:hasPart`, `dev:dependsOn`,
     `dev:ownedBy` — the last one this lane added, Object→Subject) while the
-    `pm` rows that keep their Domain words ride the operator path, so they read
-    `mediated`, not `direct`.
+    `pm` rows that keep their Domain words — `blocks` and `partOfSprint` — ride the
+    operator path, so they read `mediated`, not `direct`; `pm:assignedTo` rides it too
+    (its other end is a `Subject`), while `pm:onBoard` is a declaration-only VIEW over
+    cards and reads `none`. ⛔ Naming the rows, not the pack: a universal over `pm` was
+    false for `onBoard` and no arm could see it.
 
     ⚠️ A row's SHAPE does not decide its carriage: the three `#7860` rows
     (`measuredBy`, `hasTarget` ×2) are Object↔Object and still read `mediated`,
