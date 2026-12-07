@@ -1730,6 +1730,12 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
+    # #15195 added the section to `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` without a
+    # case here, so this table covered 14 of the 15 sources the container served and
+    # the bind below redded on `main` (measured at a296e8bcdd). The shape is the
+    # section's own envelope (`{ok, receipt, lines}`) — a dict, like the other
+    # envelope sections, NOT the bare list a few of them answer with.
+    "choices": dict,
 }
 
 #: Sections the container SERVES that this row cannot drive through the tenant
