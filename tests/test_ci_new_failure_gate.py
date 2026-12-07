@@ -58,9 +58,15 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #: ⛔ WHY A WHOLE-FILE DIGEST. `python-ci-gate` DELEGATES every deferrable `failure` to
 #: `ci-introduced-failure` and reads that job's `success` as the certification, so this
 #: module now authors the required check — and it sat outside EVERY pin. The repo
-#: already treats exactly that as unacceptable for the aggregate's own step
-#: (`tests/test_capstone_preregistration_9075.py`, #9075: "a step in that job can export
-#: `BASH_ENV` and make the required check exit 0 over a red leg"). The blocking path is
+#: already treats exactly that as unacceptable for the aggregate's own step —
+#: and did so with a pin (`tests/test_capstone_preregistration_9075.py`, #9075: "a
+#: step in that job can export `BASH_ENV` and make the required check exit 0 over a
+#: red leg") until that CI-shape pin was deleted as a re-cut treadmill. The property
+#: is unchanged, and its live owner is
+#: `tests/test_ci_selection.py::test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced`
+#: (that test refuses an `env:`/`shell:`/`continue-on-error:` hook on the aggregate's one
+#: step, and a second invoking step anywhere); this digest is the second half, and it covers
+#: a DIFFERENT file (the verdict's author, not the workflow step). The blocking path is
 #: pinned by execution (the `_decision_stub` cases below run in CI), so this digest is
 #: the second half: it makes every edit to the verdict's author DELIBERATE rather than
 #: silent, which is the property the `core` leg alone cannot give (`core` runs in the
@@ -384,7 +390,8 @@ def test_the_verdicts_author_is_pinned_by_content():
     A benign-looking early `return EXIT_CLEAN` in `evaluate` is invisible to every
     other guard: the workflow is unchanged, `gate_digest` projects workflows and
     settings only (`tools/mergify_config_guard.py::_gate_projection`), and the
-    capstone allow-list covers the aggregate's step, not this file. Re-cut the
+    aggregate's step is covered by the ONE-step assertion in
+    `tests/test_ci_selection.py`, which says nothing about this file. Re-cut the
     constant DELIBERATELY when the module changes, and say why in the re-cut history
     above it — a stale digest must be indistinguishable from a silencing edit.
     """

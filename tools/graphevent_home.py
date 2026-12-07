@@ -375,8 +375,8 @@ READERS: tuple[dict[str, Any], ...] = (
                "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api.py:38604` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:38634` and the append `:38642` — a "
+               "`hosted_api.py:38633` (`_export_graph_snapshot`; the `"
+               "\"GraphEvent\" in labels` branch is `:38663` and the append `:38671` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
                "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "
@@ -408,6 +408,10 @@ GRAPH_EVENT_TYPES = frozenset({
     "PointAdded", "OperatorAdded", "PointRetracted", "PointSuperseded",
     "OperatorAnnotated", "PointPromoted", "OperatorPromoted", "DedupeRecorded",
     "DedupeRejected", "ObjectSuperseded", "PointInvalidated",
+    # #15195 — the choice-set journal. Their journal counterpart is the SAME
+    # record (the fold re-appends them verbatim), which is why they need no
+    # `TYPE_ALIASES` entry: the report can compare payloads directly.
+    "SetCreated", "MemberAdded", "MemberRetired",
 })
 
 #: Store event type → the journal record type that carries the SAME meaning, where

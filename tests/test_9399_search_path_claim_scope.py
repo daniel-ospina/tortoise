@@ -72,12 +72,12 @@ WHAT THIS PINS
    answer). So the unscoped assertion is pinned as an ABSENCE, over the WHOLE TEXT
    of every document in `CLAIMS` (a per-line scan cannot see a reflowed copy). RED
    at the pre-fix head on both extractor lines.
-4. `test_the_excluded_module_really_reads_the_edge` — non-vacuity for arms 1 and
+3. `test_the_excluded_module_really_reads_the_edge` — non-vacuity for arms 1 and
    2: the named exclusions must actually read the edge, at HEAD, and must do it
    the WAY the sentences say (`ABOUT_EDGE_TYPES` joined into the query;
    `_ABOUT_TYPES` used inside each `recall_state` reader). Names alone would let a
    dead constant stand behind a citation.
-5. `test_the_widening_guard_fires_on_a_widened_file_list` — non-vacuity for arm
+4. `test_the_widening_guard_fires_on_a_widened_file_list` — non-vacuity for arm
    1's own widening guard, which compares path COMPONENTS: a measurement widened
    to `tortoise/ranking.py` must be caught. The pre-fix spelling compared raw
    tokens, so that guard could never fire (fail-open; #9426 review P2).
@@ -87,7 +87,7 @@ NOT promised:
   (`tests/test_7948_about_object_read_sites.py`); this file pins the SCOPE of the
   headline sentences only, so it is independent of how many rows the table ends
   up carrying and does not have to be re-cut when that number moves. That is why
-  arm 1 pins the CLAIM SHAPE (`the primary search path does not read`) and not
+  arm 2 pins the CLAIM SHAPE (`the primary search path does not read`) and not
   the surrounding numerals.
 - The presence arms assert PRESENCE only, so an edit that says more than the
   minimum (a fuller citation, a re-derived count) stays green. The absence arm is
@@ -120,7 +120,7 @@ STORAGE_DOC = DOCS_DIR / "STORAGE-ARCHITECTURE.md"
 EXTRACTOR_DOC = DOCS_DIR / "EXTRACTOR-V4-ARCHITECTURE.md"
 
 #: The module the three-file measurement cannot see, and the door that reads the
-#: edge through it. Both are asserted by name in each claim (arm 2).
+#: edge through it. Both are asserted by name in each claim (arm 1).
 EXCLUDED_MODULE = "ranking.py"
 EXCLUDED_MODULE_PATH = ROOT / "tortoise" / "ranking.py"
 SDK_PATH = ROOT / "tortoise" / "sdk.py"
@@ -302,7 +302,7 @@ def test_the_claim_names_the_module_it_excludes() -> None:
 
 
 def test_the_widening_guard_fires_on_a_widened_file_list() -> None:
-    """Non-vacuity for arm 2's widening guard, over the spelling a widening uses.
+    """Non-vacuity for arm 1's widening guard, over the spelling a widening uses.
 
     RED on the pre-fix spelling (`EXCLUDED_MODULE not in files`): a measurement
     widened to `tortoise/ranking.py` is a raw-token MISmatch, so the guard was
@@ -360,7 +360,7 @@ def test_no_document_asserts_the_unscoped_claim() -> None:
 
 
 def test_the_excluded_module_really_reads_the_edge() -> None:
-    """Non-vacuity: the exclusions arms 2 and 3 name must read the edge at HEAD."""
+    """Non-vacuity: the exclusions arms 1 and 2 name must read the edge at HEAD."""
     ranking = EXCLUDED_MODULE_PATH.read_text(encoding="utf-8")
     assert "aboutObject" in ranking, (
         f"{EXCLUDED_MODULE_PATH.name} no longer mentions `aboutObject`; the §13 "

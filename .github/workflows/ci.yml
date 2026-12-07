@@ -1843,7 +1843,7 @@ jobs:
     #
     # That refusal does NOT reach a job with no branch-protection context: this
     # job is not in `.mergify.yml`'s `queue_conditions` (pricing-artifact, docs,
-    # test-isolation, license-surface, legal-e2e, ai-review-gate) nor in
+    # test-isolation, license-surface, legal-e2e, ai-review-gate, secrets (gitleaks), dependencies (dependency-review)) nor in
     # `merge_conditions` (python-ci-gate). ⛔ BUT NON-REQUIRED IS NOT NO MERGE
     # COST: the land rail (`agent-infra scripts/admin-merge.sh`) merges with
     # `--admin`, so required-ness gates nothing there — its surface is EVERY

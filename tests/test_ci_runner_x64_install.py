@@ -5622,137 +5622,32 @@ def test_the_runbook_names_every_leg_the_mitigation_makes_pool_eligible():
         )
 
 
-# A GitHub Actions expression opener, spelled without braces-in-f-string hazards.
-_EXPR = "$" + "{{"
+def test_the_runbooks_verify_it_read_refuses_on_this_tree(tmp_path: Path):
+    r"""The `--status` read the runbook tells the operator to run REFUSES on this tree.
 
+    ⛔ NARROWED 2026-12-06, and deliberately NOT re-derived. The count arms that used to sit
+    here — the runbook's `ubuntu-latest` row and its `N / M` pre-strip figure, each compared
+    against a live census of `.github/workflows/` — are DELETED. `#15475` (an owner PR adding a
+    required `ruff` leg) added one `runs-on: ubuntu-latest` line and left `main` red on
+    `81 != 82`. That row had already been moved by eight separate PRs (`#12422`, `#12464`,
+    `#13098`, `#13596`, `#14559`, `#14585`, `#14733`, `#15287` — two of which did not re-derive
+    it at all) and its sibling figure had rotted twice. A dated prose
+    figure measures the TREE, not the product: nothing about the tool got safer when the number
+    matched, and every legitimate CI edit bought a hand re-cut. ⛔ This change did NOT correct
+    those figures — they were ALREADY the measured values at the base (`b3d19b63e4`), and this
+    diff does not touch either line. Keeping them true is the document's own business.
 
-def test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses(tmp_path: Path):
-    r"""The `ubuntu-latest` row is a MEASUREMENT, and the page must not sell a read it cannot get.
+    ⛔ AND THE DOC↔BEHAVIOUR HALF WENT WITH THEM, which is a REAL loss and is stated here rather
+    than left silent: the old test also asserted that the runbook's *Verify it* section tells the
+    operator this read REFUSES (`exit 4`, `STATIC label set`, no per-label rows). No test reads
+    `docs/ops/ci-runner-x64.md` for that any more, because asserting what a page SAYS is measuring
+    the artifact about the product — the class this PR deletes. The BEHAVIOUR is still graded
+    below, on this tree, which is the half that can be wrong in the tool.
 
-    Both halves of this pin were false at `f83a7d1c1`, and nothing redded: the branch's own merge
-    brought in `#10186`, which replaced one literal `runs-on: ubuntu-latest` with
-    `runs-on: ${{ fromJSON(matrix.runner) }}` in `python-ci.yml`. Two consequences, neither
-    re-derived against the tree the merge produced:
-
-      1. the inventory was **76** `ubuntu-latest` jobs at that head, not the 77 the page stated then
-         (a number this PR added itself);
-      2. that one non-static block makes `--status`' `label-coverage` read refuse with `exit 4`
-         BEFORE it verdicts any label — so the page's *Verify it* section told the operator to
-         confirm the mitigation with a read that prints the header, the refusal, and ZERO
-         `<label> = <n> of <m>` rows, while the PR body's transcript showed `rc 0` with two rows.
-
-    The refusal is CORRECT (a partial read is not a coverage verdict, pinned by 3b-ii); what was
-    wrong is a page and a verification transcript that assume this tree has no expression block.
-    So this pin holds both directions: the numbers must be the measured ones, and the refusal
-    paragraph must be present exactly while the tree still HAS a job the extractor cannot read.
-
-    Non-vacuity (measured at `f83a7d1c1`): with the pre-fix doc restored the count arms RED on
-    `77 != 76` and the *Verify it* arms RED on a section that never names `python-ci.yml:716`,
-    `exit 4`, or the `STATIC label set` refusal; deleting the `fromJSON` block (or making it static)
-    reds the last arm, which is the signal to delete the paragraph in the same change.
+    What is KEPT is behaviour — the read the page instructs the operator to run, on the tree it
+    ships in, must refuse (4) with `STATIC label set` and print NO per-label answer rows, because
+    a partial read is not a coverage verdict.
     """
-    # Local import: a module-level one shifts this file's line numbers, and four other files cite
-    # `tests/test_ci_runner_x64_install.py:236` by number (pinned by
-    # `test_the_label_assertion_other_files_cite_lands_on_it`; the fifth cites the test by symbol).
-    import yaml
-
-    wf_dir = REPO_ROOT / ".github" / "workflows"
-    counts = {"ubuntu-latest": 0, "ubuntu-24.04": 0}
-    unreadable: list[tuple[str, str, object]] = []
-
-    for path in sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")]):
-        workflow = yaml.safe_load(path.read_text()) or {}
-        for job, body in (workflow.get("jobs") or {}).items():
-            if not isinstance(body, dict) or "runs-on" not in body:
-                continue
-            value = body["runs-on"]
-            labels = value.get("labels") if isinstance(value, dict) else value
-            if labels is None:  # a `group:` with no `labels:` names no static label — skipped, as
-                continue  # the extractor's `group:`-only arm does (it is a report, not a refusal)
-            labels = [labels] if isinstance(labels, str) else labels
-            if any(_EXPR in str(m) for m in labels):
-                unreadable.append((path.name, job, value))
-                continue
-            for label in labels:
-                if label in counts:
-                    counts[label] += 1
-
-    assert counts["ubuntu-24.04"] == 10, (
-        "the `ubuntu-24.04` job count moved — re-derive the runbook's table with this pin: "
-        f"{counts}"
-    )
-    # Re-derived 2026-12-02 (was 80) with the #14733 pin: `publish-selfhost.yml`'s
-    # `build-and-publish` + `smoke` LEFT `ubuntu-latest` for `[self-hosted, self-hosted-x64]` —
-    # arch-coupled end to end, since the image they build and run is `platforms: linux/amd64` — so
-    # the runbook's row, its `N / M` total and its pre-strip figure moved with it in the same change.
-    # Re-derived again 2026-12-05 (78 -> 81) for `#15287`: `security.yml`'s `secrets`,
-    # `dependencies` and `dependency-audit` are three checkout-only `ubuntu-latest` jobs, and each
-    # contributes ONE pre-strip line against ONE job (bare `runs-on:`, no label-quoting comment) —
-    # so the runbook's row (78 -> 81) and its pre-strip `N / M` (89 -> 92) moved by THREE together,
-    # the `ubuntu-24.04` axis unmoved. Measured, not assumed: with `security.yml` taken back out of
-    # the tree the same probe returns 78 / 89, and "take the file out" is the only edit that can
-    # attribute the +3 to this PR rather than to the base.
-    # Re-derived again 2026-12-07 (81 -> 82) for `#15475`: `python-ci.yml`'s `ruff` job is ONE
-    # checkout-only `ubuntu-latest` job contributing ONE pre-strip line (bare `runs-on:`, no
-    # label-quoting comment), so the runbook's row and its pre-strip `N / M` (92 -> 93) moved by
-    # ONE together, the `ubuntu-24.04` axis unmoved. Measured, not assumed: the same probe with
-    # the `ruff` job taken back out of the tree returns 81 / 92.
-    assert counts["ubuntu-latest"] == 82, (
-        "the `ubuntu-latest` job count moved (the runbook states it as a dated measurement, and "
-        "this arm is what makes 'dated' honest) — re-derive the table and this number together, do "
-        f"not assume {counts['ubuntu-latest']} is right: {counts}"
-    )
-
-    runbook = (REPO_ROOT / "docs" / "ops" / "ci-runner-x64.md").read_text()
-
-    row = re.search(r"^\| `ubuntu-latest` \| (\d+) \|", runbook, re.MULTILINE)
-    assert row is not None, (
-        "the runbook no longer carries an `ubuntu-latest` count row — re-anchor this pin rather "
-        "than deleting it"
-    )
-    assert int(row.group(1)) == counts["ubuntu-latest"], (
-        f"the runbook's `ubuntu-latest` row says {row.group(1)}, the tree has "
-        f"{counts['ubuntu-latest']} jobs whose `runs-on:` names that single label"
-    )
-
-    stated = re.search(r"count each job's `runs-on`\): \*\*(\d+) / (\d+)\*\*", runbook)
-    assert stated is not None, (
-        "the runbook no longer states its re-measured `N / M` total — re-anchor this pin rather "
-        "than deleting it"
-    )
-    assert (int(stated.group(1)), int(stated.group(2))) == (
-        counts["ubuntu-latest"],
-        counts["ubuntu-24.04"],
-    ), (
-        f"the runbook states {stated.group(1)} / {stated.group(2)}, the tree measures "
-        f"{counts['ubuntu-latest']} / {counts['ubuntu-24.04']}"
-    )
-
-    # ⛔ AND THE REFUSAL PARAGRAPH IS TRUE ONLY WHILE THE TREE HAS A BLOCK IT CANNOT READ. The
-    # extractor's own arm (3b-ii) is what makes it correct; this is the RUNBOOK side, which is
-    # where an operator learns that the ``<label> = <n> of <m>`` transcript does not exist here.
-    assert unreadable, (
-        "no workflow names a non-static `runs-on:` any more, so this tree's `--status` DOES report "
-        "coverage rows — the runbook's 'on THIS tree that read refuses' paragraph is now false and "
-        "must be deleted in the same change as this assertion: "
-        f"{(REPO_ROOT / 'docs' / 'ops' / 'ci-runner-x64.md')}"
-    )
-    start = runbook.index("**Verify it \u2014 do not assume it.**")
-    section = runbook[start : runbook.index("The EXIT is decided per CLASS", start)]
-    for rel, job, value in unreadable:
-        needle = f"{rel}:{_line_of(REPO_ROOT / '.github' / 'workflows' / rel, f'runs-on: {value}')}"
-        assert needle in section, (
-            f"`{rel}::{job}` names `runs-on: {value}`, so `--status` refuses on THIS tree — but the "
-            f"runbook's *Verify it* section never cites `{needle}`. A page that tells the operator "
-            "to verify with a read that returns no verdict, and does not say so, sends them to a "
-            "transcript that cannot exist here."
-        )
-    assert "`exit 4`" in section and "STATIC label set" in section, (
-        "the *Verify it* section no longer states that this tree's coverage read REFUSES with exit "
-        f"4 (and why) — an operator reads it as a broken instrument: {section[-600:]!r}"
-    )
-
-    # ── behaviour, not prose: the read the page tells you to run, on the tree it ships in.
     bindir = _stub_gh(tmp_path / "gh", "r1\tself-hosted-x64,ubuntu-latest")
     r = _run(
         "--status",
@@ -5761,21 +5656,13 @@ def test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses(tmp_pa
     )
     assert r.returncode == 4, (
         "`--status` on THIS tree must refuse (4) rather than report coverage over the blocks it "
-        f"could not read — the runbook says so; got {r.returncode}: {r.stderr}"
+        f"could not read; got {r.returncode}: {r.stderr}"
     )
     assert "STATIC label set" in r.stderr, r.stderr
     assert "online runner(s)" not in r.stderr, (
         "a partial read printed per-label answer rows — the no-verdict arms must run BEFORE the "
         f"loop, or a refusal is outvoted by the labels that did parse: {r.stderr}"
     )
-
-
-def _line_of(path: Path, needle: str) -> int:
-    for i, line in enumerate(path.read_text().splitlines(), start=1):
-        if needle in line:
-            return i
-    raise AssertionError(f"{path} no longer contains {needle!r} — re-anchor this pin")
-
 
 
 # ── 8. a missing installer is a FAIL, not a silent skip ─────────────────────────────────────
@@ -6205,15 +6092,16 @@ _CITING_TEST_FILE = "tests/test_ci_selection.py"
 def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
     """⛔ EVERY PIN ABOVE READS THIS FILE; A SIBLING'S RELAYS WERE UNSCANNED, AND ONE DRIFTED.
 
-    `tests/test_ci_selection.py` tells a maintainer that `docs/ops/ci-runner-x64.md` and the
-    capstone pin's re-cut history both advertise
+    `tests/test_ci_selection.py` tells a maintainer that `docs/ops/ci-runner-x64.md` advertises
     `test_the_changes_job_carries_no_job_scope_env` — the reference-surface relay for #10186
-    FINDING 1. While re-deriving this PR's own refs, that runbook citation was moved to `:474` by
-    a constant: at this head `:474` is a BLANK LINE inside a fenced block (473 closes the fence,
-    475 opens "If a runner is gone …") and the sentence naming the test is the file's only
-    occurrence of it, at `:862`. Nothing redded, because every pin above scans THIS file's
-    citations and `tests/test_ci_selection.py` is in none of their surfaces — so the one file
-    whose relay drifted was the one file no pin read.
+    FINDING 1 (it also named the capstone pin's re-cut history until that pin was deleted
+    2026-12-06 as a re-cut treadmill; that sentence went with it, and this pin's scope is now the
+    one target that still carries the name). While re-deriving this PR's own refs, that runbook
+    citation was moved to `:474` by a constant: at this head `:474` is a BLANK LINE inside a fenced
+    block (473 closes the fence, 475 opens "If a runner is gone …") and the sentence naming the
+    test is the file's only occurrence of it, at `:862`. Nothing redded, because every pin above
+    scans THIS file's citations and `tests/test_ci_selection.py` is in none of their surfaces — so
+    the one file whose relay drifted was the one file no pin read.
 
     A blank-line target is worse than a stale one, because the reader concludes the assertion is
     gone. All three citations in the sibling file are pinned here, two-way: a citation this pin
@@ -6246,9 +6134,10 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
     silent, because no other surface reads that file.
 
     ⛔ AND A CITE INTO A FILE THIS BRANCH EDITS IS ANCHORED BY SENTENCE, NOT BY LINE NUMBER. The
-    capstone relay below was re-derived seven times and falsified an eighth by the commit that
+    capstone relay below WAS re-derived seven times and falsified an eighth by the commit that
     inserted 56 lines above it — a number is asserted by nothing between edits, so it decays
-    silently, which is the exact defect this pin exists to refuse one level up. `symbol_citations`
+    silently, which is the exact defect this pin exists to refuse one level up. That anchor is gone
+    with the CI-shape pin it relayed; the rule it taught is not. `symbol_citations`
     holds those anchors: the target must carry the sentence exactly once, so the relay is verified
     while the address can never go stale. ⛔ What is NOT asserted is that the citing paragraph still
     points at the target — the block below records why that check was written, measured DEAD and
@@ -6273,18 +6162,16 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
         # relay was re-derived from THIS head rather than carried forward — the same
         # discipline this comment already records for the 866 → 869 move.
         ("docs/ops/ci-runner-x64.md", 1040): r"test_the_changes_job_carries_no_job_scope_env",
-        # ⛔ the capstone pin's re-cut history is NOT here, and its absence is the fix, not a gap:
-        # it used to be ("tests/test_capstone_preregistration_9075.py", 1703), and that number was
-        # re-derived SEVEN times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because the
-        # target is a file this branch edits. The eighth falsification needed no edit at all: the
-        # commit that added the paragraph arguing against re-deriving numbers inserted 56 lines
-        # above the sentence and left the cite pointing at an unrelated `#:` line, redding this
-        # pin. Re-deriving to 1759 would only re-arm that decay. It is a SYMBOL citation now —
-        # see `symbol_citations` below, which anchors on the SENTENCE the target must carry.
-        # The ninth re-derivation is why the number is gone rather than bumped one more time:
-        # `origin/main` carried it to 1687 (#10525's E3 class-set arms) while this branch was
-        # removing it, so the merge of those two heads is exactly the shape a number cannot
-        # survive. The symbol citation is the only form that is true on BOTH sides.
+        # ⛔ the capstone pin's re-cut history WAS here, and its absence is now permanent, not a
+        # gap: it used to be ("tests/test_capstone_preregistration_9075.py", 1703), and that number
+        # was re-derived SEVEN times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because the
+        # target is a file this branch edits, then replaced by a symbol citation after the eighth
+        # falsification — and the whole pin was DELETED 2026-12-06 (#15475 left main red on its
+        # digest allow-list). Both the number and the sentence it named are gone, so there is no
+        # anchor left to keep: re-pointing this at a survivor would pin prose nothing enforces.
+        # The lesson the seven re-derivations taught — `path:line` into a file the branch edits
+        # decays between edits — is what keeps the `:1040` anchor below a SENTENCE and not a
+        # number, so the rule survives its own example.
         # the four fleet observers' prose (`:25-26`): the inventory row it contrasts — the
         # moving alias the observers must NOT pin to, which the version pin below it replaces
         ("docs/ops/ci-runner-x64.md", 25): r"^\| `ubuntu-latest` \|",
@@ -6310,14 +6197,6 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
     # sentence still exists, still names the test, and the other two anchors still land.
     symbol_citations: list[tuple[str, str, str]] = [
         (
-            # the capstone pin's re-cut history, which advertises this test's name (#10186). Cited
-            # by symbol because the line was re-derived seven times and falsified an eighth by a
-            # commit that inserted 56 lines above it (see `anchors`).
-            _CITING_TEST_FILE,
-            "tests/test_capstone_preregistration_9075.py",
-            r"and job scope is now forbidden by `test_the_changes_job_carries_no_job_scope_env`",
-        ),
-        (
             # the runbook's `pool-split` residual table: the canary row the producer exemption
             # cites (#10897). Cited by SYMBOL for the reason this pin's own rule gives — the
             # target is a file THIS BRANCH EDITS (the four `python-ci.yml:NNNN` re-cites and the
@@ -6330,7 +6209,7 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
         ),
         (
             # the /docs guard's import of the schema types the citing paragraph names (#9607).
-            # Cited by SYMBOL for the reason the capstone row above gives, measured a second time
+            # Cited by SYMBOL for the reason the runbook row above gives, measured a second time
             # and harder: no edit by THIS branch was needed for the number to go stale — another
             # merge (#11623) inserted ONE import line at the top of that file and the cited line
             # started pointing at a sibling import. The sentinel is the import statement itself,
@@ -6580,70 +6459,6 @@ def test_the_version_pinned_hosted_label_citations_land_on_the_class_boundary():
             f"({span.strip()[:160]!r}) — re-derive the number at this head (the sentence is at "
             f"{actual})"
         )
-
-
-def test_the_correlated_probe_figure_is_the_same_naive_count_at_this_head():
-    """The runbook's `N / M` pre-strip figure is a LIVE measurement, not a dated record.
-
-    Review round 3 (P1): `docs/ops/ci-runner-x64.md` states, in the present tense about THIS
-    tree, *"it counted 90 / 13 before it stripped whole-line comments"* — the count the
-    `--status` block would print if it did not refuse on this tree. The first axis had already
-    been re-derived (`85` -> `87`) when #12422 added the two canary `ubuntu-latest` jobs, and the
-    SECOND axis was left at `12` on the reasoning that #12422 had not touched it — true, and
-    beside the point: `8126970432c9` (#12080, 2026-11-12) had moved `ubuntu-24.04` from 12 to 13
-    two days before the page was re-dated to 2026-11-14, so the sentence was carrying one axis
-    from a 76-job tree and the other from a 9-job tree.
-
-    Measured across that fix: `142241697321^` -> 85 / 12, `142241697321` -> 87 / 13, `30c9e7c4d3` ->
-    87 / 13, `#12464`'s head -> 89 / 13 (its `consent-key-drift.yml` contributes the job's
-    `runs-on:` line and a comment line that quotes it — both are in the pre-strip population), and
-    `#13098`'s head -> 90 / 13 (`cypher-diff.yml`'s single `runs-on: ubuntu-latest` line — one
-    axis only, which is why the second stayed at 13 and the pin still had to be re-derived), and
-    `#13596`'s head -> 88 / 13 (both housekeeping jobs LEFT `ubuntu-latest` for
-    `[self-hosted, self-hosted-x64]`: one `runs-on:` line each and no comment line quoting the
-    label, so the first axis fell by two and the second did not move — the mirror image of
-    `#13098`). The
-    rule is the sentence's own — every LINE containing `runs-on` AND the label
-    token, whole-line comments included (that is what "before it stripped whole-line comments"
-    means), which is a different population from the sibling job-count pin above (that one
-    `yaml.safe_load`s jobs). Token boundaries keep `ubuntu-24.04` from matching a longer label;
-    both rules were measured at this head and they agree, so the pin does not depend on which
-    spelling a later edit chose.
-    """
-    runbook = (REPO_ROOT / "docs" / "ops" / "ci-runner-x64.md").read_text()
-    # ⛔ The sentence is LINE-WRAPPED (`… before it stripped whole-line` / `comments.`), so match
-    # against a whitespace-normalised copy — the first cut of this pin matched the raw text and
-    # reported "the runbook no longer states its probe figure" on its OWN line break, which is the
-    # same false-negative shape the sibling label-boundary pin records.
-    stated = re.search(
-        r"it counted (\d+) / (\d+) before it stripped whole-line comments",
-        " ".join(runbook.split()))
-    assert stated is not None, (
-        "the runbook no longer states its pre-strip `N / M` probe figure — re-anchor this pin "
-        "rather than deleting it, or the axis it measures rots again (it has rotted twice)"
-    )
-
-    wf_dir = REPO_ROOT / ".github" / "workflows"
-    naive: dict[str, int] = {}
-    for label in ("ubuntu-latest", "ubuntu-24.04"):
-        token = re.compile(r"(?<![\w.-])" + re.escape(label) + r"(?![\w.-])")
-        naive[label] = sum(
-            1
-            for path in sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")])
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if "runs-on" in line and token.search(line)
-        )
-
-    assert (int(stated.group(1)), int(stated.group(2))) == (
-        naive["ubuntu-latest"],
-        naive["ubuntu-24.04"],
-    ), (
-        f"the runbook says the pre-strip count is {stated.group(1)} / {stated.group(2)}, the "
-        f"naive count over `.github/workflows/` at this head is "
-        f"{naive['ubuntu-latest']} / {naive['ubuntu-24.04']} — re-derive the sentence; do not "
-        "carry an axis from the tree the page used to describe (the `ubuntu-24.04` axis sat two "
-        "merges behind when this pin was written)"
-    )
 
 
 # ── 13. every static POOL-ONLY pin is named in the runbook's departure record ─────────────────

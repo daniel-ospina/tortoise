@@ -854,14 +854,16 @@ class TestRelationWriteVerdict:
         relations = reg.list_relations()
         # Every verdict is one the schema declares — the vocabulary is closed.
         assert {r["write_verdict"] for r in relations} <= set(RELATION_WRITE_VERDICTS)
-        assert len(relations) == 42, (
+        assert len(relations) == 43, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
-            "connections, 39 after, and 42 after #7860's goal-measurement "
-            "spine (`dev:measuredBy` + `dev:hasTarget` ×2), so a value BELOW "
-            "36 is a deletion and a value above 42 is a new declaration that "
-            "must be named here"
+            "connections, 39 after, 42 after #7860's goal-measurement spine "
+            "(`dev:measuredBy` + `dev:hasTarget` ×2), and 43 after #15195's "
+            "declaration-only `product-strategy:options` row (a choice set's "
+            "option memberships; its charge is the SET's, never a pair's), so a "
+            "value BELOW 36 is a deletion and a value above 43 is a new "
+            "declaration that must be named here"
         )
         reported = {
             (r["pack"], r["predicate"])
@@ -874,15 +876,30 @@ class TestRelationWriteVerdict:
             for r in relations
             if r["write_verdict"] == "declaration-only"
         }
-        assert acknowledged == {("pm", "onBoard")}, acknowledged
-        on_board = next(
-            r for r in relations
-            if r["pack"] == "pm" and r["predicate"] == "onBoard"
-        )
-        assert on_board.get("declarationOnlyReason"), (
-            "`declarationOnly: true` without a printable reason is a SILENCER, "
-            "not a disposition (#11083 R7)"
-        )
+        # `pm:onBoard` (#11083) plus #15195's two choice-set words: a charged set
+        # labels its pair operators with the SET's word, so the word must stay
+        # DECLARED (else every set write carries `undeclared_relation`) while
+        # binding no mechanism (else the pair path would get the exclusion
+        # mechanically, which is the defect #15195 removes).
+        assert acknowledged == {
+            ("pm", "onBoard"),
+            ("product-strategy", "competesWith"),
+            ("product-strategy", "options"),
+        }, acknowledged
+        for pack, predicate in sorted(acknowledged):
+            row = next(
+                r for r in relations
+                if r["pack"] == pack and r["predicate"] == predicate
+            )
+            assert row.get("declarationOnlyReason"), (
+                "`declarationOnly: true` without a printable reason is a "
+                f"SILENCER, not a disposition (#11083 R7): {pack}:{predicate}"
+            )
+            assert "mechanism" not in row, (
+                f"{pack}:{predicate} still binds a mechanism — a declared "
+                "mechanism gates the write path, which is the binding #15195 "
+                "removed"
+            )
 
         # ⛔ The DOMAIN WORDS must SURVIVE. #2766's convention — restated as the
         # owner's ruling for these exact rows (#11083 comment 6714848519,
