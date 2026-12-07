@@ -109,8 +109,23 @@ CASES = [
     {
         "tool": "tortoise_review_link_candidates",
         "args": {"kind": "connections"},
-        "expect": {"add.#": 1, "add.0.similarity": 1.0, "prune": []},
-        "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
+        # ⛔ NO `add.#` HERE (#15482). A COUNT over the whole queue is not this
+        # tool's contract and not a property of this seed: the queue also holds
+        # whatever ELSE clears the 0.72 band, and `seed`'s third related point
+        # (`calibrated`) sits at 0.747 under the dense bge-small cosine while the
+        # TF-IDF fallback puts it below the band — so the same tree answered
+        # `add.# = 3` on a CI runner that loads the model and `1` on a
+        # keyword-only box. The number graded WHICH SIMILARITY ARM LOADED, not
+        # the tool. What the arm must answer is deterministic on both arms and is
+        # asserted below: the engineered pair is verbatim-identical, so it scores
+        # 1.000 under either scorer and sorts FIRST (`_review_add` orders
+        # most-similar-first), which `add.0.similarity` pins. The depth row for
+        # this behaviour — the pair is proposed, its payload, the ordering, and
+        # that the CONNECTED pair is skipped — is
+        # `tests/test_13036_capstone_v2.py`'s, where it is asserted over the pair
+        # itself rather than over a corpus total.
+        "expect": {"add.0.similarity": 1.0, "prune": []},
+        "why": "the engineered unconnected pair is proposed FIRST at full similarity (verbatim ⇒ 1.000 under the embedding cosine AND the TF-IDF fallback), and `prune` is the empty list a crash would break. ⛔ LIMIT — the queue's LENGTH is not asserted: it is a function of the seeded corpus and of which similarity scorer loaded (#15482), not of this tool's contract; the per-arm depth row in `tests/test_13036_capstone_v2.py` asserts the connected pair is skipped.",
     },
     {
         "tool": "tortoise_update_knowledge",
