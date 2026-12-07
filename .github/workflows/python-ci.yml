@@ -1400,7 +1400,7 @@ jobs:
         # from the shard's own packed estimate) — the old literal 55m meant a
         # hung 6.6-minute shard was detected ~8× later than it should be.
         # #6142 keeps that invariant: the last-failed pre-phase below has its
-        # OWN 10m watchdog (never the shard's gating one) and the job cap is
+        # OWN 5m watchdog (never the shard's gating one) and the job cap is
         # sized for setup + pre-phase + gating, so the gating run always keeps
         # its full shard budget.
         # #964: liveness heartbeat. pytest writes to $PYTEST_LOG (for
@@ -1665,7 +1665,7 @@ jobs:
             fi
             # FAIL-OPEN on 0 (passed — the full half still runs), 4/5 (nothing
             # collected: a nodeid vanished or the marker deselected it) and
-            # 2/124/137 (interrupted, or the PRE-PHASE watchdog fired — 10m on
+            # 2/124/137 (interrupted, or the PRE-PHASE watchdog fired — 5m on
             # a handful of tests is not a verdict, so the full run decides, and
             # the job cap is sized to hold it). Anything else — 1 (a real
             # failure), 3 (internal error) — is a failing pre-phase.

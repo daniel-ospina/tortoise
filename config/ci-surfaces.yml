@@ -104,11 +104,12 @@ version: 1
 # `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
-# and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
-# `durations` row, so the header default applies), and `main`'s rows ALSO include the two `#15147`
+# and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, which was
+# rowless when this clause was written and the sweeps since have given a reading, so no default
+# applies), and `main`'s rows ALSO include the two `#15147`
 # registrations `#15179` (`5f5b7ab`) landed (`tests/test_15147_decision_state_table.py` and
-# `tests/test_15147_event_lifecycle.py`, both `core`, neither holding a `durations` row, so each
-# takes the header default). ⛔ This change's own delta is stated by the
+# `tests/test_15147_event_lifecycle.py`, both `core`, neither of which held a
+# `durations` row when this clause was written; the sweeps since have given each a reading). ⛔ This change's own delta is stated by the
 # SET DIFFERENCE below, not by a possessive — and at THIS head it is ONE member ADDED and nothing
 # retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
 # `test_mcp_surface_eval.py`, this lane's own (dual `api`+`core`, TWO registrations,
@@ -171,22 +172,25 @@ version: 1
 # `tests/test_14911_layered_eval.py` (`core`), `main`'s
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
-# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
-# the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
+# `tests/test_3713_one_capture_producer.py` (`core`; the first carried a flat-2.0 `durations` row and
+# the second no row at all on the head this clause describes — both hold a measured reading now, and
+# no figure is quoted here) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside `main`'s
 # own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
 # tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) and `main`'s
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
-# pin; it holds NO `durations` entry, so it takes the header default) and, the writing fold's own,
+# pin; it held no `durations` entry when this clause was written — the sweeps since have measured it) and,
+# the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
-# own `durations` row at 9.0 s) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
+# own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_mcp_surface_eval.py']`, reverse `[]`),
 # so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
 # and is re-attributed here — beside THIS delta's own ONE added member,
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
+# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
+# which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
+# and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
 # packs seven shards at 946.2 s (a, c, d, e, f, g, i) and five at 946.1 s (b, h, j, k, l), so
 # `ceil(946.2/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
@@ -217,13 +221,13 @@ version: 1
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints six shards at
-# 795.4 s and six at 795.3 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints the two
+# groups the graded emission clause above states — measured here, not read off another tree. ⛔ THE RE-PACK IS
 # ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
 # registrations and its one `durations` key) and re-packing reproduces the
 # ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
 # the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# split the graded emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
 # while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
@@ -234,19 +238,19 @@ version: 1
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
 # `794.8 / 794.7` is `#15164`'s, where `#15144` left it is stated above, and `main`'s `#15355`
 # landing then took it to `793.9 / 794.0` (recorded below as `main`'s own history).
-# The worst shard sits on the same 27 m
-# watchdog either way.
+# The worst shard sits on the same watchdog
+# the graded emission clause above states, either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. A bin DOES move at this delta: this delta's one added member (and the one
 # `durations` key that comes with it) re-packs the pool from the
-# `10/2 at 795.2 / 795.1` `origin/main` carries to `6/6 at 795.4 / 795.3` here (attributed above by
+# `10/2 at 795.2 / 795.1` `origin/main` carries to the split the graded clause above states (attributed above by
 # deleting its three lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
-# `ten at 793.9 / two at 794.0`), and the worst shard stays on the same 27 m watchdog. ⛔ THIS
+# `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the graded clause states. ⛔ THIS
 # CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph above, because a second statement of the same span is the splice this block polices.
@@ -285,9 +289,11 @@ version: 1
 # below gives: each of these rows EXCEPT `tests/test_5058_provider_silent_cost.py` was at the flat
 # `DEFAULT_FAST_WEIGHT` when this sentence was written and the 2026-11-30 sweep gave it a measured
 # reading, so a `flat 2.0 s` beside such a name was true on the sweep's parent and false on the
-# sweep. ⛔ THAT ONE ROW IS THE EXCEPTION AND IS STILL AT THE FLAT DEFAULT — the refresher has not
-# replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
-# default rather than a reading, and it is named as the DEFAULT rather than quoted as a measurement
+# sweep. ⛔ THAT ROW WAS THE EXCEPTION AND IS NO LONGER ONE — no push-to-main sweep had included the file
+# then, so its value was the header default rather than a reading, and the 2026-12-07 sweep has
+# since measured it; no figure is quoted either way, because a figure beside a row the sweeps
+# rewrite re-stales with no human decision, which is why it is named as the row's STATUS rather
+# than quoted as a measurement
 # `_carry_row_claims` could grade (it does not: measured, that arm never sees the row, so mutating
 # the figure leaves every `fast_shards` arm green — which is exactly why no such figure is offered
 # as a reading anywhere in this block). What is claimed here is REGISTRATION and PROVENANCE, which a sweep
@@ -372,14 +378,14 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `six at 795.4 / six at 795.3` here against `origin/main`'s `ten at 795.2 /
+# they read the split the graded clause above states here against `origin/main`'s `ten at 795.2 /
 # two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S PLUS THIS DELTA'S THREE LINES: the ONE `core` registration
-# (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
+# (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row,
+# added later by `#15163` (no figure is quoted here: the sweeps re-cut it) (`4926b9f369f51`) — the row is on
 # BOTH sides, so it is not this delta's — what moves in `durations` here is this delta's OWN new row
 # (stated above), nothing is
 # retired, no existing weight is re-cut and no `main`
@@ -797,7 +803,7 @@ version: 1
 # forward member and called it "the filing-discipline pin THIS branch registers in `sdk`", with THREE
 # head-only `durations` keys beside it: that described the PRE-FOLD base, and every one of those rows
 # (`tests/test_15144_filing_discipline.py`; the flat `2.0` keys this and
-# `tests/test_15170_record_tenant_count.py` carry, and the local `5.2` on
+# `tests/test_15170_record_tenant_count.py` carried THEN, and the local `5.2` on
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and every shared
