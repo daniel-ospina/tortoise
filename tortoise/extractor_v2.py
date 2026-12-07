@@ -3214,6 +3214,20 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     Returns ``{"rows": [...], "report": {...}}``; the rows are in the SAME shape
     the FTS point leg produces (``{id, content, kind}`` + the enrichment fields),
     because they land in the same list.
+
+    ``report`` carries ``entities`` (the seeds this leg ACTUALLY traversed, after
+    the per-label cap), ``rows``, ``error``, ``ran``, and — because a bound that
+    narrows coverage must not read as a measurement of the whole set (review P2,
+    measured: 70 seeds offered, 60 traversed, report said 70) — ``seeds_capped``
+    (whether the cap narrowed the seeds handed in). Two lanes hit the same
+    inversion and both halves are kept: the COUNT is what was read, and the FLAG
+    is what says a wider set existed.
+
+    ⛔ The "newest first" ranking is COMPLETE only below the fetch ceiling: the
+    graph-side slice is unranked, so past ``_STRUCTURAL_PRIOR_PER_ENTITY *
+    _STRUCTURAL_ECHO_OVERFETCH`` attached rows per entity the retained window is
+    the newest of an ARBITRARY fetch (stated on that constant). The report carries
+    no flag for it because the ceiling is a property of the read, not of the run.
     """
     #: `entities` counts the seeds this leg will ACTUALLY traverse: the binder
     #: applies `_STRUCTURAL_PRIOR_MAX_SEEDS` per label, so counting the raw buckets
@@ -3224,7 +3238,16 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     #: loop below, so the record and the read cannot disagree.
     _bound = {label: (ids or [])[:_STRUCTURAL_PRIOR_MAX_SEEDS]
               for label, ids in seeds.items()}
+    #: ⛔ AND THE COUNT ALONE STILL CANNOT SAY THE SET WAS NARROWED: `entities: 60`
+    #: reads identically whether 60 seeds existed or 75 did and 15 were capped. The
+    #: flag is one bool over the same two maps, so it cannot drift from the count it
+    #: qualifies. (A second count — `seeds_traversed` beside an `entities` of the raw
+    #: total — was the first cut of this fix and was dropped in favour of the peer's
+    #: count plus this flag: two numbers invite reading the wrong one.)
     report: dict = {"entities": sum(len(v) for v in _bound.values()),
+                    "seeds_capped": any(
+                        len(seeds.get(label) or []) > len(bound)
+                        for label, bound in _bound.items()),
                     "rows": 0, "error": None, "ran": False}
     if enrich_error:
         # The point-side seeds were never read, so a missing attachment below is NOT
@@ -3257,6 +3280,10 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         return {"rows": [], "report": report}
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
+    #: ``(entity id, row id)`` pairs already charged against a per-entity budget.
+    #: The budget is per ENTITY, so a row reachable from several entities must be
+    #: charged to each of them — once. See the cross-label charge below.
+    charged: set[tuple[str, str]] = set()
     #: Candidates per seed entity, recorded with their ordering key so the
     #: per-entity cut can be taken AFTER the echo drop AND in a guaranteed
     #: newest-first order — the graph-side `$fetch` slice is a COST bound only,
@@ -3338,10 +3365,25 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # read, not just the call.
             for r in rows or []:
                 rid = str(r[0] or "")
-                if not rid or rid in found:
+                if not rid:
+                    continue
+                seed_ids = [str(i) for i in (r[6] or []) if i]
+                if rid in found:
+                    # ⛔ CHARGED BEFORE THE DEDUPE, NOT AFTER IT (review P2, measured).
                     # Deduped ACROSS labels: a claim attached to both an Object and
-                    # a Subject is one prior, and keeping the first is enough — the
-                    # traversal is a membership test, not a ranking.
+                    # a Subject is ONE prior, so it keeps one row entry — but the
+                    # BUDGET is per ENTITY, and skipping the charge here charged the
+                    # row only to the first label's seeds. Measured: an Object seed
+                    # whose 8 slots were full evicted a prior that a Subject seed had
+                    # been reached by and had every slot free for, and the report
+                    # still read `rows: 8, error: None` — the same window artefact
+                    # (a slot bookkeeping limit presenting as "not attached") that
+                    # the over-fetch above exists to remove.
+                    charge_key = (str(found[rid].get("created_at") or ""), rid)
+                    for eid in seed_ids:
+                        if (eid, rid) not in charged:
+                            charged.add((eid, rid))
+                            per_seed.setdefault(eid, []).append((charge_key, rid))
                     continue
                 row = {"id": rid,
                        "content": str(r[1] or ""),
@@ -3381,14 +3423,14 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
                 # The per-entity cut the graph used to apply, re-applied BELOW so
                 # it lands AFTER the echo drop — and in an order this function can
                 # actually guarantee (see the `per_seed` note above). A row
-                # reachable from SEVERAL entities is charged to each of them, and
-                # a row already `found` is charged to none (the cross-label
-                # dedupe above is unchanged).
-                seed_ids = [str(i) for i in (r[6] or []) if i]
+                # reachable from SEVERAL entities is charged to each of them,
+                # including across labels (the dedupe arm above).
                 found[rid] = row
+                charge_key = (str(row.get("created_at") or ""), rid)
                 for eid in seed_ids:
-                    per_seed.setdefault(eid, []).append(
-                        ((str(row.get("created_at") or ""), rid), rid))
+                    if (eid, rid) not in charged:
+                        charged.add((eid, rid))
+                        per_seed.setdefault(eid, []).append((charge_key, rid))
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
             continue

@@ -119,6 +119,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._fork_guard import without_fork_guard
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
@@ -2965,11 +2967,17 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
     tree where neither carrier installs ruff (that tree has no PR lint at all, which
     is a different defect and must not read as agreement).
 
-    This pin follows the install instead of relaxing: an EMPTY `lint-command` is accepted
-    ONLY while that always-on leg exists, RUNS a `ruff check` that can reach the verdict,
-    and installs the same pin — so neither deleting the leg, gutting its step, nor
-    neutering its failure (`continue-on-error`) can leave this assertion passing over a
-    PR-side ruff that is not there.
+    ⛔ AND AN INSTALLED RUFF IS NOT A RUNNING, FAILING RUFF (#15470 review). With
+    `lint-command: ''` this pin is the ONLY guard on PR-side lint, so the `ruff` leg
+    is also graded on what decides the required aggregate: a full-tree, still-failing
+    `ruff check .` (this file's own `_ruff_argv_problem`, which refuses `|| true`,
+    `--exit-zero`, `--select`, a narrowed path and an `echo` of the command) carrying
+    no `if:` beyond the #15408 fork-PR skip guard and no `continue-on-error` at
+    either scope. Any of those makes a lint-red job report `success`, the aggregate's
+    `ruff|…|-` row reads green, and a lint-red PR merges — the #1503 hole, open again
+    with every version pin green. Each was measured as a silent pass before this
+    clause existed, and `all()` over an EMPTY spec list also passes a NON-EMPTY
+    `lint-command` that resolves its own ruff, so the command's own text decides too.
     """
     pin = _dev_ruff_pin()
     ci = _load(WORKFLOW_DIR / "ci.yml")
@@ -3038,6 +3046,62 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
     check_step = next(
         (step for step in ruff_job.get("steps") or []
          if _ruff_argv_problem(str(step.get("run") or "")) is None),
+        None,
+    )
+    assert check_step is not None, (
+        "`python-ci.yml`'s `ruff` leg has no step that runs a full-tree, still-failing "
+        "`ruff check .`, and `ci.yml`'s `lint-command` is empty — so no PR-side leg can "
+        f"red a lint error (#1503). Step commands and why each was refused: {problems}"
+    )
+    assert not check_step.get("if"), (
+        "the `ruff check` step carries an `if:` — a condition that is false skips the "
+        "check while the JOB still reports success, so a lint-red PR merges (#1503)"
+    )
+    assert not check_step.get("continue-on-error"), (
+        "the `ruff check` STEP carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
+    )
+
+    # ⛔ THE OTHER CARRIER'S OWN TEXT, which `all()` over an empty spec list passes: a
+    # NON-EMPTY `lint-command` that resolves its own ruff is the #1685/#2150 drift
+    # verbatim, so grade the command rather than only its parsed installs — this
+    # file's own predicate for it, which accepts `uv sync` (installs the pyproject
+    # dev group the pin is read from) and exactly the pin.
+    if ci_command.strip():
+        problem = _pinned_install_problem([ci_command], pin)
+        assert problem is None, (
+            f"ci.yml's `agent-infra-ci.with.lint-command` is {ci_command!r}: {problem}"
+        )
+
+    # ⛔ The fork-PR skip guard is ALLOWED here and nothing else is: it is a property
+    # of every `pull_request`-reachable job that steps a checkout (#15408/#15267), it
+    # skips FORK PRs only, and a member PR satisfies its first arm, so the leg still
+    # decides. Any OTHER `if:` can skip a member PR's ruff, and with `ci.yml`'s
+    # `lint-command` empty that leaves NO PR-side lint at all (#1503). The strip lives
+    # in `tests/_fork_guard.py` so this pin cannot disagree with the other readers of
+    # the same predicate.
+    assert not without_fork_guard(ruff_job.get("if")), (
+        "`python-ci.yml`'s `ruff` leg carries an `if:` beyond the fork-PR skip guard "
+        f"({ruff_job.get('if')!r}) — and `ci.yml`'s `lint-command` is empty, so a "
+        "skipped `ruff` leg means NO PR-side leg lints at all and a lint-red PR "
+        "merges (#1503)"
+    )
+    assert not ruff_job.get("continue-on-error"), (
+        "the `ruff` leg's job carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
+    )
+    problems = {
+        str(step.get("run") or ""): _ruff_argv_problem(str(step.get("run") or ""))
+        for step in ruff_job.get("steps") or []
+    }
+    check_step = next(
+        (
+            step
+            for step in ruff_job.get("steps") or []
+            if _ruff_argv_problem(str(step.get("run") or "")) is None
+        ),
         None,
     )
     assert check_step is not None, (

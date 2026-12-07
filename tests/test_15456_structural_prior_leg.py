@@ -283,7 +283,7 @@ def test_a_claim_attached_to_the_resolved_entity_reaches_the_verdict(
         "a superseded claim is not a contradiction target — the leg reads the "
         "canonical terminal predicate, not 'any attached row'")
     assert search["structural_prior"] == {"entities": 1, "rows": 2, "error": None,
-                                         "ran": True}
+                                         "ran": True, "seeds_capped": False}
 
     # The payoff, at the product grain: the classifier now REACHES the changed
     # value through the traversed prior and names the id it supersedes. A
@@ -473,14 +473,16 @@ def test_a_partial_traversal_says_partial_not_did_not_run():
     real — and they are rendered in the SAME prompt. Saying "did not run" directly
     above rows the leg did return is a claim the prompt itself falsifies, and it
     tells the gap reviewer to distrust attachment evidence it holds. The split is
-    the report's own ``rows``: 0 is documented as "did not run", >0 is PARTIAL.
+    the report's own ``ran`` — NOT ``rows``: an ANSWERED label with no live
+    attachment is ``rows: 0, ran: True``, and keyed on ``rows`` the note told a
+    reader "did not run" right beside the ``entities`` it had just traversed.
 
     Asserted on `_render_search_results` directly because the partial shape needs a
     graph that raises on one label only, which the suite's fixtures do not build —
     the render is where the wrong wording would reach a consumer.
 
     FALSIFIER — value: whether the prompt says "did not COMPLETE" (partial, rows
-    real) or "did not run". Force the `rows > 0` branch to the absolute wording and
+    real) or "did not run". Force the ``ran`` branch to the absolute wording and
     this reds; the all-raising arm of the test above stays green.
     """
     partial = {
@@ -497,7 +499,7 @@ def test_a_partial_traversal_says_partial_not_did_not_run():
         "query_results": {"ran": ["object:Acme", "point:Acme"], "failed": []},
         "structural_prior": {"entities": 2, "rows": 1,
                              "error": "RuntimeError: subject label timeout",
-                             "ran": True},
+                             "ran": True, "seeds_capped": False},
     }
     rendered = v2._render_search_results(partial)
     assert "did not COMPLETE" in rendered, (
@@ -746,6 +748,90 @@ def test_a_failed_enrichment_read_is_reported_as_a_partial_set(
         "the partial shape must reach the prompt the reviewer reads, not only the "
         "run's report — otherwise the note still reads as a complete traversal"
     )
+
+
+# ── 8b. the per-ENTITY budget is charged per entity, not per label ──────────
+
+
+def test_a_row_reachable_from_two_labels_is_charged_to_both(monkeypatch, live_backend, graph):
+    """A prior attached to an Object AND a Subject must not spend only the Object's
+    budget.
+
+    MEASURED DEFECT (review P2): the traversal dedupes a row ACROSS labels — the
+    row is one prior, which is right — but it did so BEFORE charging the
+    per-entity budget, so a row reachable from both spellings was charged to the
+    first label's seed only. With that Object seed saturated, the row was evicted
+    even though the Subject seed it was ALSO reached by had every slot free, and
+    the report still read ``rows: 8, error: None`` — a slot-bookkeeping limit
+    presented as "not attached", which is the exact class this leg exists to
+    remove (#15456).
+
+    FALSIFIER — value: the shared claim is the OLDEST attached row, so it cannot
+    survive on the Object's newest-8 window; it survives only if the Subject seed
+    is charged for it. Drop the cross-label charge and this reds on that id alone.
+    """
+    per = v2._STRUCTURAL_PRIOR_PER_ENTITY
+    acme = graph.entity("Object", "Acme", "company")
+    team = graph.entity("Subject", "the Acme team", "team")
+    # Created FIRST => oldest, so it loses the Object's newest-`per` window.
+    shared = graph.claim("Acme deploy takes 12 minutes.", attached_to=acme)
+    assert graph.proj.create_about_edge(shared, team, "aboutSubject"), (
+        "the fixture must attach the SAME claim to the Subject as well")
+    for i in range(per):
+        graph.claim(f"Acme newer claim {i}.", attached_to=acme)
+    # The Subject seed reaches the leg through a candidate point's own
+    # `aboutSubject` edge (the entity legs derive `object` queries only).
+    candidate = graph.claim("the Acme team debugs daily.", attached_to=team,
+                            rel="aboutSubject")
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=[{"id": candidate, "content": "the Acme team debugs daily.",
+                          "kind": "statement"}])
+
+    # A POINT in the input, not only an entity: the point leg's row is what carries
+    # the `aboutSubject` id that seeds the Subject bucket (`_structural_prior_seeds`
+    # reads it off the enriched point, and the entity legs derive `object` queries
+    # only) — with an entity-only input there is no Subject seed and the arm would
+    # pass for the wrong reason.
+    search = v2.search_graph(
+        _SDK(graph.proj),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "the Acme team debugs daily."}]}, "")
+
+    assert shared in _point_ids(search), (
+        "a claim attached to BOTH an Object and a Subject was charged only to the "
+        f"saturated Object seed and evicted; report {search['structural_prior']!r}")
+
+
+# ── 8c. a CAPPED seed set is reported as narrowed, not as the whole set ─────
+
+
+def test_a_capped_seed_set_is_reported_as_narrowed(monkeypatch, live_backend, graph):
+    """``entities`` is what the caller OFFERED; the traversal may bind fewer.
+
+    MEASURED DEFECT (review P2, hit by two lanes independently): ``entities`` was
+    summed BEFORE the ``_STRUCTURAL_PRIOR_MAX_SEEDS`` slice, so a run that traversed
+    60 of 70 seeds reported 70 — and a consumer reading ``entities`` for coverage is
+    told the wider number than the one measured. Both halves are pinned here because
+    each alone is insufficient: ``entities`` is the count actually TRAVERSED (60),
+    and ``seeds_capped`` says a WIDER set was handed in — ``entities: 60`` on its own
+    reads identically whether 60 existed or 70 did and 10 were dropped.
+    """
+    cap = v2._STRUCTURAL_PRIOR_MAX_SEEDS
+    offered = cap + 10
+    entities = [{"id": f"cap-seed-{i}", "name": f"CapSeed{i}", "kind": "company"}
+                for i in range(offered)]
+    _install_fts(monkeypatch, entities=entities, points=[])
+
+    search = v2.search_graph(_SDK(graph.proj), {"entities": [{"name": "CapSeed0"}]}, "")
+    prior = search["structural_prior"]
+
+    assert prior["entities"] == cap, (
+        f"`entities` must count what the traversal ACTUALLY bound ({cap}), not the "
+        f"{offered} seeds it was handed; got {prior!r}")
+    assert prior["seeds_capped"] is True, (
+        "a narrowed traversal must SAY it was narrowed, or `entities` reads as "
+        f"coverage it did not have; got {prior!r}")
 
 
 # ── 9. the leg's BOUNDS are the bounds it claims ───────────────────────────
