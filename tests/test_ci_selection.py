@@ -23416,10 +23416,37 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     # state #9075 review r6 P1 closed. Adding a legitimate flag is a one-token edit here, which is
     # the price of an argv that cannot silently lose its subject; `--json` is allowed for the
     # report shape the CLI already ships.
-    flags = set(re.findall(r"--[a-z-]+", bare))
+    #
+    # ⛔ GRADE THE TOKENS, NOT THE `--` SPELLINGS. A `--[a-z-]+` regex cannot see a SHORT option,
+    # and this tool's parser is a default `argparse.ArgumentParser`, so `-h` is live: it prints
+    # help and exits 0 BEFORE `parse_args` returns, and the required check then reports success
+    # with the ordering half never run. Measured (review pass 12): one `-h` anywhere in this argv
+    # left every assertion here GREEN while the real tool exited 0 having never called `run()`.
+    # Splitting the command into the argv bash will actually pass (no expansion, operator, comment
+    # or backslash survives above, so the text IS the argv) also moves this from a spelling list to
+    # the property: EVERY token starting with `-` is a flag, whatever its length, and `--dir=x`
+    # counts as `--dir`.
+    argv = shlex.split(bare)
+    assert argv[:1] == ["python3"] and argv[1:2] in (["tools/capstone_preregistration_check.py"],
+                                                     ["-u"]), (
+        f"the command must start `python3 [-u] <tool>` — the prefix assertion above pins it: {argv}")
+    tool_argv = argv[2:] if argv[1] == "-u" else argv[1:]
+    assert tool_argv[:1] == ["tools/capstone_preregistration_check.py"], (
+        f"the second token must be the tool itself: {argv}")
+    rest = tool_argv[1:]
+    flags = {tok.split("=", 1)[0] for tok in rest if tok.startswith("-")}
     assert flags <= _GATE_FLAGS, (
         "the required step may pass only these flags — `--no-git` and `--allow-atomic-disclosure` "
-        f"each switch the ordering half OFF while the check stays green: {sorted(flags - _GATE_FLAGS)}")
+        "each switch the ordering half OFF while the check stays green, and a short option is not "
+        f"exempt: {sorted(flags - _GATE_FLAGS)}")
+    # Every token that is not a flag must be the VALUE of a preceding value-taking flag; a stray
+    # positional is an argument no allow-list above ever saw (and `--` would end option parsing).
+    value_flags = {"--dir", "--base-ref"}
+    positionals = [tok for tok in rest if not tok.startswith("-")]
+    bare_value_flags = sum(1 for tok in rest if tok in value_flags)
+    assert len(positionals) == bare_value_flags, (
+        "every non-flag token must be the VALUE of a bare `--dir`/`--base-ref` (the `=` spelling "
+        f"carries its value inline) — a stray positional is an argument nothing above graded: {rest}")
     assert gate_step.get("if") in _ALWAYS_FORMS, (
         f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
     assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
