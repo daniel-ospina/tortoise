@@ -40,15 +40,15 @@
 # matrix on push:main. The naive skip (PR-CI-green + tree-equal) is WRONG
 # (PR CI is a tiered subset on a different install), so this workflow now:
 #   - triggers on push:main (the merged tree, github.sha) instead,
-#   - polls the python-ci push-run conclusion for the SAME tree via the API
+#   - READS the python-ci push-run conclusion for the SAME tree ONCE via the API
 #     (actions: read; event=push + head_sha=full SHA — the head_sha filter
 #     returns 0 results for abbreviated SHAs, verified 2026-08-19),
 #   - SKIPS the redundant pytest run (only comments "covered" + reports
 #     success — the aggregator pattern) when that run is completed+success,
-#   - FALLS OPEN to the full run on any other state (failure/cancelled/
-#     queued/in_progress past the 110-min poll cap/run never appearing/API
-#     error/no PR attribution) — the #1438 tri-state verdict + #559 issue
-#     flag contract is preserved byte-for-byte on the fall-open path.
+#   - FALLS OPEN to the full run on any other state (failure/cancelled/queued/
+#     in_progress/not yet created/API error): an
+#     already-completed GREEN push run is the only skip — the #1438 tri-state
+#     verdict + #559 issue flag contract is preserved on the FALL-OPEN path.
 # PR/issue attribution moves off the (absent-on-push) pull_request payload to
 # the merge commit message + PR fetch, parsed by .github/scripts/
 # postmerge-dedup.js (unit-tested, tests/test_postmerge_dedup.py).
@@ -78,15 +78,38 @@ permissions:
   actions: read
   issues: write
   pull-requests: write
-env: {PIP_CONSTRAINT: "${{ github.workspace }}/.github/pip-constraints.txt"}  # #15284: this lane runs the WHOLE suite (`python -m pytest tests/` below) against a pip prefix resolved FRESH from PyPI, so it floats `fastapi`/`opentelemetry-api` into exactly the pair that reds every FastAPI-app test in setup — the post-merge alarm would stay red for a reason this lane did not cause (same fix, same reason, as python-ci.yml/ci.yml). FLOW style in place of the blank line ON PURPOSE: this file's lines are cited by number (`:253`, `:269`, `:318`, …), so it must not grow.
+env: {PIP_CONSTRAINT: "${{ github.workspace }}/.github/pip-constraints.txt"}  # #15284: this lane runs the WHOLE suite (`python -m pytest tests/` below) against a pip prefix resolved FRESH from PyPI, so it floats `fastapi`/`opentelemetry-api` into exactly the pair that reds every FastAPI-app test in setup — the post-merge alarm would stay red for a reason this lane did not cause (same fix, same reason, as python-ci.yml/ci.yml). FLOW style in place of the blank line ON PURPOSE: this file's lines are cited by number (`:252`, `:268`, `:317`, …), so it must not grow.
 jobs:
   dedup-check:
     # #1474: sound-dedup gate. Decides whether python-ci's push-to-main full
     # run on THIS tree (event=push, head_sha=github.sha) has already concluded
     # green. NEVER fails the workflow: every exception inside the script falls
     # open (skip=false → validate runs the full suite).
+    # ⛔ ONE-SHOT, NOT A POLL — measured 2026-12-07 over the last 100 post-merge
+    # runs (2026-12-05T02:32Z..12-07T22:22Z). This job used to poll python-ci for
+    # up to 110 minutes (POLL_CAP_MS). Of the 27 of those 100 runs whose dedup-check
+    # ever started, it held 14.9-110.8 min (median 82.2) and SEVEN sat out the whole
+    # cap; only THREE of the 27 ended in a skip (their validate then finished in
+    # 0.2 / 0.3 / 0.4 min) — the other 24 paid the wait and fell open to it (23
+    # had run the 55.6-min suite at read).
+    # The other 73 runs never started a single job: this workflow's group keeps ONE
+    # pending run, so 72 of them were dropped while pending (the 73rd was still
+    # queued at read) — main's pytest backstop reached a conclusion on 26 of the 100.
+    # The decision is now taken ONCE. That does NOT cut the total: per merge the
+    # runner-minutes RISE — 33.1 MEASURED, 40.7 PROJECTED (a projection, not a
+    # measurement: 4071 window-minutes / 57 per run = ~71 runs able to start) —
+    # because the group is held ~56 min instead of ~125, so ~71 of 100 pushes reach
+    # the suite instead of the 23 that did. What falls is the cost per VALIDATED
+    # TREE (144 -> ~56 min, 2.6x) and the hold per run (~125 -> ~57); a push's
+    # end-to-end wait today is median ~168 min, ~41 of it queue, so the queue
+    # shrinks rather than vanishing. Coverage is what `validate` runs: the pytest
+    # suite MINUS tests/e2e, the `slow_files` legs and the `track_b` marker, and it
+    # stops at `--maxfail=20` — a faster and much broader net, not a wider one.
+    # An ALREADY-green push run for this tree is still the only skip; anything else
+    # — absent, queued, in progress, cancelled, failed, API error — still falls open
+    # to the full suite, exactly as the fall-open path always did.
     runs-on: ubuntu-latest
-    timeout-minutes: 120  # poll cap is 110m (queue wait + ~55m suite); script timeouts inside
+    timeout-minutes: 10  # PR attribution + ONE listWorkflowRuns call; nothing waits here
     outputs:
       skip: ${{ steps.dedup.outputs.skip }}
       pr_number: ${{ steps.dedup.outputs.pr_number }}
@@ -96,24 +119,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}  # deterministic — a mid-run main advance must not move the tree
-      - name: Dedup decision — poll python-ci push run on same tree
+      - name: Dedup decision — the python-ci push run's conclusion as of now
         id: dedup
         uses: actions/github-script@v7
-        env:
-          POLL_INTERVAL_MS: "30000"
-          POLL_CAP_MS: "6600000"   # 110 min: push runs serialize (shared group, no cancel), so
-                                   # our run can sit in queue (~55m) before its suite (~55m) starts
-          EMPTY_GRACE_POLLS: "5"   # run-creation race is seconds; 5 empty polls (2.5 min) means
-                                   # the run will never appear (broken/disabled python-ci.yml) → fall open
         with:
           script: |
             const { parsePrNumberFromMergeMessage, parseIssueNumberFromBody, dedupDecision } =
               require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/postmerge-dedup.js`);
             const { owner, repo } = context.repo;
             const sha = context.sha;  // full 40-char pushed SHA (head_sha filter requires it)
-            const interval = parseInt(process.env.POLL_INTERVAL_MS || '30000', 10);
-            const cap = parseInt(process.env.POLL_CAP_MS || '6600000', 10);
-            const emptyGrace = parseInt(process.env.EMPTY_GRACE_POLLS || '5', 10);
             const out = { skip: 'false', pr_number: '', issue_number: '', push_run_id: '' };
             try {
               // 1) PR attribution — best-effort; only affects comment/flag, NEVER the skip decision.
@@ -128,37 +142,22 @@ jobs:
                   if (issue) out.issue_number = String(issue);
                 }
               }
-              // 2) Poll python-ci's push run for this exact tree.
-              const deadline = Date.now() + cap;
-              let emptyPolls = 0;
-              let pushRun = null;
-              while (Date.now() < deadline) {
-                const runs = await github.rest.actions.listWorkflowRuns({
-                  owner, repo,
-                  workflow_id: 'python-ci.yml',
-                  event: 'push',           // filters out pull_request + schedule runs
-                  head_sha: sha,
-                  per_page: 100,  // #1474 review P3: a SHA with >10 reruns must still see the newest run
-                });
-                const candidates = (runs.data && runs.data.workflow_runs) || [];
-                if (candidates.length === 0) {
-                  // Run not listed yet (creation race) → keep polling; if it never
-                  // appears within the grace, fall open instead of burning the cap.
-                  if (++emptyPolls >= emptyGrace) break;
-                  await new Promise(r => setTimeout(r, interval));
-                  continue;
-                }
-                emptyPolls = 0;
-                candidates.sort((a, b) => b.id - a.id);  // re-runs supersede (max id wins)
-                pushRun = candidates[0];
-                if (pushRun.status === 'completed') break;
-                await new Promise(r => setTimeout(r, interval));
-              }
+              // 2) python-ci's push run for this exact tree, read ONCE (no wait).
+              const runs = await github.rest.actions.listWorkflowRuns({
+                owner, repo,
+                workflow_id: 'python-ci.yml',
+                event: 'push',           // filters out pull_request + schedule runs
+                head_sha: sha,
+                per_page: 100,  // #1474 review P3: a SHA with >10 reruns must still see the newest run
+              });
+              const candidates = (runs.data && runs.data.workflow_runs) || [];
+              candidates.sort((a, b) => b.id - a.id);  // re-runs supersede (max id wins)
+              const pushRun = candidates[0];
               if (pushRun && pushRun.status === 'completed') {
                 out.push_run_id = String(pushRun.id);
                 out.skip = dedupDecision(pushRun.status, pushRun.conclusion) ? 'true' : 'false';
               }
-              // else: poll cap or empty-grace exhausted → skip stays 'false' (fall open).
+              // else: absent or not yet concluded → skip stays 'false' (fall open).
             } catch (err) {
               core.warning(`post-merge dedup fell open (error: ${err.message})`);
             }
@@ -458,8 +457,8 @@ jobs:
           # excludes the slow files below, so the WATCHDOG banner firing is
           # the honest-red exception (HF outage, loaded runner), never silent.
           # Warn-only workflow — no gate impact.
-          # NB: `set +e` is load-bearing — GitHub runs steps under
-          # bash -eo pipefail; without it, timeout's 124 aborts the step
+          # NB: `set +e` is load-bearing — a step with no `shell:` key runs under
+          # bash -e; without it, timeout's 124 aborts the step
           # BEFORE the tail/banner/exit-code print (silent #798, again).
           ( while true; do
               sleep 300
