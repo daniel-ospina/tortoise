@@ -25148,8 +25148,10 @@ class TestCssDesktopReachAndSpecificity:
         This row used to drive 25 declaration spellings through 3 selector
         templates — 75 cases, each re-reading and re-parsing the whole page,
         which pinned the reader's entire CSS-spelling taxonomy rather than the
-        decision it exists to make, and measured 946 s wall against this file's
-        own 300 s budget (#14690). What the BEHAVIOUR is: the two property sets
+        decision it exists to make, and measured **71.53 s** on this box at
+        `b3d19b63e4` (a quiet 16-core host; the 946 s in #14690 does NOT reproduce
+        here — it was taken under severe contention elsewhere, and re-measuring it
+        is what the PR body records). What the BEHAVIOUR is: the two property sets
         the reader declares (`GROW_PROPS`, `CONTAINER_RELATIVE_BLOCK_SIZE_PROPS`)
         must each be refused through EVERY member, and the measured-equivalent
         declarations must still be permitted. The grain is deliberately the
@@ -25159,7 +25161,8 @@ class TestCssDesktopReachAndSpecificity:
         case can see it. What is NOT pinned any more is the cross-product with
         selector templates, and a second spelling of a member that is already
         covered by its tuple entry — with the flex shorthand's own parser
-        branches kept, one coarse case per outcome (#14948 review P1).
+        branches AND the `calc()` value kept, one coarse case per outcome
+        (#14948 review P1).
 
         ⛔ NOT COVERED ELSEWHERE, stated because an earlier draft of this
         docstring claimed otherwise (review P2): `TestProductTeamsPricingCardCtaBaseline`
@@ -25189,6 +25192,13 @@ class TestCssDesktopReachAndSpecificity:
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
             ("flex-basis: 100%", True),        # CONTAINER_RELATIVE: flex-basis
             ("height: 100%", True),            # CONTAINER_RELATIVE: height
+            # The value is a FUNCTION, not a bare percentage: `_is_nonzero_percentage`
+            # documents `calc(100% - 2rem)` by name (it keeps the call whole and
+            # reads the percentage INSIDE it), and nothing else in this row or in
+            # the baseline class reaches that scan. A mutant that treats any value
+            # carrying `(` as inert stayed GREEN on the 14-case row — the arm the
+            # collapse dropped and had to put back (#14948 review P1).
+            ("height: calc(100% - 2rem)", True),
             ("block-size: 100%", True),        # CONTAINER_RELATIVE: block-size
             ("min-height: 100%", True),        # CONTAINER_RELATIVE: min-height
             ("min-block-size: 100%", True),    # CONTAINER_RELATIVE: min-block-size
