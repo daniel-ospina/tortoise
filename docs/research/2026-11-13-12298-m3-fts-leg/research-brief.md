@@ -108,12 +108,16 @@ which is recorded here because it constrains where the option could ever run. Ti
 and VectorChord-BM25 were named as candidates; neither had a verifiable PG-16 artifact in the sources
 read, and one working option is what M3 requires.
 
-**The pinned read of the code** (locators named because §6.2's own have drifted twice — and every one
-of them is asserted against the code by
-`tests/test_m3_fts_leg_recall_12298.py::test_section_1_locators_still_point_at_the_code_they_name`, so a
-line number here that stops pointing at its symbol is a test failure, not stale prose; no head sha is
-named, because the merge rail SQUASHES and any sha this table could cite is one `main` will never
-contain):
+**The pinned read of the code** (locators named because §6.2's own have drifted twice). Each row is
+anchored on a SYMBOL, and
+`tests/test_m3_fts_leg_recall_12298.py::test_section_1_locators_still_point_at_the_code_they_name`
+asserts that each symbol is still present in the file its row names — so a RENAMED or DELETED symbol is
+a test failure. ⛔ Line numbers below are illustrative prose with ONE owner (this document): they are
+deliberately NOT pinned by any test. A citation keyed to a line reddens on any unrelated insert and its
+only repair is another re-cut of the number — the re-pin treadmill the owner ruling in `AGENTS.md` →
+"Tests prove the product works" ends (`#15323` measured 17 of 60 merges as citation re-pins; the
+doc-pin family went in `#15330`/`#15350`). No head sha is named either, because the merge rail
+SQUASHES and any sha this table could cite is one `main` will never contain.
 
 | what | where | what it decides |
 |---|---|---|

@@ -179,8 +179,17 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     from falkordb import FalkorDB
 
     from tools.projection_eviction_shadow import _unwind_create
+    from tortoise.projection import _bounded_server_socket_kwargs
 
-    g = FalkorDB(host=host, port=port).select_graph(name)
+    # ⛔ THE CLIENT IS BOUNDED ON THE PRODUCT'S ONE RESOLVER (#3065/#8118):
+    # ``falkordb.FalkorDB`` defaults ``socket_timeout=None`` and hands it to
+    # redis-py explicitly, so a raw client is not "5 s by default" — it is
+    # UNBOUNDED, and a stalled engine parks this probe in ``recv()`` forever
+    # (alive, 0% CPU, no error, no log), which on a measurement tool reads as a
+    # hang rather than as a refusal. Re-spelling the literals here would be the
+    # #8118 defect this resolver exists to end.
+    g = FalkorDB(host=host, port=port,
+                 **_bounded_server_socket_kwargs()).select_graph(name)
     # ⛔ THE WRITES GO THROUGH `_unwind_create` — the batching primitive
     # `projection_eviction_shadow.build_graph` already uses for this exact fixture
     # shape. Its contract is "a handle exposing `.g` as the statement door", which
