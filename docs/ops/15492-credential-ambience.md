@@ -89,10 +89,14 @@ $ uv run python tools/scratch_tenant.py status
 ambient (what a bare `python -c` on this box resolves):
   key    tt_e7db…  via ~/.tortoise/credentials.json
   org    agent-a28284
+  url    https://api.premiselabs.co
 scratch target (…/.worktrees/15492-key/.tortoise):
   key    tt_9d75…
   org    agent-59a88b
-  isolated from the ambient tenant: yes
+  url    https://api.premiselabs.co
+  different tenant from the ambient credential: yes
+  usable as a disposable target: yes
+  in force only under `run` — the environment shadows this store otherwise (that is what `run` removes).
 ```
 
 A real write, run under the disposable target — `POST /v1/points` (same `graphs:write` door as the
@@ -119,6 +123,8 @@ And the property that matters — the disposable credential **cannot reach the p
 
 ```text
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
+→ running against the disposable tenant (agent-59a88b) at https://api.premiselabs.co with the
+  ambient credential names removed: python isolation.py
 credential in force: TORTOISE_API_KEY (tt_9d75…)  url: https://api.premiselabs.co/mcp/
 read  prod session    (404, '{"detail":"Session not found"}')
 write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph

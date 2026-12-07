@@ -235,6 +235,7 @@ def _mint(argv: list[str]) -> int:
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_KEY_NAMES and k not in AMBIENT_URL_NAMES}
     tmp = Path(tempfile.mkdtemp(prefix="tortoise-scratch-"))
+    keep = False
     try:
         env["HOME"] = str(tmp)
         env.setdefault("TORTOISE_API_URL", DEFAULT_API_URL)
@@ -246,9 +247,20 @@ def _mint(argv: list[str]) -> int:
             raise Refused(
                 "the signup producer did not produce a usable credential "
                 f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
-        return _plant(minted)
+        # ⛔ The isolated HOME holds the ONLY copy of the minted `signup_token`, and the mint budget
+        # is 2 teams/IP/24h. If planting fails, deleting it strands a tenant that cannot be recovered
+        # — so the directory is KEPT and named.
+        try:
+            return _plant(minted)
+        except BaseException as exc:
+            print(f"⚠️  the tenant was minted but NOT planted ({exc}).\n"
+                  f"   Its only credential and recovery token are in "
+                  f"{tmp / ISOLATED_STORE} — move that file, do not re-mint.", file=sys.stderr)
+            keep = True
+            raise
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _plant(minted: dict) -> int:
@@ -282,13 +294,19 @@ def _plant(minted: dict) -> int:
     # FileExistsError AFTER the mint — stranding a tenant whose recovery token lived only in the
     # isolated HOME. The name has to stay under the `.tortoise.*` gitignore family for the same
     # reason the store does: a plaintext key must never sit at a committable path.
-    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.",
-                                   suffix=".tmp")
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.",
+                                       suffix=".tmp")
+    except OSError as exc:
+        raise Refused(f"could not create a credential file beside {target}: {exc}") from exc
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w") as handle:
             handle.write(payload)
         os.replace(tmp, target)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise Refused(f"could not write the credential to {target}: {exc}") from exc
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -329,8 +347,17 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  key    {_redact(scratch.get('api_key'))}")
     print(f"  org    {scratch.get('org_name') or scratch.get('org_id') or '<unknown>'}")
     print(f"  url    {scratch.get('api_url') or '<default>'}")
+    # Two different questions, two different answers: "is this a DIFFERENT tenant" is the key/team
+    # comparison, while "may `run` use it" is the whole guard (which also wants the mint marker). They
+    # were one line, so a store that IS isolated could be reported as not isolated because it was not
+    # planted by this tool.
+    isolated = not any(
+        (a.get("api_key") and a["api_key"] == scratch.get("api_key"))
+        or (a.get("org_id") and a.get("org_id") == scratch.get("org_id"))
+        for a in ambient_credentials())
+    print(f"  different tenant from the ambient credential: {'yes' if isolated else 'NO'}")
     conflict = _ambient_conflict(scratch)
-    print(f"  isolated from the ambient tenant: {'yes' if conflict is None else f'NO — {conflict}'}")
+    print(f"  usable as a disposable target: {'yes' if conflict is None else f'NO — {conflict}'}")
     print("  in force only under `run` — the environment shadows this store otherwise "
           "(that is what `run` removes).")
     return 0
@@ -388,6 +415,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     # global store would answer instead.
     base = str(scratch.get("api_url") or DEFAULT_API_URL).rstrip("/")
     env["TORTOISE_API_KEY"] = str(scratch["api_key"])
+    # BOTH key names too: `mcp_client` tries the canonical one first, but in-repo consumers read the
+    # alias alone (`graph-scripts/business_map_13880/file_map.py`), and with the alias merely REMOVED
+    # their refusal tells the lane to load `~/keys.env` — the production credential file.
+    env["TORTOISE_MCP_API_KEY"] = env["TORTOISE_API_KEY"]
     # BOTH endpoint names, because they are not interchangeable: the CLI/SDK read `TORTOISE_API_URL`,
     # while `mcp_client.resolve_connection` reads only `TORTOISE_MCP_URL` and falls back to
     # `http://localhost:8000/mcp` — so setting the first alone would have the MCP surface talking to

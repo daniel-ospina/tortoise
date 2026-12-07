@@ -116,6 +116,6 @@ def test_run_puts_the_disposable_credential_in_force(clean_env, monkeypatch):
     assert payload["key"] == "tt_scratch_key", payload
     assert payload["url"] == "https://scratch.example.test/mcp/", payload
     assert payload["declared"] is True, payload
-    assert payload["mcp_key"] is None, payload
+    assert payload["mcp_key"] == "tt_scratch_key", payload
     assert payload["mcp_url"] == "https://scratch.example.test/mcp/", payload
 
