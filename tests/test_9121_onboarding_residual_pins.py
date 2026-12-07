@@ -872,7 +872,7 @@ def test_the_opener_inventory_is_pinned_so_a_new_lane_moves_this_file():
 
 
 def test_the_detector_population_stays_wider_than_the_projection_inventory():
-    """The DETECTOR population must stay WIDER than the inventory — a RELATION.
+    """The DETECTOR population must keep every opener declared outside the inventory.
 
     The instrument check iterates `_DECLARATION_PRIMITIVES`, which is DERIVED, so
     it shrinks with the derivation — circular (#9150 review, P2). Measured:
@@ -882,67 +882,76 @@ def test_the_detector_population_stays_wider_than_the_projection_inventory():
     `tortoise/projection/edges.py::_structural_edge_write_scope` left 13/13
     green, restoring exactly the hole round 3 closed.
 
-    What replaces the remembered member list is a remembered COUNT, and the
-    difference is the whole point: the list fired on every WIDENING (a new
-    opener joining, the safe direction this population exists to grow in —
-    `choice_sets.py`'s five did), which made it a re-cut obligation instead of a
-    safety pin. A count floor never needs raising when an opener JOINS, so
-    growth is free; it reds only when the population SHRINKS, which is the act
-    that re-opens the hole. Lowering the constant is therefore a deliberate,
-    reviewed act rather than a chore — exactly the flag a narrowing should trip.
+    What this replaces is a remembered *EQUALITY* — `derived == expected` over a
+    member list — which fired on every WIDENING (a new opener joining, the safe
+    direction this population exists to grow in; `choice_sets.py`'s five did),
+    making it a re-cut obligation instead of a safety pin.
 
-    The floor below is a SAMPLE of the hole class #9150 measured — openers
-    declared OUTSIDE `projection/__init__.py` — not the whole outside
-    population: NINE names are outside at this head (`choice_sets.py`'s five,
-    `_onboarding_write_scope`, and the three below). The count floor, not this
-    sample, is what covers all nine: narrowing the derivation to just the three
-    pinned modules drops six and leaves 12 names, which `12 >= 18` reds.
+    The instrument that replaces it is a SUBSET floor, and a subset check has the
+    property the equality lacked by construction: when a new opener JOINS,
+    `detector` only grows, so `floor <= detector` stays true and **no edit here
+    is required**. It fires only when a name the floor holds LEAVES. That is the
+    whole reason a subset floor is used instead of the count floor an earlier
+    revision of this test carried: a COUNT is invariant under membership
+    REPLACEMENT, so growth buys permanent headroom to drop openers — add two
+    names and lose two declaring calls and `18 >= 18` still passes. A name
+    subset cannot be defeated that way.
+
+    The floor is the NINE openers declared OUTSIDE `projection/__init__.py` at
+    this head (`choice_sets.py`'s five — `_add`, `_merge`, `_retire`,
+    `delete_cascade`, `rederive_for_currency` — plus `_onboarding_write_scope`,
+    `_run`, `_structural_edge_write_scope` and `reestablish_watermark`).
+    `_run` is a NAME, not a site: BOTH `tortoise/webhook_delivery.py` and
+    `tortoise/why_snapshot.py` define a declaring `_run`, so this floor reds
+    when the name leaves the population and cannot see either site alone.
+    `reestablish_watermark` is `tortoise/event_store.py`'s (#9210/#9218) and
+    `_structural_edge_write_scope` is `projection/edges.py`'s — the opener the
+    #9150 hole was measured through.
+
+    The count arm below is kept as a SECOND, independent net over the openers
+    that live INSIDE `projection/__init__.py`, which the outside-name floor
+    cannot see. It is weaker than the name floor for exactly the replacement
+    reason above; it is not the arm to rely on for a known name.
     """
     detector = _declaration_primitives()
-    inventory = _projection_openers()
-    # The narrowing guard. `>=`, so a new opener joining (the safe direction) is
-    # green with no edit here; a shrink of ANY size reds. This is the arm that
-    # covers the six outside openers the name sample below does not pin, and
-    # every future opener as well.
-    assert len(detector) >= 18, (
-        "the detector population SHRANK below the floor this pin records: "
-        f"{len(detector)} names vs the 18 recorded. Shrinking it re-opens "
-        "the #9150 hole: `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
-        "iterates this DERIVED set, so a site declared through a dropped opener "
-        "becomes invisible (#9157). Raising the constant is never required — "
-        "widening is green — so if you are here, a narrowing happened"
-    )
-    # Entailed by `floor <= detector` below (no floor member is in `inventory`),
-    # so this can never be the assertion that reds a narrowing. Kept because it
-    # states the invariant the instrument depends on: the escape-(3) walk needs
-    # `inventory` to be a SUBSET of the population it is checking against.
-    assert detector > inventory, (
-        "the detector population is no wider than the projection inventory: "
-        f"detector {sorted(detector)} vs inventory {sorted(inventory)}. This "
-        "population is what makes "
-        "`test_no_escape3_function_opens_a_declaration_anywhere_yet` able to see "
-        "a site declared through ANY opener — narrowing it re-opens the hole "
-        "(#9157)"
-    )
-    # A SAMPLE of the openers defined OUTSIDE `projection/__init__.py` — the
-    # class #9150 measured, not the whole outside population. `_run` is a NAME,
-    # not a site: BOTH `tortoise/webhook_delivery.py` and
-    # `tortoise/why_snapshot.py` define a declaring `_run`, so this floor reds
-    # when the name leaves the population and cannot see either site alone.
-    # `reestablish_watermark` is `tortoise/event_store.py`'s (#9210/#9218), and
-    # `_structural_edge_write_scope` is `projection/edges.py`'s — the opener the
-    # #9150 hole was measured through.
-    floor = {
+    # THE narrowing guard, and the arm to extend when a new opener lands outside
+    # `projection/__init__.py`: add its NAME here, because a subset check is the
+    # only instrument that is widening-free AND replacement-proof at once.
+    outside_floor = {
+        "_add",
+        "_merge",
+        "_retire",
+        "delete_cascade",
+        "rederive_for_currency",
+        "_onboarding_write_scope",
         "_run",
         "_structural_edge_write_scope",
         "reestablish_watermark",
     }
-    assert floor <= detector, (
-        "the detector population LOST a pinned opener defined outside "
-        f"`projection/__init__.py`: {sorted(floor - detector)} — those members "
-        "are what the wide population exists to see (#9150 review, P2); a site "
-        "declared through one would be invisible to the escape-(3) instrument "
-        "(#9157)"
+    assert outside_floor <= detector, (
+        "the detector population LOST an opener declared outside "
+        f"`projection/__init__.py`: {sorted(outside_floor - detector)} — those "
+        "members are what the wide population exists to see (#9150 review, P2); "
+        "a site declared through one would be invisible to the escape-(3) "
+        "instrument (#9157). Two causes look alike here and this pin cannot "
+        "tell them apart: an opener was NARROWED away (the hole), or two "
+        "openers were CONSOLIDATED into one shared declarer (benign — update "
+        "this floor deliberately). Check which before re-recording it"
+    )
+    # A SECOND net, over the openers the outside-name floor cannot see: the ones
+    # defined INSIDE `projection/__init__.py`. `>=` so an opener joining needs no
+    # edit here. Note what this arm CANNOT do — a shrink absorbed by earlier
+    # growth is invisible to it, because a count does not track membership; the
+    # name floor above is what sees a known opener leaving.
+    assert len(detector) >= 18, (
+        "the detector population SHRANK below the total this pin records: "
+        f"{len(detector)} names vs the 18 recorded. Shrinking it re-opens the "
+        "#9150 hole: `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
+        "iterates this DERIVED set, so a site declared through a dropped opener "
+        "becomes invisible (#9157). A shrink that lands below this total has no "
+        "benign reading: raising the bound is never needed for a widening, and "
+        "consolidation is the only other cause — if you consolidated two "
+        "openers into one, lower it deliberately"
     )
 
 
