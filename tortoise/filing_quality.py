@@ -267,9 +267,10 @@ def _rows(proj: Any, cypher: str, params: dict[str, Any]) -> list[list[Any]]:
     # ⛔ `query` HERE, not the handle's `_query` seam: this module runs on the
     # CAPTURE path (`_capture_session` -> `_capture_filing_block` -> `measure`),
     # and `_GuardedGraph.query` is the only verb that records the op for the
-    # #3359 capture census (`record_graph_op`) and applies the bulk-wipe
-    # refusal. `_query`/`ro_query` carry the `=~` and numeric guards but not
-    # those two, so converting here would silently drop ~4 ops per capture.
+    # #3359 capture census (`record_graph_op`), applies the bulk-wipe refusal,
+    # and feeds `_observe_replay_mint`. `_query`/`ro_query` carry the `=~` and
+    # numeric guards but NONE of those three, so converting here would silently
+    # drop 5 ops per capture (1 when nothing matched).
     return proj.g.query(cypher, params=params).result_set
 
 
