@@ -667,7 +667,8 @@ class TestTheThirdDoorExists:
         assert 'upper in ("IMPL", "NAND") and operator is not True' in linking
         assert "label=label" in _call_window(linking, "self._create_direct_edge("), (
             "`link_entities` no longer passes the caller's `label` into `create_direct_edge` — the door would "
-            "then be reachable with no declared predicate, and §1.1's 33-of-35 direct-shape count is void"
+            "then be reachable with no declared predicate, and §1.1's direct-shape count would have to be "
+            "re-derived"
         )
 
         ingest = inspect.getsource(TortoiseSDK._ingest)
