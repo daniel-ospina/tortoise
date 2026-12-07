@@ -125,7 +125,7 @@ cite is one `main` will never contain):
 | the leg | `tortoise/search_engine.py:2999` `run_fts_query`, Cypher at `:3211-3220` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
 | the tie key | `search_engine.py:2841` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
 | the score discard | `tortoise/search_engine.py:5272` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
-| the index | `tortoise/projection/__init__.py:21647` `("Object", "name", "FULLTEXT")` (declared in `_REQUIRED_FULLTEXT_INDEXES`), created by `_create_fulltext_index` (def at `:22090`) from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop at `:22532` | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
+| the index | `tortoise/projection/__init__.py` — `("Object", "name", "FULLTEXT")` in `_REQUIRED_FULLTEXT_INDEXES`, created by `_create_fulltext_index` from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
 
 ---
 
