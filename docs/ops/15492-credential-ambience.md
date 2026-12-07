@@ -87,11 +87,11 @@ Throwaway tenant minted: `agent-59a88b`; ambient tenant: `agent-a28284`.
 ```text
 $ uv run python tools/scratch_tenant.py status
 ambient (what a bare `python -c` on this box resolves):
-  key    tt_e7db…  via ~/.tortoise/credentials.json
+  key    present  via ~/.tortoise/credentials.json
   org    agent-a28284
   url    https://api.premiselabs.co
 scratch target (…/.worktrees/15492-key/.tortoise):
-  key    tt_9d75…
+  key    present
   org    agent-59a88b
   url    https://api.premiselabs.co
   different tenant from the ambient credential: yes

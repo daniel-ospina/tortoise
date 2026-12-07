@@ -219,16 +219,16 @@ def scratch_store() -> dict | None:
     return read_store(_repo_root() / SCRATCH_STORE)
 
 
-def _redact(value: object) -> str:
-    """A prefix only — never the length, which pins the entropy budget, and never the whole key.
+def _presence(value: object) -> str:
+    """`present` / `<none>` — the key ITSELF never reaches a stream, not even a prefix.
 
-    The server's own `key_prefix` is `token[:10]`; 7 characters plus an ellipsis is enough to tell two
-    keys apart and not enough to narrow a search.
+    ⛔ A prefix is still a credential echo, and `#15492` is about credentials escaping into places they
+    were not meant to go: an `api_key` field flowing into `print` is exactly what CodeQL's
+    clear-text-logging rule reds on, and it is right to. Nothing here needs the characters — the org
+    name identifies the tenant, and `different tenant from the ambient credential` answers the question
+    a reader actually has.
     """
-    text = str(value or "")
-    if not text:
-        return "<none>"
-    return f"{text[:7]}…"
+    return "present" if str(value or "") else "<none>"
 
 
 def _mint(argv: list[str]) -> int:
@@ -498,14 +498,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     ambient = ambient_identity() or {}
     scratch = scratch_store() or {}
     print("ambient (what a bare `python -c` on this box resolves):")
-    print(f"  key    {_redact(ambient.get('api_key'))}  via {ambient.get('source') or '~/.tortoise/credentials.json'}")
+    print(f"  key    {_presence(ambient.get('api_key'))}  via "
+          f"{ambient.get('source') or '~/.tortoise/credentials.json'}")
     print(f"  org    {ambient.get('org_name') or ambient.get('org_id') or '<unknown>'}")
     print(f"  url    {ambient.get('api_url') or '<default>'}")
     print(f"scratch target ({_repo_root() / SCRATCH_STORE}):")
     if not scratch.get("api_key"):
         print("  absent — run `init` to mint a disposable tenant")
         return 0
-    print(f"  key    {_redact(scratch.get('api_key'))}")
+    print(f"  key    {_presence(scratch.get('api_key'))}")
     print(f"  org    {scratch.get('org_name') or scratch.get('org_id') or '<unknown>'}")
     print(f"  url    {scratch.get('api_url') or '<default>'}")
     # Two different questions, two different answers: "is this a DIFFERENT tenant" is the key/team
