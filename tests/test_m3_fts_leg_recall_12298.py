@@ -1507,21 +1507,23 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # justification to be REPLACED rather than merely extended (its "closing would close the
     # parent's" sentence was measured false) — a net **+62** above all three rows
     # (measured: `git diff --numstat origin/main -- tortoise/projection/__init__.py` -> `74 12`,
-    # and `wc -l` 24451 -> 24513), so they currently read `21647`/`22090`/`22532`.
+    # and `wc -l` 24451 -> 24513), so they currently read `21694`/`22137`/`22579`.
     # `21292`/`21735`/`22177` are
-    # `21647`/`22090`/`22532` here. Re-derived per row on the live file with `grep -nF`,
+    # `21694`/`22137`/`22579` here. Re-derived per row on the live file with `grep -nF`,
     # never by adding 293 to a previous number — the SYMBOLS are unchanged, only the
-    # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15175 by the same insertion, re-derived by
-    # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
+    # lines. ⛔ These three moved AGAIN by `+47` when `#15496` (the `#15195` choice-set
+    # engine) inserted into `projection/__init__.py`: `21647` -> `21694`, `22090` ->
+    # `22137`, `22532` -> `22579`, each re-derived with `grep -nF` on this tree. The fourth fragment — the `# Ensure pointKind is present` comment the
+    # capstone probe cites — moved 14820 -> 15175 by the same insertion; that number is
+    # HISTORY now: the probe cites the FRAGMENT (`docs/evidence/7949-capstone/probes/capstone_measure.py`). The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21647, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21647`"),
-    ("tortoise/projection/__init__.py", 22090, "def _create_fulltext_index(",
-     "`:22090`"),
-    ("tortoise/projection/__init__.py", 22532,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22532`"),
+    ("tortoise/projection/__init__.py", 21694, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21694`"),
+    ("tortoise/projection/__init__.py", 22137, "def _create_fulltext_index(",
+     "`:22137`"),
+    ("tortoise/projection/__init__.py", 22579,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22579`"),
 )
 
 

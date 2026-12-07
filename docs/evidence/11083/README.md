@@ -33,7 +33,7 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 48 declared (42 relations + 6 hierarchies), 44 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 49 declared (43 relations + 6 hierarchies), 45 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
@@ -42,7 +42,7 @@ twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 product→feature). The artifact derives both numbers from each hierarchy row's own
 `restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
 / `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 48 rows are 44 distinct connections, and the 2 that no `relations[]`
+paragraph: 49 rows are 45 distinct connections, and the 2 that no `relations[]`
 row declares **in the same direction** are venture's.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
@@ -56,12 +56,12 @@ deliberately does not have, so the rule is STATED (here and in
 `population.note`) instead of the number being widened — and the note states the
 RULE only, because only a computed cell may carry a count.
 
-| | before #11083 | after #11083 |
-|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) |
-| `declaration-only` | 0 | **1** (`pm:onBoard`) |
-| `predicate-not-in-allowlist` | 4 (all `pm`) | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) |
+| | before #11083 | after #11083 | at this stamp |
+|---|---|---|---|
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **40** |
+| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them without endpoints) |
+| `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without endpoints, and `competesWith` became declaration-only) |
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -71,11 +71,11 @@ the row's own write path invoked, the graph read back):
 | shape | rows | what it means |
 |---|---|---|
 | `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 38 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
-| `none` | 1 | `pm:onBoard` — `declaration-only`, reason printed in the row |
+| `mediated` | 37 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
+| `none` | 3 | `pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 47/48 and hide that the
-direct Object→Object class is 9/48 and that 38 rows are operator bridges.**
+⚠️ **A census that asked only "written?" would report 46/49 and hide that the
+direct Object→Object class is 9/49 and that 37 rows are operator bridges.**
 That is the whole argument for the three-way column.
 
 **Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written

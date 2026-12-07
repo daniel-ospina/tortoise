@@ -27,9 +27,11 @@ that must be settled before a scope can converge.
 > **Citations are by SYMBOL, not by line number** — `path.py::symbol` for code, and a YAML **key path**
 > (`packs/product-strategy/manifest.yaml::ontology.subclassOf.requirement`) for a manifest — per this repo's
 > recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME — never by line number"*).
-> The COUNTS below were first measured at `e809803e` and re-measured at the merge head — and they are
-> re-derived on every run by `tests/test_11656_endpoint_kind_binding_scope.py`, so no sha has to be carried
-> here. See the scope's §1 note for the count revision `main`'s pack edits forced. A line number would rot on
+> The COUNTS below were first measured at `e809803e` and re-measured at this head. ⚠️ They are **not**
+> re-derived on every run: the pin that derived them (`tests/test_11656_endpoint_kind_binding_scope.py`)
+> was retired with the remembered-figure family, so these are a MEASUREMENT AT A HEAD — re-derive from
+> `packs/*/manifest.yaml` rather than trusting them. See the scope's §1 note and §10 errata for the count
+> revisions `main`'s pack edits forced. A line number would rot on
 > the next `main` merge, which is why none is carried here — and that is now **enforced, not asserted**:
 > `test_neither_doc_cites_a_line_keyed_reference` scans both documents for a `.<ext>:<line>` suffix on `.py`,
 > `.yaml`/`.yml`, `.md` and `.json` (the first revision of that ban matched `.py` only, so this paragraph was
@@ -139,10 +141,13 @@ relations `36→39`, kind-bearing `35→38`, `Object↔Object` `28→30`, `Objec
 `fromKind` of `product-strategy:addresses` (`useCase→feature`) — went from that pack's `pointKinds`
 into its `objectKinds`, so `Object↔Object` went `33→34` and Point-involved `2→1` while the totals
 held at 42 relations / 41 kind-bearing / 40 `IMPL` + 1 `NAND`. ⚠️ The `28 / 3 / 2` shorthand is THIS note's OWN — the ABBREVIATION first appears in a pre-squash revision of this same note, `9ff11717fb` (a commit of `#15209`'s own branch, which the squash does not put on `main`: `git log --all -S'28 / 3 / 2' -- docs/research/2026-11-09-11656-kindpair-enforcement.md` names it, while that same command WITHOUT `--all` at this head names only the squash `c5679bfdd7`), which carries the string twice where the pre-merge `main` (`adab2179`) carries it 0 times; ⛔ the FIGURES are older — that commit's parent `7bde46ae21` already carried that same 33-summing three-figure render (`28 Object↔Object` / `3 Object→Subject` / `2 Point-involved`) as the PRE-`#15150` reading, alongside its own head's COMPLETE partition (34 `Object↔Object` + 4 `Object→Subject` + 1 `Object→Event` + 1 `Event→Object` + 1 Point-involved) — so "the figures are new" and "the abbreviation is new" are distinct claims, and only the second holds. ⛔ The clause that stood here until now said "NO earlier cut carried it", which those counts refute — an earlier revision of this note DID carry the shorthand (#15243) — and the SHORTHAND drops the `Object→Event` and `Event→Object` rows, so read as a partition it sums to 33; that render is retired here rather than re-cited. The PUBLISHED paragraph summed correctly — 28 + 5 + 2 = 35 — so it was STALE, not short, and calling it short was a second defect invented by this note. The surviving Point-involved declaration is
-the ONE `agent-ops:groundedIn` (`Object→Point`). Kind-bearing declarations are **41**, a total
-`#15150` neither added to nor retired from. The counts are re-derived on every run by
-`tests/test_11656_endpoint_kind_binding_scope.py`, which now reads
-`docs/plans/2026-11-09-11656-endpoint-kind-binding.md` §1.1 for them. So a declared IMPL label over
+the ONE `agent-ops:groundedIn` (`Object→Point`). Kind-bearing declarations are **40** at this head:
+`#15150` neither added to nor retired from, and `#15195`'s charged-set decision then took
+`competesWith` out of the kind-bearing population (it keeps no endpoints) while adding `options` with none
+either. ⚠️ The counts are **not** re-derived on every run any more — the derivation pin was deleted with
+the remembered-figure family (see the scope's §1 and §10 errata), so read them as a measurement at a named
+head and re-derive from `packs/*/manifest.yaml`. The graded source of truth for the DECLARED and WRITTEN
+cells is `tools/pack_relation_census.py --check`; it cannot see the axis partition. So a declared IMPL label over
 a mismatched **direct-shape** pair is writable today with
 no gate, and a scope that excludes this door leaves the issue's own target false. It is **in scope**, gating
 the `label` only (its epistemic semantics are untouched).

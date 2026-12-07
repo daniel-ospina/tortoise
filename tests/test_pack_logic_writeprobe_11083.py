@@ -196,15 +196,45 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     ⛔ The per-class COUNTS are deliberately NOT restated here: they move with
     every pack declaration, and a remembered figure is what reddened main behind
     #15195's charged-set decision. The distribution is the artifact's cell; what
-    is graded is that every declared row carries exactly one `written` cell.
+    is graded is that every declared row carries exactly one `written` cell, and
+    that the two claims above hold ON THE CELLS — a key-set check alone would
+    stay green if the direct path died and every `direct` row became `mediated`.
     """
     committed = json.loads(ARTIFACT.read_text())
     counts = committed["written_counts"]
-    assert set(counts) >= {"direct", "mediated", "none"}, counts
     assert sum(v for k, v in counts.items() if not k.startswith("UNMEASURED")) == \
         committed["population"]["declared"], (
         "every declared row must have exactly one `written` cell — an "
         "UNMEASURED cell in a --write-probe artifact is a probe that skipped a row")
+
+    # Both claims the docstring makes, read off the artifact's OWN per-row cells
+    # and DERIVED from the rows' own `write_paths` — so a pack that adds or retires
+    # a relation moves this test with it instead of reddening on a remembered figure.
+    rows = [row for pack in committed["packs"].values()
+            for surface in ("relations", "hierarchies")
+            for row in (pack.get(surface) or [])]
+
+    # 1. The STRUCTURAL path really writes a plain edge: the three `dev:` rows this
+    #    lane holds (Object↔Object twice, Object↔Subject once) read `direct`.
+    structural_direct = {row["predicate"] for row in rows
+                         if row.get("pack") == "dev" and row.get("written") == "direct"
+                         and row.get("write_path") == "structural"}
+    for predicate in ("hasPart", "dependsOn", "ownedBy"):
+        assert predicate in structural_direct, (
+            f"`dev:{predicate}` no longer reads `direct` through the structural path "
+            f"(direct structural rows on `dev`: {sorted(structural_direct)}) — the "
+            "`direct` class is what distinguishes an edge from a bridge")
+
+    # 2. Carriage follows `write_paths`, never the row's SHAPE: a relation whose
+    #    declaration binds only the operator path reads `mediated` even when both
+    #    its endpoints are Objects. That is the whole point of the column.
+    operator_only = [row for row in rows if row.get("write_paths") == ["operator"]]
+    assert operator_only, (
+        "the census holds no operator-path-only declaration — the case this column "
+        "exists to distinguish is gone, so this arm can no longer fail")
+    assert {row["written"] for row in operator_only} == {"mediated"}, (
+        "an operator-path-only declaration must read `mediated`, never `direct`: "
+        f"got {sorted({row['predicate'] for row in operator_only if row['written'] != 'mediated'})}")
 
 
 # ── G2 — the first `<-` table value, on the write leg ───────────────────────
