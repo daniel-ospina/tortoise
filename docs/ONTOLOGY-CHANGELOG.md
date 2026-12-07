@@ -33,59 +33,6 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
-> **Changelog v3.41 (2026-12-06 — `decision` is lifecycle-bearing, and the extractor's output is an inventory of layers — #15147 S11):**
->
-> **Owner approval of the exact changes:** approved **verbatim** on **#15147** (Daniel, in session 2026-12-04,
-> *"ok fine"*; comment `7402558083`, of the diff in comment `7397315645`). The trim recorded at the end of this
-> entry was approved separately, in session 2026-12-06.
->
-> **This is not a new model — it is v3.40 written down.** The reversal above is the model; the slices that carry it
-> are `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151` (S8). This entry records those slices'
-> declarations reaching `ONTOLOGY.md`.
->
-> **What the model now says, where it did not before.**
->
-> - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
->   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
->   full inventory, and as one it was **false**: the extractor also writes Subjects, Objects and Sources. It now
->   names them: `statement` Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
->   (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds), `:Subject` nodes
->   (`extractor_v2.SUBJECTS`), `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on
->   Objects.
-> - **§5 Object Kind Vocabulary — the four `product-strategy` option/state kinds are objectKinds, declared by the
->   pack.** `useCase`, `userJourney`, `jobToBeDone`, `valueProposition` are states the business **has** and moves
->   through a lifecycle, not beliefs: they carry an Object `status` and derived confidence, never an
->   `ep_alpha`/`ep_beta` of their own. The block replaces *"pack-mapping item: promote to objectKinds (near-miss
->   convention until the pack amendment)"* — the amendment landed in the pack (`packs/product-strategy/manifest.yaml`,
->   `#15150`), and the declaration was owed here.
-> - **§5 Event Kind Vocabulary — `decision` is a LIFECYCLE-BEARING event: the process, not the instant of choosing.**
->   It carries `startedAt`/`endedAt` and an `outcome` slot (the selected option's id, or the literal `none`), and its
->   `status` word is one of the four lifecycle words. The **five-row table** of legal `(endedAt, outcome, word)`
->   combinations is the authority (`lifecycle_vocabulary.decision_state_violation`, enforced at the write door by
->   `live.refuse_event_lifecycle_state`), and the **reads key on the FIELDS, never the word**: not finished =
->   `endedAt` absent; finished = `endedAt` set; concluded = set **and** an outcome recorded; ended without an
->   outcome = set and no outcome. The word cannot tell a concluded decision from an open one — both read `live`.
->   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
->   per-decision, never a global flag on the entity.
->
-> **What was deleted, and what replaced it.** §4.5's history block was replaced by three sentences; the two
-> rationale blocks and the old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal narration
-> and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word like every
-> knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a `decision`
-> additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block (`The decision
-> lifecycle is a departure from An Event is a dated fact`) restated the rule the table above it already states, so
-> it is gone. The old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal
-> dogfooding, there is nothing to migrate, and the handling stays in the code's own comment where it belongs. The
-> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
-> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
-> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
-> the three sentences above are the approved replacement.
->
-> **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
-> model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
-
----
-
 > **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
 >
 > **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`
@@ -139,6 +86,50 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > The reversal serves a decision model that is NOT in this document yet: options and ranking are #15147's
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
+
+> **Update, 2026-12-06 — that text is IN the document now, and trimmed to state the model.**
+> The slices that carry the reversal — `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
+> (S8) — reached `ONTOLOGY.md`, approved verbatim on **#15147** (Daniel, in session 2026-12-04, *"ok fine"*;
+> comment `7402558083`, of the diff in comment `7397315645`):
+>
+> - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
+>   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
+>   full inventory, and as one it was **false**: the extractor also writes Subjects, Objects and Sources. It now
+>   names them: `statement` Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
+>   (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds), `:Subject` nodes
+>   (`extractor_v2.SUBJECTS`), `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on
+>   Objects.
+> - **§5 Object Kind Vocabulary — the four `product-strategy` option/state kinds are objectKinds, declared by the
+>   pack.** `useCase`, `userJourney`, `jobToBeDone`, `valueProposition` are states the business **has** and moves
+>   through a lifecycle, not beliefs: they carry an Object `status` and derived confidence, never an
+>   `ep_alpha`/`ep_beta` of their own. The block replaces *"pack-mapping item: promote to objectKinds (near-miss
+>   convention until the pack amendment)"* — the amendment landed in the pack (`packs/product-strategy/manifest.yaml`,
+>   `#15150`), and the declaration was owed here.
+> - **§5 Event Kind Vocabulary — `decision` is a LIFECYCLE-BEARING event: the process, not the instant of choosing.**
+>   It carries `startedAt`/`endedAt` and an `outcome` slot (the selected option's id, or the literal `none`), and its
+>   `status` word is one of the four lifecycle words. The **five-row table** of legal `(endedAt, outcome, word)`
+>   combinations is the authority (`lifecycle_vocabulary.decision_state_violation`, enforced at the write door by
+>   `live.refuse_event_lifecycle_state`), and the **reads key on the FIELDS, never the word**: not finished =
+>   `endedAt` absent; finished = `endedAt` set; concluded = set **and** an outcome recorded; ended without an
+>   outcome = set and no outcome. The word cannot tell a concluded decision from an open one — both read `live`.
+>   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
+>   per-decision, never a global flag on the entity.
+>
+> **What was deleted, and what replaced it.** §4.5's history block was replaced by three sentences; the two
+> rationale blocks and the old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal narration
+> and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word like every
+> knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a `decision`
+> additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block (`The decision
+> lifecycle is a departure from An Event is a dated fact`) restated the rule the table above it already states, so
+> it is gone. The old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal
+> dogfooding, there is nothing to migrate, and the handling stays in the code's own comment where it belongs. The
+> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
+> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
+> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
+> the three sentences above are the approved replacement.
+>
+> **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
+> model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
 
 ---
 
