@@ -23761,7 +23761,23 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         # treadmill as enumerating step labels, one level down. The allow-list below is what makes
         # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
         # unable to hide one.
-        sibling_code = _executable(sibling_run)
+        # ⛔ `shell:` IS CODE, and it was the one channel the arms below did not read. The sink scan
+        # above already grades the WHOLE step (run + every non-`run` field), because a hook does not
+        # have to sit in `run:`. The git and write arms were fed `run:` alone, so
+        #
+        #     shell: git restore --source=origin/main docs/evidence/
+        #     run: echo ok
+        #
+        # was GREEN: the runner executes `shell:` as a command TEMPLATE (`{0}` is the script), so a
+        # sibling restored the evidence corpus the gate measures without a byte of `run:` changing
+        # (measured, review pass 20 — that step, and `bash -e {0} && /usr/bin/git checkout origin/main
+        # -- docs/evidence/`, were both certified by this test AND by the whole 515-test file; the
+        # retired digest pin DID refuse them, so this is coverage the deletion dropped and the
+        # properties did not restore). Only `run:` and `shell:` are graded, because those are the two
+        # fields GitHub EXECUTES — a step NAME or an `env:` VALUE is not a command, and grading them
+        # would be a false block.
+        sibling_code = _executable(
+            sibling_run + "\n" + str(step.get("shell") or ""))
         subs = _git_subcommands(sibling_code)
         mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
         assert not mutated, (
@@ -23888,6 +23904,48 @@ def test_the_sibling_write_arm_grades_every_write_spelling():
         got = _sibling_write_targets(_executable(body))
         assert got == expected, (
             f"the sibling-write arm must grade {body!r} as {expected}, got {got}")
+
+
+def test_a_sibling_shell_field_is_graded_as_code(monkeypatch):
+    """⛔ `shell:` IS A COMMAND, NOT METADATA — grading `run:` alone certifies it unread.
+
+    The runner executes a step's `shell:` as a TEMPLATE around the script (`{0}`), so
+
+        shell: git restore --source=origin/main docs/evidence/
+        run: echo ok
+
+    restores the evidence corpus the gate measures with no byte of `run:` changed. Measured on this
+    file (review pass 20): that step, and `bash -e {0} && /usr/bin/git checkout origin/main --
+    docs/evidence/`, were certified by the sibling arms and by the whole 515-test file — while the
+    RETIRED digest pin refused them, so this is coverage the deletion dropped and the replacement
+    properties did not restore. The sink scan in the same loop already grades every non-`run` field,
+    which is what makes the asymmetry an oversight rather than a decision.
+
+    WHY IT IS COMMITTED, not just fixed: `python-ci.yml` contains no such `shell:`, so the arm's only
+    other caller can never exercise the refusal — an unexercised refinement is indistinguishable from
+    its absence (the lesson review pass 19 measured: four reverts, four `1 passed`). Hence the
+    in-memory mutation here: the workflow object is rebuilt per case and the loader is patched, so no
+    byte of the real file moves.
+    """
+    base_wf = _load_python_ci()
+    # `shell:` value -> must the guard REFUSE it? `bash` and `bash -e {0}` are the legitimate forms
+    # a step actually uses; everything else here is the declared class (git itself).
+    contract = {
+        "git restore --source=origin/main docs/evidence/": False,
+        "bash -e {0} && /usr/bin/git checkout origin/main -- docs/evidence/": False,
+        "bash": True,
+        "bash -e {0}": True,
+    }
+    for shell, legitimate in contract.items():
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(
+            1, {"name": "decoy", "run": "echo ok", "shell": shell})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
 
 
 def test_required_gate_covers_the_long_legs():
