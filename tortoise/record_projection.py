@@ -343,6 +343,18 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # STORE, not a projection, and a record view of it would resurrect the shape
     # on a rebuild — the `#4664` invariant the table's own COMMENT states.
     "20261201000001_record_graph_event.sql",
+    # #13103 — the GIN indexes the RECORD-SERVED LEXICAL SET READ needs
+    # (`tortoise/record_text.py`). It contributes no COLUMN, no refusal and no
+    # policy: two expression indexes per table and nothing else. It is listed for
+    # the registry reason this tuple's header states — `pyproject.toml`'s
+    # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
+    # `tests/test_9231_record_migrations_trigger.py`'s reverse direction — AND
+    # because the index is what decides whether the fault-in read is a GIN scan
+    # or a sequential scan over the tenant's whole population. ⛔ It does NOT move
+    # the text index: `SEARCH-ARCHITECTURE.md` §6.2 is unchanged, the graph's
+    # `db.idx.fulltext` leg is still primary, and these indexes live in Postgres
+    # and are reached only by the tail that fills what the graph could not answer.
+    "20261206000001_record_text_search_index.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

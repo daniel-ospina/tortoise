@@ -487,6 +487,31 @@ RECORD_REAPPLY_EXCLUDED: dict[str, str] = {
     "20261025000002_record_source_canonical_index.sql":
         "index only — no column, refusal or policy; the readers parse files, and a "
         "container without it is slower, not wrong",
+    # #13103's `*_text_fts_13103` GIN indexes, classified on the SAME axis as the
+    # entry above and for the same reason: it contributes NO column, NO refusal and
+    # NO policy, and every reader in this tree parses the migration FILES — so a
+    # container that never applies it reads IDENTICALLY and writes the same rows.
+    # What it changes is the PLAN of `tortoise/record_lexical.py`'s set read: the
+    # migration's own measurement is 139.7 ms without the index against 0.7 ms with
+    # it (on 30,003 rows, one tenant), so a container without it gets a slow tail
+    # that the leg's budget can decline on — slower, not wrong, which is the
+    # failure class this dict is NOT for (a column/refusal/policy the readers emit
+    # and the container lacks).
+    # ⛔ AND THE MIDDLE STATE IS UNREACHABLE THROUGH THIS PATH, which is why the
+    # exclusion does not leave a trap: the `ANALYZE` is load-bearing (the migration
+    # measures the index WITHOUT statistics at 146.8 ms — slower than no index at
+    # all), but a container that predates this file has NEITHER the indexes NOR
+    # their statistics, and a container that has taken it got both in one
+    # transaction. No path here produces indexed-but-unanalysed.
+    # ⚠️ `CREATE INDEX IF NOT EXISTS` + `ANALYZE` would also be re-apply safe — the
+    # exclusion is the honest classification, not a statement that re-applying
+    # would break. It is excluded rather than re-applied because `ANALYZE` on every
+    # `_ensure_record_schema()` call is a cost with nothing to buy: the search plan
+    # is the only thing it changes.
+    "20261206000001_record_text_search_index.sql":
+        "index only (+ ANALYZE) — no column, refusal or policy; the readers parse "
+        "files, and a container without it is slower (139.7 ms vs 0.7 ms measured), "
+        "not wrong",
 }
 
 #: The minimum Supabase-shaped substrate the record migrations need: the three
