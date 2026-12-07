@@ -801,7 +801,7 @@ version: 1
 # IS `_carry_row_claims`' READING OF THIS BLOCK: over
 # THIS header it returns TWO entries, and they are different KINDS — one CARRYING
 # (`test_14371_offline_embed_json.py` at `2.0`) and one ABSENCE
-# (`test_00_request_budget.py` carries NO row) — both of which the arm grades; the
+# (`e2e/hosted/test_00_request_budget.py` carries NO row) — both of which the arm grades; the
 # `#15170` row is in the map but spelled with no carry-shaped claim, so it is NOT a third. Both readings are of the same
 # block, and the difference between them is the point: a set difference counts MEMBERS, a carry
 # claim counts SENTENCES (measured on the header the grader itself reads). ⛔ An earlier cut named `['test_15144_filing_discipline.py']` as the
@@ -1028,10 +1028,10 @@ version: 1
 # The registrations the reading above counts are `main`'s, and the map DISTINGUISHES an explicit
 # row from a default: #14409's `tests/test_14371_offline_embed_json.py` carries an explicit `2.0`
 # `durations` row, #14471's `tests/test_13526_quota_refusal_figures.py` now carries one too (the
-# 2026-12-07 sweep ADDED it — no figure quoted: a weight beside a sweep-rewritten row re-stales), and `tests/test_00_request_budget.py` carries NO row — no pool.
-# ⛔ THAT PATH IS THE FULL ONE ON PURPOSE: the file lives at `tests/e2e/hosted/`, and a bare
-# `tests/test_00_request_budget.py` resolves to nothing (measured: `git ls-files | grep request_budget`
-# returns only the `e2e/hosted` path), so a reader checking the citation would find no file.
+# 2026-12-07 sweep ADDED it — no figure quoted: a weight beside a sweep-rewritten row re-stales), and `tests/e2e/hosted/test_00_request_budget.py` carries NO row — no pool.
+# ⛔ THAT PATH IS SPELLED IN FULL ON PURPOSE: the file lives under `tests/e2e/hosted/`, so a bare
+# `tests/test_00_request_budget.py` resolves to nothing (`git ls-files | grep request_budget` returns
+# only the `e2e/hosted` path) and a reader checking the citation would find no file at all.
 # ⛔ THE REST OF THAT SENTENCE HAS SINCE BEEN MEASURED, which is why no weight is quoted for the
 # files it named. A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the
 # reading the sampled run produced the first time it measures that file, so #14434's
