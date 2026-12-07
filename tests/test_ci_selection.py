@@ -9030,15 +9030,15 @@ def test_shard_labels_are_a_superset_when_s_changes():
 #: and the count is left to whoever re-derives it. A promise in prose is not a
 #: guard, so the sentence is graded against the live emission here instead.
 #:
-#: Shard names are read in BOTH spellings this map uses — an explicit list (`f, h`)
-#: and a range (`a–e`) — and the count may be a word (`nine`) as the surrounding prose
-#: prefers. A guard that only reads one spelling turns the other into an unread claim,
-#: which is how the sibling head-total guard above became inert three times.
+#: The count may be a word (`nine`) as the surrounding prose prefers; a guard that
+#: only reads digits turns the word into an unread claim, which is how the sibling
+#: head-total guard above became inert three times. ⛔ The name-EXPANSION half
+#: (`a–e` as a range) went with the emission guard retired under `AGENTS.md`'s
+#: artifact rule — no live arm parses a shard-name list any more.
 _EMISSION_COUNT_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
-_EMISSION_RANGE_RE = re.compile(r"(?P<lo>[a-z])\s*[\u2013\u2014-]\s*(?P<hi>[a-z])")
 #: A PER-FILE shard letter: a file named, then a `shard`/`bin`/`half` word, then one letter.
 #: The letter is a measurement of the greedy packer, so it rots on EVERY fold — measured
 #: 2026-11-24 on this PR: one sweep deleted seven of eight false letters from the block and
@@ -9457,22 +9457,6 @@ def _row_claims(header: str) -> list[str]:
     return sorted(found)
 
 
-def _emission_names(phrase: str) -> set[str]:
-    """Expand a shard-name phrase: `a–e, i, j` -> {a,b,c,d,e,i,j}."""
-    names: set[str] = set()
-    for part in phrase.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        span = _EMISSION_RANGE_RE.fullmatch(part)
-        if span:
-            names |= {chr(c) for c in range(
-                ord(span.group("lo")), ord(span.group("hi")) + 1)}
-        else:
-            names.add(part)
-    return names
-
-
 def _emission_block_header(manifest_text: str) -> str:
     """The `fast_shards` block, bounded at the key and joined into one string.
 
@@ -9812,8 +9796,8 @@ def test_the_fast_shards_header_block_states_no_span_twice():
     two comment lines in the file, so a line-based `grep` finds its halves and neither the whole.
     Measured: THREE passages arrived twice on the `45dd35ba9a` fold while every arm stayed GREEN: the
     fold applies both parents' hunks, raises no conflict marker, and the duplicated span is prose
-    rather than a shard figure, so `test_the_fast_shards_header_block_states_the_measured_emission`
-    reads the one graded clause and passes. The de-splice rounds used a rule of their own — "no
+    rather than a shard figure, so nothing redded: the clause-grading emission guard was
+    retired later as an artifact pin (`AGENTS.md`), and no surviving arm parses a figure here. The de-splice rounds used a rule of their own — "no
     duplicated non-trivial LINE in the header block" — and it MISSED ALL THREE (measured at that
     fold: 0 duplicate non-trivial lines against 10 repeated spans), because both copies re-wrap onto
     different lines; that rule is graded below instead of remembered.
@@ -10018,6 +10002,11 @@ fast_shards: 11
     assert _repeated_header_spans(balanced), (
         "a spliced block whose quotes are BALANCED must still be reported — otherwise the parity "
         "check has become a way for a spliced header to pass")
+    # ⛔ AND THE BOUND IS FAIL-CLOSED, which was witnessed ONLY by the emission guard retired
+    # under `AGENTS.md`'s artifact rule: without this arm a RENAMED `fast_shards:` key silently
+    # widens the subject from the block to the WHOLE manifest for every guard in this family.
+    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
+        _emission_block_header("fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
 
 
 def test_the_fast_shards_header_block_calls_a_row_only_what_has_one():
@@ -15982,12 +15971,13 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
     partition on a number nobody sampled.
 
-    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): SIX arms red —
-    this one plus `test_the_fast_shards_header_block_states_the_measured_emission`,
-    `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
+    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): these arms red —
+    this one, `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
     `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
     `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
-    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — while
+    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — plus, until it
+    was retired as an artifact pin, `test_the_fast_shards_header_block_states_the_measured_emission`
+    (so a reader re-running this today sees one arm fewer) — while
     `ci_selection.py --integrity` stays GREEN. ⛔ The six NAMES are the figure; the
     pass/skip integers an earlier cut quoted (`6 failed, 505 passed, 1 skipped`) are
     already stale by one skip-vs-pass split — the same run measures
