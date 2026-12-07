@@ -23148,6 +23148,97 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         assert "no leg row named it" in out, out
 
 
+#: Env keys that can hook the INTERPRETER or the SHELL a `run:` body uses, so a step carrying one
+#: exits 0 with the real command never running. A DENY-list, not an allow-list: a legitimate new
+#: variable never has to be re-cut here, and the hooks are named.
+_ENV_HOOKS = ("BASH_ENV", "PATH", "PYTHONPATH", "LD_PRELOAD", "ENV", "SHELLOPTS")
+
+#: The only `if:` forms that do not drop enforcement.
+_ALWAYS_FORMS = (None, "always()", "${{ always() }}")
+
+
+def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
+    """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
+
+    ⛔ THIS REPLACES A 992-LINE DIGEST PIN (#15489). Until 2026-12-06
+    `tests/test_capstone_preregistration_9075.py` compared a sha256 of every step's whole
+    DEFINITION against an allow-list, and so had to be hand re-cut on every legitimate workflow
+    edit: eight re-cuts, two of them only after the allow-list had already left `main` red
+    (`#10206`, `#15475`). Deleting it removed the treadmill — and, with it, the only guard on
+    the properties below, so they are restored HERE as properties: no digest, no literal step
+    list, and therefore no re-cut obligation when a timeout, a comment or a step's name changes.
+
+    The properties, and why each is a silent-green hole rather than tidiness:
+
+      * ONE command at FULL HISTORY. The ordering half compares the pre-registration's
+        add-commit against each evidence log's; on a `fetch-depth: 1` checkout the ancestor does
+        not exist, so the step reports UNPROVABLE rather than evaluating, and a `|| true` /
+        `; exit 0` / `&& …` tail makes the shell's exit code the one CI reads instead of the
+        gate's. The full-history checkout is the whole reason the step lives in this job.
+      * NO SILENCING KNOB anywhere above or on it. `BASH_ENV` is sourced by the non-interactive
+        bash every `run:` uses, a `PYTHONPATH`/`PATH`/`LD_PRELOAD` hook replaces the interpreter,
+        `if:` / `continue-on-error:` / `shell:` / `working-directory:` / `container:` each let
+        the command report success without running — and `python-ci-gate` is the ONE required
+        check, so a silenced aggregate certifies a red leg.
+
+    Non-vacuity is the deleted pin's own parametrization (`#9518`'s 46 cases, each measured to
+    leave the pre-fix pin green and to be refused by name); this file re-checks the two that a
+    digest was the only thing catching — an appended step on the aggregate (below, by count) and
+    an `env:` hook on either job (by `_ENV_HOOKS`).
+    """
+    wf = _load_python_ci()
+    jobs = wf["jobs"]
+
+    gates = [(jid, s) for jid, job in jobs.items()
+             for s in (job.get("steps") or [])
+             if "tools/capstone_preregistration_check.py" in str(s.get("run") or "")]
+    assert len(gates) == 1, (
+        "exactly ONE step may invoke the capstone ordering half — a second copy is a decoy, and "
+        f"then nothing says which one certifies: {[j for j, _ in gates]}")
+    gate_job_id, gate_step = gates[0]
+    gate_job = jobs[gate_job_id]
+    run = str(gate_step.get("run") or "")
+
+    assert "\n" not in run and "\\" not in run, (
+        "the capstone gate step must stay ONE command — a backslash continuation is a second command "
+        f"whose exit code CI reads instead of the gate's: {run!r}")
+    # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
+    # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
+    # anything. Strip the spans, then look for a shell operator on the bare command.
+    bare = re.sub(r"\$\{\{.*?\}\}", "", run)
+    assert not any(tok in bare for tok in ("||", "&&", ";")), (
+        f"no shell operator may follow the gate command (`|| true`, `&& …`, `; exit 0`): {run!r}")
+    assert gate_step.get("if") in _ALWAYS_FORMS, (
+        f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
+    assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        "the gate step may carry NO silencing key (`env:`, `shell:`, `working-directory:`, "
+        f"`continue-on-error:`): {sorted(gate_step)}")
+
+    checkouts = [s for s in (gate_job.get("steps") or [])
+                 if str(s.get("uses") or "").startswith("actions/checkout")]
+    assert any(str((s.get("with") or {}).get("fetch-depth")) == "0" for s in checkouts), (
+        f"`{gate_job_id}` must check out at `fetch-depth: 0` — on a shallow clone the ordering "
+        f"half reports UNPROVABLE instead of evaluating: {[s.get('with') for s in checkouts]}")
+
+    for jid, job in (("workflow", wf), (gate_job_id, gate_job), ("python-ci-gate", jobs["python-ci-gate"])):
+        assert not job.get("defaults"), (
+            f"`{jid}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
+        hooks = sorted(set(job.get("env") or {}) & set(_ENV_HOOKS))
+        assert not hooks, f"`{jid}` carries a hook key at job scope: {hooks}"
+        assert not job.get("container"), f"`{jid}` must not run in a `container:` (it replaces the image)"
+
+    aggregate = jobs["python-ci-gate"]
+    assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
+        "the required aggregate must stay ONE step (see the count assertion in "
+        f"`test_drift_gate_cannot_skip_the_test_matrix`): {[s.get('name') for s in aggregate.get('steps') or []]}")
+    step = aggregate["steps"][0]
+    assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        f"the aggregate step may carry NO silencing key: {sorted(step)}")
+    hooks = sorted(set(step.get("env") or {}) & set(_ENV_HOOKS))
+    assert not hooks, f"the aggregate step carries a hook key: {hooks}"
+
+
+
 def test_required_gate_covers_the_long_legs():
     """#5219: the required check must OBSERVE every shard it certifies.
 

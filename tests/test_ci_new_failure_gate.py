@@ -62,10 +62,11 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #: and did so with a pin (`tests/test_capstone_preregistration_9075.py`, #9075: "a
 #: step in that job can export `BASH_ENV` and make the required check exit 0 over a
 #: red leg") until that CI-shape pin was deleted as a re-cut treadmill. The property
-#: is unchanged, and its live owner is `tests/test_ci_selection.py`'s ONE-step aggregate
-#: assertion (the aggregate must stay a single `run:` step, so nothing can be appended to
-#: it); this digest is the second half, and it covers a DIFFERENT file (the verdict's
-#: author, not the workflow step). The blocking path is
+#: is unchanged, and its live owner is
+#: `tests/test_ci_selection.py::test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced`
+#: (that test refuses an `env:`/`shell:`/`continue-on-error:` hook on the aggregate's one
+#: step, and a second invoking step anywhere); this digest is the second half, and it covers
+#: a DIFFERENT file (the verdict's author, not the workflow step). The blocking path is
 #: pinned by execution (the `_decision_stub` cases below run in CI), so this digest is
 #: the second half: it makes every edit to the verdict's author DELIBERATE rather than
 #: silent, which is the property the `core` leg alone cannot give (`core` runs in the

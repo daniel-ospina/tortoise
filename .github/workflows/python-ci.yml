@@ -5383,7 +5383,7 @@ jobs:
   #     it carries NO checkout and NO tooling — a step that runs repo code there would
   #     be the first — that is why a step list was ever pinned (a step there can export
   #     `BASH_ENV` and make the required check exit 0 over a red leg). The byte-digest copy
-  #     was deleted as a treadmill; `test_ci_selection.py`'s ONE-step assertion remains;
+  #     was deleted as a treadmill; `test_ci_selection.py` covers those PROPERTIES now;
   #   * the verdict needs a checkout of THIS repo and of a PINNED agent-infra, and
   #     giving the aggregate those steps is exactly the surface that rule refuses.
   # So the aggregate consumes this job as one more need, and treats ITS result as the
