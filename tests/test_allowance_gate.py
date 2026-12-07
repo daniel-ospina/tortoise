@@ -311,7 +311,15 @@ def test_each_dimension_gates_the_doors_that_move_its_own_meter():
     # that door spends no tokens, and a cap that blocks an unrelated write is the
     # anti-pattern the door principle refuses to build.
     assert "points" not in by_dim["capture_extraction"]
-    assert "sessions" not in by_dim["graph_storage"]
+    # ⛔ #13134 FLIPPED THIS LINE, DELIBERATELY. ``graph_storage`` now DOES gate
+    # ``sessions``: the capture lane writes graph bytes, so leaving that door out
+    # made the armed cap walkable past (the gate returns before the meter read for
+    # an undeclared resource). The token dimension's isolation is what this test
+    # protects and it is unchanged; the graph dimension's width is #13134's own
+    # reviewed change, pinned by `tests/test_13134_capture_cache_fold.py` (both
+    # arms of it) and by `tests/test_13829_cache_cap_at_fold.py`'s door-set pin.
+    assert by_dim["graph_storage"] == frozenset(
+        {"points", "documents", "sessions"})
     assert "sessions" not in by_dim["postgres_storage"]
 
     # configured + a reading over the cap, on the CAPTURE door → refused
