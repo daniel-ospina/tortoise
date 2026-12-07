@@ -23295,10 +23295,11 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
     expression), so the guard carries no re-cut obligation for ordinary maintenance.
 
-    The shell-EXPANSION family was measured separately — a `#` at two positions (which truncated the
-    executed argv while this test read the raw text and stayed GREEN), `$(printf -- '--no-git')`, a
-    backtick, `${IFS}`, `$X` and `${X}`: all seven now RED, and the legitimate edits above still
-    GREEN.
+    The shell-EXPANSION family was measured separately, and every route in it is refused by ONE
+    character rule rather than by a spelling list — a `#` at two positions, `$(printf --
+    '--no-git')`, a backtick, `${IFS}`, `$X`, `${X}`, BRACE expansion (`{-,-}-no-git`, which needs
+    no `$` and handed the tool `--no-git --no-git` with `run_order_claim = UNVERIFIED` and exit 0)
+    and pathname expansion (`-*`): all RED, and the legitimate edits above still GREEN.
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23351,19 +23352,31 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         "no shell comment may sit in the gate command — bash drops the rest of the line, so every "
         "argument after the `#` is gone while this test still grades it: "
         f"{run!r}")
-    # ⛔ AND NO OTHER EXPANSION EITHER. `#` is not the only way bash builds an argv the text does
-    # not spell: `$(printf -- '--no-git')` hands the tool `--no-git` while this test reads a
-    # `$(…)` it cannot resolve, and `$X` / `${IFS}` do the same the moment such a variable exists
-    # in the runner's environment (measured: both spellings GREEN before this line). The one
-    # `${{ … }}` expression the command carries is RENDERED BY GITHUB before bash sees anything,
-    # and it is stripped into `bare` above, so refusing every remaining `$` (and a backtick, which
-    # needs no `$`) costs the legitimate command nothing and closes the class by construction
-    # instead of by enumerating the shells' expansions.
-    assert "$" not in bare and "`" not in bare, (
-        "the gate command may carry NO shell expansion — `$(…)`, `${…}`, `$VAR` and a backtick "
-        "each let bash execute an argv this test never grades (measured: `$(printf -- '--no-git')` "
-        "runs `--no-git`). The `${{ … }}` base fallback is GitHub-rendered and is stripped before "
-        f"this check: {run!r}")
+    # ⛔ AND NO EXPANSION OF ANY OTHER KIND EITHER — this is a CHARACTER rule, not a `$` rule.
+    # Every shell expansion can build an argv the text does not spell, and refusing them one
+    # spelling at a time is the enumeration trap this whole PR exists to retire. Measured on this
+    # very assertion, one pass apart:
+    #   * `$(printf -- '--no-git')` / `$X` / `${IFS}` / a backtick — RED only once `$` and the
+    #     backtick were refused (a `$`-only rule was GREEN on `$X`, which inserts `--no-git` the
+    #     moment any env var of that name holds it);
+    #   * `{-,-}-no-git` — GREENS a `$`-only rule and hands the tool `--no-git --no-git`: BRACE
+    #     expansion is textual and needs no `$`, and `store_true` accepts the duplicate, so the
+    #     real check ran with `run_order_claim = UNVERIFIED (--no-git)` and exited 0;
+    #   * `-*` — pathname expansion, GREEN the same way the moment a decoy `--no-git` file exists.
+    # So the rule is: the gate command is a LITERAL argv. The one `${{ … }}` expression it may
+    # carry is RENDERED BY GITHUB before bash sees anything and is stripped into `bare` above;
+    # what remains may hold no character bash treats specially. `=`, `-`, `.`, `/`, `:`, the
+    # quotes and the space stay legal (`--dir=VALUE` and the quoted base are both legitimate), and
+    # every refused character is one no `--dir`/flag/ref argument ever needs.
+    _special = sorted(set(bare) & set("$`{}*?[]()<>~!#;&|"))
+    assert not _special, (
+        "the gate command must be a LITERAL argv — no parameter/command substitution (`$`, "
+        "backtick), no brace expansion (`{`, `}`), no pathname expansion (`*`, `?`, `[`, `]`), no "
+        "process substitution or redirection (`(`, `)`, `<`, `>`), no tilde. Each can make bash "
+        "execute an argv this test never grades: measured `{-,-}-no-git` runs `--no-git "
+        "--no-git` and the tool then reports `run_order_claim = UNVERIFIED` and exits 0. The "
+        f"`${{{{ … }}}}` base fallback is GitHub-rendered and is stripped before this check: {_special} "
+        f"in {run!r}")
     ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
     assert not ops, (
         "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
