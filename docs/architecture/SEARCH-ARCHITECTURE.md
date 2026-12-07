@@ -556,9 +556,10 @@ a restore the way the vector index did, then the window is a feasibility questio
 does block, and it is the CHEAPER index:** `docs/evidence/13103-m4-index-block-matrix/` measures all four arms
 on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander issuing a real query on a
 **different graph**. At 20 000 nodes the other tenant is blocked **319.0 ms** by the kept fulltext index
-against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks **1 870.3 ms** — **5.9×** more on the same
-engine and payload by block (its RESTORE is **0.346 s** against **1.887 s**, **5.5×**; at 90 000 the pair is
-**7.6×** by block, **7.4×** by restore, where fulltext blocks **1 566.5 ms**) — and the two costs **add**
+against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks
+**1 870.3 ms** — **5.9×** more on the same engine and payload by block (its RESTORE is **0.346 s** against
+**1.887 s**, **5.5×**; at 90 000 the pair is **7.6×** by block, **7.4×** by restore, where fulltext blocks
+**1 566.5 ms**) — and the two costs **add**
 (**2 308.0 ms** with both, against **2 164 ms** for the sum of the parts less the 69 ms floor — mildly
 super-additive, +6.7 %, never multiplicative). So the pause the window keeps is a **tail-latency
 event, not an outage**, and it is a scheduling rule (§7's admission-control row, and `12766`'s §7 point 4: it
