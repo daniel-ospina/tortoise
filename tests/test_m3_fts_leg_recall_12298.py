@@ -1513,7 +1513,7 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # lines. ⛔ These three moved AGAIN by `+47` when `#15496` (the `#15195` choice-set
     # engine) inserted into `projection/__init__.py`: `21647` -> `21694`, `22090` ->
     # `22137`, `22532` -> `22579`, each re-derived with `grep -nF` on this tree. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15175 by the same insertion; that number is
+    # capstone probe cites — moved 15175 -> 15215 by the same insertion; that number is
     # HISTORY now: the probe cites the FRAGMENT (`docs/evidence/7949-capstone/probes/capstone_measure.py`). The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
