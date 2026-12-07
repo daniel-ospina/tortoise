@@ -187,10 +187,10 @@ version: 1
 # and is re-attributed here — beside THIS delta's own ONE added member,
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# packs seven shards at 946.2 s (a, c, d, e, f, g, i) and five at 946.1 s (b, h, j, k, l), so
+# `ceil(946.2/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
+# (1920 / 946.2 = 2.0292) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -790,7 +790,7 @@ version: 1
 # IS `_carry_row_claims`' READING OF THIS BLOCK: over
 # THIS header it returns TWO entries, and they are different KINDS — one CARRYING
 # (`test_14371_offline_embed_json.py` at `2.0`) and one ABSENCE
-# (`test_13526_quota_refusal_figures.py` carries NO row) — both of which the arm grades; the
+# (`test_00_request_budget.py` carries NO row) — both of which the arm grades; the
 # `#15170` row is in the map but spelled with no carry-shaped claim, so it is NOT a third. Both readings are of the same
 # block, and the difference between them is the point: a set difference counts MEMBERS, a carry
 # claim counts SENTENCES (measured on the header the grader itself reads). ⛔ An earlier cut named `['test_15144_filing_discipline.py']` as the
@@ -1016,8 +1016,8 @@ version: 1
 #
 # The registrations the reading above counts are `main`'s, and the map DISTINGUISHES an explicit
 # row from a default: #14409's `tests/test_14371_offline_embed_json.py` carries an explicit `2.0`
-# `durations` row, while #14471's `tests/test_13526_quota_refusal_figures.py` carries NO row and
-# takes `DEFAULT_FAST_WEIGHT` by default.
+# `durations` row, #14471's `tests/test_13526_quota_refusal_figures.py` an explicit `0.2` one (the
+# 2026-12-07 sweep ADDED it), while `tests/test_00_request_budget.py` carries NO row — no pool.
 # ⛔ THE REST OF THAT SENTENCE HAS SINCE BEEN MEASURED, which is why no weight is quoted for the
 # files it named. A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the
 # reading the sampled run produced the first time it measures that file, so #14434's
