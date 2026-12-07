@@ -25144,71 +25144,165 @@ class TestCssDesktopReachAndSpecificity:
     def test_the_growth_reader_separates_a_growing_cta_from_a_sized_one(self):
         """`_sizing_takes_the_slack` must red GROWTH and permit a definite size.
 
-        Unlike every other reader in this class this one has to decide between
-        two spellings that look alike — `height: 100%` (the size is derived from
-        the card, so the CTA's top moves to the card's content bottom and the
-        baselines split) and `height: 3rem` (the same box on all four cards, so
-        the tops stay equal). A reader that refused both would red a correct
-        page, and one that refused neither is the fail-open found at
-        `bc6525269cba`; `TestProductTeamsPricingCardCtaBaseline` carries the
-        browser measurement, and this row pins the DECISION on the page text.
+        COLLAPSED to one case per MEMBER OF THE READER'S DECLARED SETS (#14948).
+        This row used to drive 25 declaration spellings through 3 selector
+        templates — 75 cases, each re-reading and re-parsing the whole page,
+        which pinned the reader's entire CSS-spelling taxonomy rather than the
+        decision it exists to make, and measured **71.53 s** on this box at
+        `b3d19b63e4` (a quiet 16-core host; the 946 s in #14690 does NOT reproduce
+        here — it was taken under severe contention elsewhere, and re-measuring it
+        is what the PR body records). What the BEHAVIOUR is: the two property sets
+        the reader declares (`GROW_PROPS`, `CONTAINER_RELATIVE_BLOCK_SIZE_PROPS`)
+        must each be refused through EVERY member, and the measured-equivalent
+        declarations must still be permitted. The grain is deliberately the
+        member, not the family: a narrowing that drops `min-block-size` from the
+        tuple is a real regression (a page writing `.btn { min-block-size: 100% }
+        renders the three-baseline split #13645 reported) and only a per-member
+        case can see it. What is NOT pinned any more is the cross-product with
+        selector templates, and a second spelling of a member that is already
+        covered by its tuple entry — with the flex shorthand's own parser
+        branches AND the `calc()` value kept, one coarse case per outcome
+        (#14948 review P1).
 
-        Both arms are non-vacuous by construction: every refused mutant is
-        first shown to really reach the CTA through `_css_reaching_decls` with
-        the property it declares, and every permitted one is shown to reach it
-        too — so "not an offender" cannot pass on a rule the reader never saw.
+        ⛔ NOT COVERED ELSEWHERE, stated because an earlier draft of this
+        docstring claimed otherwise (review P2): `TestProductTeamsPricingCardCtaBaseline`
+        does NOT red on these mutants. Its slack row asserts only that the SHIPPED
+        page has no offender (`_cta_takes_the_slack_by_sizing(page) == []`), so it
+        never sees a mutant this row injects; and `_cta_takes_the_slack_by_sizing`'
+        own measurement table records the verdict of the NINE rows that class held
+        at `bc6525269cba` on the mutations below, all GREEN — it holds eleven
+        today, and the table's 11 mutations plus its 11 controls are a STRICT
+        SUPERSET of this row's cases apart from three, which carry no recorded
+        browser verdict and are decided at the reader's documented rule
+        instead: `height: calc(100% - 2rem)`, `flex-basis: 50%`, and
+        `flex-grow: auto`. Nor could the
+        class stand in: NO row in it applies a mutant at all
+        (none calls `_page_with`), so every one of them reads the shipped page.
+        The browser
+        measurements quoted here were taken out of band (1440x900, headless
+        Chromium, page restored byte-identically) and no browser runs in CI, so
+        this row IS the guard for the reader's decision.
+
+        Both arms are non-vacuous by construction: every case is first shown
+        to really reach the CTA through `_css_reaching_decls` with the property
+        it declares, so "not an offender" cannot pass on a rule the reader
+        never saw.
         """
-        reaching = (
-            ".pricing-card .btn { %s }",
-            ".pricing-grid .btn { %s }",
-            ".pricing-card > .btn { %s }",
-        )
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
             # are the three-baseline split, the permitted rows leave all four
-            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`).
-            (("flex: 1", True), ("flex: auto", True),
-             ("flex: 1 1 0%", True), ("flex: 0 0 100%", True),
-             ("flex-grow: 1", True), ("flex-grow: 0.5", True),
-             ("flex-basis: 100%", True), ("flex-basis: 50%", True),
-             ("height: 100%", True), ("height: calc(100% - 2rem)", True),
-             ("block-size: 100%", True), ("min-height: 100%", True),
-             ("min-block-size: 100%", True),
-             ("flex: none", False), ("flex: initial", False),
-             ("flex: 0 1 auto", False), ("flex-grow: 0", False),
-             ("flex-basis: auto", False), ("flex-basis: 0%", False),
-             ("flex: 0 1 0%", False), ("height: 3rem", False),
-             ("height: 50vh", False), ("min-height: 0%", False),
-             ("max-height: 100%", False), ("inline-size: 100%", False))
+            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). THREE
+            # EXCEPTIONS, stated rather than implied — this header said ONE, then
+            # TWO, and every added arm re-derived the count (#14948 review P2):
+            #
+            #   `height: calc(100% - 2rem)`, `flex-basis: 50%` and
+            #   `flex-grow: auto` carry NO browser verdict. None is in that
+            #   measurement table. ⛔ The COUNT is the fragile part — it has now
+            #   been wrong once per arm added. The durable statement is the one
+            #   in the docstring above: the table and its controls are a STRICT
+            #   SUPERSET of the cases, so ANY case not named here is
+            #   browser-measured. Add an arm with no verdict and this list must
+            #   grow; that is the check, and it is cheaper than a re-count.
+            #
+            # The three are here because `_is_nonzero_percentage`'s docstring and
+            # tuple rule (and, for `flex-grow`, the fail-closed arm) claim those
+            # spellings; they are the only arms that hold each predicate either
+            # side of its boundary, and dropping them re-opens `!= 0.0` ->
+            # `== 100.0`, a `calc()`-inert scan, and a fail-OPEN on an
+            # unreadable `flex-grow`.
+            # One per member of each declared set, so the sets are pinned whole.
+            ("flex: 1", True),                 # GROW_PROPS: flex
+            ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
+            # The `flex-grow` family's OWN fail-closed arm (#14948 review P2):
+            # `_sizing_takes_the_slack` returns True on a value it cannot read
+            # (`float(bare)` -> ValueError), and that is the same direction the
+            # `flex` branch takes for `auto`. Without this case a mutant turning
+            # that `except ValueError: return True` into `return False` stays
+            # GREEN in this row and every other one — an unreadable grow value
+            # would be silently PERMITTED, the fail-open direction the reader's
+            # docstring (:7299, "any non-zero value grows") refuses. `auto` is
+            # not a legal `flex-grow` value; it is here because invalid CSS is
+            # exactly what the fail-closed arm exists for.
+            ("flex-grow: auto", True),
+            # The SUB-BOUNDARY representatives (#14948 review P1). The rule is
+            # "ANY non-zero value grows" (:7299) and "a NON-ZERO percentage"
+            # (:7275), and a table holding only 1 and 100% cannot see either
+            # narrowing: `> 0` -> `>= 1` and `!= 0.0` -> `== 100.0` both left the
+            # whole row GREEN. `flex-grow: 0.5` is browser-measured (it re-splits
+            # the tops, in `_cta_takes_the_slack_by_sizing`'s table);
+            # `flex-basis: 50%` carries NO browser verdict and is decided by the
+            # reader's documented percentage rule, like the `calc()` arm below.
+            ("flex-grow: 0.5", True),
+            ("flex-basis: 100%", True),        # CONTAINER_RELATIVE: flex-basis
+            ("flex-basis: 50%", True),         # sub-100%: "any NON-ZERO percentage"
+            ("height: 100%", True),            # CONTAINER_RELATIVE: height
+            # The value carries a FUNCTION. `_is_nonzero_percentage` is an
+            # unanchored `_PERCENT_RE.finditer` over the RAW value, and its own
+            # docstring claims exactly this spelling (`calc(100% - 2rem)`
+            # included) — a claim that holds only while that scan stays
+            # unanchored. `height: 100%` reaches the same scan, so what this arm
+            # adds is the only case in the row whose value carries `(`: measured,
+            # a mutant that treats such a value as inert flips EXACTLY this case
+            # and no other (#14948 review P1). Drop it and a reader that stops
+            # seeing a percentage inside a function loses its only guard.
+            ("height: calc(100% - 2rem)", True),
+            ("block-size: 100%", True),        # CONTAINER_RELATIVE: block-size
+            ("min-height: 100%", True),        # CONTAINER_RELATIVE: min-height
+            ("min-block-size: 100%", True),    # CONTAINER_RELATIVE: min-block-size
+            # The flex SHORTHAND's two remaining outcomes (#14948 review P1).
+            # `grow` is the shorthand's FIRST number, so `none`/`initial` decide
+            # by keyword and `1` returns at `grow > 0`; these are the only arms
+            # that reach the two lines below `flex: 1` — an unreadable `auto`
+            # fails CLOSED (`grow is None`), and a ZERO grow with a percentage
+            # basis still grows (the `tokens[1:]` scan). Without them a mutant
+            # that deleted either line stayed GREEN here and in every other row.
+            ("flex: auto", True),             # grow is None → fail closed
+            ("flex: 0 0 100%", True),         # zero grow, percentage basis → grows
+            ("flex: 0 1 0%", False),          # zero grow, inert zero basis
+            # The other direction: an over-refusal reds a correct page, so each
+            # measured-equivalent spelling keeps an arm.
+            # `flex: none` and `flex: initial` are the SAME tuple entry
+            # (:7303) and each needs its own arm: `initial` is the CSS keyword
+            # whose omission from the tuple makes a correct page RED, and with
+            # only `none` an `("none",)` mutant stayed GREEN here while it was
+            # RED on `origin/main` — the collapse's one lost permission
+            # (#14948 review P1).
+            ("flex: none", False),
+            ("flex: initial", False),
+            ("flex-grow: 0", False),
+            ("flex-basis: 0%", False),         # the inert zero basis
+            ("height: 3rem", False),
+            ("height: 50vh", False),
+            ("max-height: 100%", False),       # not the CTA's own box size
+            ("inline-size: 100%", False),
         )
-        for template in reaching:
-            for declaration, refused in cases:
-                prop, _sep, value = declaration.partition(":")
-                rule = template % declaration
-                mutated = self._page_with(rule)
-                seen = _css_reaching_decls(mutated, prop.strip(), ".btn")
-                assert (rule.strip("{} ").split("{")[0].strip(), value.strip()) in seen, (
-                    f"`{rule}` does not reach `.btn` through "
-                    f"`_css_reaching_decls` (got {seen!r}), so this arm would "
-                    "be VACUOUS — the reader could not see the declaration "
-                    "under any policy")
-                offenders = _cta_takes_the_slack_by_sizing(mutated)
-                got = any(offender_prop == prop.strip()
-                          and _without_important(offender_value) == value.strip()
-                          for _prelude, offender_prop, offender_value in offenders)
-                assert got is refused, (
-                    f"`{rule}` was expected to be "
-                    f"{'REFUSED' if refused else 'PERMITTED'} by "
-                    f"`_cta_takes_the_slack_by_sizing`, and it was "
-                    f"{'permitted' if refused else 'refused'} "
-                    f"(offenders={offenders!r}). "
-                    + ("A growing CTA, or one sized as a percentage of its "
-                       "card, takes the space `margin-top: auto` needs and "
-                       "re-splits the four baselines (#14406 review round "
-                       "17, measured)." if refused else
-                       "This spelling leaves the four CTA tops EQUAL "
-                       "(measured), so refusing it reds a correct page — a "
-                       "guard a maintainer deletes."))
+        for declaration, refused in cases:
+            prop, _sep, value = declaration.partition(":")
+            rule = f".pricing-card .btn {{ {declaration} }}"
+            mutated = self._page_with(rule)
+            seen = _css_reaching_decls(mutated, prop.strip(), ".btn")
+            assert (".pricing-card .btn", value.strip()) in seen, (
+                f"`{rule}` does not reach `.btn` through "
+                f"`_css_reaching_decls` (got {seen!r}), so this arm would "
+                "be VACUOUS — the reader could not see the declaration "
+                "under any policy")
+            offenders = _cta_takes_the_slack_by_sizing(mutated)
+            got = any(offender_prop == prop.strip()
+                      and _without_important(offender_value) == value.strip()
+                      for _prelude, offender_prop, offender_value in offenders)
+            assert got is refused, (
+                f"`{rule}` was expected to be "
+                f"{'REFUSED' if refused else 'PERMITTED'} by "
+                f"`_cta_takes_the_slack_by_sizing`, and it was "
+                f"{'permitted' if refused else 'refused'} "
+                f"(offenders={offenders!r}). "
+                + ("A growing CTA, or one sized as a percentage of its "
+                   "card, takes the space `margin-top: auto` needs and "
+                   "re-splits the four baselines (#14406 review round "
+                   "17, measured)." if refused else
+                   "This spelling leaves the four CTA tops EQUAL "
+                   "(measured), so refusing it reds a correct page — a "
+                   "guard a maintainer deletes."))
         # The shipped page is not an offender, so the row it backs is a real
         # invariant rather than one the page already violates.
         assert _cta_takes_the_slack_by_sizing(_product_teams_html()) == []

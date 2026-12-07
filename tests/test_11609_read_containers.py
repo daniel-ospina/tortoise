@@ -250,7 +250,20 @@ class TestSearchKnowledge:
             lambda self, tag, _record_reads=True: reached.append(
                 ("_query_points_by_tag", (), {}))
             or [{"id": "point-1"}])
-        kwargs = {"query": "q", "tag": "t", "title": "a title"}
+        # ⛔ Each mode is handed ONLY its own discriminator (#15429): `tag` and
+        # `full_text` are ENUMERATION arms — they cannot apply text, a tag, a
+        # title, a traversal path…, so they REFUSE those rather than answer the
+        # whole population as if the argument had been used. A shared dict of
+        # every mode's kwargs made this case measure the refusal instead of
+        # mode → door reach; the refusal set is pinned where it lives, in
+        # `test_11609_p12_query_destination`.
+        kwargs = {
+            "hybrid": {},
+            "tag": {"tag": "t"},
+            "sessions": {"query": "q"},
+            "entry_points": {"query": "q"},
+            "issue_insight": {"title": "a title"},
+        }[mode]
         sdk.search_knowledge(mode=mode, **kwargs)
         assert [r[0] for r in reached] == [door]
 

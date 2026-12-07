@@ -9025,128 +9025,22 @@ def test_shard_labels_are_a_superset_when_s_changes():
 #: above — re-derive them with that verb rather than trusting them", and the same block
 #: had gone stale before this guard existed (#11298 review cycle 5, #14015, #14296) —
 #: and it has been caught going stale AGAIN since (#14434's and #14220's registrations
-#: each re-packed the bins), which is what this guard is for. ⛔ No tally is carried here
+#: each re-packed the bins), which is what the emission guard was for until it was retired
+#: as an artifact pin under `AGENTS.md`'s artifact rule. ⛔ No tally is carried here
 #: on purpose: the number of times moves with every landing, so the instances are named
-#: and the count is left to whoever re-derives it. A promise in prose is not a
-#: guard, so the sentence is graded against the live emission here instead.
+#: and the count is left to whoever re-derives it. A promise in prose is not a guard, and
+#: the arm that graded that sentence against the live emission is gone — what survives
+#: here is the count-word arm below, which grades ONE carried figure about the block.
 #:
-#: Shard names are read in BOTH spellings this map uses — an explicit list (`f, h`)
-#: and a range (`a–e`) — and the count may be a word (`nine`) as the surrounding prose
-#: prefers. A guard that only reads one spelling turns the other into an unread claim,
-#: which is how the sibling head-total guard above became inert three times.
+#: The count may be a word (`nine`) as the surrounding prose prefers; a guard that
+#: only reads digits turns the word into an unread claim, which is how the sibling
+#: head-total guard above became inert three times. ⛔ The name-EXPANSION half
+#: (`a–e` as a range) went with the emission guard retired under `AGENTS.md`'s
+#: artifact rule — no live arm parses a shard-name list any more.
 _EMISSION_COUNT_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
-_EMISSION_CLAUSE_RE = re.compile(
-    r"(?P<n>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-    r"(?: shards?)? at (?P<est>\d+\.\d) s \((?P<names>[a-z][a-z,\s\u2013\u2014-]*)\)")
-_EMISSION_CEIL_RE = re.compile(
-    r"`ceil\((?P<est>\d+\.\d)/60 x (?P<headroom>\d+(?:\.\d+)?)\)` = (?P<minutes>\d+) m")
-#: The STATED HEADROOM RATIO that sits in the same sentence — `(1680 / 827.6 = 2.0300)`. ⛔ It is a
-#: FOURTH claim in that sentence and it was graded by NOTHING (#14623 review round 29, P3): mutating
-#: `2.0300` to `2.0400` left every `fast_shards`/emission/manifest/integrity arm GREEN (measured, 36
-#: passed). Read here so the ratio is DERIVED like its neighbours rather than asserted once by hand.
-#: Absence is legal (the block's doctrine is GRADED-OR-ABSENT — deleting the parenthetical drops the
-#: claim without falsifying it); a PRESENT ratio must be the one the code computes.
-_EMISSION_RATIO_RE = re.compile(
-    # ⛔ THE CONNECTORS ARE NOT ENUMERATED, because enumerating them only moves the escape to the
-    # next spelling and this arm's job is to grade a FIGURE. Measured on the first two cuts of this
-    # pattern: `/`+`=` only missed `÷` with a FALSE quotient (`52 passed`); adding `÷`/`per`/`≈`
-    # then missed `—`, `→`, `is` and `:` with a FALSE quotient (whole file green, #14623 round 31,
-    # P1). A connector is therefore ANY short non-digit token, which costs nothing: the value
-    # check below is what grades the claim, and an unrecognised connector can no longer make a
-    # false figure unread.
-    # ⛔ The optional `s` is admitted on EVERY operand, including the window (#14623 round 31, P2):
-    # `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures with units stated
-    # consistently — was refused as "a figure nobody reads", a false block on TRUE prose.
-    r"\((?P<window>\d[\d,]*(?:\.\d+)?)\s*s?\s*(?P<sep>[^\d\s]{1,6})\s*(?P<est>\d+\.\d+)\s*s?\s*"
-    r"(?P<rel>[^\d\s]{1,6})\s*(?P<ratio>\d+\.\d+)\s*s?\)")
-#: ⛔ THE SEPARATOR AND THE RELATION ARE OPEN SPELLINGS, not literals. The first cut of the pattern
-#: above admitted only `/` and `=`, so a PRESENT, FALSE ratio re-spelled `(1680 ÷ 827.6 = 2.0400)` —
-#: ONE character — passed every arm (measured, 52 passed; #14623 review round 30, P2). Widening the
-#: separator alone would just move the escape to the next spelling, so it is paired with a SHAPE
-#: detector below: a ratio-shaped parenthetical the reader does not consume REDs as a figure nobody
-#: reads, which is the same no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` closes for shard
-#: sentences. ⛔ The shape requires a DECIMAL ON BOTH SIDES of the relation, so ordinary prose
-#: parentheticals in this block ("(measured at 90.0 s = the row's weight)") do not trip it —
-#: measured: the live block carries exactly ONE such parenthetical, the real ratio.
-#: The two `key: value` figures the same sentence prints beside the derivation —
-#: `` `watchdog_minutes: 28` `` and `` `watchdog_headroom: 2.03` ``. ⛔ THEY WERE GRADED BY NOTHING
-#: (#14623 round 36, P2): mutating either to `29` / `2.04` left the WHOLE FILE green (`503 passed, 1
-#: skipped`), while the two figures BESIDE them (`= 28 m` and `(1680 / 827.6 = 2.0300)`) both RED when
-#: falsified — so the sentence read as fully graded and was not. The block asserts that “a carried
-#: figure reds a required leg instead of shipping”; these ARE carried figures, and nothing redded. Read
-#: here and compared to the live emission, under the same GRADED-OR-ABSENT rule the ratio uses:
-#: deleting them is legal, printing a different number is not.
-#: ⛔ AND THE `key` ITSELF IS GRADED, NOT SPELLED (#14623 round 37, measured). The first cut of this
-#: reader required the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
-#: before the colon — so the SAME figure re-spelled one keystroke away was not merely tolerated, it
-#: was read as ABSENT: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the whole file
-#: GREEN over a falsified figure, which is the "a figure nobody reads is not an absent figure" class
-#: the comment above names. The key is therefore read case-insensitively with whitespace around the
-#: colon admitted (TRUE prose must not be refused for its spacing — that is the false-block twin),
-#: and `_EMISSION_KEY_SHAPE_RE` below is the backstop that refuses a spelling nobody consumed.
-#: ⛔ THE SEPARATOR IS `\W{0,8}`, NOT `\s*:\s*` (#14623 round 37, measured). The colon-only form
-#: still let the SAME figure through under `=` and under the emitted JSON spelling —
-#: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` matched NEITHER the reader nor the
-#: backstop (the backstop carried the same `\s*:`), so a falsified figure passed every arm. A
-#: separator of up to eight non-word characters admits all three without turning the pattern into
-#: a prose matcher. ⛔ RESIDUAL, declared: a key followed by a WORD for its figure
-#: (`watchdog_minutes: twenty-eight`) is not read by the READER, but the backstop catches it — by
-#: design, since an unread figure must RED rather than pass as absence.
-_EMISSION_MINUTES_KEY_RE = re.compile(
-    r"\bwatchdog_minutes\b[^\w()]{0,8}(?P<minutes>\d+)", re.IGNORECASE)
-_EMISSION_HEADROOM_KEY_RE = re.compile(
-    r"\bwatchdog_headroom\b[^\w()]{0,8}(?P<headroom>\d+(?:\.\d+)?)", re.IGNORECASE)
-#: ⛔ THE SHAPE BACKSTOP for the two keys — the sibling of `_EMISSION_RATIO_SHAPE_RE` below, and the
-#: half the round-36 arm was missing. Every occurrence of EITHER key must be consumed by the reader
-#: anchored at the same offset; a re-spelling that is not REDs as a figure nobody reads instead of
-#: passing as absence — INCLUDING a word-spelled figure (`watchdog_minutes: twenty-eight`), which is
-#: why the backstop carries no digit lookahead. The cost, stated: prose that mentions one of these
-#: keys without any figure would RED. MEASURED on this block — `_emission_block_header` on the live
-#: manifest — each key occurs ONCE, and that one mention carries its figure (`watchdog_minutes: 28`,
-#: `watchdog_headroom: 2.03`), so the cost is not paid here. No count is quoted beyond that: a
-#: spelling of the count is still a count nothing grades.
-_EMISSION_KEY_SHAPE_RE = re.compile(
-    r"\bwatchdog_(?P<which>minutes|headroom)\b[^\w()]{0,8}(?=\w)", re.IGNORECASE)
-_EMISSION_RATIO_SHAPE_RE = re.compile(
-    # Anchored on an unambiguous DIVISION SIGN (`/`, `÷`) rather than on a relation glyph: a stated
-    # headroom ratio IS a quotient, so this catches a division statement the reader did not consume
-    # however its relation is spelled. The trailing `[^()]*\d+\.\d+` requires a third figure, so a
-    # bare two-figure parenthetical — the live block carries `(827.4/827.5)` as a shrunk pair with
-    # no relation — does not trip it (measured: exactly ONE shape in the live header, the real
-    # ratio).
-    r"\([^()]*\d+\s*s?\s*(?:/|\u00f7)\s*\d+\.\d+[^()]*\d+\.\d+[^()]*\)")
-#: ⛔ THE RESIDUAL, declared rather than papered over: the reader above takes a ONE-TOKEN connector
-#: (any non-digit run up to six characters), so a ratio re-spelled with a WORDY connector — `(1680
-#: divided by 827.6 equals 2.0300)` — is not consumed, and the shape backstop only fires on a
-#: division SIGN, so that spelling passes as absence. Widening the reader to swallow spaces is what
-#: would turn it into a prose matcher, and every wider cut of it has either missed a glyph (measured:
-#: `÷`, then `—`, `→`, `is`, `:`) or begun refusing TRUE sentences. So the RULE is: a ratio stated
-#: in this block is spaced as `<window> <sign> <est> <sign> <ratio>`; anything else is not graded,
-#: and that is a residual of reading arithmetic with a pattern rather than a property this arm can
-#: keep. Named here so the next round widens it knowingly instead of re-deriving it.
-_EMISSION_RANGE_RE = re.compile(r"(?P<lo>[a-z])\s*[\u2013\u2014-]\s*(?P<hi>[a-z])")
-#: A shard-figure sentence the CLAUSE parser above cannot read: a seconds figure
-#: immediately followed by a shard-name list opener. `_EMISSION_CLAUSE_RE` needs one
-#: decimal place and a closing `)`, so a block can state a figure this guard never
-#: grades — measured 2026-11-23 on the rebase this guard was cut onto: `main`'s cut of
-#: this paragraph spelled "ALL ELEVEN shards at 835.8-835.9 s (a-k; two runs" (a RANGE of
-#: seconds and a semicolon in the name list, so no clause match), the rebase kept BOTH
-#: parents' sentences, and the readable clause was graded while that one was invisible.
-#: A figure nobody reads is the same no-op-gate class as a pattern that matches nothing.
-_EMISSION_UNREAD_SENTENCE_RE = re.compile(r"\d\.\d+\s*s\s*\([a-z]")
-#: A watch-minute DERIVATION, anchored on the OPERAND (`X.X/60`) rather than on a spelling.
-#: `_EMISSION_CEIL_RE` above reads exactly one spelling of it, so any other spelling in the block
-#: is a minute graded by NOTHING — the no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` covers on
-#: the partition side. Measured 2026-11-23 against the real manifest, with the partition untouched:
-#: `` `ceil(837.0/60 * 2)` = 29 m ``, `836.9/60 x 2 → 30 m` and the prose `… rounds 837.0/60 x 2.0
-#: up to 29 m` each kept BOTH rows green while the block claimed two different minutes. A first
-#: attempt matched `[x\u00d7X]` and `=|up to` and was itself spelling-bound (it missed `*`, `→`,
-#: `->`, `=>`), which is why this one anchors on the operand and reads the first `N m` after it.
-_EMISSION_DERIVATION_RE = re.compile(r"(?P<est>\d+\.\d)\s*/\s*60")
-_EMISSION_MINUTE_AFTER_RE = re.compile(r"(?P<minutes>\d+)\s*m\b")
 #: A PER-FILE shard letter: a file named, then a `shard`/`bin`/`half` word, then one letter.
 #: The letter is a measurement of the greedy packer, so it rots on EVERY fold — measured
 #: 2026-11-24 on this PR: one sweep deleted seven of eight false letters from the block and
@@ -9212,10 +9106,6 @@ _HISTORICAL_POOL_CENSUS_RE = re.compile(
 #: PASS; that read the wrong artifact — over the joined header the pre-existing pattern matches.
 _POOL_CENSUS_RE = re.compile(
     r"`fast_pool\(\)`\s+(?:holds|held|carries|carried)\s+\*{0,2}\d+\*{0,2}\s+(?:files|entries)")
-#: How far past an operand its stated minute may sit. The `rounds …/60 x 2.0 up to … m` prose
-#: form (the header's own history clause until #14415 folded it away, reproduced by the fixture
-#: below) puts it 14 characters after the operand.
-_DERIVATION_LOOKAHEAD = 60
 #: A test file the block calls a `durations` ROW. The map's own vocabulary separates a ROW (an
 #: entry in `durations`) from a surface REGISTRATION, and calling a registration a row is a false
 #: claim about the map. ⛔ A registration is an entry on ANY `surfaces` key — `fast_pool()` folds
@@ -9569,22 +9459,6 @@ def _row_claims(header: str) -> list[str]:
     return sorted(found)
 
 
-def _emission_names(phrase: str) -> set[str]:
-    """Expand a shard-name phrase: `a–e, i, j` -> {a,b,c,d,e,i,j}."""
-    names: set[str] = set()
-    for part in phrase.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        span = _EMISSION_RANGE_RE.fullmatch(part)
-        if span:
-            names |= {chr(c) for c in range(
-                ord(span.group("lo")), ord(span.group("hi")) + 1)}
-        else:
-            names.add(part)
-    return names
-
-
 def _emission_block_header(manifest_text: str) -> str:
     """The `fast_shards` block, bounded at the key and joined into one string.
 
@@ -9834,225 +9708,10 @@ def _splice_divergences(header: str) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-def _emission_block_claims(
-        manifest_text: str) -> tuple[dict[float, set[str]], float, int] | None:
-    """Read the `fast_shards` header block's stated emission.
-
-    Returns `{est_seconds -> shard names}`, the `ceil(...)` operand and the minutes it
-    states; `None` when the block (the text above the `fast_shards:` key) states none, or
-    when it carries a correct `ceil(...)` derivation but no partition clause to grade.
-
-    ⛔ It RAISES rather than returning `None` on THREE conditions, so the caller reds with the
-    real reason instead of the generic "states no emission" message: an `AssertionError` if
-    the manifest carries no `fast_shards:` key (the bound would otherwise be the whole map),
-    one if any `ceil(...)` multiplier is not
-    `ci_selection.WATCHDOG_HEADROOM` — the block would then state an arithmetic the code does
-    not perform — and one if an est this block GRADES is derived to a different minute in a
-    spelling `_EMISSION_CEIL_RE` cannot read (so that minute would be graded by nobody). The
-    headroom check runs BEFORE the empty-partition return on purpose, so a
-    wrong multiplier is never reported as an absent sentence.
-    """
-    header = _emission_block_header(manifest_text)
-    groups: dict[float, set[str]] = {}
-    for m in _EMISSION_CLAUSE_RE.finditer(header):
-        names = _emission_names(m.group("names"))
-        raw_n = m.group("n")
-        stated_n = int(raw_n) if raw_n.isdigit() else _EMISSION_COUNT_WORDS[raw_n]
-        if stated_n != len(names):
-            # The COUNT and the SET are two statements of one fact. A sentence that
-            # disagrees with itself is graded as claiming a set it does not name, so
-            # the caller reds rather than silently believing one side.
-            names = names | {f"<count says {stated_n}>"}
-        est = float(m.group("est"))
-        if est in groups:
-            # A SECOND clause at the same `est` merges under `|` into a claim LARGER than
-            # either sentence makes, so a restatement of a subset (`two at 835.7 s (a, k)`
-            # beside the clause that already names five) would be invisible, and a
-            # duplicated one would grade as if it were a single statement. Mark the repeat
-            # so the caller reds rather than believing a claim the block does not make.
-            groups[est] = groups[est] | {f"<est {est} stated twice>"}
-        else:
-            groups[est] = set()
-        # `|` rather than `set.update`: a `.update(` on a receiver this sweep cannot
-        # type is one more member of the `tools/sdk_privatise.py` residue pin, and a
-        # test is not a reason to move a pinned count.
-        groups[est] = groups[est] | names
-    ceil_matches = _EMISSION_CEIL_RE.findall(header)
-    if not ceil_matches:
-        return None
-    # The multiplier is `ci_selection.WATCHDOG_HEADROOM`, not a literal this guard owns. Read
-    # from the code so a change there REDS here with an accurate reason instead of returning
-    # `None` (which the caller reports as "states no emission the guard can read" — fail-closed,
-    # but it would send the next reader looking for a missing sentence rather than a moved
-    # constant). ⛔ This runs BEFORE the empty-`groups` check on purpose: a header carrying a
-    # wrong multiplier but NO partition clause must raise for the headroom, not fall down the
-    # generic `None` path this check exists to avoid. The `not ceil_matches` guard above stays
-    # ahead of it, because a block that states no derivation at all must read as `None` rather
-    # than being redded for a headroom it never used.
-    # ⛔ Compare the headroom NUMERICALLY, not as a spelling. `f"{2.0:g}"` is `"2"`, so a string
-    # comparison reds a block that writes `x 2.0` — the same multiplier, and the spelling the
-    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`;
-    # the fixture below keeps that form after #14415 folded the clause away). A false block is the
-    # one failure this check must not produce.
-    headrooms = {float(h) for _est, h, _minutes in ceil_matches}
-    assert headrooms == {float(cs.WATCHDOG_HEADROOM)}, (
-        f"the block derives its watchdog with headroom {sorted(headrooms)}, but the code uses "
-        f"`ci_selection.WATCHDOG_HEADROOM` = {cs.WATCHDOG_HEADROOM:g} — the `ceil(...)` operand "
-        "no longer states the code's own multiplier, so the figures beside it are not the ones "
-        "anything computes. Update the sentence, or the constant moved and the block is stale.")
-    # ⛔ THE STATED HEADROOM RATIO, checked against the code rather than trusted. The window is the
-    # emitted budget (`minutes x 60`) and the quotient is `ci_selection.watchdog_headroom`, so a
-    # block stating the right figure against the wrong estimate — or a hand-typed ratio that drifted
-    # — reds here instead of reading as verified. Tolerance is half the stated precision, so the
-    # block may round to as many places as it likes without the arm owning a spelling.
-    ceil_by_est = {float(e): int(m) for e, _h, m in ceil_matches}
-    # ⛔ THE `key: value` FIGURES BESIDE THE DERIVATION, graded against the live emission (#14623 round
-    # 36, P2). They sat in the same sentence as two figures that DO red when falsified (`= 28 m`, the
-    # ratio), so the sentence read as fully graded while these two were read by nothing: `28` -> `29`
-    # and `2.03` -> `2.04` each left the whole file green. GRADED-OR-ABSENT: no match = no claim, which
-    # is legal; a match that disagrees with what the tree emits is not.
-    if ceil_by_est:
-        governing_est = max(ceil_by_est)
-        governing_minutes = ceil_by_est[governing_est]
-        for stated_minutes in _EMISSION_MINUTES_KEY_RE.findall(header):
-            assert int(stated_minutes) == governing_minutes, (
-                f"the block prints `watchdog_minutes: {stated_minutes}` beside a derivation that emits "
-                f"{governing_minutes} for its governing estimate ({governing_est} s) — the printed key "
-                "is a carried figure, and the block's own claim is that a carried figure reds a "
-                "required leg rather than shipping. Re-emit it with the verb.")
-        for headroom_match in _EMISSION_HEADROOM_KEY_RE.finditer(header):
-            stated_headroom = headroom_match.group("headroom")
-            expected_headroom = round(cs.watchdog_headroom(governing_est, governing_minutes), 2)
-            assert abs(float(stated_headroom) - expected_headroom) < 1e-9, (
-                # ⛔ QUOTE THE MATCHED SPAN, not a reconstruction (#14623 round 38, P3): rebuilding
-                # `watchdog_headroom: {value}` printed a line that may not be in the manifest at all.
-                f"the block prints {headroom_match.group(0)!r} but "
-                f"`round(ci_selection.watchdog_headroom({governing_est}, {governing_minutes}), 2)` is "
-                f"{expected_headroom} — the printed key is a carried figure graded by nothing else in "
-                "the tree (`rg 'watchdog_headroom: 2'` outside this file finds no reader). Re-emit it "
-                "with the verb.")
-    # ⛔ AND A KEY THE READER DID NOT CONSUME IS A FIGURE NOBODY GRADES (#14623 round 37, MEASURED).
-    # The loops above only see the spelling the reader accepts; everything else ranged over this
-    # sentence reached nothing at all. Measured at the pre-fix head with the live block mutated in
-    # place: `Watchdog_minutes: 29` (one case change) and `watchdog_minutes : 29` (one space) each
-    # left the WHOLE arm GREEN over a falsified figure, while the ratio twenty words away RED its own
-    # false value — so the sentence's "GRADED-OR-ABSENT, like the ratio beside them" claim was true
-    # of the ratio and false of these two. The ratio's answer is the one used here: a grammar the
-    # reader cannot read REDs as UNREAD, never as absent, and the message names the spelling to use
-    # so the repair is mechanical rather than a re-derivation.
-    for shaped in _EMISSION_KEY_SHAPE_RE.finditer(header):
-        reader = (_EMISSION_MINUTES_KEY_RE if shaped.group("which").lower() == "minutes"
-                  else _EMISSION_HEADROOM_KEY_RE)
-        assert reader.match(header, shaped.start()) is not None, (
-            f"the block states `{shaped.group(0).strip()}` in a spelling the emission reader does "
-            "not consume, so that figure is graded by nothing — the same no-op-gate class as a "
-            "ratio-shaped parenthetical nobody reads. Spell it `watchdog_minutes: <int>` / "
-            "`watchdog_headroom: <decimal>` (case-insensitive, and `=`, quotes or `:` accepted as "
-            "the separator), or delete the WHOLE `key: value` span — an ABSENT figure is legal, an "
-            "ungraded one is not. Deleting only the value keeps the key, which is still an unread "
-            "claim.")
-    # ⛔ A FIGURE NOBODY READS IS NOT AN ABSENT FIGURE. Every ratio-SHAPED parenthetical must be
-    # CONSUMED by the reader below; one that is not is a live claim graded by nothing, which is this
-    # block's whole subject. This is what makes the widening above safe rather than one more
-    # spelling to escape: a future re-spelling REDs here as unread instead of passing as absence.
-    for shaped in _EMISSION_RATIO_SHAPE_RE.finditer(header):
-        assert _EMISSION_RATIO_RE.search(shaped.group(0)) is not None, (
-            "the block states a headroom ratio in a spelling the reader does not consume "
-            f"({shaped.group(0)!r}), so that figure is graded by NOTHING — the same no-op-gate "
-            "class `_EMISSION_UNREAD_SENTENCE_RE` closes for the shard sentences. Re-spell it in "
-            "the reader's form, or widen `_EMISSION_RATIO_RE` (this detector then covers the next "
-            "one).")
-    for ratio_match in _EMISSION_RATIO_RE.finditer(header):
-        window_str = ratio_match.group("window")
-        ratio_est = float(ratio_match.group("est"))
-        ratio_str = ratio_match.group("ratio")
-        assert ratio_est in ceil_by_est, (
-            f"the block states a headroom ratio for {ratio_est} s, which no `ceil(...)` clause in "
-            "the same block derives — the ratio is arithmetic on a budget nothing states, so it is "
-            "checked against nothing. Re-derive it beside the emission that produced it.")
-        minutes = ceil_by_est[ratio_est]
-        # ⛔ The WINDOW admits digit grouping and a decimal (`1,680`, `1680.0`), because the shape
-        # backstop below matches those and refusing them was a FALSE BLOCK on TRUE prose: the same
-        # figure, twice, refused as "a figure nobody reads" (#14623 round 32, P3).
-        # ⛔ COMPARED AS A FLOAT, never truncated. `int(float(...))` was the first cut and it made
-        # `1680.9`, `1,680.5` and `1680.99` — all FALSE windows — read as the budget, so the widening
-        # that removed a false block simultaneously converted three false figures from RED to GREEN
-        # (measured; #14623 round 33, P2). Equality keeps every legal spelling and refuses every
-        # figure that is not the budget.
-        assert float(window_str.replace(",", "")) == minutes * 60, (
-            f"the block states the headroom window as {window_str} s, but the emitted budget beside "
-            f"it is {minutes} m = {minutes * 60} s — the numerator is not the budget it divides.")
-        expected = cs.watchdog_headroom(ratio_est, minutes)
-        decimals = len(ratio_str.split(".")[1])
-        assert abs(float(ratio_str) - expected) <= 0.5 * 10 ** (-decimals), (
-            # ⛔ The QUOTED sentence is the matched text, not a reconstruction: rebuilding it from the
-            # named groups silently re-spelled the author's own separator (`÷` came back as `/`), so
-            # a reader searching the manifest for the diagnostic's quotation found nothing
-            # (#14623 round 31, P3).
-            f"the block states the headroom ratio as {ratio_match.group(0)!r}, "
-            f"but `ci_selection.watchdog_headroom({ratio_est}, {minutes})` is {expected:.6f} "
-            f"(={expected:.{decimals}f}) — the figure beside the emission is not the one the code "
-            "computes, so it will read as verified while it rots. Re-emit it with the verb.")
-    if not groups:
-        return None
-    est_str, _headroom, minutes_str = ceil_matches[0]
-    if len(ceil_matches) > 1:
-        # A SECOND `ceil(...)` clause is a repeat, not a second statement of one fact — the same
-        # doctrine as `<est X stated twice>` for the partition clauses, which also fires on an
-        # IDENTICAL second clause at one `est` (measured, not assumed). Here it needs its own arm
-        # because `.search()` used to take the FIRST match: measured 2026-11-23, a block stating
-        # both `ceil(836.4/60 x 2)` = 28 m and `= 29 m` read as `(836.4, 28)` and BOTH guard rows
-        # stayed green while the block visibly claimed two different minutes. That is exactly the
-        # shape a rebase produces (two sides of one paragraph interleaved).
-        #
-        # ⛔ This is deliberately ANY second clause, an exact restatement included, so that this
-        # helper has ONE rule for repeats rather than an exception nobody would remember — a block
-        # that states its derivation twice is redundancy in a paragraph this tight, whatever the
-        # two clauses say. Both shapes are pinned in the vacuity test.
-        groups = {est: names | {f"<ceil stated {len(ceil_matches)} times>"}
-                  for est, names in groups.items()}
-    else:
-        # ⛔ …and the ests this block GRADES must carry ONE minute in EVERY spelling they are
-        # derived in. A derivation `_EMISSION_CEIL_RE` cannot read is graded by nobody, so the
-        # block can claim two different watchdog minutes and still read as one.
-        #
-        # ⛔ Scoped to the GRADED ests — the partition's own operands plus the derived one —
-        # because a header may legitimately quote HISTORY at other operands (the S=10 paragraph's
-        # `…/60 x 2.0 up to … m` clause, which #14415 removed from the block and the fixture below
-        # still exercises). Measured: an unscoped version reds a real block carrying one, which is
-        # the one failure this check must not produce.
-        graded = {float(est_str)} | {float(est) for est in groups}
-        conflicting: dict[float, int] = {}
-        for operand in _EMISSION_DERIVATION_RE.finditer(header):
-            minute = _EMISSION_MINUTE_AFTER_RE.search(
-                header[operand.end():operand.end() + _DERIVATION_LOOKAHEAD])
-            if minute is None:
-                continue
-            est, stated = float(operand.group("est")), int(minute.group("minutes"))
-            if est in graded and stated != int(minutes_str):
-                conflicting[est] = stated
-        assert not conflicting, (
-            f"the block derives {sorted(conflicting)} s to {sorted(conflicting.values())} m in a "
-            f"spelling `_EMISSION_CEIL_RE` cannot read, but its graded clause says {minutes_str} m "
-            "— a derivation nothing grades is how a block claims two different watchdog minutes "
-            "and still reads as one. Spell every derivation of these ests the way "
-            "`_EMISSION_CEIL_RE` reads it, or delete the extra one.")
-    return groups, float(est_str), int(minutes_str)
-
-
-def _live_fast_shard_emission() -> tuple[dict[float, set[str]], int]:
-    """The emission the block claims to quote: `{est_seconds -> names}` and the
-    watchdog the emitted shards carry."""
-    legs = cs.push_legs(cs.load_manifest())
-    groups: dict[float, set[str]] = {}
-    for shard in legs["shards"]:
-        groups.setdefault(float(shard["est_seconds"]), set()).add(shard["name"])
-    return groups, max(s["watchdog_minutes"] for s in legs["shards"])
-
-
-#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm grades
-#: every number it can parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio — but "on
-#: every one of the TWELVE shards" sits in the same sentence and NOTHING read its word, so a re-pack
+#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm graded
+#: every number it could parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio (that
+#: arm is retired as an artifact pin; this one is not) — but "on every one of the TWELVE
+#: shards" sits in the same sentence and NOTHING read its word, so a re-pack
 #: that left `twelve` behind while `fast_shards: 13` packed thirteen shipped green (measured: the
 #: whole file passed with one word changed). `fast_shards` has moved 9→10→11→12 in this block's own
 #: history, which is exactly the edit during which the word is carried. The tool knows the answer,
@@ -10079,231 +9738,6 @@ def test_the_header_block_counts_the_shards_it_says_it_counts():
         f"shards`, but `--emit-push-matrix` packs {live}. The count word is a carried figure "
         "in the same sentence as the emission — re-emit it with the verb, do not leave the "
         "previous pack's word behind.")
-
-
-def test_the_fast_shards_header_block_states_the_measured_emission():
-    """#14296: the block restates the emission and must BE the emission.
-
-    Measured at the pre-fix head `2d57abb3e98c`: the block stated nine shards at 721.8 s (`a`–`e`,
-    `g`, `i`–`k`) and two at 721.7 s (`f`, `h`), while `push_legs` packed **seven** at
-    **722.0** (`a`–`e`, `i`, `j`) and **four** at **721.9** (`f`, `g`, `h`, `k`) — the
-    `origin/main` merge moved the pool and the sentence was carried instead of
-    re-emitted, which is the third time this block went stale. The watchdog is
-    unaffected (25 m either way), so arithmetic on the minute could not catch it: only
-    the `est_seconds` figures can.
-    """
-    claims = _emission_block_claims(cs.MANIFEST.read_text(encoding="utf-8"))
-    assert claims is not None, (
-        "the `fast_shards` header block states no emission the guard can read — this "
-        "is a no-op gate over an empty subject set, not a clean map. Re-point "
-        "`_EMISSION_CLAUSE_RE` / `_EMISSION_CEIL_RE` at the sentence the block "
-        "actually uses, or retire this guard rather than leaving it reading nothing.")
-    groups, ceil_est, ceil_minutes = claims
-    live_groups, live_minutes = _live_fast_shard_emission()
-    assert groups == live_groups, (
-        "the `fast_shards` header block quotes a `--emit-push-matrix` this tree does "
-        f"not emit — stated {groups}, emitted {live_groups}. Re-run the verb and paste "
-        "its figures; a carried emission is the class this block exists to warn "
-        "about — and the reason this guard grades it instead of trusting it.")
-    assert (ceil_est, ceil_minutes) == (max(live_groups), live_minutes), (
-        "the block's watchdog derivation disagrees with the emission — stated "
-        f"`ceil({ceil_est}/60 x 2)` = {ceil_minutes} m, emitted worst "
-        f"{max(live_groups)} s at {live_minutes} m. The block claims the two agree "
-        "by construction rather than by a hand re-read; this is that check.")
-    # ⛔ A shard-figure sentence the clause parser cannot read is a figure NO row grades —
-    # and this block states one exactly when a rebase splices two parents' re-derivations
-    # together. Measured 2026-11-23 on the rebase this guard was cut onto: both parents had
-    # rewritten this paragraph, git kept BOTH spellings, and the readable clause was graded
-    # while the stale one was invisible. An unread figure is the same no-op-gate class as a
-    # pattern that matches nothing, so the count of sentences is graded too, not only the
-    # clauses that happen to parse.
-    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
-    unread = _EMISSION_UNREAD_SENTENCE_RE.findall(header)
-    assert len(unread) == len(_EMISSION_CLAUSE_RE.findall(header)), (
-        "the `fast_shards` header states a shard-figure sentence the clause parser "
-        f"cannot read ({unread}), so that figure is graded by NOTHING while its "
-        "neighbours are graded by this test — re-spell it as `N shards at S.S s "
-        "(names)`, or delete it. A rebase that splices two re-derivations is how it "
-        "gets there.")
-    # ⛔ THE STATED HEADROOM RATIO, driven in BOTH directions and across SPELLINGS.
-    # The first cut of `_EMISSION_RATIO_RE` admitted only `/` and `=`, so a PRESENT, FALSE ratio
-    # re-spelled `(1680 ÷ 827.6 = 2.0400)` — ONE character — passed every arm (measured, 52 passed;
-    # #14623 review round 30, P2). These fixtures are what stop a re-narrowing going silent again:
-    # the reader must CONSUME each legal spelling (so it is graded, not skipped) and the SHAPE
-    # detector must RED an illegal one as "a figure nobody reads" rather than read it as absence.
-    def _ratio_header(rationale: str) -> str:
-        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
-                "`ceil(827.6/60 x 2)` = 28 m governs " + rationale + "\n\nfast_shards: 11\n")
-
-    # ⛔ EVERY CONNECTOR GLYPH AND SHORT WORD the reviewer measured as an escape is now READ, and
-    # that is the point of the generic connector: enumerating `/`+`=` missed `÷` with a false
-    # quotient, then adding `÷`/`per`/`≈` missed `—`, `→`, `is` and `:` with a false quotient
-    # (whole file green, #14623 round 31, P1). The list below is those exact escapes, so a return to
-    # an enumerated connector REDs here.
-    for legal in ("(1680 / 827.6 = 2.0300)",
-                  "(1680 ÷ 827.6 = 2.0300)",
-                  "(1680 per 827.6 ≈ 2.0300)",
-                  "(1680 / 827.6 = 2.03)",
-                  "(1680 — 827.6 — 2.0300)",
-                  "(1680 → 827.6 → 2.0300)",
-                  "(1680 is 827.6 is 2.0300)",
-                  "(1680: 827.6: 2.0300)",
-                  # ⛔ THE UNIT IS ADMITTED ON EVERY OPERAND, including the window (#14623 round 31,
-                  # P2): `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures,
-                  # stated consistently — was REFUSED as "a figure nobody reads". A false block on
-                  # TRUE prose, so the symmetric spelling is pinned here.
-                  "(1680 s / 827.6 s = 2.0300)",
-                  "(1680 s / 827.6 = 2.03 s)",
-                  # ⛔ THE WINDOW'S NUMBER FORMAT, admitted so the shape backstop cannot refuse a
-                  # TRUE sentence on its digit grouping (#14623 round 32, P3).
-                  "(1,680 / 827.6 = 2.0300)",
-                  "(1680.0 / 827.6 = 2.0300)",
-                  "(1,680.0 / 827.6 = 2.0300)"):
-        # ⛔ ASSERT THE READ, not merely that the block parsed. The pre-fix assertion was
-        # `_emission_block_claims(...) is not None`, which is TRUE whenever the `ceil(...)` clause
-        # parses — so it passed over spellings the ratio reader never saw (measured: `(1680 divided
-        # by 827.6 equals 2.0300)` and `(1680 amounts 827.6 amounts 2.0300)` both returned non-None
-        # while `_EMISSION_RATIO_RE.search` returned None), and an enumerated connector could be
-        # restored with this arm GREEN. That is the fixture failing to discriminate — the very defect
-        # class the fixture exists to pin (#14623 round 32, P2).
-        matched = _EMISSION_RATIO_RE.search(legal)
-        assert matched is not None and float(matched.group("ratio")) == 2.03, (
-            f"the ratio reader did not READ the legal spelling {legal!r} (match={matched!r}), so this "
-            "fixture pins nothing about it — the assertion below only proves an unrelated clause "
-            "parsed. Re-point `_EMISSION_RATIO_RE` at the spelling, or widen its connector")
-        assert _emission_block_claims(_ratio_header(legal)) is not None, (
-            f"`_emission_block_claims` refuses the legal ratio spelling {legal!r}, so the arm "
-            "skips a figure it should grade — a widening that refused true prose would be the "
-            "false-block twin of the round-30 finding")
-    # ⛔ THE BACKSTOP STILL FIRES where the reader genuinely cannot parse: a DIVISION SIGN with a
-    # third figure the reader did not consume is a figure nobody reads, not an absent one.
-    for unread in ("(1680 ÷ 827.6 = and 2.0300 more)",
-                   "(1680 / 827.6 = or 2.0300 more)"):
-        try:
-            _emission_block_claims(_ratio_header(unread))
-        except AssertionError as exc:
-            assert "does not consume" in str(exc), (
-                f"the ratio {unread!r} was refused for the wrong reason — it must be reported as "
-                f"a figure nobody READS, not as a bad value: {exc}")
-        else:
-            raise AssertionError(
-                f"a ratio-shaped parenthetical in a spelling the reader does not consume "
-                f"({unread!r}) was read as ABSENT, so that figure is graded by nothing — the "
-                "class this PR exists to remove")
-    # …and the VALUE is still checked under a widened spelling, so the widening traded no grading
-    # for its tolerance: a false quotient must RED as a wrong figure under EACH connector.
-    for wrong in ("(1680 ÷ 827.6 = 2.0400)", "(1680 — 827.6 — 2.0400)",
-                  "(1680 is 827.6 is 2.0400)", "(1680 s / 827.6 s = 2.0400)"):
-        try:
-            _emission_block_claims(_ratio_header(wrong))
-        except AssertionError as exc:
-            assert "watchdog_headroom" in str(exc), (
-                f"the wrong quotient {wrong!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE quotient re-spelled as {wrong!r} passed every check — the widening "
-                "admitted the spelling without grading the figure, which is the round-30 P2 itself")
-    # ⛔ THE WINDOW IS REFUSED WHEN IT IS NOT THE BUDGET, including the truncation escape (#14623
-    # round 33, P2): `int(float(...))` made every `1680.x` a match, so these three FALSE windows
-    # passed GREEN under a comment claiming the numerator is checked. Pinned so equality cannot be
-    # traded back for truncation.
-    for not_the_budget in ("(1680.9 / 827.6 = 2.0300)",
-                           "(1,680.5 / 827.6 = 2.0300)",
-                           "(1680.99 / 827.6 = 2.0300)",
-                           "(16800 / 827.6 = 2.0300)"):
-        try:
-            _emission_block_claims(_ratio_header(not_the_budget))
-        except AssertionError as exc:
-            assert "numerator is not the budget" in str(exc), (
-                f"the window {not_the_budget!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE window {not_the_budget!r} passed as the emitted budget — the numerator is "
-                "truncated rather than compared, so a figure that is not the budget reads as "
-                "verified (#14623 round 33, P2)")
-    # ⛔ THE DIAGNOSTIC QUOTES THE AUTHOR'S OWN TEXT (#14623 round 31, P3): rebuilding the
-    # sentence from named groups silently re-spelled `÷` back to `/`, so a reader searching the
-    # manifest for the quoted figure found nothing.
-    try:
-        _emission_block_claims(_ratio_header("(1680 ÷ 827.6 = 2.0400)"))
-    except AssertionError as exc:
-        assert "÷" in str(exc), (
-            f"the failure message does not quote the spelling that is actually in the block, so it "
-            f"sends the reader looking for text that is not there: {exc}")
-    # ⛔ THE TWO `key: value` FIGURES: GRADED, NOT SPELLED (#14623 round 37, MEASURED). The round-36
-    # arm read only the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
-    # before the colon — so the SAME figure one keystroke away was read as ABSENT. Measured on the
-    # live block before this round: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the
-    # whole file GREEN over a falsified figure, while the ratio twenty words away RED its own false
-    # value. Each direction is pinned below, so narrowing the reader back to a spelling, or dropping
-    # the shape backstop, REDs here instead of going silent.
-    def _key_header(keys: str) -> str:
-        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
-                "`ceil(827.6/60 x 2)` = 28 m governs " + keys + "\n\nfast_shards: 11\n")
-
-    for legal_keys in ("`watchdog_minutes: 28` with `watchdog_headroom: 2.03`",
-                       "`Watchdog_Minutes: 28` with `WATCHDOG_HEADROOM: 2.03`",
-                       "`watchdog_minutes : 28` with `watchdog_headroom:2.03`",
-                       # ⛔ THE SEPARATORS THIS ROUND ADDED, fixtured (#14623 round 38, P2).
-                       # Reverting `[^\w()]{0,8}` to `\s*:\s*` left the WHOLE FILE green, because
-                       # every spelling below a colon was already pinned and none of these was.
-                       "`watchdog_minutes` = 28 with `watchdog_headroom` = 2.03",
-                       '"watchdog_minutes": 28 with "watchdog_headroom": 2.03',
-                       "`watchdog_minutes`=28 with `watchdog_headroom`=2.03"):
-        # ASSERT THE READ first: a fixture whose spelling the reader never consumes pins nothing
-        # about grading it (`_emission_block_claims` still returns non-None, because absence is
-        # legal) — the exact non-discriminating shape round 32 filed against this arm's sibling.
-        assert _EMISSION_MINUTES_KEY_RE.search(legal_keys) is not None, (
-            f"the minutes reader did not READ the legal spelling {legal_keys!r}, so the fixture "
-            "below pins nothing — widen `_EMISSION_MINUTES_KEY_RE`")
-        assert _EMISSION_HEADROOM_KEY_RE.search(legal_keys) is not None, (
-            f"the headroom reader did not READ the legal spelling {legal_keys!r} — widen "
-            "`_EMISSION_HEADROOM_KEY_RE`")
-        assert _emission_block_claims(_key_header(legal_keys)) is not None, (
-            f"`_emission_block_claims` REFUSED the legal key spelling {legal_keys!r} — a widening "
-            "that reds true prose is the false-block twin of the fail-open it closes")
-    # …and the VALUE is graded under EVERY spelling, so tolerating the spelling bought no tolerance
-    # for the figure.
-    for wrong_keys, blame in (
-            ("`Watchdog_minutes: 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
-            ("`watchdog_minutes : 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
-            ("`watchdog_minutes: 28` with `watchdog_headroom: 2.04`", "watchdog_headroom"),
-            ("`watchdog_minutes: 28` with `Watchdog_Headroom : 2.04`", "watchdog_headroom"),
-            # ⛔ AND UNDER THE `=` / JSON SEPARATORS (#14623 round 38, P2). Measured before this
-            # fixture existed: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` were read
-            # by NEITHER the reader nor the backstop, so a falsified figure passed as absence.
-            ("`watchdog_minutes` = 28 with `watchdog_headroom` = 2.04", "watchdog_headroom"),
-            ('"watchdog_minutes": 28 with "watchdog_headroom": 2.04', "watchdog_headroom"),
-            ("`watchdog_minutes` = 29 with `watchdog_headroom` = 2.03", "watchdog_minutes")):
-        try:
-            _emission_block_claims(_key_header(wrong_keys))
-        except AssertionError as exc:
-            assert blame in str(exc), (
-                f"the false key figure in {wrong_keys!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE `{blame}` figure re-spelled as {wrong_keys!r} passed every check — the "
-                "key spelling is tolerated while the figure it states is graded by nothing, which "
-                "is the round-36 P2 itself (measured GREEN at that head)")
-    # ⛔ A KEY THE READER CANNOT READ IS UNREAD, NOT ABSENT — the shape backstop's own direction.
-    for unread_keys in ("`watchdog_minutes: twenty-eight` with `watchdog_headroom: 2.03`",
-                        "`watchdog_minutes: 28` with `watchdog_headroom: two-point-oh-three`"):
-        try:
-            _emission_block_claims(_key_header(unread_keys))
-        except AssertionError as exc:
-            assert "does not consume" in str(exc), (
-                f"the unreadable key figure {unread_keys!r} was refused for the wrong reason — it "
-                f"must be reported as a figure nobody READS: {exc}")
-        else:
-            raise AssertionError(
-                f"a `key: value` figure in a spelling the reader does not consume "
-                f"({unread_keys!r}) was read as ABSENT, so that figure is graded by nothing — the "
-                "class this PR exists to remove")
-    # …and DELETING the keys is still legal: GRADED-OR-ABSENT, not "must print them".
-    assert _emission_block_claims(
-        _key_header("(1680 / 827.6 = 2.0300)")) is not None, (
-        "the arm now refuses a block that prints no `key: value` figures at all — an ABSENT figure "
-        "is legal and only an UNGRADED one is not")
 
 
 def test_the_derivation_surface_claims_are_graded_against_the_manifest():
@@ -10365,8 +9799,10 @@ def test_the_fast_shards_header_block_states_no_span_twice():
     two comment lines in the file, so a line-based `grep` finds its halves and neither the whole.
     Measured: THREE passages arrived twice on the `45dd35ba9a` fold while every arm stayed GREEN: the
     fold applies both parents' hunks, raises no conflict marker, and the duplicated span is prose
-    rather than a shard figure, so `test_the_fast_shards_header_block_states_the_measured_emission`
-    reads the one graded clause and passes. The de-splice rounds used a rule of their own — "no
+    rather than a shard figure, so nothing redded: the one arm that compared this block's partition
+    to the live emission read the single shard figure it parsed and passed (it too is retired now,
+    as an artifact pin under `AGENTS.md`; no surviving arm compares the block's PARTITION to the
+    emission). The de-splice rounds used a rule of their own — "no
     duplicated non-trivial LINE in the header block" — and it MISSED ALL THREE (measured at that
     fold: 0 duplicate non-trivial lines against 10 repeated spans), because both copies re-wrap onto
     different lines; that rule is graded below instead of remembered.
@@ -10571,6 +10007,11 @@ fast_shards: 11
     assert _repeated_header_spans(balanced), (
         "a spliced block whose quotes are BALANCED must still be reported — otherwise the parity "
         "check has become a way for a spliced header to pass")
+    # ⛔ AND THE BOUND IS FAIL-CLOSED, which was witnessed ONLY by the emission guard retired
+    # under `AGENTS.md`'s artifact rule: without this arm a RENAMED `fast_shards:` key silently
+    # widens the subject from the block to the WHOLE manifest for every guard in this family.
+    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
+        _emission_block_header("fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
 
 
 def test_the_fast_shards_header_block_calls_a_row_only_what_has_one():
@@ -14522,267 +13963,6 @@ def test_the_derivation_list_spells_a_path_beside_every_row_label():
         f"`#14730` files: {_derivation_row_labels_without_path(_derivation_list(registration))!r}")
 
 
-def test_the_emission_block_guard_is_not_vacuous():
-    """The guard must bite on a carried emission and stay quiet on this tree's.
-
-    The stale sentence is the block's own pre-fix text (721.8/721.7, nine/two), kept
-    here as the measured instrument: it must NOT read as this tree's emission. If a
-    future edit widens a pattern until it matches anything, this arm stops redding
-    and the sibling guard above becomes decoration.
-    """
-    stale = (
-        "# carried: `--emit-push-matrix` at THIS head packs 9 shards at 721.8 s "
-        "(a, b, c, d, e, g, i, j, k) and 2 shards at 721.7 s (f, h), so\n"
-        "# `ceil(721.8/60 x 2)` = 25 m governs\n"
-        "\nfast_shards: 11\n")
-    stale_claims = _emission_block_claims(stale)
-    live_groups, live_minutes = _live_fast_shard_emission()
-    assert stale_claims is not None
-    assert (stale_claims[0], stale_claims[1], stale_claims[2]) != (
-        live_groups, max(live_groups), live_minutes), (
-        "the pre-fix sentence reads as this tree's emission — the guard cannot "
-        "distinguish a carried figure from a re-measured one")
-    # A sentence is bounded to the header: a shard-count line BELOW `fast_shards:`
-    # (the carve-out / slow-leg comments quote their own shard counts) is not this
-    # block's claim and must not be joined into it. The `ceil(...)` clause is what makes
-    # this fixture a WITNESS for the bound rather than only a True/True: without it
-    # `None` arrives for two independent reasons (an EMPTY bounded header, or a missing
-    # ceil, which the unbounded read also lacks) and a revert of the truncation would
-    # pass. With it, the bounded read returns `None` and the unbounded one returns a
-    # claim — so the row reds on that revert and only that revert.
-    assert _emission_block_claims(
-        "fast_shards: 11\n# packs 2 shards at 700.0 s (a, b)\n"
-        "# `ceil(700.0/60 x 2)` = 24 m\n") is None, (
-        "a shard-count comment BELOW `fast_shards:` was read as this block's claim — the "
-        "subject is not truncated at the key")
-    # A RENAMED key must not silently widen the subject to the whole file: the bound is
-    # `manifest_text[:key.start()]` for the `key` `re.search(r"^fast_shards:")` returned, and an
-    # absent key yields NO bound at all (the whole file) — so a renamed key used to hand the guard
-    # every shard-count sentence in the map and still return a readable claim. It fails closed on
-    # the bound itself now, before it reads a single clause.
-    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
-        _emission_block_claims(
-            "fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
-    # A COUNT that disagrees with the names beside it is graded as claiming a set it does not name
-    # (`<count says N>`), so the caller reds rather than believing one side of a sentence that
-    # disagrees with itself. Without this fixture the arm is live on the artifact but graded by
-    # nothing: measurably, with the arm disabled (`if False:`) BOTH rows above stay green and a
-    # count-word-only edit (`five` -> `four`, names intact) ships silently (agent-infra#3442 rule 3).
-    disagreed = _emission_block_claims(
-        "# four shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert disagreed is not None
-    assert disagreed[0][835.7] == {
-        "a", "c", "d", "e", "k", "<count says 4>"}, (
-        "a COUNT that disagrees with the names beside it was read as the names alone — the count arm "
-        f"is the only thing that reds a `five` -> `four` edit: {disagreed[0][835.7]}")
-    # A SECOND clause at the same `est` is a repeat, not a second statement of one fact:
-    # `|` would absorb a subset (`two at 835.7 s (a, k)` beside the clause naming five)
-    # into a claim the block does not make, invisibly. The repeat is marked instead.
-    repeated = _emission_block_claims(
-        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# and two at 835.7 s (a, k) — `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert repeated is not None
-    assert repeated[0][835.7] == {
-        "a", "c", "d", "e", "k", "<est 835.7 stated twice>"}, (
-        "a subset restated at the same est was absorbed into the group beside it — the "
-        f"guard would grade a claim the block does not make: {repeated[0][835.7]}")
-    # A SUPERSET restatement reds by the same marker — it is not the subset case's leftover.
-    # Measured through the guard itself (2026-11-23): a stray clause naming all five PLUS two
-    # more at 835.7 leaves `{…, '<est 835.7 stated twice>'}` against a live group of five, so
-    # the partition comparison reds. Stated because the fix commit's own record claimed this
-    # shape was absorbed, which was wrong.
-    superset_repeat = _emission_block_claims(
-        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# and seven at 835.7 s (a, c, d, e, i, j, k) — `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert superset_repeat is not None
-    assert "<est 835.7 stated twice>" in superset_repeat[0][835.7], (
-        "a SUPERSET restated at the same est was absorbed — the repeat marker must fire on "
-        f"ANY second clause at one est, not only on a subset: {superset_repeat[0][835.7]}")
-    # A SECOND `ceil(...)` clause is that same repeat one line over — and it was UNGRADED while the
-    # reader used `.search()`: measured 2026-11-23, a block stating both `ceil(836.4/60 x 2)` = 28 m
-    # and `= 29 m` returned `(836.4, 28)` and BOTH guard rows stayed green, so the block visibly
-    # claimed two different minutes and nothing redded. That is precisely the shape a rebase
-    # produces when it interleaves the two sides of one paragraph, so it needs its own witness.
-    duplicate_ceil = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 29 m\n\nfast_shards: 11\n")
-    assert duplicate_ceil is not None
-    # ⛔ The witness is the MARKER, and its paired NEGATIVE — not `partition != live_groups`. That
-    # comparison is satisfied by any live-emission drift as well, so it would stop witnessing the
-    # arm exactly when the block went stale (which it has been caught doing again since this
-    # guard landed — #14434's and #14220's registrations each re-packed the bins): an assertion
-    # that cannot fail for the
-    # reason it names is the class this file keeps re-learning. The single-clause block below
-    # proves the marker is caused by the duplicate.
-    assert all("<ceil stated 2 times>" in names for names in duplicate_ceil[0].values()), (
-        "the duplicate `ceil(...)` marker did not reach EVERY group — an arm that marks one group "
-        "and not the other still leaves a live-looking partition beside a marked one, and "
-        f"`next(iter(...))` would not have seen it: {duplicate_ceil[0]}")
-    single_ceil = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
-    assert single_ceil is not None and not any(
-        marker.startswith("<ceil")
-        for names in single_ceil[0].values() for marker in names), (
-        "ONE `ceil(...)` clause picked up the duplicate marker — the arm fires on the count of "
-        f"clauses, not on a repeat: {single_ceil[0]}")
-    # An EXACT restatement is a repeat too, and it is pinned rather than left to chance: the sibling
-    # `<est X stated twice>` arm also reds on an identical second clause at one `est` (measured), so
-    # the helper has ONE rule for repeats instead of an exception nobody would remember.
-    exact_repeat = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
-    assert exact_repeat is not None and all(
-        "<ceil stated 2 times>" in names for names in exact_repeat[0].values()), (
-        "an EXACT restatement of the derivation was read as one statement — the same repeat rule "
-        f"as the partition clauses must apply to every group: {exact_repeat[0]}")
-    # ⛔ A SECOND DERIVATION of a GRADED est in a spelling `_EMISSION_CEIL_RE` cannot read is the
-    # same false PASS one spelling over, and it is NOT covered by the repeat marker above: the
-    # marker counts canonical matches, so an alternate spelling is a minute nothing grades.
-    # Measured 2026-11-23 against the real manifest with the partition untouched (so only the
-    # minute could differ), each of these kept BOTH rows green before this check existed. The set
-    # deliberately includes `*` and `→` — the first attempt at this arm matched `[x×X]` and
-    # `=|up to` and was itself spelling-bound.
-    for alt_spelling in (
-            "# `ceil(836.4 / 60 x 2)` = 29 m\n",
-            "# `ceil(836.4/60 \u00d7 2)` = 29 m\n",
-            "# `ceil (836.4/60 X 2)` = 29 m\n",
-            "# `ceil(836.4/60 * 2)` = 29 m\n",
-            "# 836.4/60 x 2 \u2192 29 m\n",
-            "# 836.4/60 x 2 -> 29 m\n",
-            "# and `shard_watchdog_minutes()` rounds 836.4/60 x 2.0 up to 29 m\n"):
-        with pytest.raises(AssertionError, match="derivation nothing grades"):
-            _emission_block_claims(
-                "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at "
-                "836.3 s (f, g, i)\n"
-                "# `ceil(836.4/60 x 2)` = 28 m\n" + alt_spelling + "\nfast_shards: 11\n")
-    # …and a derivation at an est the block's own PARTITION names is graded too: `836.3` below is a
-    # live group, so a conflicting minute on it must red rather than be excused as "historical".
-    with pytest.raises(AssertionError, match="derivation nothing grades"):
-        _emission_block_claims(
-            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-            "# `ceil(836.4/60 x 2)` = 28 m\n# 836.3/60 x 2 \u2192 30 m\n\nfast_shards: 11\n")
-    # …and the check is SCOPED to the est the block grades, so a historical derivation at a
-    # DIFFERENT operand — the `840.2 s` clause the header carried until #14415 folded it away,
-    # which is prose about a tree that is not this one — must NOT red. Without this negative the
-    # arm could be satisfied by a pattern that simply rejects any block carrying history.
-    historical = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n"
-        "# (an earlier split was 840.2 s, and `shard_watchdog_minutes()` rounds 840.2/60 x 2.0 "
-        "up to 29 m)\n\nfast_shards: 11\n")
-    assert historical is not None and (historical[1], historical[2]) == (836.4, 28), (
-        "a historical derivation at a DIFFERENT operand is legitimate prose about another tree "
-        f"and must not red: {historical}")
-    # …and the multiplier is the CODE's constant, not a literal this guard owns. A block deriving
-    # with a different headroom does not state what `ci_selection.WATCHDOG_HEADROOM` computes, so
-    # it reds with that reason rather than reading as "no emission stated".
-    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
-        _emission_block_claims(
-            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-            "# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
-    # …but the comparison is NUMERIC, so the same multiplier spelled `2.0` — the spelling the
-    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`)
-    # — must NOT red. A false block is the one failure that check must never produce, and a string
-    # compare would produce it.
-    spelled = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2.0)` = 28 m\n\nfast_shards: 11\n")
-    assert spelled is not None and (spelled[1], spelled[2]) == (836.4, 28), (
-        "`x 2.0` is the same multiplier as `x 2` and must read identically — a spelling-sensitive "
-        f"comparison would refuse a CORRECT block: {spelled}")
-    # A clause WRAPPED across two comment lines must still be read. The block itself wrapped exactly
-    # there at `2d57abb3e98c` (`… and two at` / `# 721.7 s (f, h)`), so without the comment-line join
-    # the `721.7` group is silently lost and the guard REDS A CORRECT BLOCK. Nothing else in this
-    # suite reaches the join branch, so without this fixture `re.sub(r"\n\s*#\s?", " ", …)` can be
-    # deleted with both rows still green (measured against the live manifest: identical claim).
-    wrapped = _emission_block_claims(
-        "# nine shards at 721.8 s (a–e, g, i–k) and two at\n"
-        "# 721.7 s (f, h)\n"
-        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
-    assert wrapped is not None and wrapped[0] == {
-        721.8: set("abcdegijk"), 721.7: {"f", "h"}}, (
-        "a clause wrapped across two comment lines was not joined into one sentence — a figure that "
-        f"happens to land on the next line then makes a claim unread: {wrapped}")
-    # ⛔ ROUND 5 SPLIT THE GUARD, so BOTH halves of the split need a witness or the split is
-    # reversible with everything green. The measurement was taken BEFORE these two fixtures
-    # existed (restoring the pre-round-5 order left this suite at 2 passed, and deleting the
-    # `not groups` return did too); with them present BOTH mutants now red — which is the whole
-    # point, so the numbers are stated with the state they belong to rather than in the present
-    # tense, where a reader re-measuring here would get the opposite answer. These two fixtures
-    # carry a `ceil(...)` clause and NO partition clause — the shape that makes the two branches
-    # disagree.
-    #   1. wrong multiplier → MUST raise for the headroom, not fall down the generic `None` path
-    #      this check exists to avoid (that is the whole reason the assert now precedes the
-    #      empty-`groups` return);
-    #   2. correct multiplier → MUST be `None`, because the block states no emission to grade.
-    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
-        _emission_block_claims("# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
-    assert _emission_block_claims(
-        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n") is None, (
-        "a block with a correct derivation but NO partition clause states no emission to grade — "
-        "it must read as `None`, not as a claim")
-    # The RANGE spelling this block ITSELF used at `4ff7964acc` (`a–e, g, i–k`) and
-    # `29a2da4c9c` (`a–e, i, j`). ⛔ `wrapped` above reaches this same arm with the `a–e, g, i–k`
-    # mix, so this fixture deliberately uses the OTHER historical spelling — otherwise the two
-    # would be the same test twice, and the claim that it pins `29a2da4c9c`'s spelling would be
-    # prose about a string the file never contains (which is what an earlier cut of this comment
-    # did). ⛔ `ranged` is NOT the sole witness for the range arm: `wrapped` above reds on the same
-    # mutation (measured — deleting this fixture and neutering `_EMISSION_RANGE_RE` leaves one
-    # failure, at `wrapped`). It is kept as the single-line control that pins `29a2da4c9c`'s
-    # spelling specifically, and both assertions red when the pattern is neutered.
-    ranged = _emission_block_claims(
-        "# seven shards at 721.8 s (a–e, i, j) and two at 721.7 s (f, h)\n"
-        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
-    assert ranged is not None and ranged[0][721.8] == set("abcdeij"), (
-        "the RANGE spelling this block used at `29a2da4c9c` (`a–e, i, j`) is unread — an arm "
-        "that only reads explicit lists turns the map's other spelling into an unread claim: "
-        f"{ranged}")
-    # A SHARD FIGURE the clause parser cannot read is invisible to the row above — and this
-    # is not hypothetical: it is the shape the rebase onto `origin/main` on 2026-11-23 actually
-    # produced (`_EMISSION_UNREAD_SENTENCE_RE` records the same event above; #14430's body
-    # measures it), where the block held this branch's readable clause AND a stale one that
-    # spelled a RANGE of seconds with a semicolon in its name list. The readable clause was
-    # graded, the stale one was graded by nothing, so the guard could sit GREEN over a block
-    # stating two different emissions.
-    #
-    # ⛔ CITE A SHA THAT RESOLVES. This comment first cited `b766b779af`, which no reader can
-    # resolve: `git cat-file -t b766b779af` -> fatal, `git rev-list --all | grep -c b766b779` -> 0
-    # (it is in no history this clone holds), and it is no advertised TIP on `origin`
-    # (`git ls-remote origin | grep b766b779` -> 0 matches). ⛔ Neither command settles
-    # reachability on its own, and quoting the wrong one is how a sound conclusion gets an
-    # unsound proof: `ls-remote` lists TIPS, so its grep can only show a sha is not a tip — an
-    # ancestor of any tip is fetched by every clone without ever matching that grep (e.g.
-    # `bbe54363ad` is in `origin/main`'s history and greps 0 there), while a bare `cat-file`
-    # measures the BOX, not the citation, because a local-only ref such as `refs/preserved/*`
-    # can hold an object no reader has. It was then rewritten to say the splice
-    # is at "no reachable commit" — which is also false, so the correction repeated the very
-    # defect it was removing. The half that IS citable was measured with this module's own helpers:
-    # `dc42c55baa` (on `integration/14296-on-new-main`) is the RANGE-with-semicolon spelling —
-    # FOUR clauses parse against FIVE shard-figure sentences, so exactly one figure there is graded
-    # by nothing (`_EMISSION_UNREAD_SENTENCE_RE` also matches the tail of every readable clause, so
-    # this arm's two counts agree only when EVERY sentence parses). ⛔ The OTHER half — four groups
-    # spliced out of two parents' readable clauses by `merge=union` — has no sha named here on
-    # purpose: it existed only on this branch's own pre-rebase merge commits, and a rebase leaves no
-    # ref resolving to them, so citing one would be the same uncheckable-sha defect this note
-    # removes. The `spliced` fixture below is a HAND-BUILT string, not a checkout of any commit; the
-    # one commit above is named so the arm is motivated by a shape a reader can go and check.
-    spliced = _emission_block_header(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s "
-        "(f, g, i),\n"
-        "# `ceil(836.4/60 x 2)` = 28 m — and packs ALL ELEVEN shards at 835.8-835.9 s "
-        "(a-k; two runs,\n"
-        "\nfast_shards: 11\n")
-    assert len(_EMISSION_UNREAD_SENTENCE_RE.findall(spliced)) > len(
-        _EMISSION_CLAUSE_RE.findall(spliced)), (
-        "a spliced block's unreadable shard-figure sentence went undetected — that is the "
-        f"fail-open this arm exists for: {spliced}")
-
-
 def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
     """#14481: a per-file shard letter is a measurement the next fold falsifies.
 
@@ -14807,8 +13987,10 @@ def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
     assert found == [], (
         "the `fast_shards` header states a per-file shard letter outside the fenced history: "
         f"{found}. A letter is a measurement of the greedy packer, so it is false one fold "
-        "later and no test reads it; state the RULE and let the graded partition sentence "
-        "above carry the names, or cite the sha you measured the letter at inside the fence.")
+        "later and no test reads it; state the RULE and let the partition sentence above "
+        "carry the names (nothing compares that sentence to the emission any more — see "
+        "`test_the_fast_shards_header_block_states_no_span_twice`), or cite the sha you "
+        "measured the letter at inside the fence.")
 
 
 def test_the_per_file_shard_letter_guard_is_not_vacuous():
@@ -15273,7 +14455,7 @@ def test_no_required_check_names_a_fast_leg():
     # (#9984 kept it that way on purpose — the two checkouts, this repo and the pinned
     # agent-infra holding the shared predicate, live in the SEPARATE
     # `ci-introduced-failure` job, because a `uses:`/`with:`/`env:` step added to this
-    # aggregate would widen the shim defence the capstone pin enforces). So the pin
+    # aggregate would widen the shim defence THIS test's one-step assertion enforces). So the pin
     # names the property that matters — exactly one step, and exactly one reader of
     # the join — instead of a positional index. (A previous revision of this comment
     # claimed the two checkouts sat ahead of the rollup in THIS job; they never did,
@@ -15537,7 +14719,7 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     The env is asserted through `_effective_step_env` (job + step, merged per
     step) and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
-    job scope is barred by the capstone pin; the emitter set is DISCOVERED from
+    job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
     silently miss the lever either.
     """
@@ -15813,57 +14995,37 @@ def test_a_warning_names_an_unusable_declaration(capsys):
 def test_the_changes_job_carries_no_job_scope_env():
     """#10186 review ISSUE 1 (blocking): the lever may NOT live at JOB scope.
 
-    `changes` also owns the capstone pre-registration gate step, and
-    `tests/test_capstone_preregistration_9075.py` refuses ANY `env:` key in a
-    scope above that step — `_SAFE_JOB_ENV` is empty for every job — because a
-    key there can hook the gate's interpreter or shell (`BASH_ENV`, a
+    `changes` also owns the capstone pre-registration gate step, and ANY `env:` key in a
+    scope above that step can hook the gate's interpreter or shell (`BASH_ENV`, a
     `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so `python3` exits 0
     with the real check never running. A job-scope lever therefore reds a
-    required FAST shard: measured at head `3eaf43fda`, that pin reported 44
-    failures (`ci_ordering_half_violations` returned one violation, and the
-    unmutated-workflow assertion runs once per silencing-idiom parametrization).
+    required FAST shard: measured at head `3eaf43fda`, the pin that then read this
+    rule reported 44 failures.
 
-    So the rule is DERIVED from the pin instead of restated: whatever
-    `_SAFE_JOB_ENV` permits for `changes` is the entire allowance, and the lever
-    is carried by each emitter STEP's own `env:` instead. A future pin edit that
-    permits a key here loosens this test automatically, which is the point —
-    one rule, two readers.
+    The allowance is EMPTY — the lever is carried by each emitter STEP's own `env:`
+    instead. It used to be imported from the capstone pin's `_SAFE_JOB_ENV`; that
+    `env:` allow-list was deleted with the rest of the CI-shape pin, so the empty
+    allowance is now stated here, at its only reader.
 
     Non-vacuous: at `3eaf43fda` the job carried
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
     ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
-    and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
-    the comment ending "… and job scope is now forbidden by
-    `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
-    both advertised
+    sends an operator here by name, and it advertised
     `test_the_changes_job_carries_no_job_scope_env` while the function carried a
     longer, unrelated name — so `pytest -k test_the_changes_job_carries_no_job_scope_env`
     collected ZERO tests and its green "no tests ran" read as confirmation
-    (#10186 review, FINDING 1). Renamed to the name the documents already
-    advertise; `test_every_test_name_the_runbook_names_exists` in
+    (#10186 review, FINDING 1). Renamed to the name the document already
+    advertises; `test_every_test_name_the_runbook_names_exists` in
     `tests/test_ci_runner_x64_install.py` now keeps the two in sync.
-
-    ⛔ THE CAPSTONE RELAY IS CITED BY SYMBOL, NOT BY `path:line`, AND THE REASON IS MEASURED. The
-    number was re-derived seven times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because
-    that file is the one this branch edits, and the eighth falsification came from the very commit
-    that added the paragraph arguing against re-deriving numbers: it inserted 56 lines above the
-    sentence and left this cite pointing at an unrelated `#:` line, so
-    `test_the_relays_a_sibling_test_file_makes_land_on_what_they_name` redded. A bare number here
-    is asserted by nothing between edits, so it goes stale silently; the sentence below does not.
-    The pin anchors this relay on that sentence (must match exactly once in the target) instead of
-    on a line index.
     """
-    from tests.test_capstone_preregistration_9075 import _SAFE_JOB_ENV
-
     wf = _load_python_ci()
     job = wf["jobs"]["changes"]
-    allowed = set(_SAFE_JOB_ENV.get("changes", frozenset()))
-    extra = sorted(set(job.get("env") or {}) - allowed)
+    extra = sorted(set(job.get("env") or {}))
     assert not extra, (
-        "the `changes` job must not carry `env:` keys above the capstone gate "
-        f"step (#10186); only {sorted(allowed)} are permitted, found {extra}")
+        "the `changes` job must carry no job-scope `env:` at all above the capstone "
+        f"gate step (#10186); found {extra}")
     emitters = [s for s in job["steps"]
                 if "--emit-push-matrix" in str(s.get("run") or "")
                 or "--split" in str(s.get("run") or "")]
@@ -15873,8 +15035,8 @@ def test_the_changes_job_carries_no_job_scope_env():
             not in str((s.get("env") or {}).get("CI_SHARD_ROUTING", ""))]
     assert not bare, (
         "each matrix emitter must carry `CI_SHARD_ROUTING` in its OWN `env:` "
-        "(step scope) — inheriting it from the job is what reds the capstone "
-        f"gate pin (#10186): {bare}")
+        "(step scope) — inheriting it from the job is what the `extra` assertion above "
+        f"refuses (#10186): {bare}")
 
 
 def test_carve_out_mirrors_test_no_redirect_stems():
@@ -16038,6 +15200,11 @@ ROWED_BY_THIS_FOLD = (
     # ⛔ The rebase onto #13144 earlier made this fold's own `durations:` copy a DUPLICATE
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
+    # #13103 (this PR) — the fault-in CONTENT pins. Hermetic (a stub graph handle
+    # and an injected searcher), registered on `core`, and shipped WITH its
+    # `durations:` row; listed here because the ENTRY-RULE pin iterates this
+    # EXPLICIT tuple, so a file nobody listed has no row and nothing reds.
+    "test_13103_fault_in.py",
     "test_13034_currency_rule_reads_position.py",
     # #7879 — the epic's acceptance-line guard. A file this PR ADDED and registered
     # on `core` because its subjects (`tortoise/record_writer.py`,
@@ -16696,7 +15863,9 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
 
     ⛔ It was not inert. `push_legs()` packs greedily, so the weight re-packed the
     `fast_shards` partition and moved the graded `est_seconds` name sets in the header
-    block — a graded claim resting on a number no run measured. At the flat default the
+    block — a graded claim THEN, resting on a number no run measured (the arm that
+    compared that partition to the emission is retired as an artifact pin; see
+    `test_the_fast_shards_header_block_states_no_span_twice`). At the flat default the
     row is equivalent to no row at all (which is the point: it packages nothing the
     default does not already supply), and only the documentation stays.
 
@@ -16733,7 +15902,7 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
         f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
         "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
         f"hand-picked shard-layout input, and the packer re-packs every bin around it "
-        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "(moving the `fast_shards` partition this map states). The two escapes "
         "are the flat default and an adopted-sweep BASIS in the refresher's own "
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
@@ -16791,18 +15960,18 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
     partition on a number nobody sampled.
 
-    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): SIX arms red —
-    this one plus `test_the_fast_shards_header_block_states_the_measured_emission`,
-    `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
+    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): these arms red —
+    this one, `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
     `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
     `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
-    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — while
-    `ci_selection.py --integrity` stays GREEN. ⛔ The six NAMES are the figure; the
-    pass/skip integers an earlier cut quoted (`6 failed, 505 passed, 1 skipped`) are
-    already stale by one skip-vs-pass split — the same run measures
-    `6 failed, 506 passed` — which is this file's own reason for not quoting counts.
-    A narrower `-k` selection shows five, which is where that cut got its `FIVE`; a
-    full-file run is the only one that sees the sixth. ⛔ THE EARLIER CUT ALSO SAID "every other
+    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — plus, until it
+    was retired as an artifact pin, `test_the_fast_shards_header_block_states_the_measured_emission`
+    (so a reader re-running this today sees one arm fewer) — while
+    `ci_selection.py --integrity` stays GREEN. ⛔ The NAMED arms are the figure and no count is
+    quoted on purpose — an earlier cut quoted pass/skip integers that were stale by one
+    skip-vs-pass split, which is this file's own reason for not quoting counts — and a
+    narrower `-k` selection sees only a subset, so a full-file run is the one that sees every
+    arm named above. ⛔ THE EARLIER CUT ALSO SAID "every other
     arm stays GREEN … no other arm reads a value", and that was true only on the
     PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
     arm could not see it. The membership entry this same PR adds is what brings it into
@@ -16841,7 +16010,7 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
         f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
         "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
         "hand-picked shard-layout input, and the packer re-packs every bin around it "
-        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "(moving the `fast_shards` partition this map states). The two escapes "
         "are the flat default and an adopted-sweep BASIS in the refresher's own "
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
@@ -23168,6 +22337,957 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         assert "no leg row named it" in out, out
 
 
+#: The only `if:` forms that do not drop enforcement.
+_ALWAYS_FORMS = (None, "always()", "${{ always() }}")
+
+#: A `run:` body's shell is `bash -e {0}` unless `shell:` says otherwise, so these characters MAKE
+#: THE EXIT CODE something other than the command's: `||`/`&&`/`;` chain it, `|` hands the status
+#: to the last stage (there is no `pipefail`), and `&` backgrounds it so the step exits 0. They are
+#: refused by the `_special` CHARACTER rule below, which is what "one command" means — a property
+#: of the shape, so a legitimate argument change never re-cuts it. (`_SHELL_OPERATORS` used to hold
+#: the same five as a second, dedicated assertion; every member is built from a character in that
+#: set, so once the character rule passed the operator arm was provably unreachable and was deleted
+#: rather than kept as the appearance of coverage — review pass 10.)
+
+#: `env:` keys that hook the interpreter or the shell BEFORE the command runs. At the two jobs'
+#: own scope the rule is stronger and simpler — no `env:` at all — so this set governs only the
+#: WORKFLOW scope, where an allow-list is deliberate rather than a treadmill: enumeration fails
+#: OPEN on the next key, and `BASH_FUNC_<name>%%=() { exit 0; }` is a live bash hook whose name
+#: no deny-list of bare keys can hold without matching a PREFIX. A new key here is a security
+#: edit, not a routine one.
+_SAFE_WORKFLOW_ENV = frozenset(
+    {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
+)
+
+#: Writes that reach every LATER step in the job: `GITHUB_ENV` sets variables for the rest of the
+#: job, `GITHUB_PATH` prepends to `PATH`. Either one, written by a SIBLING step, puts a hook in
+#: front of the gate without the gate step itself changing.
+#:
+#: ⛔ GRADE THE NAME, NOT THE SPELLING. A substring test over `"$GITHUB_ENV"` is defeated by the
+#: BRACED form (`${GITHUB_ENV}`), which is not a substring of it — measured on this very class in
+#: `tests/test_website_static.py`, where one added `${GITHUB_ENV}` writer left all ten pins green.
+#: The bare name matches `$X`, `${X}` and `"$X"` alike.
+_ENV_AND_PATH_SINKS = ("GITHUB_ENV", "GITHUB_PATH")
+
+#: The ONLY git subcommands a sibling step of the gate's job may run. ⛔ AN ENUMERATION, and
+#: deliberately so — on this side the enum fails CLOSED (an unknown subcommand reds), which is the
+#: opposite direction from `_SAFE_WORKFLOW_ENV`'s deny-list trap. The deny-list that used to sit
+#: here named `checkout` and missed its own modern synonym: `git switch`, `git merge`, `git
+#: read-tree`, `git archive … | tar -x`, `git pull`, `git rebase` and `git cherry-pick` all
+#: restored or replaced the tree the gate evaluates and every one read GREEN (measured). The gate
+#: measures whatever tree the earlier steps leave, so a sibling that restores the evidence corpus
+#: from another ref makes the required check green over evidence this commit never carried — the
+#: class the retired digest caught, and `git fetch` is in the same class (a depth-1 fetch on a
+#: complete clone sets `--is-shallow-repository`, which the tool folds into `ordering = UNPROVABLE`
+#: at exit 0). A sibling that rewrites the tool with `sed`/`python -c` remains the disclosed
+#: residual; this tuple is what a shell-level edit cannot walk past.
+_READ_ONLY_GIT = frozenset({
+    "rev-parse", "diff", "diff-tree", "log", "show", "ls-files", "ls-tree", "merge-base",
+    "describe", "cat-file", "status", "blame", "rev-list", "name-rev", "for-each-ref",
+})
+
+#: The only ACTIONS the gate's job may use. A `uses:` sibling is code the sink scan above cannot
+#: read: a composite action writes `$GITHUB_ENV`/`$GITHUB_PATH` from inside its own body (this
+#: repo's `.github/actions/postgres-provision/provision.sh` and `.github/actions/install-cpu-torch`
+#: both do exactly that) and a `docker://` step runs anything at all, so a `uses:` line is a hook in
+#: front of the gate that leaves its step shape clean. The job needs these two and no others.
+_ALLOWED_ACTION_USES = ("actions/checkout@", "actions/setup-python@")
+
+
+def _code_only(run: str) -> str:
+    """The step's `run:` with shell comments removed — a `#`-prefixed mention is not an invocation.
+
+    The decoy arm below counts how many steps mention the tool, and a sibling whose comment says
+    "see tools/capstone_preregistration_check.py" is not a second invocation: grading the prose
+    reds an ordinary comment (measured), which is the treadmill this file exists to retire. The
+    deleted pin's `_code()` helper held the same rule (`Pin CODE, not prose`, #9240).
+    """
+    return "\n".join(re.split(r"(?:^|\s)#", line, maxsplit=1)[0] for line in run.splitlines())
+
+#: git GLOBAL options that take a SEPARATE value token (`git -C . status`). Every other `-…` token is
+#: self-contained: `-p`, `-P`, `--paginate`, or an ATTACHED value (`-C.`, `-cgc.auto=0`,
+#: `--git-dir=.git`). Used only to skip the value when locating the SUBCOMMAND; see
+#: `_git_subcommands`.
+#: ⛔ THIS LIST IS NOT THE GUARD. A global option missing from it is exactly how `--attr-source`
+#: hid a write: `git --attr-source log rm -f docs/evidence/7949-capstone/capstone.log` skipped ONE
+#: token, read `log` as the subcommand, and the arm stayed GREEN while git deleted the log and the
+#: gate exited 0 (measured, review pass 17). So `_git_subcommands` treats every option NOT in
+#: `_VALUELESS_GIT_OPTS` as POSSIBLY taking a value and reads BOTH branches: an unlisted option can
+#: only ADD candidates, never hide one.
+_VALUED_GIT_OPTS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source",
+})
+
+#: Global options that are known to consume NO value token, so the substring after them is
+#: unambiguously the subcommand. Anything outside both sets is graded as possibly-valued (see
+#: above), which is the fail-closed direction.
+_VALUELESS_GIT_OPTS = frozenset({
+    "-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects",
+    "--no-optional-locks", "--no-lazy-fetch", "--no-advice", "--literal-pathspecs",
+    "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "-h", "--help",
+    "-v", "--version",
+})
+
+
+#: The candidate a locator that ran out of budget hands back. It is NOT a git subcommand and is
+#: deliberately NOT a member of `_READ_ONLY_GIT`, so hitting a bound REDS the arm ("cannot be
+#: parsed") instead of certifying the line.
+_UNPARSED_GIT = "<unparsed-git-invocation>"
+
+
+def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
+    """Every token that could be the SUBCOMMAND of a `git` invocation, given unknown option arity.
+
+    An option whose arity the guard does not know is expanded BOTH ways (it may or may not consume
+    the next token), so an unrecognised global option can only add candidates.
+
+    ⛔ THAT IS A FAIL-CLOSED HEDGE, NOT A MEASURED BYPASS, AND THE TWO ARE NOT THE SAME CLAIM. The
+    guard cannot know the arity of an option it does not list, so it grades both readings and can
+    therefore REFUSE a harmless invocation — measured on git 2.43.0: `git --exec-path log rm -f x`
+    prints the exec path and exits 0 (`log` is never read as a value and `rm` never runs), so
+    grading it as a write is an over-block the rule accepts in exchange for never missing a verb
+    behind an unknown option. This paragraph has carried TWO wrong examples and review caught both,
+    so the standard here is that a claim is measured: the earlier `--attr-source` example was FALSE
+    because that option is ENUMERATED in `_VALUED_GIT_OPTS` (that branch reds it), and
+    `--exec-path` is not a bypass either — it is the cheapest spelling that exercises the hedge.
+    The contract table has a row for each, labelled for what it actually pins.
+    """
+    if not toks:
+        return set()
+    # ⛔ PAST THIS POINT IS NOT A PERMISSION, IT IS A REFUSAL. The recursion bounds exist to stop an
+    # adversarial option run from exhausting the stack; a guard that answers `set()` at a bound
+    # would FAIL OPEN, and the paragraph above promises an unlisted option "can only ADD
+    # candidates, never hide one". So BOTH bounds return a token that can never be in
+    # `_READ_ONLY_GIT`, which reds the arm instead of clearing it. Measured on this file's own
+    # helper (review pass 19): `['rm','-f', *63 paths]` (65 tokens) came back `[]` under the old
+    # LENGTH cap, and `['-p']*k + ['restore']` came back 1, 1, 0 at k = 7, 8, 9 under the old DEPTH
+    # cap — so `git rm -f` with enough paths, or a write behind nine unknown global options, was
+    # certified GREEN while git executed it.
+    if depth > 8 or len(toks) > 64:
+        return {_UNPARSED_GIT}
+    tok = toks[0]
+    if not tok.startswith("-"):
+        return {tok}
+    if tok in _VALUED_GIT_OPTS:
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if tok in _VALUELESS_GIT_OPTS:
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    # ⛔ AN ATTACHED VALUE IS SELF-CONTAINED, AND TREATING IT AS UNKNOWN-ARITY REFUSES LEGITIMATE
+    # STEPS. Expanding these BOTH ways (the unknown-arity rule below) made the verb's own ARGUMENT a
+    # candidate subcommand, so a read-only invocation was REFUSED and the message named a positional
+    # as an illegal git verb: `git --git-dir=.git rev-parse HEAD` reddened as `['HEAD']`,
+    # `git --git-dir="$PWD/.git" rev-parse HEAD` as `['PWD/.git']`, `git -C. rev-parse HEAD` as
+    # `['HEAD']` (measured, review passes 19-20 — four legitimate spellings, all refused).
+    # TWO branches, because the splice and the plain form are different tokens:
+    #   * `--git-dir=` ENDS IN `=`: the break-set stripped the quote off `--git-dir="$PWD/.git"`,
+    #     leaving the NAME and its VALUE as two tokens, so the value is `toks[1]` and is consumed.
+    #   * otherwise the token carries its value (`-C.`, `-cgc.auto=0`, `--git-dir=.git`,
+    #     `--attr-source=HEAD`): it consumes NOTHING after it.
+    if tok.endswith("="):
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if "=" in tok or any(tok.startswith(opt) and tok != opt for opt in _VALUED_GIT_OPTS):
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    return (_git_subcommand_candidates(toks[1:], depth + 1)
+            | _git_subcommand_candidates(toks[2:], depth + 1))
+
+
+def _executable(text: str) -> str:
+    """The lines of `text` a shell would actually EXECUTE.
+
+    ⛔ WHOLE COMMENT LINES ONLY, and that is deliberate. Truncating at a mid-line `#` is what a
+    previous pass shipped, and it DELETES LIVE CODE after a quoted `#` (`echo "a # b"; git restore
+    …` became invisible to the decoy arm), so the narrower rule is the safe one: a line whose first
+    non-space character is `#` runs nothing at all, while an INLINE comment stays part of the text.
+    The cost is stated rather than hidden — a `run:` whose code merely mentions a graded word still
+    reds, and that is the over-block this helper does not fix.
+
+    ⛔ AND A BACKSLASH-NEWLINE IS JOINED FIRST, because a LINE CONTINUATION is not a line: grading
+    per line meant `git \\<newline>   restore --source=origin/main docs/evidence/` found no subcommand
+    at all and stayed GREEN, while the same test refuses `\` in the gate step for exactly the reason
+    a continuation matters (bash runs the joined command). Measured, review pass 19; it is inside
+    the declared claim (an ordinary spelling of the same program), not in the disclosed residual.
+    """
+    text = text.replace("\\\n", " ")
+    return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
+
+
+#: The characters bash uses to QUOTE or to WRAP a word, none of which can occur inside a program's
+#: own name. Replacing them with spaces before the line is split is what keeps the locator honest
+#: when the program is spelled `"git"`, `'git'`, `\git`, `(git …)`, `X=$(git …)` or `X=`git …``:
+#: a quote or a subshell is a SPELLING of the program, not a different program, so grading only the
+#: bare token left every one of those GREEN (measured by review pass 10 — six spellings of the very
+#: `git restore --source=origin/main docs/evidence/` this arm exists to refuse).
+_GIT_TOKEN_BREAKS = re.compile(r"""["'\\`$(){};&|<>,]""")
+
+
+def _git_subcommands(text: str) -> list[tuple[str, str]]:
+    """`(subcommand, remainder-of-that-line)` for every `git …` invocation in `text`.
+
+    ⛔ SPELLING-INDEPENDENT ON PURPOSE — THE SUBCOMMAND IS FOUND, NOT RECOGNISED BY A PATTERN.
+    An earlier form consumed only `-c`/`-C` and required whitespace between `git` and the verb, so
+    every OTHER global option escaped BOTH scans: `git -p restore --source=origin/main …`,
+    `git -P checkout -- docs/evidence/`, `git -C. reset --hard`, `git -cgc.auto=0 restore …` and
+    `git -p fetch --depth=1 origin main` were all measured GREEN while each is the same declared
+    bypass behind a different option. Enumerating option spellings is the same treadmill as
+    enumerating step labels, so the rule is positional: after `git`, skip `-…` tokens (and the
+    value token of an option that takes one), and the first token left IS the subcommand.
+
+    Read per LINE on purpose: `text.split()` would join two lines, so a `git` on one line and a
+    verb on the next would be graded as one invocation.
+    """
+    found = []
+    for line in text.splitlines():
+        # ⛔ MATCH THE PROGRAM'S TOKEN, NOT ITS TEXT, AND IDENTIFY IT BY ITS BASENAME. Two measured
+        # failures bracket the wrong answers here:
+        #   * `\bgit\b` matches inside `--git-dir` and inside the `.git/…` path of
+        #     `ls .git/hooks`, so the NEXT token (`.git`, `/hooks`) was read as a subcommand and a
+        #     step running no git at all was REFUSED with a message calling `.git` a verb;
+        #   * a TEXT lookbehind (`(?<![\w./-])git`) fixes that and hides the inverse — `/usr/bin/git
+        #     restore --source=origin/main docs/evidence/` and `./git switch --detach origin/main`
+        #     then match NOTHING, so the very allow-list this arm exists for is bypassed by a PATH
+        #     PREFIX, which is a spelling of the program, not a different program.
+        # So the token is split off the line and its BASENAME decides: `git`, `/usr/bin/git` and
+        # `./git` are the program, while `.git`, `.git/hooks`, `--git-dir` and `--git-dir=/…` are
+        # not (`rorigin`/`git-lfs` are not either, so a lookalike prefix does not arm this arm).
+        # ⛔ AND THE QUOTING IS STRIPPED BEFORE THE SPLIT (`_GIT_TOKEN_BREAKS`): the token rule
+        # above sees whatever bash hands the exec, which is `git` even when the text says
+        # `"git"`, `\git`, `(git …)` or `X=$(git …)`. Nothing else in the arm changes — this is
+        # the same positional rule, applied to the words bash would build.
+        #
+        # ⛔ THE RESIDUAL, STATED RATHER THAN IMPLIED: a sibling that rewrites the same bytes with a
+        # program this arm does not enumerate (`sed -i`, `python -c`, `cp -r` from a fresh clone)
+        # is NOT caught, and neither is a spelling that survives the break-set (`"g"it restore …`).
+        # That class is the disclosed residual of the sibling arms as a whole; the narrow claim is
+        # that the OBVIOUS route — run git itself — is refused in every ordinary spelling.
+        toks = _GIT_TOKEN_BREAKS.sub(" ", line).split()
+        for idx, tok in enumerate(toks):
+            if tok.rsplit("/", 1)[-1] != "git":
+                continue
+            # ⛔ AN OPTION'S ARITY IS NOT ENUMERATED EITHER. Unknown options are expanded BOTH
+            # ways (they may or may not consume the next token), so `--attr-source` — a git global
+            # option that takes a separate value and was missing from `_VALUED_GIT_OPTS` — can no
+            # longer hide a write: `git --attr-source log rm -f docs/evidence/…/capstone.log` read
+            # `log` as the subcommand and stayed GREEN while git deleted the log and the gate
+            # exited 0 (measured). Candidates are `{log, rm}` now, and `rm` reds.
+            for sub in sorted(_git_subcommand_candidates(toks[idx + 1:])):
+                found.append((sub, " ".join(toks[idx + 1:])))
+    return found
+
+#: …and the same prohibition as a REDIRECT: no step of the gate's job may write into the paths the
+#: gate reads. `$GITHUB_OUTPUT`/`$GITHUB_STEP_SUMMARY` are how a step legitimately reports, so they
+#: are not subjects; the tool's own file and the evidence corpus are.
+_SIBLING_WRITE_SUBJECTS = ("tools/capstone_preregistration_check.py", "docs/evidence/")
+
+
+def _sibling_write_targets(text: str) -> list[str]:
+    """The write-subject paths a sibling `run:` body writes into, for the spellings this arm grades.
+
+    ⛔ NOT "by ANY write spelling" — that was an over-claim, and an over-claiming guard is the
+    same false-PASS shape this PR exists to remove. What is graded: a REDIRECT (`>`, `>>`, `>|`,
+    with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
+    followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
+    long option (`--outp=`) — and the property that makes that harmless is MEASURED rather than
+    inferred from a message catalogue: on git 2.43.0, across every read-only subcommand this arm
+    grades, NO spelling of that abbreviation creates the file, while the full `--output` does. The
+    refusals differ per subcommand (`fatal: unrecognized argument`, a `usage:` block, `error: unknown
+    option`, and `rev-parse` — which owns no `--output` — echoes the token and exits 0 writing
+    nothing), so this paragraph states the property and not a census of diagnostics; `--output` is
+    handled outside `parse_options`, so no abbreviation is expanded at all. The arm's lack of
+    abbreviation support is therefore a HEDGE here, not a measured hole
+    — and any program that writes
+    the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
+    sibling arms' disclosed residual as a whole.
+
+    ⛔ A REDIRECT IS NOT THE ONLY WRITE. The first form shipped here graded `>`/`>>` only, so an
+    ALLOW-LISTED subcommand carried the write itself: `git diff --output=<path>` / `git log
+    --output=<path>` / `git show --output=<path>` write the named file with rc=0 and no `>` anywhere
+    in the text, so the arm read GREEN while an allowed subcommand overwrote the corpus the gate
+    measures (measured by review pass 19: `git diff --output=docs/evidence/.../capstone.log HEAD`
+    wrote 128 bytes and the guard passed). Both spellings of the switch are graded (`--output=<path>`
+    and `--output <path>` are the same argument to git), because a write is a write whichever side
+    of the `=` the path lands on. `>|` (bash's noclobber override) is the same redirect as `>` and
+    was green until review pass 24, which is why the operator is `>>?\\|?`.
+
+    Kept as a HELPER rather than inline so the contract has a reader that does not depend on
+    `python-ci.yml` containing the shape — an unexercised refinement is indistinguishable from its
+    absence (see `test_the_sibling_write_arm_grades_every_write_spelling`).
+    """
+    return sorted(
+        subject for subject in _SIBLING_WRITE_SUBJECTS
+        if re.search(rf"[0-9]?>>?\|?\s*[^\s|;&]*{re.escape(subject)}", text)
+        or re.search(rf"--output(?:=|\s+)[\"']?[^\s|;&\"']*{re.escape(subject)}", text)
+    )
+
+#: The bundles the required step must keep reading. ADDING one is free; DELETING one silently stops
+#: that bundle's ordering half from running anywhere WITH history (the in-test arm passes
+#: `--no-git`), so the required set is asserted as a subset, not as an equality.
+_REQUIRED_BUNDLES = frozenset({"docs/evidence/7949-capstone", "docs/evidence/5087-hypothesis"})
+
+#: The runner classes the two load-bearing jobs may use. Both are GitHub-hosted today: a
+#: self-hosted/pool label on the only required check is a context that can sit queued (#10911) or
+#: a shell whose `python3` is a stub.
+_HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
+
+#: The only flags the required step may pass. `--no-git` and `--allow-atomic-disclosure` are the
+#: two that turn a half OFF, and both would keep the check green (`ordering NOT checked`,
+#: `ordering measured against: (this contribution — ... no base is consulted)`).
+_GATE_FLAGS = frozenset({"--dir", "--no-corpus", "--base-ref", "--json"})
+
+#: The only `ref:` values the gate job's checkout may name, whitespace-stripped (see below). The
+#: DEFAULT checkout already lands on the commit under test, so every entry here is just an explicit
+#: way of saying that — the PR's own head branch, the sha, the merge ref, the branch NAME (which
+#: on a `push` event IS the commit under test), or the merge ref spelled out. A BASE-side ref is
+#: refused on purpose: checking out the base measures the base's pre-registration against the base's
+#: own evidence logs, which agree by construction, so the PR's log edit is never evaluated and the
+#: required check goes green. ⛔ The rule was `"github." in ref`, and `github.base_ref` satisfied it
+#: (measured).
+#: ⛔ THIS IS AN ENUMERATED ALLOW-LIST, NOT "every legitimate spelling": a head-side form that is not
+#: listed reds, and the message says so rather than accusing it of being a base-side ref. Widening
+#: it is a one-line edit; going back to a `"github." in ref` DENY-list re-opens the base-side hole.
+#: ⛔ Whitespace is not part of any expression here, so every comparison is made on the
+#: whitespace-stripped form: `${{github.sha}}` is the same edit as the spaced spelling, and a
+#: reformat must never red — that is the treadmill this file exists to retire (measured: the
+#: spaced-only set redded the stripped spelling).
+_GATE_CHECKOUT_REFS = frozenset({
+    "${{github.head_ref}}",
+    "${{github.sha}}",
+    "${{github.ref}}",
+    "${{github.ref_name}}",
+    "${{github.event.pull_request.head.sha}}",
+    "${{github.event.pull_request.head.ref}}",
+    "${{github.event.pull_request.merge_commit_sha}}",
+    "refs/pull/${{github.event.number}}/merge",
+})
+
+
+def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
+    """The two surfaces whose silence is a FALSE PASS, held by PROPERTY instead of by digest.
+
+    ⛔ THIS REPLACES A 1,026-LINE DIGEST PIN (#15489; measured by `git diff --numstat` at this
+    head, not hand-typed). Until 2026-12-06
+    `tests/test_capstone_preregistration_9075.py` compared a sha256 of every step's whole
+    DEFINITION against an allow-list, and so had to be hand re-cut on every legitimate workflow
+    edit: fourteen hand re-cuts (counted from the pin's own `#:` history at `origin/main`, not
+    typed from the list in this PR's body, which said eight), two of them only after the allow-list
+    had already left `main` red (`#10206`, `#15475`). Deleting it removed the treadmill — and, with it, the only guard on
+    the properties below, so they are restored HERE as properties: no digest, no literal step
+    list, and therefore no re-cut obligation when a timeout, a comment or a step's name changes.
+
+    The properties, and why each is a silent-green hole rather than tidiness:
+
+      * ONE command at FULL HISTORY, GIVEN ITS BASE. The ordering half compares the
+        pre-registration's add-commit against each evidence log's, measured against the branch the
+        PR merges INTO. A `|| true` / `; exit 0` / `| tee` / `&` tail makes CI read the shell's
+        exit code instead of the gate's; a `fetch-depth: 1` checkout makes the ancestor not exist,
+        so the step reports UNPROVABLE; dropping `--base-ref` silently falls back to `origin/main`
+        (`tools/capstone_preregistration_check.py::resolve_base_ref`), which answers a different
+        question on a PR against another branch.
+      * NO SILENCING KNOB above, on, or BESIDE it. `BASH_ENV` is sourced by the non-interactive
+        bash every `run:` uses; `$GITHUB_ENV`/`$GITHUB_PATH` written by a SIBLING step reach the
+        gate just the same; `if:` / `continue-on-error:` / `shell:` / `working-directory:` /
+        `container:` each let it report success without running — and `python-ci-gate` is the ONE
+        required check, so a silenced aggregate certifies a red leg.
+
+    Scope, stated honestly: a SIBLING STEP is the one class this guard can only partly reach. The
+    digest this replaces graded every step's whole definition, so it refused a sibling that rewrote
+    the tool or restored the `docs/evidence/` corpus from another ref. An ALLOW-LIST recovers the
+    cheap half of that: a sibling of the gate's job may run only the git subcommands in
+    `_READ_ONLY_GIT` (an unknown one reds, so `switch`, `merge`, `read-tree`, `archive`, `pull`,
+    `fetch` and the next synonym are refused without naming them), may use only
+    `actions/checkout`/`actions/setup-python` (a `uses:` sibling is code this guard cannot read —
+    a composite action writes `$GITHUB_ENV`/`$GITHUB_PATH` from inside its own body), may not
+    redirect into the tool's file or `docs/evidence/`, and may not write `$GITHUB_ENV`/
+    `$GITHUB_PATH`. What survives is a sibling that rewrites the subject with an arbitrary program
+    (`sed -i`, `python -c`, `cp -r` into the tool) — no property can see that without pinning the
+    step's bytes, which is the digest this file exists to retire. That residual is a deliberate
+    edit, visible in the PR's own workflow diff, and it is the same limit every test has against
+    deliberate silencing, including the digest this replaces (whose failure message told the reader
+    how to re-cut the allow-list, in the same diff).
+
+    Non-vacuity WAS measured, per review pass, with a THROWAWAY harness — it is not committed, and
+    nothing here claims it is: a `bash -e` subprocess of each mutated `run:` plus a `python3` shim
+    that records `sys.argv`, and a monkeypatch of the workflow loader so every mutation goes
+    through THIS test. Rebuild it from the classes below rather than trusting a number. Each class
+    was measured RED, not inferred from the code's shape (all five
+    operators, a shell `#` that truncates the argv, `$(…)`/`${…}`/`$VAR` and a backtick, a
+    backslash continuation,
+    `continue-on-error` on step and job, `if: false` on the
+    gate step and on the aggregate step (the JOB-level `if:` arms are held elsewhere: the
+    aggregate's `if` by `test_ci_new_failure_gate`, and a skipped `changes` by the aggregate's own
+    `changes|skipped|-` row), `shell:`, `env:` hooks at step/job/workflow scope including
+    a `BASH_FUNC_` key, `container:` at both scopes, `fetch-depth: 1`, a deleted `--base-ref`, a
+    sibling writer to `$GITHUB_ENV` AND to `${GITHUB_ENV}`/`${GITHUB_PATH}`, a checkout retargeted
+    by `repository:`, pinned by `ref:`, or pinned by the BASE-side ref (`github.base_ref`, which
+    checked the base out and measured it against itself), the gate's job dropped from the
+    aggregate's `needs:`, a
+    second invoking step, an extra aggregate step, `defaults.run.shell`, a DUPLICATE or hard-coded
+    `--base-ref`, a dropped `|| 'main'` fallback, a deleted `--dir` bundle, and a `runs-on:` that
+    leaves the hosted classes on either job, and the two flags that switch a half OFF
+    (`--no-git`, `--allow-atomic-disclosure`), a flag or an operator INJECTED through a
+    `${{ … }}` expression, an `env`/`VAR=` command prefix, and a SECOND shallower checkout in
+    the job). No total is quoted — the figure re-stales every round, and the CLASSES are what a
+    re-measurement has to keep covered. Every LEGITIMATE edit tried the same way is GREEN (timeout
+    bump, step rename, a new unrelated job, an added `--dir` bundle, `python3 -u`, the `--dir=VALUE`
+    spelling, `ref: ${{ github.sha }}`, and a whitespace-only reformat of the `--base-ref`
+    expression), so the guard carries no re-cut obligation for ordinary maintenance.
+
+    The shell-EXPANSION family was measured separately, and every route in it is refused by ONE
+    character rule rather than by a spelling list — a `#` at two positions, `$(printf --
+    '--no-git')`, a backtick, `${IFS}`, `$X`, `${X}`, BRACE expansion (`{-,-}-no-git`, which needs
+    no `$` and handed the tool `--no-git --no-git` with `run_order_claim = UNVERIFIED` and exit 0)
+    and pathname expansion (`-*`): all RED, and the legitimate edits above still GREEN.
+    """
+    wf = _load_python_ci()
+    jobs = wf["jobs"]
+
+    gates = [(jid, s) for jid, job in jobs.items()
+             for s in (job.get("steps") or [])
+             if "tools/capstone_preregistration_check.py" in _code_only(str(s.get("run") or ""))]
+    assert len(gates) == 1, (
+        "exactly ONE step may invoke the capstone ordering half — a second copy is a decoy, and "
+        f"then nothing says which one certifies: {[j for j, _ in gates]}")
+    gate_job_id, gate_step = gates[0]
+    gate_job = jobs[gate_job_id]
+    run = str(gate_step.get("run") or "")
+
+    assert "\n" not in run and "\\" not in run, (
+        "the capstone gate step must stay ONE command — a backslash continuation is a second "
+        f"command whose exit code CI reads instead of the gate's: {run!r}")
+    # ⛔ THE COMMAND IS `python3 <tool>` AND NOTHING ELSE FIRST. An `env LD_PRELOAD=… python3 …`
+    # prefix or an inline `VAR=` assignment is a hook the operator scan cannot see, and it reads as
+    # an environment tweak rather than a silencing edit. `-u` is the one interpreter flag allowed:
+    # it is unbuffered logging, and a false block with a message about `env` would misdiagnose it.
+    assert re.match(r"python3( -u)? tools/capstone_preregistration_check\.py ", run), (
+        "the step must invoke the tool directly — an `env`/`VAR=` prefix, or an interpreter flag "
+        f"other than `-u`, hooks how the check runs: {run[:80]!r}")
+    # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
+    # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
+    # anything. BUT GITHUB RENDERS THEM INTO THE ARGV, so the spans are not free text: stripping
+    # them before the operator/flag scan let `${{ format('{0}', '--no-git') }}` or
+    # `${{ '|| true' }}` through (both measured GREEN before this assertion). The ONLY span this
+    # command may carry is the base fallback.
+    spans = re.findall(r"\$\{\{.*?\}\}", run)
+    # ⛔ Grade the EXPRESSIONS, not their formatting: a whitespace-only reformat of the one
+    # legitimate span is not a silencing edit, so it must not red (measured: the exact-string form
+    # redded `${{github.base_ref||'main'}}`, which is the same edit). The comparison still refuses
+    # any OTHER span, which is the property.
+    normalised_spans = [re.sub(r"\s+", "", s) for s in spans]
+    assert normalised_spans == ["${{github.base_ref||'main'}}"], (
+        "the gate step may carry exactly ONE expression — the `--base-ref` fallback; any other "
+        f"`${{ … }}` renders into the argv unchecked: {spans}")
+    bare = re.sub(r"\$\{\{.*?\}\}", "", run)
+    # ⛔ `#` IS AN OPERATOR TOO, and leaving it out made this very rule a false PASS. Bash drops
+    # everything from an unquoted `#` at the start of a WORD to the end of the line, so
+    # `… --no-corpus # --dir docs/evidence/5087-hypothesis --base-ref …` EXECUTES four arguments
+    # while every assertion below still reads the dropped ones out of the raw text: measured
+    # (review pass 9), the gate ran `--dir docs/evidence/7949-capstone --no-corpus` and this test
+    # stayed GREEN — losing the 5087 bundle's ordering half AND `--base-ref` (which forces
+    # `resolve_base_ref`'s `origin/main` fallback, the wrong epoch on a PR against another
+    # branch). Grading the TEXT is what `#` defeats, so it is refused on the text.
+    assert not re.search(r"(?:^|\s)#", bare), (
+        "no shell comment may sit in the gate command — bash drops the rest of the line, so every "
+        "argument after the `#` is gone while this test still grades it: "
+        f"{run!r}")
+    # ⛔ AND NO EXPANSION OF ANY OTHER KIND EITHER — this is a CHARACTER rule, not a `$` rule.
+    # Every shell expansion can build an argv the text does not spell, and refusing them one
+    # spelling at a time is the enumeration trap this whole PR exists to retire. Measured on this
+    # very assertion, one pass apart:
+    #   * `$(printf -- '--no-git')` / `$X` / `${IFS}` / a backtick — RED only once `$` and the
+    #     backtick were refused (a `$`-only rule was GREEN on `$X`, which inserts `--no-git` the
+    #     moment any env var of that name holds it);
+    #   * `{-,-}-no-git` — GREENS a `$`-only rule and hands the tool `--no-git --no-git`: BRACE
+    #     expansion is textual and needs no `$`, and `store_true` accepts the duplicate, so the
+    #     real check ran with `run_order_claim = UNVERIFIED (--no-git)` and exited 0;
+    #   * `-*` — pathname expansion, GREEN the same way the moment a decoy `--no-git` file exists.
+    # So the rule is: the gate command is a LITERAL argv. The one `${{ … }}` expression it may
+    # carry is RENDERED BY GITHUB before bash sees anything and is stripped into `bare` above;
+    # what remains may hold no character bash treats specially. `=`, `-`, `.`, `/`, `:`, the
+    # quotes and the space stay legal (`--dir=VALUE` and the quoted base are both legitimate), and
+    # every refused character is one no `--dir`/flag/ref argument ever needs.
+    _special = sorted(set(bare) & set("$`{}*?[]()<>~!#;&|"))
+    assert not _special, (
+        "the gate command must be a LITERAL argv — no parameter/command substitution (`$`, "
+        "backtick), no brace expansion (`{`, `}`), no pathname expansion (`*`, `?`, `[`, `]`), no "
+        "process substitution or redirection (`(`, `)`, `<`, `>`), no tilde. Each can make bash "
+        "execute an argv this test never grades: measured `{-,-}-no-git` runs `--no-git "
+        "--no-git` and the tool then reports `run_order_claim = UNVERIFIED` and exits 0. The "
+        f"`${{{{ … }}}}` base fallback is GitHub-rendered and is stripped before this check: {_special} "
+        f"in {run!r}")
+    # (No separate operator assertion: `;`, `&` and `|` are members of the `_special` character
+    # set asserted immediately above, so a dedicated arm could never be the row that reds — it was
+    # unreachable dead weight, deleted rather than kept as the appearance of coverage (review
+    # pass 10). `||`, `&&` and `|` still red, on that character assertion, which names them.)
+    # ⛔ THE BASE IS GRADED BY VALUE, NOT BY TOKEN PRESENCE. `"--base-ref" in run` is satisfied by a
+    # SECOND occurrence appended after the real one, and argparse keeps the LAST — so
+    # `… --base-ref origin/main` would pin `origin/main` while the assertion still read green. The
+    # regex pins the one value that is correct: the PR's own base, with the fallback that makes a
+    # `push` event work (`github.base_ref` is empty there, and the bare form renders `origin/`,
+    # which resolves to nothing and exits 2 on every push to `main`).
+    # ⛔ BOTH SPELLINGS, OR THE "EXACTLY ONCE" RULE IS DEFEATED BY THE ROUTE IT NAMES.
+    # argparse accepts `--base-ref=VALUE` as well as `--base-ref VALUE`, and still keeps the LAST
+    # occurrence — so a space-only extraction read `… --base-ref "<the right value>"
+    # --base-ref=origin/main` as ONE argument (GREEN) while argparse resolved `origin/main`, the
+    # wrong epoch, on the required check. It also false-RED the single legitimate `=` spelling.
+    # Measured both ways; the digest pin this replaces caught the duplicate because it required the
+    # command verbatim, which is why the property form has to name both spellings. `--dir` is
+    # matched with its `=` form for the same reason (see the `--dir` arm below).
+    base_args = [re.sub(r"\s+", "", a)
+                 for a in re.findall(r"--base-ref(?:=|\s+)(\"[^\"]*\"|\S+)", run)]
+    assert base_args == ['"origin/${{github.base_ref||\'main\'}}"'], (
+        "the gate must be TOLD its base, EXACTLY ONCE, as the PR's own base with the `push` "
+        f"fallback — a duplicate arg (argparse keeps the last) or a hard-coded `origin/main` "
+        f"measures the wrong epoch: {base_args} in {run!r}")
+    # ⛔ AND THE FLAG NAME MAY ITSELF BE QUOTED, which bash strips before argparse sees it —
+    # `"--base-ref" "origin/main"` matches no extraction above, so a duplicate hid there and read
+    # GREEN (measured; the third spelling of the same bypass). Count the occurrences on the
+    # quote-stripped command, where the flag name cannot hide behind quoting.
+    assert re.sub(r"[\"']", "", bare).count("--base-ref") == 1, (
+        "the gate must pass `--base-ref` ONCE — a quoted spelling of the flag name is still the "
+        f"same argument to argparse, which keeps the last: {run!r}")
+    # …and `--dir` is normalised the same way the value arm is: a QUOTED or trailing-slash bundle
+    # path is the same bundle, and reding it with "you DELETED a bundle" was a false block with a
+    # wrong diagnosis (measured).
+    dirs = {d.strip("\"'").rstrip("/") for d in re.findall(r"--dir[=\s]+(\S+)", run)}
+    assert dirs >= _REQUIRED_BUNDLES, (
+        "the required step must keep reading every bundle it guards — DELETING a `--dir` silently "
+        f"stops that bundle's ordering half from running anywhere with history: {_REQUIRED_BUNDLES} "
+        f"vs {sorted(dirs)}")
+
+    # ⛔ THE ARGV IS AN ALLOW-LIST, because two of the tool's flags switch a HALF OFF and both read
+    # as benign CI hygiene: `--no-git` skips the commit-ordering check ("ordering NOT checked
+    # (UNVERIFIED)") and `--allow-atomic-disclosure` arms a rule whose own help text says the
+    # reopen is "requested on #10463 and not granted, so nothing in CI passes it". Either one in
+    # this command makes the required check green over an ordering that never ran — the exact
+    # state #9075 review r6 P1 closed. Adding a legitimate flag is a one-token edit here, which is
+    # the price of an argv that cannot silently lose its subject; `--json` is allowed for the
+    # report shape the CLI already ships.
+    #
+    # ⛔ GRADE THE TOKENS, NOT THE `--` SPELLINGS. A `--[a-z-]+` regex cannot see a SHORT option,
+    # and this tool's parser is a default `argparse.ArgumentParser`, so `-h` is live: it prints
+    # help and exits 0 BEFORE `parse_args` returns, and the required check then reports success
+    # with the ordering half never run. Measured (review pass 12): one `-h` anywhere in this argv
+    # left every assertion here GREEN while the real tool exited 0 having never called `run()`.
+    # Splitting the command into the argv bash will actually pass (no expansion, operator, comment
+    # or backslash survives above, so the text IS the argv) also moves this from a spelling list to
+    # the property: EVERY token starting with `-` is a flag, whatever its length, and `--dir=x`
+    # counts as `--dir`.
+    # (No prefix assertion here. The `re.match(r"python3( -u)? tools/capstone_preregistration_check
+    # \.py ", run)` arm above already pins the first tokens, so a second arm could never be the row
+    # that reds — the same unreachable dead weight `_SHELL_OPERATORS` was deleted for (review pass
+    # 10). `argv` is still needed: the flag allow-list below grades its TAIL.)
+    argv = shlex.split(bare)
+    tool_argv = argv[2:] if argv[1] == "-u" else argv[1:]
+    rest = tool_argv[1:]
+    flags = {tok.split("=", 1)[0] for tok in rest if tok.startswith("-")}
+    assert flags <= _GATE_FLAGS, (
+        "the required step may pass only these flags — `--no-git` and `--allow-atomic-disclosure` "
+        "each switch the ordering half OFF while the check stays green, and a short option is not "
+        f"exempt: {sorted(flags - _GATE_FLAGS)}")
+    # Every token that is not a flag must be the VALUE of a preceding value-taking flag; a stray
+    # positional is an argument no allow-list above ever saw (and `--` would end option parsing).
+    value_flags = {"--dir", "--base-ref"}
+    positionals = [tok for tok in rest if not tok.startswith("-")]
+    bare_value_flags = sum(1 for tok in rest if tok in value_flags)
+    assert len(positionals) == bare_value_flags, (
+        "every non-flag token must be the VALUE of a bare `--dir`/`--base-ref` (the `=` spelling "
+        f"carries its value inline) — a stray positional is an argument nothing above graded: {rest}")
+    assert gate_step.get("if") in _ALWAYS_FORMS, (
+        f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
+    assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        "the gate step may carry NO silencing key (`env:`, `shell:`, `working-directory:`, "
+        f"`continue-on-error:`): {sorted(gate_step)}")
+
+    assert gate_job_id in (jobs["python-ci-gate"].get("needs") or []), (
+        f"the gate runs in `{gate_job_id}`, which `python-ci-gate` does not `needs:` — a job the "
+        "required check cannot block is a job whose red cannot stop a merge, however red the run "
+        f"is: needs={jobs['python-ci-gate'].get('needs')}")
+
+    checkouts = [s for s in (gate_job.get("steps") or [])
+                 # ⛔ CASE-INSENSITIVE: GitHub resolves `owner/repo` case-insensitively
+                 # (`actions/runner#3731`), so `Actions/Checkout@v4` IS `actions/checkout@v4` — a
+                 # SECOND, shallow checkout spelled that way was measured GREEN, because the
+                 # case-sensitive test never put it in `checkouts` and the full-depth `all(...)`
+                 # then graded only the canonical one. Matched by spelling, so the spelling is
+                 # normalised rather than the enumeration widened.
+                 if str(s.get("uses") or "").lower().startswith("actions/checkout")]
+    # ⛔ EVERY checkout in the job, not ONE of them. `actions/checkout` at the default depth is
+    # `git fetch --depth=1` into the SAME `$GITHUB_WORKSPACE`, so a SECOND, shallower checkout
+    # re-shallows a full one — and on a shallow clone the tool folds `HistoryUnavailable` into
+    # `ordering = UNPROVABLE` and exits 0. An existential `any(...)` was satisfied by the first
+    # checkout and missed exactly that.
+    assert checkouts and all(str((s.get("with") or {}).get("fetch-depth")) == "0"
+                             for s in checkouts), (
+        f"EVERY checkout in `{gate_job_id}` must be `fetch-depth: 0` — a later shallow one "
+        f"re-shallows the workspace and the ordering half then exits 0 as UNPROVABLE: "
+        f"{[s.get('with') for s in checkouts]}")
+    for s in checkouts:
+        with_ = s.get("with") or {}
+        assert not with_.get("repository"), (
+            f"`{gate_job_id}`'s checkout must not RETARGET the repo — `repository:` measures another "
+            f"tree's history and reports clean: {with_}")
+        ref = re.sub(r"\s+", "", str(with_.get("ref") or ""))
+        assert not ref or ref in _GATE_CHECKOUT_REFS, (
+            f"`{gate_job_id}`'s checkout may only name THIS commit's ancestry — the default "
+            f"checkout is already correct, and a base-side ref (`github.base_ref`) measures the "
+            f"base against itself: {with_}")
+
+    # The runner is the same knob `container:` is refused for (a runner whose `python3` is a stub
+    # exits 0 with the real check never running), plus the wedge one: a POOL
+    # label on the required aggregate is a context that can sit queued (#10911). Both jobs are
+    # GitHub-hosted today, and the allowance is those two labels — switching between them is free,
+    # leaving the hosted classes is the edit that needs a deliberate argument.
+    for jid in (gate_job_id, "python-ci-gate"):
+        assert jobs[jid].get("runs-on") in _HOSTED_RUNNERS, (
+            f"`{jid}` must stay on a GitHub-hosted runner — a self-hosted/pool label on the only "
+            f"required check is a context that can wedge, or a stub shell: {jobs[jid].get('runs-on')!r}")
+
+    assert not gate_job.get("continue-on-error"), (
+        f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
+        "`python-ci-gate`, which is the one required check")
+    for step in gate_job.get("steps") or []:
+        # ⛔ A STEP MAY NOT MOVE THE REFERENCE POINT ITS ARMS ARE RESOLVED AGAINST. Every path this
+        # guard grades is spelled relative to the REPO ROOT, but the runner resolves a step's
+        # relative paths against its `working-directory:` — so
+        #
+        #     working-directory: docs/evidence/7949-capstone
+        #     run: git log --output=capstone.log HEAD
+        #
+        # writes the corpus the gate measures while the text contains no subject path at all
+        # (measured, review pass 21: GREEN, and the write lands — `-rw-r--r-- capstone.log`). The
+        # same write spelled `./docs/evidence/…/capstone.log`, with the corpus named out, REDS, which
+        # is what makes this a RESOLUTION channel rather than another spelling: it is the same
+        # relationship `shell:` had to `run:`, one field over. Refused by KEY rather than by
+        # enumerating the paths it could reach, so the refusal cannot be walked past by a spelling.
+        #
+        # ⛔ AND THE INLINE FORM IS A STATED RESIDUAL, NOT A GAP IN THIS CLAIM. `cd …` inside `run:`
+        # moves the same reference point (measured, review pass 24: `cd docs/evidence/7949-capstone`
+        # + `git log --output=capstone.log HEAD` writes 6 bytes with rc=0 and every arm stays
+        # GREEN). It is deliberately NOT refused here: a `cd` is an ordinary shell builtin, so an
+        # arm for it would have to re-enter the spelling treadmill this PR exists to retire, and a
+        # sibling `run:` is a deliberate edit visible in the PR's own diff. The KEY is refused
+        # because a key is a declaration; a line of shell is a program. Do not read the sentence
+        # above as covering it.
+        assert "working-directory" not in step, (
+            f"`{gate_job_id}` step {step.get('name')!r} sets `working-directory:` — a sibling's "
+            "relative paths then resolve against THAT directory, so a write into the evidence corpus "
+            "the gate reads can be spelled as a bare filename and graded as nothing: "
+            f"{step.get('working-directory')!r}. The gate reads `--dir docs/evidence/…` relative "
+            "to the repo root; a step that needs another cwd is a decision, not a default")
+        step_text = _executable(str(step.get("run") or "")) + json.dumps(
+            {k: v for k, v in step.items() if k != "run"}, sort_keys=True)
+        sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in step_text)
+        assert not sinks, (
+            f"`{gate_job_id}` step {step.get('name')!r} writes {sinks} — that reaches every LATER "
+            "step, so a sibling can hook the gate's interpreter without touching the gate step")
+        sibling_run = str(step.get("run") or "")
+        uses = str(step.get("uses") or "")
+        if uses:
+            # ⛔ CASE-INSENSITIVE, because GitHub resolves `owner/repo` case-insensitively
+            # (`actions/runner#3731`) — `Actions/Checkout@v4` IS `actions/checkout@v4`. Matched by
+            # spelling, so normalise the spelling rather than widening the enumeration; a
+            # case-sensitive form false-BLOCKED an identical action (measured).
+            assert uses.lower().startswith(_ALLOWED_ACTION_USES), (
+                f"`{gate_job_id}` step {step.get('name')!r} uses {uses!r} — a `uses:` sibling is "
+                "code this guard cannot read: a composite action writes `$GITHUB_ENV`/"
+                "`$GITHUB_PATH` from inside its own body (so the sink scan above never sees it), "
+                "and a `docker://` step runs anything. Only the two actions the job needs are "
+                "allowed")
+        # ⛔ THE SUBJECT IS THE TREE, NOT THE GATE STEP'S TEXT. A sibling can leave the gate step's
+        # own shape clean and still decide what it MEASURES: restore `docs/evidence/` from another
+        # ref, re-shallow the clone, or overwrite the tool. The retired digest refused these by
+        # grading every step's whole definition; the ALLOW-LIST below keeps that refusal without
+        # pinning labels, so a timeout bump or a step rename stays free.
+        # ⛔ THE SUBCOMMAND IS FOUND POSITIONALLY, NOT BY A SPELLING PATTERN — see
+        # `_git_subcommands`. `git -p restore`, `git -C. fetch --depth=1` and `git -cgc.auto=0
+        # restore` all escaped a `-c`/`-C`-only prefix, and a regex alternation of option SPELLINGS
+        # (`-\w`, `--[a-z-]+`) escaped the attached-value forms (all measured GREEN) — the same
+        # treadmill as enumerating step labels, one level down. The allow-list below is what makes
+        # an unknown subcommand red, and the positional locator is what makes an unknown OPTION
+        # unable to hide one.
+        # ⛔ `shell:` IS CODE, and it was the one channel the arms below did not read. The sink scan
+        # above already grades the WHOLE step (run + every non-`run` field), because a hook does not
+        # have to sit in `run:`. The git and write arms were fed `run:` alone, so
+        #
+        #     shell: git restore --source=origin/main docs/evidence/
+        #     run: echo ok
+        #
+        # was GREEN: the runner executes `shell:` as a command TEMPLATE (`{0}` is the script), so a
+        # sibling restored the evidence corpus the gate measures without a byte of `run:` changing
+        # (measured, review pass 20 — that step, and `bash -e {0} && /usr/bin/git checkout origin/main
+        # -- docs/evidence/`, were both certified by this test AND by the whole 515-test file; the
+        # retired digest pin DID refuse them, so this is coverage the deletion dropped and the
+        # properties did not restore). Only `run:` and `shell:` are graded, because those are the two
+        # fields GitHub EXECUTES — a step NAME or an `env:` VALUE is not a command, and grading them
+        # would be a false block.
+        sibling_code = _executable(
+            sibling_run + "\n" + str(step.get("shell") or ""))
+        subs = _git_subcommands(sibling_code)
+        mutated = sorted({sub for sub, _rest in subs if sub not in _READ_ONLY_GIT})
+        assert not mutated, (
+            f"`{gate_job_id}` step {step.get('name')!r} runs GIT SUBCOMMANDS that are not in this "
+            f"arm's read-only ALLOW-LIST ({mutated}): the list fails CLOSED, so an unlisted verb is "
+            "refused whether or not it writes — `git grep` and `git ls-remote` are in that set, and "
+            "that is deliberate. The verbs it must never allow are the ones that DO write: a "
+            "sibling can restore `docs/evidence/` from another ref, "
+            "`git switch`/`merge`/`read-tree` the tree, or `git fetch --depth=1` a complete clone "
+            "into a shallow one — and the ordering half then measures evidence this commit never "
+            f"carried. Allowed: {sorted(_READ_ONLY_GIT)}")
+        # ⛔ A REDIRECT IS NOT THE ONLY WRITE — see `_sibling_write_targets`, which grades both the
+        # redirect and an allow-listed subcommand's own `--output` switch.
+        targeted = _sibling_write_targets(sibling_code)
+        assert not targeted, (
+            f"`{gate_job_id}` step {step.get('name')!r} WRITES into {targeted} — by a shell "
+            "redirect or by an allow-listed subcommand's `--output` switch, the same false pass as "
+            "a `git restore`, one write instead of one subcommand")
+
+    assert not gate_job.get("defaults"), (
+        f"`{gate_job_id}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
+    assert not gate_job.get("container"), (
+        f"`{gate_job_id}` must not run in a `container:` (it replaces the image)")
+    assert not gate_job.get("env"), (
+        f"`{gate_job_id}` must carry no job-scope `env:` at all: any key there sits above the gate "
+        f"and can hook its interpreter or shell: {sorted(gate_job.get('env') or {})}")
+
+    aggregate = jobs["python-ci-gate"]
+    assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
+        "the required aggregate must stay ONE step (the `len(gate['steps']) == 1` arm lives in "
+        f"`test_no_required_check_names_a_fast_leg`): {[s.get('name') for s in aggregate.get('steps') or []]}")
+    step = aggregate["steps"][0]
+    assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        f"the aggregate step may carry NO silencing key: {sorted(step)}")
+    assert step.get("if") in _ALWAYS_FORMS, (
+        "the aggregate's ONE step must run unconditionally — a step-level `if: false` skips it and "
+        f"the job still concludes success: {step.get('if')!r}")
+    # (No `step["env"]` arm: the key allow-list two assertions up refuses the `env` KEY outright,
+    # so an arm about its VALUE could never be the row that reds — dead weight by the same rule.)
+    assert not aggregate.get("env"), (
+        "`python-ci-gate` must carry no job-scope `env:` either — the aggregate is the ONE required "
+        f"check, so a `BASH_ENV`/`PATH` key at ITS scope is the same false PASS: {sorted(aggregate.get('env') or {})}")
+    assert not aggregate.get("defaults") and not aggregate.get("container"), (
+        f"`python-ci-gate` must carry no `defaults.run.*` and no `container:`: {sorted(aggregate)}")
+
+    assert not wf.get("defaults") and not wf.get("container"), (
+        "the workflow must carry no `defaults.run.*` and no `container:` — both apply to the "
+        f"aggregate too: {sorted(k for k in ('defaults', 'container') if wf.get(k))}")
+    extra = sorted(set(wf.get("env") or {}) - _SAFE_WORKFLOW_ENV)
+    assert not extra, (
+        "a workflow-scope `env:` key reaches the gate step; the allowance is an ALLOW-list because "
+        f"a deny-list fails open on the next key: {extra}")
+
+
+def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
+    """The locator's own contract, table-driven — and the reason it is COMMITTED.
+
+    ⛔ WHY THIS EXISTS. Review passes 10-19 each hardened `_git_subcommands`,
+    `_git_subcommand_candidates` and `_executable` against one more spelling of the same bypass, and
+    every one of those refinements was INERT IN PRACTICE: the arm's only other caller grades the real
+    `python-ci.yml`, which contains no line where the difference shows, so reverting any single
+    refinement left the whole file green (measured, review pass 19 — four reverts, four
+    `1 passed`). An unexercised refinement is indistinguishable from its absence, so the next
+    cleanup that drops it re-opens a measured bypass silently.
+
+    The table pins the CONTRACT (a `run:` body -> the subcommands the arm must find), not the
+    workflow's lines, so a legitimate edit to `python-ci.yml` never re-cuts it. Adding a row is free;
+    deleting one is a decision about the guard's claim, which is the point.
+    """
+    subject = "--source=origin/main docs/evidence/"
+    bypass = {
+        f"git restore {subject}": {"restore"},
+        f"'git' restore {subject}": {"restore"},           # quoted program
+        f'"git" restore {subject}': {"restore"},
+        f"\\git restore {subject}": {"restore"},           # escaped program
+        f"(git restore {subject})": {"restore"},           # subshell
+        f"X=$(git restore {subject})": {"restore"},        # command substitution
+        f"X=`git restore {subject}`": {"restore"},         # backtick
+        f'bash -c "git restore {subject}"': {"restore"},  # nested interpreter
+        f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
+        f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
+        "git --attr-source log rm -f docs/evidence/x": {"rm"},  # ENUMERATED valued option (skip 2)
+        # ⛔ THIS IS THE BOTH-WAYS EXPANSION'S ONLY READER, and the revert it survives is NARROWER
+        # than it looks — the first version of this comment stated it backwards, and review pass 25
+        # measured that (a claim resting on a false measurement is the defect this file exists to
+        # retire). `--exec-path` is in NEITHER set, so the rule grades it BOTH ways; at this head
+        # candidates are {'log','rm'} -> {'rm'}.
+        #   * revert the union to skip-ONE (the code before `f5ddcec0`: `i += 1` for an unlisted
+        #     option) -> candidates {'log'} -> mutated set() -> THIS ROW REDS (measured);
+        #   * revert it to skip-TWO -> candidates {'rm'} -> the row still PASSES (measured).
+        # Both halves are one rule, so the row is the mechanism's reader either way; it is just not
+        # a witness for the skip-two half. The write is harmless on git 2.43.0 (`--exec-path`
+        # prints and exits 0): this row pins the MECHANISM, not a measured bypass.
+        "git --exec-path log rm -f docs/evidence/x": {"rm"},  # UNLISTED option — both-ways arity
+        # `_executable` grades WHOLE COMMENT LINES only, so a quoted `#` does not truncate the line
+        # and hide a command that follows it. A mid-line-truncation revert finds nothing here.
+        'echo "a # b"; git restore --source=origin/main docs/evidence/': {"restore"},
+        # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
+        # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
+        # write behind nine unknown global options — `git -p`×9 `restore docs/evidence/` was GREEN.
+        f"git {'-p ' * 9}restore {subject}": {_UNPARSED_GIT},
+        f"git rm -f {' '.join(f'f{i}.log' for i in range(63))}": {_UNPARSED_GIT},  # (LENGTH bound)
+        "git -C. rev-parse HEAD": set(),                    # attached value, READ-ONLY
+        'git --git-dir="$PWD/.git" rev-parse HEAD': set(),  # attached value, quoted, READ-ONLY
+        "git --git-dir .git rev-parse HEAD": set(),         # separated value, READ-ONLY
+        "ls .git/hooks": set(),                             # not a git invocation
+        "git-lfs install": set(),                           # a lookalike program
+    }
+    for body, expected in bypass.items():
+        found = {sub for sub, _rest in _git_subcommands(_executable(body))}
+        mutated = found - _READ_ONLY_GIT
+        assert mutated == expected, (
+            f"the sibling-git arm must grade {body!r} as {sorted(expected)}, got {sorted(mutated)} "
+            f"(all candidates: {sorted(found)})")
+
+
+def test_the_sibling_write_arm_grades_every_write_spelling():
+    """The write-subject arm's contract, table-driven, for the same reason the locator's is.
+
+    ⛔ WHY THIS EXISTS. The sibling arms must refuse a step that WRITES what the gate measures, and
+    the first form shipped here graded a shell REDIRECT only. That left the write available through
+    an ALLOW-LISTED git subcommand's own output switch — `git diff --output=docs/evidence/…` writes
+    the file with rc=0 and contains no `>` at all — so the arm certified a step that overwrote the
+    evidence corpus (measured, review pass 19: 128 bytes written, guard GREEN). The fix is worth
+    nothing if only the real `python-ci.yml` can exercise it: the workflow holds no `--output`,
+    so the refinement would be inert and the next cleanup could drop it silently.
+    """
+    corpus = "docs/evidence/7949-capstone/capstone.log"
+    contract = {
+        f"echo x > {corpus}": ["docs/evidence/"],            # plain redirect
+        f"git diff HEAD >> {corpus}": ["docs/evidence/"],    # append
+        f"echo x >| {corpus}": ["docs/evidence/"],           # noclobber override — same redirect
+        f"echo x 1>| {corpus}": ["docs/evidence/"],          # …with an explicit fd
+        f"git diff --output={corpus} HEAD": ["docs/evidence/"],        # attached switch
+        f"git diff --output {corpus} HEAD": ["docs/evidence/"],        # separated switch
+        f'git show --output="{corpus}" HEAD': ["docs/evidence/"],      # quoted value
+        "git show --output=tools/capstone_preregistration_check.py HEAD":
+            ["tools/capstone_preregistration_check.py"],
+        # …and the legitimate shapes stay free, or the arm is a false block:
+        "git diff --no-renames --name-only HEAD > /dev/null": [],
+        "git rev-parse --verify --quiet HEAD": [],
+    }
+    for body, expected in contract.items():
+        got = _sibling_write_targets(_executable(body))
+        assert got == expected, (
+            f"the sibling-write arm must grade {body!r} as {expected}, got {got}")
+
+
+def test_a_sibling_shell_field_is_graded_as_code(monkeypatch):
+    """⛔ `shell:` IS A COMMAND, NOT METADATA — grading `run:` alone certifies it unread.
+
+    The runner executes a step's `shell:` as a TEMPLATE around the script (`{0}`), so
+
+        shell: git restore --source=origin/main docs/evidence/
+        run: echo ok
+
+    restores the evidence corpus the gate measures with no byte of `run:` changed. Measured on this
+    file (review pass 20): that step, and `bash -e {0} && /usr/bin/git checkout origin/main --
+    docs/evidence/`, were certified by the sibling arms and by the whole 515-test file — while the
+    RETIRED digest pin refused them, so this is coverage the deletion dropped and the replacement
+    properties did not restore. The sink scan in the same loop already grades every non-`run` field,
+    which is what makes the asymmetry an oversight rather than a decision.
+
+    WHY IT IS COMMITTED, not just fixed: `python-ci.yml` contains no such `shell:`, so the arm's only
+    other caller can never exercise the refusal — an unexercised refinement is indistinguishable from
+    its absence (the lesson review pass 19 measured: four reverts, four `1 passed`). Hence the
+    in-memory mutation here: the workflow object is rebuilt per case and the loader is patched, so no
+    byte of the real file moves.
+    """
+    base_wf = _load_python_ci()
+    # `shell:` value -> must the guard REFUSE it? `bash` and `bash -e {0}` are the legitimate forms
+    # a step actually uses; everything else here is the declared class (git itself).
+    contract = {
+        "git restore --source=origin/main docs/evidence/": False,
+        "bash -e {0} && /usr/bin/git checkout origin/main -- docs/evidence/": False,
+        "bash": True,
+        "bash -e {0}": True,
+    }
+    for shell, legitimate in contract.items():
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(
+            1, {"name": "decoy", "run": "echo ok", "shell": shell})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_a_sibling_working_directory_cannot_move_the_gates_reference_point(monkeypatch):
+    """⛔ `working-directory:` RE-RESOLVES the very paths the sibling arms grade.
+
+    Those arms match the corpus by its text (`docs/evidence/`), which is spelled relative to the repo
+    root. A sibling step's relative paths resolve against its own `working-directory:` instead, so
+
+        working-directory: docs/evidence/7949-capstone
+        run: git log --output=capstone.log HEAD
+
+    writes the corpus the gate measures while the graded text contains no subject path — the run is
+    certified GREEN and the file lands (measured, review pass 21). It is not the disclosed residual:
+    the program is `git`, the subcommand is allow-listed, and the write spelling is the `--output`
+    switch this arm exists to grade. The refusal is by KEY, so no spelling can walk past it, and it
+    is committed here for the same reason the `shell:` fix is: `python-ci.yml` carries no
+    `working-directory`, so the arm's only other caller can never exercise it.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "git log --output=capstone.log HEAD"}, False),
+        ({"working-directory": "docs/evidence/7949-capstone",
+          "run": "echo x > capstone.log"}, False),
+        ({"working-directory": ".", "run": "echo ok"}, False),  # a cwd is a decision, not a default
+        ({"run": "echo ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
+def test_the_older_sibling_refinements_each_have_a_row(monkeypatch):
+    """The last three arms without a witness, each given one — the file's own standard.
+
+    ⛔ WHY THIS IS A FINDING AND NOT A NIT. `test_the_sibling_git_locator_...` and
+    `test_the_sibling_write_arm_...` were added because "an unexercised refinement is indistinguish-
+    able from its absence". Three refinements in the SAME arm predate them and had no row: the sink
+    scan's name-vs-`$`-spelling rule, the `uses:` allow-list, and `_code_only`'s comment rule.
+    Reverting any one of them left all five sibling tests green (measured, review pass 26), which is
+    exactly the inertness those tables exist to end. Each case below REDS the reverted rule.
+
+    In-memory only: the real `python-ci.yml` is deep-copied per case and the loader patched, so no
+    byte of the workflow moves.
+    """
+    base_wf = _load_python_ci()
+    contract = [
+        # (fields of an inserted sibling step, must the guard REFUSE it?)
+        # `${GITHUB_ENV}` — the BRACED sink spelling. Grading `"$" + name` finds neither this nor
+        # a bare mention; grading the NAME finds it, because the name is what the runner exposes.
+        ({"run": 'echo "FOO=1" >> "${GITHUB_ENV}"'}, False),
+        # A `uses:` outside the two-entry allow-list: its body writes the sinks invisibly.
+        ({"uses": "actions/cache@v4"}, False),
+        # …and a legitimate shape stays free, or the rows are false blocks. (`actions/checkout@`
+        # alone is NOT legitimate here: every checkout in the job must be full-depth, which is its own
+        # arm — the inserted clone below carries the depth, as the job's own does.)
+        ({"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}}, True),
+        ({"run": "echo ok"}, True),
+        # `_code_only`: a sibling whose run body is a COMMENT naming the tool is not a second
+        # invocation. Under a `return run` mutant this counts twice and the decoy arm refuses.
+        ({"run": "# see tools/capstone_preregistration_check.py\necho ok"}, True),
+    ]
+    for fields, legitimate in contract:
+        wf = copy.deepcopy(base_wf)
+        wf["jobs"]["changes"]["steps"].insert(1, {"name": "decoy", **fields})
+        monkeypatch.setattr(sys.modules[__name__], "_load_python_ci", lambda wf=wf: wf)
+        if legitimate:
+            test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+        else:
+            with pytest.raises(AssertionError):
+                test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced()
+
+
 def test_required_gate_covers_the_long_legs():
     """#5219: the required check must OBSERVE every shard it certifies.
 
@@ -26104,7 +26224,7 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 
 
-def test_the_surface_audit_separates_the_lane_from_drift():
+def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
     # The lane file is unregistered ON PURPOSE — that is what the lane means.
     # Listing it under "files in NO surface" reads as drift, and the obvious
     # fix for that reading is to re-register the file into a surface, which
@@ -26114,11 +26234,38 @@ def test_the_surface_audit_separates_the_lane_from_drift():
     # first version of the render fix read `report["manifest"]` — a key the
     # report does not carry — so it silently evaluated to an empty list and
     # the note never appeared. A fix that cannot fail is not a fix.
-    r = surface_audit(load_manifest())
+    #
+    # ⛔ A FIXTURE TREE, NOT `tests/` ITSELF (#14948 / #14775). This row used to
+    # call `surface_audit(load_manifest())` with the REAL manifest and the REAL
+    # tests tree, so every run AST-scanned the whole population the audit walks
+    # (`tests_dir.rglob("test_*.py")` minus `tests/e2e/` = 1,553 files at
+    # `b3d19b63e4`; not the 1,694 that the whole `*.py` tree holds, which is the
+    # count an earlier draft of this comment quoted — corrected by review P2).
+    # Measured cost: 50.18 s call + 4.21 s setup here (16-core, quiet) and 363 s
+    # on the box that reported #14775 — against this item's own 300 s budget on
+    # that box, i.e. a permanent false red on whichever lane ran it. The cost was
+    # recomputed on every unrelated landing too — the audit walks the tree, so a
+    # new test file anywhere raised it. The two CLAIMS are about classification,
+    # not about the size of the tree, so they ride the same synthetic repo the
+    # rest of this family uses (`_audit_repo`) with the REAL manifest: the lane
+    # file is classified into the lane and never into drift, and the renderer
+    # names the lane.
+    repo = _audit_repo(tmp_path, {
+        f"tests/{THE_EXPENSIVE_EVAL}": "import os\n",
+        "tests/test_unregistered.py": "import os\n",
+    })
+    m = load_manifest()
+    assert THE_EXPENSIVE_EVAL in on_demand_files(m), (
+        "setup: the REAL manifest must lane the file, or the arm below is vacuous")
+    r = surface_audit(m, repo=repo, tests_dir=repo / "tests")
     assert THE_EXPENSIVE_EVAL not in r["no_surface"], (
         "a lane file is not drift — it is classified, into a lane")
     assert THE_EXPENSIVE_EVAL in r["on_demand"], (
         "the report must carry the lane, or the renderer cannot show it")
+    # Non-vacuity: an unregistered file with no lane IS drift in the same report.
+    assert "test_unregistered.py" in r["no_surface"], (
+        "control: the same fixture must report an unlaned, unregistered file as "
+        "drift — if this passes, `no_surface` is empty for everything")
     rendered = render_surface_audit(r)
     assert "in the on_demand lane" in rendered, (
         "the rendered audit must name the lane; the fix that read a missing key "
@@ -28058,7 +28205,11 @@ _CUT_CLAIM_FILES = (
     # source records, so none of them was graded — the same "a record nothing grades"
     # defect this pin exists for, one level up.
     "tests/test_ci_timing.py",
-    "tests/test_capstone_preregistration_9075.py",
+    # ⛔ `tests/test_capstone_preregistration_9075.py` was here (a docstring calling a restored
+    # arm a B7 casualty). The CI-shape pin that paragraph belonged to was DELETED 2026-12-06 as a
+    # re-cut treadmill, and with it the file's last CUT claim — so the entry goes too. The scan's
+    # scope is a list of RECORDS; a source whose last verdict is gone is not one, and leaving it
+    # here would ask the scan to grade silence.
 )
 
 

@@ -1183,7 +1183,8 @@ seen — the same class of failure this doctrine exists to remove, arriving thro
 **The landing rail still applies.** The ruling moves *what makes a constituent PR eligible*, never the
 protections on the branch the batch lands on. `main` keeps the required contexts declared in
 `.github/settings.yml` (`pricing-artifact`, `docs`, `test-isolation`, `license-surface`, `legal-e2e`,
-`python-ci-gate`, `ai-review-gate`; `.github/scripts/check-required-set.py --live` is the assertion that
+`python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`;
+`.github/scripts/check-required-set.py --live` is the assertion that
 the file and the live protection agree — and the LIST is that file's, never a count written here), and
 `.mergify.yml` re-checks `python-ci-gate` on the queue
 branch. The batch PR therefore still owes those contexts — the batch run is the *evidence* that they
@@ -1291,9 +1292,9 @@ taken. The invariants behind the cap are about fairness between PRs, which is wh
 by the same bound; see `docs/ops/ci-wall-clock.md` §7, "What the cap does NOT exempt".
 
 `CI_PR_LABELS` and `CI_FOLD_RUNNER_LABELS` ride **both** matrix emitters (`Emit push matrix`,
-`Tier-2 duration split`) at STEP scope. Job scope is barred — `tests/test_capstone_preregistration_9075.py`
-refuses any `env:` above the capstone gate step, because such a key can hook the gate's interpreter —
-and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
+`Tier-2 duration split`) at STEP scope. Job scope is barred — `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
+refuses any `env:` on the `changes` job, above the capstone gate step, because such a key can hook the
+gate's interpreter — and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
 
 **What is live today is the ordering, not the class.** Until capacity is dedicated, a fold is prioritised
 inside the queue: `.mergify.yml` `priority_rules` puts `label = batch-fold` **first**, at `9000` against

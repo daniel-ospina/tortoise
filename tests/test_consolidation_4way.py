@@ -1045,14 +1045,21 @@ class TestS3BatchEnrichment:
                 "MERGE (p)-[:aboutObject]->(o)",
                 params={"pid": "pt1", "name": "gym"})
             # GuardedGraph.query is read-only — spy via a projection proxy.
+            # The behaviour under test is "ONE batched query", not which verb it
+            # uses: enrichment is a pure read and goes through `ro_query` (`query`
+            # is the MINTING verb), so the spy must intercept BOTH or it counts
+            # zero and calls a correct fix a regression.
             inner = sdk._get_proj()
             counts = {"enrich": 0}
-            def spy_query(cypher, params=None, **kw):
-                if "aboutObject" in cypher:
-                    counts["enrich"] += 1
-                return inner.g.query(cypher, params=params, **kw)
+            def _spy(verb):
+                def call(cypher, params=None, **kw):
+                    if "aboutObject" in cypher:
+                        counts["enrich"] += 1
+                    return verb(cypher, params=params, **kw)
+                return call
             sdk._get_proj = lambda: SimpleNamespace(
-                g=SimpleNamespace(query=spy_query))
+                g=SimpleNamespace(query=_spy(inner.g.query),
+                                  ro_query=_spy(inner.g.ro_query)))
             pts = [{"id": "pt1", "content": "gym at 6pm",
                     "kind": "statement"}]
             v2._enrich_point_priors(sdk, pts)

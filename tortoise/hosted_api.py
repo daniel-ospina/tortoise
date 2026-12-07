@@ -15908,8 +15908,8 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     attributed it to the credential's shape, which sent the reader away from the
     repair.) In `record` mode that is a **500** (there is no cache branch to
     fall back to) while in `prefer` mode it is a NAMED, COUNTED fallback —
-    `record-tenant-unresolved`, the third of the SIX reasons
-    (`record_serve.FALLBACK_REASONS`). The remaining three: two are conditions of
+    `record-tenant-unresolved`, the third of the SEVEN reasons
+    (`record_serve.FALLBACK_REASONS`). The remaining four: two are conditions of
     the READ LANE, not of the record — `record-read-lane-refused` (the submission
     never ran, so the record was never asked) and `record-read-bound-miss` (the
     submission RAN and did not answer inside the lane's bound — asked, not
@@ -15917,7 +15917,10 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     `record-label-not-served`, is the ENTITY union's coverage reason (#13093):
     the fallback NAMES a coverage problem; coverage does not cause the fallback —
     any `props is None` in `prefer` falls back, and coverage only picks which of
-    the two names it gets. ⛔ And coverage is a TWO-FACT conjunction, so no single
+    the two names it gets — and the seventh, `record-not-resident` (#13103), is
+    the residency window's own: a faulted-in answer is latency and IOPS the
+    resident path did not pay, which is what `fault_in_rate` measures.
+    ⛔ And coverage is a TWO-FACT conjunction, so no single
     repair clears it: every label a bare id can NAME must be SERVED at parity
     (`record_serve.ENTITY_UNION_JURISDICTION` is the resolver's five labels and
     this union serves three of them; `Event` AND `Source` are the two it does not,
@@ -28875,10 +28878,10 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # the merge's own pointer joins, so no identity is picked and a second
             # live same-name carrier keeps its edge); the anchor stays
             # STATUS-BLIND (a terminal-only holder is still linked —
-            # `attachment_target_ids` applies no live filter); and the id-less
-            # arm below is kept because the recorded shape of this site is ONE
-            # `Object` MERGE that attaches id-less rows too, and `link_entity`
-            # cannot address them (it MERGEs on `{id:…}`).
+            # `attachment_target_ids` applies no live filter); and the raw arm
+            # below is kept because `link_entity` cannot address an id-less row
+            # (it MERGEs on `{id:…}`) or carry a non-string one through the
+            # journal (#15457).
             _holders = [(_r[0] if _r else None) for _r in proj.g.query(
                 f"MATCH (o:Object) WHERE {_space} RETURN o.id",
                 params=_space_params).result_set]
@@ -28932,12 +28935,41 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                     "to every matched carrier",
                     name, type(_col_exc).__name__, _col_exc)
             _targets = [*_targets, *_raw_addressable]
-            if _targets:
+            # ⛔ #15457: a STRING-id target rides the SHARED journaled writer,
+            # `session_link.link_entity` — the same call the capture seam makes
+            # (`sdk.py::_extract_session_v2`). Every target used to ride the one
+            # raw `MERGE` below, which emits no `EntityLinked`, so on THIS lane
+            # the claim's attachment was live-only for EVERY payload point: the
+            # Point replayed (`PointAdded`), the Object replayed
+            # (`ObjectRegistered`), and the edge had no record naming it, so
+            # `rebuild_all` dropped it. Measured on #15457 with a
+            # `POST /v1/sessions/commit` payload point carrying
+            # `about_entities`: live edge present, absent after the rebuild.
+            #
+            # The two arms this does NOT move are stated rather than folded in:
+            #   * an ID-LESS row has no id to journal — `EntityLinked` addresses
+            #     endpoints by `id` and the fold may not mint — so it stays on the
+            #     raw name-based `MERGE` below, live-only, as §4.3's residual
+            #     non-durable class;
+            #   * a row whose `id` is present but NOT a string is addressable by
+            #     its own value only, and the fold's `_writable_id` refuses a
+            #     non-string endpoint id as malformed — journaling it would write
+            #     a record replay drops, so it keeps the raw `MERGE` too.
+            _journal_targets = [t for t in _targets
+                                if isinstance(t, str) and t]
+            _raw_targets = [t for t in _targets
+                            if t is not None and t != ""
+                            and not isinstance(t, str)]
+            if _journal_targets:
+                from .session_link import link_entity
+                for _oid in _journal_targets:
+                    link_entity(proj, "Point", pid, _oid, sdk=sdk)
+            if _raw_targets:
                 proj.g.query(
                     "MATCH (p:Point {id:$pid}), (o:Object) "
                     "WHERE o.id IN $ids "
                     "MERGE (p)-[:aboutObject]->(o)",
-                    params={"pid": pid, "ids": _targets},
+                    params={"pid": pid, "ids": _raw_targets},
                 )
             if _idless:
                 # An id-less name stub (minted by the capture wiring
@@ -56897,7 +56929,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 220 tracked files (508 distinct
+# ABSOLUTE line number from 219 tracked files (507 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

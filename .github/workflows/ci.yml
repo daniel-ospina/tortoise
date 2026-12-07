@@ -1843,7 +1843,7 @@ jobs:
     #
     # That refusal does NOT reach a job with no branch-protection context: this
     # job is not in `.mergify.yml`'s `queue_conditions` (pricing-artifact, docs,
-    # test-isolation, license-surface, legal-e2e, ai-review-gate) nor in
+    # test-isolation, license-surface, legal-e2e, ai-review-gate, secrets (gitleaks), dependencies (dependency-review)) nor in
     # `merge_conditions` (python-ci-gate). ⛔ BUT NON-REQUIRED IS NOT NO MERGE
     # COST: the land rail (`agent-infra scripts/admin-merge.sh`) merges with
     # `--admin`, so required-ness gates nothing there — its surface is EVERY
@@ -3231,7 +3231,15 @@ jobs:
     with:
       python-version: '3.12'
       test-command: ''
-      lint-command: 'pip install ruff==0.16.4 && ruff check .'
+      # `lint-command: ''` — ruff does NOT run here (#15431 follow-up). This job is
+      # diff-gated on `changes.python`, so a docs-only PR skips it entirely and
+      # `.mergify.yml`'s `check-success` cannot read that skip as a pass: making
+      # `agent-infra-ci / lint` required would deadlock the queue on docs PRs. The
+      # gate therefore lives in `python-ci.yml`'s always-on `ruff` job, which is a
+      # leg of the required `python-ci-gate` — same pinned version, one run instead
+      # of two, and this one now BLOCKS instead of only reddening `main` after the
+      # fact (measured: #15431 merged with this check red on its head).
+      lint-command: ''
       typecheck-command: 'mypy tortoise/'
     secrets: inherit
 

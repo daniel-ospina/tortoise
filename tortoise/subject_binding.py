@@ -79,6 +79,52 @@ BOUND = "bound"
 SUSPECTED = "suspected"
 UNBOUND = "unbound"
 
+#: #4889 — the fail-loud reason for a structurally-empty `SearchResult.subject`,
+#: beside the producer it describes. ⛔ It lives HERE and not in `search_engine`
+#: since #13103: two guards could not both hold in that one file — the marker
+#: must NAME the object-side predicate (tests/test_subject_layer_read_surfaces_4889
+#: asserts the tokens) while docs/architecture/STORAGE-ARCHITECTURE.md §13 pins
+#: `search_engine.py` to ZERO occurrences of that word as the whole evidence for
+#: the `#7948` ruling, re-run by tests/test_9399_search_path_claim_scope.py.
+#: `search_engine` re-exports this name, so no importer changes.
+#: #4889 — the fail-loud reason for a structurally-empty ``SearchResult.subject``.
+#:
+#: ``subject`` is read from ``aboutSubject`` edges. When the graph has no
+#: ``aboutSubject`` producer reachable, the field is silently *absent* on every
+#: hit — indistinguishable from "this point has no subject". Measured
+#: read-only 2026-09-23: the whole edge inventory of the dogfood graph
+#: (37,535 Points) holds **0** ``aboutSubject`` edges and **1** ``:Subject``
+#: node, because the capture entity spine stores SUBJECT-kind entities as
+#: ``:Object`` (issue #4934) and the document-path Subject writer is ON by
+#: default since #4938 — but it writes ``(document :Source)-[:aboutSubject]->
+#: (:Subject)`` edges, which this probe deliberately does NOT count because
+#: they cannot resolve a Point's ``subject`` field. The marker self-clears as
+#: soon as any Point/Event-sourced ``aboutSubject`` edge exists.
+#:
+#: ⛔ THE WORDING IS ABOUT WHAT THE PROBE MEASURED, NOT ABOUT A MISSING
+#: PRODUCER. It used to say "no reachable producer" and name #1370/#1509 as
+#: the tracked producers — both CLOSED (2026-09-26, 2026-10-10) while the
+#: producer they describe is on `main` and is called on both capture lanes:
+#: `subject_binding.bind_point_subjects`, which `docs/ONTOLOGY.md` §3.2 names
+#: as "the only confidence-gated aboutSubject producer". It binds only a
+#: DECLARED §5 Subject kind (`is_subject_kind` → `kind_layers.declares_subject`:
+#: organization/team/role/legalPerson/naturalPerson/other), and the capture
+#: spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim about a
+#: tool or a project attaches as `aboutObject` and this probe is correctly
+#: empty. A reader sent to two closed issues by a loud message chases a
+#: producer that is present and has already run.
+SUBJECT_BINDING_UNAVAILABLE = (
+    "no Point or Event on this graph carries an aboutSubject edge, so "
+    "'subject' is structurally empty rather than unknown. The producer is "
+    "present — subject_binding.bind_point_subjects, the capture spine's "
+    "confidence-gated binder — but it binds only DECLARED §5 Subject kinds "
+    "(organization, team, role, legalPerson, naturalPerson, other), and the "
+    "capture entity spine routes SUBJECT-kind entities to :Object (#4934), "
+    "so claims attach their entities as aboutObject instead. A "
+    "document-Source-sourced aboutSubject edge (#4938) cannot resolve a "
+    "Point's subject and is not counted here."
+)
+
 #: roles this binder processes → (target label, edge type). The ``event`` slot
 #: is deliberately absent: it binds CONTENT aboutness per the #1417 contract
 #: (Point→aboutEvent), which this issue does not own.

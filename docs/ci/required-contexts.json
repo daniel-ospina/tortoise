@@ -454,6 +454,12 @@
         "report"
       ]
     ],
+    "ruff": [
+      [
+        "python-ci.yml",
+        "ruff"
+      ]
+    ],
     "schema-drill": [
       [
         "ci.yml",
@@ -585,29 +591,33 @@
       ]
     ]
   },
-  "gate_digest": "813a86774c32afa3a17709aac6ea46dda0bd30d0e02eaa9c49e71c03c155082c",
-  "live_checked_at": "2026-09-29T02:35:26Z",
+  "gate_digest": "99ceb1f923f576452dd6c25834e13a89ffeebfdd3cc3001ed233eaa9726fddc9",
+  "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
+    "dependencies (dependency-review)",
     "docs",
     "legal-e2e",
     "license-surface",
     "pricing-artifact",
     "python-ci-gate",
+    "secrets (gitleaks)",
     "test-isolation"
   ],
   "live_result": "SATISFIED",
-  "live_verified_at": "2026-09-29T02:35:26Z",
-  "read_sha": "9c4788400b838a0ed115cab7225bee93b2e4440b",
+  "live_verified_at": "2026-12-07T00:39:50Z",
+  "read_sha": "18166c3a73a5c6e56758cdac42002829ab6e7d95",
   "required_contexts": [
     "ai-review-gate",
+    "dependencies (dependency-review)",
     "docs",
     "legal-e2e",
     "license-surface",
     "pricing-artifact",
     "python-ci-gate",
+    "secrets (gitleaks)",
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-04T18:25:39Z"
+  "verified_at": "2026-12-07T00:39:50Z"
 }
