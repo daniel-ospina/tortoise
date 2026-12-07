@@ -31848,7 +31848,7 @@ class TortoiseSDK:
     GRAPH_OVERVIEW_SECTIONS = (
         "taxonomy", "structure", "structure_check", "pointkinds", "tags",
         "sources", "namespaces", "topics", "status", "stale",
-        "validate_domain", "audit", "dream_health",
+        "validate_domain", "audit", "dream_health", "choices",
     )
     #: Sections whose argument is REQUIRED, so the combined (`section=None`) read
     #: leaves them out rather than reporting them as refusals.
@@ -31859,7 +31859,11 @@ class TortoiseSDK:
                        days: int = 30,
                        limit: int = 50,
                        domain: str | None = None,
-                       point_kinds: list[str] | None = None) -> Any:
+                       point_kinds: list[str] | None = None,
+                       read: str | None = None,
+                       source: str | None = None,
+                       set_id: str | None = None,
+                       decision: str | None = None) -> Any:
         """What is in this memory graph and how it is shaped — ONE call (row 6).
 
         The approved orientation container. ``section`` selects the view and
@@ -31868,7 +31872,9 @@ class TortoiseSDK:
 
           taxonomy | structure | structure_check | pointkinds | tags | sources |
           namespaces | status | stale | validate_domain (`domain` required) |
-          audit (`point_kinds` optional) | dream_health | topics (`entity_id`)
+          audit (`point_kinds` optional) | dream_health | topics (`entity_id`) |
+          choices (`read` = browse|competitors|participants|decision, default
+          `browse`; `source` / `set_id` / `decision` address it)
 
         Omit ``section`` → a combined dict of one entry per section that does not
         require an argument, keyed by the section name. ⚠️ This is NOT the set the MCP
@@ -31926,6 +31932,15 @@ class TortoiseSDK:
                     "graph_overview(section='topics') requires entity_id= "
                     "— name the entity whose topics to read")
             return self._list_topics(entity_id)
+        if section == "choices":
+            # #15195. `read` DEFAULTS to `browse`: "show me the choices" is the
+            # orientation question, so an omitted selector answers it instead of
+            # failing the call (AX rule 1's safe-default shape — the caller's
+            # intent is legible and only the selector is missing).
+            from .choice_sets import read_choices
+
+            return read_choices(self, read=read or "browse", source=source,
+                                set_id=set_id, decision=decision)
         raise ValueError(
             f"graph_overview: unknown section {section!r}. Valid sections: "
             f"{', '.join(self.GRAPH_OVERVIEW_SECTIONS)}")
@@ -65537,6 +65552,22 @@ class TortoiseSDK:
         _canonical = self._canonical_relation_spelling(relation)
         if _canonical:
             relation = _canonical
+        if relation == "hasMember":
+            # ⛔ #15195: MEMBERSHIP HAS ONE WRITER. A bare `hasMember` edge here
+            # is invisible to the set fold — it would produce a set that HAS edges,
+            # prices nothing, and never appears in `browse` — so the silent
+            # half-set is refused instead of recorded. AX Rule 2: say that it
+            # refused, what failed, and exactly what to do (the third part is
+            # performable — one call, named).
+            raise ValueError(
+                "Refused: `hasMember` records SET MEMBERSHIP, and an edge "
+                "written here carries no set record, so the set would have no "
+                "identity and no couplings — it would not appear in "
+                "`graph_overview(section=\"choices\")` at all. Use "
+                "`tortoise_choices(operation=\"add\", word=<the relationship>, "
+                "source=<the set's owner>, members=[...])` instead; read the "
+                "landscape back with `graph_overview(section=\"choices\", "
+                "read=\"browse\")`.")
         _declaration_notes = self._relation_pair_notes(
             predicate=relation, source_id=from_id, target_ids=[to_id])
         try:
@@ -66139,7 +66170,8 @@ class TortoiseSDK:
     # re-stale all of them (the discipline the block at the foot of this module
     # records). These four add no line above any existing one.
 
-    def _choice_set_write(self, *, operation: str, word: str | None = None,
+    def _choice_set_write(self, *, operation: str = "add",
+                          word: str | None = None,
                           source: str | None = None,
                           members: list[str] | None = None,
                           retire: list[str] | None = None,

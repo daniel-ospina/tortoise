@@ -767,3 +767,27 @@ Six breakages were found and
 folded into the list above; two were filed as issues: **#4113** (surface guards assert tool
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
+
+**Amended 2026-12-07** (owner ruling, granted in session; relayed here by **PR #15496**) —
+**`graph_overview(section="choices")` is approved**, adding one section value and four addressing
+parameters (`read`, `source`, `set`, `decision`) to an existing approved door. `read` **defaults to
+`browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers it
+instead of failing the call.
+
+**The same ruling approved a 28th door, `tortoise_choices`** (`operation` defaulting to the additive
+`add`, `word` six-closed, `members`, `retire`, optional `set`) for the choice-set write path of
+**#15195** — but it is **NOT yet in the baseline**: the served path's eval line is not green, and a
+28th tool may not arrive unmeasured (`evals/mcp-surface/cases.py`). It therefore lands in its own
+change, which re-cuts with `high_water_counts.tools` raised 27 -> 28 and this paragraph extended.
+⛔ Recording the approval is not the same as executing it: the target stays **27 served** until that
+change lands, and the `tortoise_choices` row is absent from the baseline on purpose.
+
+**Why a door rather than an arm of an existing one** (the alternative was evaluated and rejected):
+`hasMember` sits in the structural write vocabulary, so `tortoise_link_entities` could already mint a
+membership edge — with **no journal record**, producing a set that has edges, prices nothing and
+never appears in `browse`. That door now **refuses** `hasMember` with AX rule 2's three parts and
+names the choice-set door, so membership has exactly one writer. Overloading `tortoise_link_entities`
+was rejected on the recorded #4282 shape (one door per question) and because that tool is recorded in
+`docs/product/mcp-sdk-surface.md` as **never called** by agents — the least-discoverable door is the
+wrong home for a primitive that needs teaching. `tortoise_write_question` keeps its own meaning (IMPL
+support edges) and is named in the new door's description so the two are not confused.

@@ -260,7 +260,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 74184192ecc03d46dec872af7a811ab7d63d5b12
+cut_at_commit: 59bb687d9490bf310d4beaad56c3cc43323ea3c0
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2127,8 +2127,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_graph_overview
-  served_from: tortoise/mcp_server.py:6b67a2ffcd2ea45c
-  served_attributes: 03bd1202c5a73326
+  served_from: tortoise/mcp_server.py:cfa504bd715d16d5
+  served_attributes: bc7aea0e6f44f0bf
   family: reasoning
   family_rank: 3
   served: http
@@ -2606,7 +2606,7 @@ rows:
   job: Public SDK method TortoiseSDK.adjust_relationship.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2652,7 +2652,7 @@ rows:
   job: Public SDK method TortoiseSDK.check_confidence.
   dependency: 'reached by 1 registered tool(s): tortoise_check_confidence'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2699,7 +2699,7 @@ rows:
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, eval-harness, other-tooling,
     tenant-rest'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
@@ -2722,7 +2722,7 @@ rows:
   job: Public SDK method TortoiseSDK.create_entity.
   dependency: 'reached by 1 registered tool(s): tortoise_create_entity'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2791,7 +2791,7 @@ rows:
   job: Public SDK method TortoiseSDK.delete_knowledge.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2837,7 +2837,7 @@ rows:
   job: Public SDK method TortoiseSDK.explore_connections.
   dependency: 'reached by 1 registered tool(s): tortoise_explore_connections'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2929,7 +2929,7 @@ rows:
   job: Public SDK method TortoiseSDK.graph_overview.
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, mcp-handler, other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, mcp-handler, other-tooling'
   recommended_family: null
@@ -2975,7 +2975,7 @@ rows:
   job: Public SDK method TortoiseSDK.link_entities.
   dependency: 'reached by 1 registered tool(s): tortoise_link_entities'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3205,7 +3205,7 @@ rows:
   job: Public SDK method TortoiseSDK.refresh_confidence.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -3343,7 +3343,7 @@ rows:
   job: Public SDK method TortoiseSDK.search_knowledge.
   dependency: 'reached by 1 registered tool(s): tortoise_search_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3366,7 +3366,7 @@ rows:
   job: Public SDK method TortoiseSDK.supersede_knowledge.
   dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_supersede (retired), tortoise_supersede_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s) and 1 retired name(s)
   recommended_family: null
@@ -3390,7 +3390,7 @@ rows:
   dependency: 'reached by 0 registered tool(s) and 3 retired name(s): tortoise_update (retired), tortoise_update_entity
     (retired), tortoise_update_point (retired)'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 0 registered tool(s) and 3 retired name(s)
   recommended_family: null
