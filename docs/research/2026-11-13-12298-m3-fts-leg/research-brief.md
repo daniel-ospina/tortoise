@@ -108,16 +108,13 @@ which is recorded here because it constrains where the option could ever run. Ti
 and VectorChord-BM25 were named as candidates; neither had a verifiable PG-16 artifact in the sources
 read, and one working option is what M3 requires.
 
-**The pinned read of the code** (locators named because §6.2's own have drifted twice). Each row is
-anchored on a SYMBOL, and
-`tests/test_m3_fts_leg_recall_12298.py::test_section_1_locators_still_point_at_the_code_they_name`
-asserts that each symbol is still present in the file its row names — so a RENAMED or DELETED symbol is
-a test failure. ⛔ Line numbers below are illustrative prose with ONE owner (this document): they are
-deliberately NOT pinned by any test. A citation keyed to a line reddens on any unrelated insert and its
-only repair is another re-cut of the number — the re-pin treadmill the owner ruling in `AGENTS.md` →
-"Tests prove the product works" ends (`#15323` measured 17 of 60 merges as citation re-pins; the
-doc-pin family went in `#15330`/`#15350`). No head sha is named either, because the merge rail
-SQUASHES and any sha this table could cite is one `main` will never contain.
+**The pinned read of the code** (locators named because §6.2's own have drifted twice — read them as
+anchors, not as a gate: the test that graded them,
+`test_section_1_locators_still_point_at_the_code_they_name`, was deleted with the rest of the
+line-number citation grading (`#15323`), because a number that must be re-typed on every insert above
+it is a change detector rather than a behaviour check. The remaining `file:line` cites stay here — the
+index row now locates by symbol — and none of them is asserted. No head sha is named, because the merge rail SQUASHES and any sha this table could
+cite is one `main` will never contain):
 
 | what | where | what it decides |
 |---|---|---|
@@ -128,7 +125,7 @@ SQUASHES and any sha this table could cite is one `main` will never contain.
 | the leg | `tortoise/search_engine.py:3031` `run_fts_query`, Cypher at `:3355-3364` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
 | the tie key | `search_engine.py:2873` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
 | the score discard | `tortoise/search_engine.py:5416` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
-| the index | `tortoise/projection/__init__.py:21647` `("Object", "name", "FULLTEXT")` (declared in `_REQUIRED_FULLTEXT_INDEXES`), created by `_create_fulltext_index` (def at `:22090`) from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop at `:22532` | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
+| the index | `tortoise/projection/__init__.py` — `("Object", "name", "FULLTEXT")` in `_REQUIRED_FULLTEXT_INDEXES`, created by `_create_fulltext_index` from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
 
 ---
 

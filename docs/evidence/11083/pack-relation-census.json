@@ -12,29 +12,29 @@
   },
   "population": {
     "packs": 7,
-    "relations": 42,
+    "relations": 43,
     "hierarchies": 6,
-    "declared": 48,
+    "declared": 49,
     "restated_hierarchy_rows": 4,
-    "distinct_connections": 44,
+    "distinct_connections": 45,
     "note": "the join is ORDERED (pack_hierarchy._matching_row: the same (fromKind, toKind) in that order, plus the same predicate or the same semantics). An inverse-spelling row \u2014 the same pair declared the other way round \u2014 is NOT counted by that join; counting it would need a predicate-inversion table, a second parser this artifact deliberately does not have"
   },
   "probe": {
     "store": "a throwaway embedded store (`TORTOISE_DB_URI` is deliberately NOT read)",
     "endpoints": "one node per declared KIND, cached and reused; a row whose from_kind and to_kind are the same kind mints its destination its own node",
-    "minted": 81,
-    "deleted": 81,
+    "minted": 79,
+    "deleted": 79,
     "leftovers": []
   },
   "verdicts": {
-    "writable": 41,
-    "declaration-only": 1,
+    "writable": 40,
+    "declaration-only": 3,
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
-    "mediated": 38,
+    "mediated": 37,
     "direct": 9,
-    "none": 1
+    "none": 3
   },
   "load_errors": {},
   "unresolved_refs": 0,
@@ -881,26 +881,47 @@
           "surface": "relations",
           "pack": "product-strategy",
           "predicate": "competesWith",
-          "from_kind": "product-strategy:feature",
-          "to_kind": "product-strategy:competitor",
-          "cardinality": null,
-          "mechanism": "NAND",
-          "semantics": "opposes",
-          "verdict": "writable",
-          "write_paths": [
-            "operator"
-          ],
-          "write_path": "operator",
+          "from_kind": "Object",
+          "to_kind": "Object",
+          "cardinality": "many_to_many",
+          "mechanism": null,
+          "semantics": null,
+          "verdict": "declaration-only",
+          "write_paths": [],
+          "write_path": null,
           "declared_direction": null,
-          "effective_direction": "<->",
-          "declaration_only": false,
-          "declaration_only_reason": null,
-          "written_label": "competesWith",
-          "written_edge_type": "NAND",
+          "effective_direction": null,
+          "declaration_only": true,
+          "declaration_only_reason": "Competition is a CHARGED SET, not a pair (owner, 2026-12-03, #15195): a source entity carries a membership list and the set's charge follows from the word, so N rivals cost O(N) links instead of N\u00b2/2 couplings. The word stays declared so the write path's own label (`label=\"competesWith\"`) is a declared predicate and raises no `undeclared_relation` warning -- but it binds no mechanism and no kind pair, because the charge belongs to the set (NAND) and the source decides the kind. `declared_mechanisms( label='competesWith')` is therefore [] and a `relation:` write gets no automatic exclusion.",
+          "written_label": null,
+          "written_edge_type": null,
           "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "mediated",
-          "written_direction": "<->"
+          "written": "none",
+          "written_direction": null
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
+          "predicate": "options",
+          "from_kind": "Object",
+          "to_kind": "Object",
+          "cardinality": "many_to_many",
+          "mechanism": null,
+          "semantics": null,
+          "verdict": "declaration-only",
+          "write_paths": [],
+          "write_path": null,
+          "declared_direction": null,
+          "effective_direction": null,
+          "declaration_only": true,
+          "declaration_only_reason": "A decision's options are a charged SET over the decision event (`docs/architecture/CHOICE-SETS.md` \u00a75, #15195): the word names the membership list, and the charge (NAND) is derived from the word at the set, never stored on a declared pair. Declared so the label the set writes is a declared predicate; it binds no mechanism and no kind pair, because a decision event is an `:Event` and the option members may be any kind.",
+          "written_label": null,
+          "written_edge_type": null,
+          "structural_writer_accepts": null,
+          "path_disagreement": false,
+          "written": "none",
+          "written_direction": null
         },
         {
           "surface": "relations",
@@ -1056,7 +1077,7 @@
           "written_direction": "n/a: direct edge (the predicate carries the sense)"
         }
       ],
-      "declared": 9
+      "declared": 10
     },
     "venture": {
       "relations": [
@@ -1305,6 +1326,12 @@
       "namespace": "core",
       "owner": null,
       "note": "is a core Object kind (ONTOLOGY \u00a75's commitment-state family) and NO declared relation or hierarchy names it as an endpoint, in any pack \u2014 the graph can hold one but cannot connect it to the work that serves it or the person who owns it"
+    },
+    {
+      "kind": "competitor",
+      "namespace": "product-strategy",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },
     {
       "kind": "competitorContent",

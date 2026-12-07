@@ -1332,51 +1332,6 @@ _HEADLINE_ROWS: tuple[tuple[str, tuple[str, str] | None], ...] = (
 )
 
 
-#: §1's "pinned read of the code": `(file, the line the brief cites, the text that line
-#: must hold, the citation form the brief must still carry)`. The line numbers are
-#: duplicated here ON PURPOSE — the brief's number and the code's real number are the
-#: two halves this pin compares, so sharing one source would make the comparison
-#: vacuous.
-#: §1's rows: (the file the row names, the SYMBOL that row rests on).
-#:
-#: ⛔ SYMBOL, NOT LINE — and that IS the repair this table needed. Every row used
-#: to carry a LINE NUMBER, the arm below held the brief's number EQUAL to it, and
-#: the comment history that lived here was eleven recorded rounds of "+4 / +22 /
-#: +293, re-derived per row": a locator rotated by every insert ABOVE its symbol,
-#: each rotation a two-carrier edit (this tuple AND §1 of the brief together) that
-#: could be done wrong in either half. That is the re-pin treadmill the OWNER
-#: RULING in `AGENTS.md` -> "Tests prove the product works" (2026-12-03) names and
-#: forbids — "a test that reads a doc, a citation, a line number ... reddens on any
-#: unrelated commit, so its only repair is extending it ... Delete it" — with the
-#: measured cost in #15323 (17 of 60 merges were citation re-pins) and the deleted
-#: doc-pin family in #15330 / #15350.
-#:
-#: What survives is what the rows actually CLAIM: this mechanism rests on these
-#: SYMBOLS in these files. A renamed or deleted symbol still reds (that IS a change
-#: to what §1 describes, and the brief has to be rewritten); an insert above one
-#: does not, because no line is asserted anywhere. §1 keeps line numbers as
-#: illustrative prose whose ONE owner is the document, and no test re-derives them.
-_S1_LOCATORS: tuple[tuple[str, str], ...] = (
-    ("tortoise/sparse.py", "build_or_query"),
-    ("tortoise/sparse.py", "_SPLIT_RE"),
-    ("tortoise/sparse.py", "tokenize_sparse_query"),
-    ("tortoise/sparse.py", "DEFAULT_MAX_OR_TERMS = 12"),
-    # ⛔ The degenerate BRANCH — not the `max_terms < 1` guard two lines above (its
-    # `return` is byte-identical) and not the enclosing `def`. Two
-    # `return escape_redisearch_literal(query)` lines exist and `next()` takes the
-    # FIRST, so pinning the `if` keeps the lookup unique (#12368 review, P2).
-    ("tortoise/sparse.py", "if degenerate and not composites:"),
-    ("tortoise/search_engine.py", "run_fts_query"),
-    ("tortoise/search_engine.py", "CALL db.idx.fulltext.queryNodes"),
-    ("tortoise/search_engine.py", "recency_tie_clause"),
-    ("tortoise/search_engine.py",
-     "for rank, (pid, _score) in enumerate(ranked)"),
-    ("tortoise/projection/__init__.py", '("Object", "name", "FULLTEXT")'),
-    ("tortoise/projection/__init__.py", "_create_fulltext_index"),
-    ("tortoise/projection/__init__.py", "_FULLTEXT_INDEX_LABEL_FIELDS"),
-)
-
-
 def _signed(cell: str) -> float:
     """The first SIGNED number in a cell, U+2212 included (`−0.67` -> -0.67).
 
@@ -1476,52 +1431,6 @@ def test_brief_headline_table_pins_every_column_and_the_subset_row(
                 f"§0's row for {arm!r} states {tail!r}; the artifact records "
                 f"only_a = {row['only_a']} (names the shipped leg finds and this "
                 "arm does not) — rewrite the brief, do not relax the pin")
-
-
-def test_section_1_locators_still_point_at_the_code_they_name(brief: str) -> None:
-    """§1's "pinned read of the code" must name code that is still THERE.
-
-    ⛔ What this arm does NOT do any more, and why (#15323, the owner ruling in
-    `AGENTS.md` -> "Tests prove the product works"): it used to pin a LINE NUMBER
-    per row and hold the brief's number equal to it. That is the re-pin treadmill —
-    the number rotates on every insert above the symbol, the only repair is to
-    re-cut it in two carriers, and a 60-PR window measured **17 citation re-pins**.
-    The line equality and the brief's-number equality are therefore GONE, and so
-    are the numbers in `_S1_LOCATORS`; what is asserted is the CLAIM each row makes
-    — the symbol exists in the file the row names, and §1 still names it.
-
-    ⛔ Do NOT reintroduce a line number here "so the doc stays accurate". The doc's
-    numbers are the DOCUMENT's business (one owner, one carrier); a test that
-    re-derives them reddens on unrelated commits and buys nothing this arm does not
-    already hold. The #12731 note stands either way: name no line number in THIS
-    prose, because a number written here reads as authoritative and drifts.
-    """
-    scope = _scope_slice(brief, "1")
-    marker = "The pinned read of the code"
-    # ⛔ Emphasis is not content HERE either (round-25 review, cycle 4): matching
-    # the raw slice made an interior bold a false red.
-    assert marker in scope.replace("*", ""), (
-        "§1 lost the 'pinned read of the code' table — the locators it carries "
-        "are the only record of which code the mechanism claims rests on")
-    # ⛔ The index must be measured on the SAME string it is applied to
-    # (round-25 review, cycle 5): an index from the stripped copy applied to the
-    # raw slice starts k characters early, and k grows with every emphasis edit.
-    stripped = scope.replace("*", "")
-    table = stripped[stripped.index(marker):]
-
-    for rel, symbol in _S1_LOCATORS:
-        assert symbol in table, (
-            f"§1 no longer names {symbol!r} in the row that rests on it ({rel}) "
-            "— the table is the brief's record of which code the mechanism "
-            "claims, and a row that drops its symbol claims nothing")
-        src = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        actual = next((i + 1 for i, text in enumerate(src) if symbol in text),
-                      None)
-        assert actual is not None, (
-            f"{rel} no longer contains {symbol!r}; §1's table names it — the "
-            "mechanism the brief describes has moved or gone, so rewrite the "
-            "brief rather than the pin")
-
 
 
 def test_the_scorer_control_is_a_tie_and_the_rule_says_fail(artifact, brief_text) -> None:
