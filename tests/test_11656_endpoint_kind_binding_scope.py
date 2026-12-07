@@ -1386,32 +1386,28 @@ class TestTheInventoryTheScopeCites:
         assert set(mechanisms) <= {"IMPL", "NAND"}, mechanisms
 
     def test_the_routing_the_gate_choice_rests_on(self):
-        """The number the brief's §2.1 write-path table and the epic's `04-plan.md` §5.3a point 3 both state:
-        which write paths each declaration binds.
+        """Which write paths each declaration binds — the number the brief's §2.1 write-path table calls for.
 
-        ⚠️ **Not the same 40 as §1.1's.** §1.1's 40 is the **direct-shape** population (complement: the ONE
-        Point-involved row, `agent-ops:groundedIn`); this pin's 38 is the **operator-path-only** population
-        (complement: `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two sets
-        differ on four rows, so citing §1.1 here would send a lane building pin 14's fixture to the wrong
-        set — and omit exactly the one Point-bearing row (`agent-ops:groundedIn`, `Object→Point`) §1.1's own
-        paragraph requires that arm to cover.
+        ⚠️ **Not the same population as §1.1's direct-shape split.** That one excludes the ONE
+        Point-involved row (`agent-ops:groundedIn`); this one is the **operator-path-only** population
+        (its complement is `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two
+        sets differ, so citing one where the other is meant sends a lane building pin 14's fixture to the
+        wrong set — and omits exactly the one Point-bearing row (`agent-ops:groundedIn`, `Object→Point`)
+        §1.1's own paragraph requires that arm to cover.
 
         `relation_write_paths()` is the real routing predicate — the `mechanism` counts above are only a
-        proxy for it. Measured at this head: 38 declarations bind the OPERATOR path alone, and exactly 3
-        (`hasPart`, `dependsOn`, `ownedBy`) ALSO bind the structural path — which is why a `create_edge`-only
-        gate covers 3 of 41 and an operator-path gate covers 41 of 41. A change to `CORE_PREDICATES` or to
-        `relation_write_paths` itself must red here rather than leave the scope silently wrong.
+        proxy for it. ⛔ NO COUNTS are restated here: they move with every pack declaration (#15195's
+        charged-set decision removed one), and a remembered population is what reddened `main`. What is
+        graded is the ROUTING: every kind-bearing declaration binds the OPERATOR path, and exactly three
+        (`hasPart`, `dependsOn`, `ownedBy`) ALSO bind the structural path. A change to `CORE_PREDICATES` or
+        to `relation_write_paths` itself must red here rather than leave the scope silently wrong.
         """
         from tortoise.pack_registry import relation_write_paths
 
         bearing = _kind_bearing(_declared_relations())
-        operator_only = [r["predicate"] for r in bearing if relation_write_paths(r) == ("operator",)]
         structural = [r["predicate"] for r in bearing if "structural" in relation_write_paths(r)]
-        # ⛔ The operator-only COUNT is not restated: it moves with every kind-bearing declaration
-        # (#15195's charged-set decision removed one). The routing itself is what this guards.
         assert sorted(structural) == ["dependsOn", "hasPart", "ownedBy"], sorted(structural)
         assert all("operator" in relation_write_paths(r) for r in bearing), "every one rides the operator path"
-        assert len(operator_only) <= len(bearing)
 
     def test_haspart_is_declared_exactly_once(self):
         """⛔ The review's P1: revision 1 claimed "4 packs, 4 different pairs".
@@ -1433,13 +1429,6 @@ class TestTheInventoryTheScopeCites:
         assert len(semantics_only) == 5, [r["predicate"] for r in semantics_only]
         assert {r["predicate"] for r in semantics_only} == {
             "decomposesInto", "contains", "partOf", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
-
-        # asserted above (34 Object↔Object + 4 Object→Subject + 1 Object→Event + 1 Event→Object), so it
-        # could not fail once the dict assert passed — the F3 class this file deletes elsewhere, and
-        # round-27 P3 measured the dead-weight shape (mutating `_LAYER_AXES['Subject']` reds the dict
-        # assert while such a sum keeps computing), so the line was not a second claim. The `40` figure is
-        # still pinned, INDEPENDENTLY, where it is published: the ledger row below derives
-        # `direct_shape` from a fresh partition and holds the scope doc and the index to it.
 
     def test_the_layer_axis_table_buckets_each_layer_and_leaves_the_guard_reachable(self):
         """Round-26 P3: six of `CORE_ENTITY_TYPES`' seven layers were mapped to `subject`.
@@ -1736,9 +1725,12 @@ class TestTheThirdDoorExists:
         """⚠️ Pins the DOCSTRING, not the behaviour — named so the title cannot promise more.
 
         A mutant that made `_point_mediated_route` reify an `Object↔Object` pair would keep this row green; the
-        behavioural half of §1.1's claim is `test_the_direct_shape_partition_34_object_and_40_non_point` above
-        (34 / 40 / 1). This row exists because §1.1's *reading* of the code is what the scope quotes, and a
-        silent docstring edit would change what a lane believes without reddening anything else (review P3).
+        behavioural half of §1.1's claim is measured by the census artifact —
+        `uv run python tools/pack_relation_census.py --check`, whose `written` cells are the per-row
+        direct/mediated answer (the old partition row that restated those figures as literals was deleted
+        for pinning remembered numbers). This row exists because §1.1's *reading* of the code is what the
+        scope quotes, and a silent docstring edit would change what a lane believes without reddening
+        anything else (review P3).
         """
         from tortoise.sdk import TortoiseSDK
 

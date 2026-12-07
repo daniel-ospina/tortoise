@@ -1375,7 +1375,7 @@ def test_e6_refuses_a_pack_the_registry_isolated_on_a_real_input(tmp_path):
 
     Non-vacuity: delete the `"load_errors"` entry from `measurement.update(...)` and this case
     reds on the `assert list(e6["load_errors"]) == ["dev"]` line, which sits BEFORE the row is
-    built; ⛔ with that assertion removed the row itself reads **GREEN `PASS 31 31`**, which is
+    built; ⛔ with that assertion removed the row itself reads **GREEN** over six packs, which is
     the false PASS the carry exists to refuse, while every synthetic-`load_errors` arm stays
     green. That is the mutant the review built, and round 13 measured that this docstring named
     the wrong assertion (it said "reds on the row's verdict") while a round-14 review measured
