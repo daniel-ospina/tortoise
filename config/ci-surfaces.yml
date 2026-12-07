@@ -4042,6 +4042,7 @@ surfaces:
   # Hermetic: a fake cursor/connection pair, no files at all; no DB, no
   # graph, no docker, no network, no model call, no provider key.
   - test_15170_record_tenant_count.py
+  - test_15429_search_wire_shape.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
