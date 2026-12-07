@@ -3224,10 +3224,15 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         return {"rows": [], "report": report}
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
+    #: The per-entity budget, spent only by a row that SURVIVES the echo drop
+    #: (see the `$fetch` note below) — reset per label, since a claim can be
+    #: attached to an Object and a Subject and the two must not share a budget.
+    per_entity: Counter[str] = Counter()
     for label, rel in _STRUCTURAL_REL_BY_LABEL:
         ids = seeds.get(label) or []
         if not ids:
             continue
+        per_entity.clear()
         cypher = (
             f"MATCH (e:{label}) WHERE e.id IN $ids "
             # ⛔ The `WITH e` BARRIER is load-bearing, not decoration (#6976):
@@ -3242,10 +3247,10 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # top-N per entity: the slice is taken inside the per-entity group,
             # so one well-connected entity cannot fill the whole leg.
             "WITH e, p ORDER BY coalesce(p.createdAt, '') DESC, p.id "
-            "WITH e, collect(p)[0..$per] AS pts "
+            "WITH e, collect(p)[0..$fetch] AS pts "
             "UNWIND pts AS p "
             "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, "
-            "collect(DISTINCT e.name)"
+            "collect(DISTINCT e.name), e.id"
         )
         try:
             # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
@@ -3253,43 +3258,76 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             # not exist. The same rule `event_store.py` states at its own read
             # boundary, and the one the privatisation ratchet holds on an untyped
             # receiver: a reader must not mint the store it was asked to read.
+            #
+            # ⛔ `$fetch`, not `$per`: the per-entity slice is cut IN THE GRAPH,
+            # i.e. BEFORE the turn-echo drop below, while an echo is still a
+            # candidate. Turn Points are attached to the same Objects a capture
+            # resolves (`sdk.session_link` wires `(turn Point)-[:aboutObject]->
+            # (Object)`, #3664) and carry `createdAt`, so they sort FIRST — with
+            # a `$per` cut, eight newer echoes fill every slot and the genuine
+            # attached claim is evicted, leaving `rows: 0` + `error: None`,
+            # which this leg's own contract reads as "ran and found nothing".
+            # Measured on the lane container: 0/3 echoes -> the claim is present;
+            # 8/9 echoes -> it is gone. The sibling point leg has the same
+            # contract the other way round — `_fts_rows` takes
+            # `exclude_turn_echo_session` so the exclusion happens BEFORE its
+            # `[:limit]` cut (#4509: "no over-fetch, no caller-side drop") — and
+            # because this raw Cypher cannot call the canonical Python predicate,
+            # the equivalent is to over-fetch here and re-apply the cut AFTER the
+            # drop, in `ORDER BY` order, per entity.
             rows = graph.ro_query(
                 cypher,
                 params={"ids": ids,
-                        "per": _STRUCTURAL_PRIOR_PER_ENTITY}).result_set
+                        "fetch":
+                            _STRUCTURAL_PRIOR_PER_ENTITY
+                            * _STRUCTURAL_ECHO_OVERFETCH}).result_set
+            # ⛔ The shading is INSIDE the `try` on purpose: an `IndexError` on a
+            # short row, or a result set that raises while iterating, would
+            # otherwise escape this leg and abort the capture — the docstring's
+            # "a capture is never blocked by it" is a promise about the whole
+            # read, not just the call.
+            for r in rows or []:
+                rid = str(r[0] or "")
+                if not rid or rid in found:
+                    # Deduped ACROSS labels: a claim attached to both an Object and
+                    # a Subject is one prior, and keeping the first is enough — the
+                    # traversal is a membership test, not a ranking.
+                    continue
+                row = {"id": rid,
+                       "content": str(r[1] or ""),
+                       "kind": "" if r[2] is None else str(r[2]),
+                       "about_entities": [n for n in (r[5] or []) if n]}
+                if r[3]:
+                    row["when"] = r[3]
+                if r[4]:
+                    row["created_at"] = r[4]
+                # #2552/#4509: this capture's OWN turn echoes are TRANSCRIPT, not
+                # memory — the S3 prior set must never contain them, or the claim
+                # being extracted NOOP-folds onto the wording it was extracted from.
+                # The canonical predicate (not a re-spelled id shape), imported at
+                # the use site so this module does not take on ``retrieval``'s import
+                # cost at module load (the ``fallback_snapshot`` idiom). An attached
+                # echo is a defect in a writer, and it is dropped HERE rather than
+                # trusted to be absent.
+                if session_id:
+                    from .retrieval import is_turn_echo_row
+                    if is_turn_echo_row(
+                            session_id, {"id": rid, "content": row["content"],
+                                         "point_kind": row["kind"]}):
+                        # ⛔ The slot is NOT consumed: the echo is transcript, so it
+                        # must not count against the entity's budget — that is the
+                        # eviction this over-fetch exists to undo.
+                        continue
+                # The per-entity cut the graph used to apply, re-applied HERE so it
+                # lands AFTER the echo drop and in the same newest-first order.
+                eid = str(r[6] or "")
+                if per_entity[eid] >= _STRUCTURAL_PRIOR_PER_ENTITY:
+                    continue
+                per_entity[eid] += 1
+                found[rid] = row
         except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
             report["error"] = f"{type(e).__name__}: {e}"
             continue
-        for r in rows or []:
-            rid = str(r[0] or "")
-            if not rid or rid in found:
-                # Deduped ACROSS labels: a claim attached to both an Object and
-                # a Subject is one prior, and keeping the first is enough — the
-                # traversal is a membership test, not a ranking.
-                continue
-            row = {"id": rid,
-                   "content": str(r[1] or ""),
-                   "kind": "" if r[2] is None else str(r[2]),
-                   "about_entities": [n for n in (r[5] or []) if n]}
-            if r[3]:
-                row["when"] = r[3]
-            if r[4]:
-                row["created_at"] = r[4]
-            # #2552/#4509: this capture's OWN turn echoes are TRANSCRIPT, not
-            # memory — the S3 prior set must never contain them, or the claim
-            # being extracted NOOP-folds onto the wording it was extracted from.
-            # The canonical predicate (not a re-spelled id shape), imported at
-            # the use site so this module does not take on ``retrieval``'s import
-            # cost at module load (the ``fallback_snapshot`` idiom). An attached
-            # echo is a defect in a writer, and it is dropped HERE rather than
-            # trusted to be absent.
-            if session_id:
-                from .retrieval import is_turn_echo_row
-                if is_turn_echo_row(
-                        session_id, {"id": rid, "content": row["content"],
-                                     "point_kind": row["kind"]}):
-                    continue
-            found[rid] = row
     rows = sorted(found.values(),
                   key=lambda r: (str(r.get("created_at") or ""), r["id"]),
                   reverse=True)[:_STRUCTURAL_PRIOR_MAX_ROWS]
@@ -7717,6 +7755,16 @@ _POINT_PRIOR_WINDOW = 40
 #
 #: Rows the structural leg takes from EACH attached entity (#15456).
 _STRUCTURAL_PRIOR_PER_ENTITY = 8
+
+#: How many candidates the traversal fetches per entity for every one it will
+#: KEEP. The graph-side slice runs before the caller-side turn-echo drop, and
+#: echoes sort newest-first on the same edges, so a 1x fetch lets eight attached
+#: turn Points evict every genuine attached prior (#15456 review P2, measured).
+#: The final per-entity cut is re-applied in Python, after the drop, in the same
+#: newest-first order — this constant only sets the over-fetch headroom, so it
+#: trades one bounded read for the drop not being starved. Bounded, never
+#: unbounded: `8 x 8 = 64` candidates per resolved entity per label.
+_STRUCTURAL_ECHO_OVERFETCH = 8
 #: Hard ceiling on rows the structural leg contributes to ONE capture's prior set
 #: — the set ``classify_consolidation`` scans per candidate claim, so it is a
 #: cost bound as much as a recall bound.
