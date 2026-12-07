@@ -15908,8 +15908,8 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     attributed it to the credential's shape, which sent the reader away from the
     repair.) In `record` mode that is a **500** (there is no cache branch to
     fall back to) while in `prefer` mode it is a NAMED, COUNTED fallback —
-    `record-tenant-unresolved`, the third of the SIX reasons
-    (`record_serve.FALLBACK_REASONS`). The remaining three: two are conditions of
+    `record-tenant-unresolved`, the third of the SEVEN reasons
+    (`record_serve.FALLBACK_REASONS`). The remaining four: two are conditions of
     the READ LANE, not of the record — `record-read-lane-refused` (the submission
     never ran, so the record was never asked) and `record-read-bound-miss` (the
     submission RAN and did not answer inside the lane's bound — asked, not
@@ -15917,7 +15917,10 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     `record-label-not-served`, is the ENTITY union's coverage reason (#13093):
     the fallback NAMES a coverage problem; coverage does not cause the fallback —
     any `props is None` in `prefer` falls back, and coverage only picks which of
-    the two names it gets. ⛔ And coverage is a TWO-FACT conjunction, so no single
+    the two names it gets — and the seventh, `record-not-resident` (#13103), is
+    the residency window's own: a faulted-in answer is latency and IOPS the
+    resident path did not pay, which is what `fault_in_rate` measures.
+    ⛔ And coverage is a TWO-FACT conjunction, so no single
     repair clears it: every label a bare id can NAME must be SERVED at parity
     (`record_serve.ENTITY_UNION_JURISDICTION` is the resolver's five labels and
     this union serves three of them; `Event` AND `Source` are the two it does not,
