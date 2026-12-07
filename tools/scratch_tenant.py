@@ -255,10 +255,23 @@ def _mint(argv: list[str]) -> int:
         print(f"→ minting a throwaway tenant: {' '.join(cmd[3:])} (isolated HOME={tmp})")
         completed = subprocess.run(cmd, cwd=tmp, env=env, check=False)
         minted = read_store(tmp / ISOLATED_STORE)
-        if completed.returncode != 0 or not minted or not minted.get("api_key"):
+        if not minted or not minted.get("api_key"):
+            # Nothing to lose: no credential was saved, so the temp dir may go.
             raise Refused(
                 "the signup producer did not produce a usable credential "
                 f"(exit {completed.returncode}). Nothing was written to {SCRATCH_STORE}.")
+        if completed.returncode != 0:
+            # ⛔ The producer SAVED the credential and then exited non-zero — it does that when its
+            # own stdout dies after `os.replace` (`tortoise/__main__.py::_cmd_signup` prints on the
+            # success path). The store in the isolated HOME is the ONLY copy, so it is kept and named.
+            keep = True
+            _keep_stranded(
+                tmp / ISOLATED_STORE,
+                Refused(f"the signup producer exited {completed.returncode} after saving the "
+                        "credential"))
+            raise Refused(
+                f"the signup producer exited {completed.returncode} AFTER saving the credential — "
+                f"it is in {tmp / ISOLATED_STORE}, not planted")
         # ⛔ The isolated HOME holds the ONLY copy of the minted `signup_token`, and the mint budget
         # is 2 teams/IP/24h. If planting fails, deleting it strands a tenant that cannot be recovered
         # — so the directory is KEPT and named.
@@ -267,8 +280,8 @@ def _mint(argv: list[str]) -> int:
         except Refused as exc:
             if not isinstance(exc, PlantFailed):
                 raise  # a DECISION, not a loss — the finally may discard the temp dir
+            keep = True  # the DECISION, before anything fallible runs
             _keep_stranded(tmp / ISOLATED_STORE, exc)
-            keep = True
             raise
         except BaseException:
             # ANY other failure after a successful mint (Ctrl-C, an OSError inside a hook) leaves the
@@ -289,7 +302,7 @@ def _keep_stranded(store: Path, exc: BaseException) -> None:
     `ENOSPC` on a redirected log) would abort the handler before the flag was set — deleting the only
     copy of the recovery token while trying to warn about it.
     """
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(Exception):
         print(f"⚠️  the tenant was minted but NOT planted ({exc}).\n"
               f"   Its only credential and recovery token are in {store} — move that file, "
               "do not re-mint.", file=sys.stderr)
@@ -342,9 +355,14 @@ def _plant(minted: dict) -> int:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    print(f"✔ disposable tenant planted at {target} (org {minted.get('org_name') or minted.get('org_id')})")
-    print("  The key is shown once and is stored only here. Exercise the write path with:")
-    print("    uv run python tools/scratch_tenant.py run -- python your_probe.py")
+    # ⛔ The store is ALREADY planted. A stdout that dies here (BrokenPipeError, a closed fd) must
+    # not turn a successful plant into a traceback — `main` catches only `Refused`, and the failure
+    # arm would keep a second, unnamed copy of the key in /tmp while telling the operator nothing.
+    with contextlib.suppress(Exception):
+        print(f"✔ disposable tenant planted at {target} "
+              f"(org {minted.get('org_name') or minted.get('org_id')})")
+        print("  The key is shown once and is stored only here. Exercise the write path with:")
+        print("    uv run python tools/scratch_tenant.py run -- python your_probe.py")
     return 0
 
 
@@ -513,7 +531,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except Refused as exc:
-        print(f"✖ {exc}", file=sys.stderr)
+        # Delivery is best-effort here too: a refusal whose message cannot be written is still a
+        # refusal, and raising from the handler would replace a one-line explanation with a traceback.
+        with contextlib.suppress(Exception):
+            print(f"✖ {exc}", file=sys.stderr)
         return 1
 
 

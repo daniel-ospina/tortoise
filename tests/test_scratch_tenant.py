@@ -160,3 +160,33 @@ def test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not(clean_env, monke
     assert scratch_tenant.main(["init", "--force"]) == 1
     assert not homes["home"].exists()
     assert "do not re-mint" not in capsys.readouterr().err
+
+    # (c) the WARNING itself cannot be delivered (a stderr that cannot encode the message, a closed
+    #     stream) — the decision was the keep, so the token survives the diagnostic's failure.
+    class _Undeliverable:
+        def write(self, _text):
+            raise UnicodeEncodeError("ascii", "⚠️", 0, 1, "ordinal not in range(128)")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(scratch_tenant, "_plant", refuse(scratch_tenant.PlantFailed("disk full")))
+    monkeypatch.setattr(scratch_tenant.sys, "stderr", _Undeliverable())
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()
+
+    # (d) the producer SAVED the credential and then exited non-zero (its own stdout died) — the
+    #     store is the only copy and must not be discarded with a "nothing was written" message.
+    def broken_signup(cmd, cwd, env, check):
+        fake_signup(cmd, cwd, env, check)
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.undo()
+    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
+    monkeypatch.setenv("HOME", str(clean_env / "home"))
+    monkeypatch.chdir(clean_env)
+    monkeypatch.setattr(scratch_tenant.subprocess, "run", broken_signup)
+    assert scratch_tenant.main(["init", "--force"]) == 1
+    assert (homes["home"] / ".tortoise" / "credentials.json").exists()
