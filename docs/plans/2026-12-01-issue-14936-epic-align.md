@@ -549,7 +549,7 @@ not counted. All fixed.
 | # | finding | fix |
 |---|---|---|
 | 1 | P2 — §4 row C and §9 #4 still made the *positive* "batch/indexer path" claim, citing §2.3 for the proposition §2.3 refutes | both replaced: documents are **filed** on that path, which **embeds and files without extracting**; the evidenced extraction route is the measurement arm and a production one is the open prerequisite (A2b) |
-| 2 | P2 — the ladder's `WORKTREE-REPORT.md` sentence was false on both halves ("the tool cannot" — it has `note --not-done`; "records that by hand" — it recorded nothing), and the report's file list predated both deliverables | the note was **actually written with the tool**, the report **re-rendered** (both deliverables now listed), and the ladder sentence rewritten to say what is true: 0 suites, the note gives the reason, `check` refuses with `no-suites`, **declared not hidden**. ⚠️ **Superseded by the lint-fix cycle:** that report was absent when the `docs` check's findings were fixed, and the report now records the four lint/baseline runs (all exit 0) with `check` → `VALID`; the ladder sentence was rewritten again to say so. The claim *"no test suite can fail on these files"* is unchanged and is the one that matters |
+| 2 | P2 — the ladder's `WORKTREE-REPORT.md` sentence was false on both halves ("the tool cannot" — it has `note --not-done`; "records that by hand" — it recorded nothing), and the report's file list predated both deliverables | the note was **actually written with the tool**, the report **re-rendered** (both deliverables now listed), and the ladder sentence rewritten to say what is true: 0 suites, the note gives the reason, `check` refuses with `no-suites`, **declared not hidden**. ⚠️ **Superseded by the lint-fix cycle:** that report was absent when the `docs` check's findings were fixed, and the report now records the lint/baseline runs (all exit 0) with `check` → `VALID`; the ladder sentence was rewritten again to say so **without restating a count** — the report is the record. The claim *"no test suite can fail on these files"* is unchanged and is the one that matters |
 | 3 | P3 — §8 named only one of the two missing inputs | added A2b: a captured document must also **reach extraction**, which the production batch route does not do today |
 | 4 | P3 — a second pack count ("four") survived in the Appendix | corrected to **five**, with a note that the four-pack figure was itself wrong |
 
@@ -573,8 +573,14 @@ relayed, and they are now recorded on the issue.
 
 | # | finding | fix |
 |---|---|---|
-| 1 | P2 — the Cycle-4 row 2 asserted as a *current* state that the `WORKTREE-REPORT.md` note was written and `check` refuses with `no-suites`; at this head the report records **four** lint/baseline runs and `check` exits **VALID** (the earlier report was absent when the lint fix began, so it was re-initialised) | the row now marks that account **superseded**, states what the report holds now, and keeps the claim that matters — *no test suite can fail on these files* |
+| 1 | P2 — the Cycle-4 row 2 asserted as a *current* state that the `WORKTREE-REPORT.md` note was written and `check` refuses with `no-suites`; at this head the report records lint/baseline runs and `check` exits **VALID** (the earlier report was absent when the lint fix began, so it was re-initialised) | the row now marks that account **superseded**, states what the report holds now **without restating a count** (the report is the record), and keeps the claim that matters — *no test suite can fail on these files* |
 | 2 | P2 — *"there is no `CHUNK_SIZE` symbol"* is false in the tree: `tests/eval/write_path/raw_vs_narrative.py:57` defines `CHUNK_SIZE = 50` | scoped to what was actually verified: no `CHUNK_SIZE` symbol **on the production path**, with the eval harness's own definition named |
 
 **Both are narrowing, not retraction:** the propositions the document argues on (chunking is a parameter
 default in `40-60`; no suite covers these docs) are unchanged.
+
+### Cycle 8 — third post-hoc review at the PR's head (fresh context)
+
+| # | finding | fix |
+|---|---|---|
+| 1 | P2 — the Cycle-7 row 1 fixed a stale count with **another count** (*"the report records four runs"*), which went stale the moment a fifth run was appended | the count is **removed** from all three sites (this row, Cycle-4 row 2, and the ladder sentence): the report itself is the record, and any total restated in prose re-stales on the next append |

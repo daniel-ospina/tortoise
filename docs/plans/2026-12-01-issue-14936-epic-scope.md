@@ -57,8 +57,9 @@ overstated and item 5 is now split (5a in, 5b to a reopen of `#11081`).
    - **5b (OUT of this epic — the reopen half):** an **approval/hand-off step list** and a
      **role → responsibility partition**. The ruling names *"a call's action items"* as forbidden prompt
      text *"whichever pack declares it, and however the pack names its domain"*, so this is a recorded
-     decision this epic may not reverse. **Filed as a reopen of `#11081`** with the ladder as its evidence;
-     the epic proceeds without it and does not block on it.
+     decision this epic may not reverse. **The reopen of `#11081` is OWED and NOT YET FILED** (verified
+     2026-12-07: `#11081` carries no reopen for it and no separate issue exists), with the ladder as its
+     evidence; the epic proceeds without it and does not block on it.
    - **No arming caveat applies today:** `extraction.sourceTypes` has **zero production callers**
      (`#11628`, open), so every pack loads regardless of its declared list and 5a fires on documents now.
      ⚠️ That changes the day `#11628` arms the predicate — see §7.4 (iv) — and Plan must note the dependency.
@@ -464,7 +465,7 @@ arms that clear criterion 2 on repeat 1) before the first run.
 | **Decision home (do not fork)** | `#11081` + `OVERRIDES:` comment `6755286041` | the source-keying prohibition and any reopen live **there** |
 | **Depends on** | **`#14431`** (open — *"a batch-ingested document is never extracted"*; provenance `#14415` review round 5, P3) | only if the substrate decision changed to "wire a document route". ⚠️ `#14415` itself is **MERGED**, so it is provenance, not the tracker |
 | **Declared, not armed** | `#11628` — `is_active_for` has no production caller, so **every pack loads today** | `agent-ops` *declares* `sourceTypes: [conversation]`, so E2E-1 uses `venture`/`pm` for future-proofing — **but 5a may land on `agent-ops` today** (it fires), and would stop firing only once `#11628` arms the predicate (§7.4 (iv)). **That is a dependency, not a reason to avoid the pack** |
-| **Relay owed** | `#14936` | three owner statements and the axis decision are **relayed, not recorded** |
+| **Relay posted** | `#14936` | three owner statements and the axis decision were relayed onto the issue on **2026-12-01** (comment `7328560624`) and **2026-12-02** (`7334491349`), with the 2026-12-07 relay `7484407697` and its correction `7484525921` — so they are **recorded**, not merely relayed |
 | **Input, not design** | `docs/evidence/14936/granularity-ladder.md` | 150 rows; **C = 42 (28.0 %)**; the owner has not ruled on the C families |
 
 ## 9. Decisions — settled against the record
@@ -497,7 +498,8 @@ the rest → here). That is a reopen, not a caveat: it is argued with evidence, 
 4. The grader's identity and the blind-annotation protocol (§7.5).
 5. **The run-volume bound** (§7.6): ≈540 extraction runs as specified. Bound it before the first run.
 6. **The reopen of `#11081` for item 5b** — the step list and the role→responsibility partition, with the
-   ladder as evidence. Filed as a reopen, **not** adopted inside this epic.
+   ladder as evidence. **Owed and not yet filed** (verified 2026-12-07; see §1's 5b item), and **not** adopted
+   inside this epic.
 7. **The `#11628` dependency** — `extraction.sourceTypes` is a declaration with no production caller today,
    so a 5a edit fires on documents now; the day `#11628` arms the predicate, an `agent-ops` edit stops firing
    (§7.4 (iv)). Note it in Plan, do not pre-empt it.
@@ -621,7 +623,7 @@ touch.
 | 1 | P2 — §10 item 5 still carried **~390** extraction runs while §7.6 says ≈540 and explicitly retracts ≈390 (cycle 3's fix reached §7.6 and not its §10 echo) | §10 item 5 → **≈540**, matching §7.6 |
 | 2 | P2 — the Out of Scope list still pointed at *"(§9 surface 7)"*, a section that holds **D1–D7**, not surfaces — the same dangling reference cycle 3 recorded as fixed (it was fixed at §2.1's reference, not this one) | → **§9 D7**, the per-shape channel's own decision row |
 | 3 | P2 — the header said *"A cycle-3 convergence review is owed before Plan"* while §11 logs cycle 3 completed, with 9 findings + 1 VGATE failure, all fixed | the header no longer claims a cycle is owed and states the cycles and counts it logs (cycle 5 then made that count-free — a restated total re-stales) |
-| 4 | P2 — *"Inputs: Align (`NO ISSUES FOUND`)"* — the Align doc's Appendix logs **five** cycles, every one returning findings (the last a P3) and records no clean verdict | inputs now describe what Align actually logs (five cycles, all findings fixed) |
+| 4 | P2 — *"Inputs: Align (`NO ISSUES FOUND`)"* — the Align doc's Appendix logs **five** cycles, every one returning findings (the last a P3) and records no clean verdict | inputs now describe what Align actually logs (a cycle per round, all findings fixed — no total restated) |
 | 5 | P2 — §2.3 said *"the packs sit at 8–16 %"*, a span between the two **pack** offsets, which are glob-order dependent (`tortoise/value_extractor.py:341`) and therefore not reproducible by a reader | → *"the pack block sits in the first third"*, with the invariant 75.1 % / 83.2 % and the 8-point margin kept unchanged; the S1 evidence file carries the measurement |
 
 **No directional claim in this document changes.** Where cycle 3's log and this one disagree about what was
@@ -642,3 +644,14 @@ against the very files it changed.
 
 **No decision changes.** D1–D7, the 5a/5b split, the ≈540-run bound and the eval design are untouched; the
 corrections are about what this document claims to have *done*, which is nothing.
+
+### Cycle 6 — third post-hoc review at the PR's head (fresh context), 3 findings, all fixed
+
+| # | finding | fix |
+|---|---|---|
+| 1 | **P1 — this document twice said the 5b reopen was *"Filed as a reopen of `#11081`"*, and no such record exists.** Verified 2026-12-07: `#11081` carries 266 comments and **none** mentions `14936` or a step list; no separate issue covers it either | both sites now say the reopen is **OWED and NOT YET FILED**, with the verification date and what was checked — a citation to a record that does not exist is worse than naming the gap, because the next lane stops looking |
+| 2 | P2 — the decision table's **"Relay owed"** row still said the three owner statements and the axis decision were *"relayed, not recorded"*, which the 2026-12-01/02/07 relays on `#14936` made false | row is now **"Relay posted"**, naming the comment ids and dates, so a lane can follow them instead of re-relaying |
+| 3 | P2 — the `WORKTREE-REPORT.md` count in the ladder (and the matching claim in Align's log) went stale when another run was appended to the report | **the count is removed** at both sites: the report is the record, and a restated total re-stales on the next append. This is the third appearance of that exact class in this document set, which is why the remedy is deletion rather than an updated number |
+
+**No decision changes.** D1–D7, the 5a/5b split, the ≈540-run bound and the eval design are untouched. What
+changes is that the document no longer cites a reopen that was never filed.

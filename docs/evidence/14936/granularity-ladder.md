@@ -275,8 +275,9 @@ would invert it. That inversion is the defect #14936 names, and it is why the sc
 function has to be asymmetric — a run that drops A items and filters all the noise is a FAIL.
 
 **No test run.** This artifact is prose and a table; no suite can fail on it, so none was invented.
-`WORKTREE-REPORT.md` records the **four markdownlint / docs-lint-baseline runs this PR's fix cycles
-executed** (all exit 0, `check` → `VALID`) and nothing else — there is no suite here for it to record.
+`WORKTREE-REPORT.md` records **the markdownlint / docs-lint-baseline runs this PR's fix cycles executed**
+(all exit 0, `check` → `VALID`, no total stated here because the report is the record) and nothing else —
+there is no suite here for it to record.
 ⚠️ **The earlier form of this paragraph is superseded, not deleted from the record:** it said the report
 carried *"0 suites"* and that `check` refused it with `no-suites`, which was true at that lane's exit and
 stopped being true once the `docs` check's 27 lint findings were fixed and the runs were captured (see the

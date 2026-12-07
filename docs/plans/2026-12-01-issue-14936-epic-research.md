@@ -272,7 +272,7 @@ Append-only ledger. Entries are timestamped and source-tagged.
 - **2026-12-01 · web · `arxiv.org/abs/2511.12635`** — cost-asymmetric evaluation: plain metrics disagree with cost-weighted ones in 55 % of reanalysed studies; the Accuracy-best model loses 63.3 % of relevant items; none of five "workload saving" papers priced FN cost. [VERIFIED]
 - **2026-12-01 · web · Process Mining Manifesto + Fraunhofer object-centric-from-text** — the operating-model vocabulary (control flow, roles, resources, decision rules; hand-offs). [VERIFIED]
 - **2026-12-01 · graph · held points** — `pt_c7e8dd24abff…` (compact render emits granularity only for `dev:`/`product-strategy:` triggers); `pt_ecadf779ef77…` (owner correction: *"how much we remember is a storage question, not an extraction question"*). [INTERNAL]
-- **2026-12-01 · issue · `#14936`** — body records scope *"per source class"*; at that date it had **zero comments**, so the per-pack axis and the loss statement were relayed, not recorded. **Both have since been relayed onto the issue** (2026-12-01 · comment `7484407697`; corrected 2026-12-07).
+- **2026-12-01 · issue · `#14936`** — body records scope *"per source class"*; at that date it had **zero comments**, so the per-pack axis and the loss statement were relayed, not recorded. **They have since been relayed onto the issue** — 2026-12-01 (`7328560624`) and 2026-12-02 (`7334491349`), then the DECISION RELAY of 2026-12-07 (`7484407697`, corrected by `7484525921`) — so they are recorded now, and the per-pack axis is a relayed **decision**, not an open question.
 
 ## §6 — Questions declared OPEN, not answered
 
@@ -351,7 +351,8 @@ they contradicted the body's 75.1 / 83.2 %. Both labelled. The header's *"two op
 3. **P2 — *"`#14936` has zero comments"* in Raw Notes** was true at its 2026-12-01 date and false at the
    reviewed head; the entry now states both, and records that the relay was posted.
 4. **P2 — the Align input was described as `NO ISSUES FOUND`**, which the Align document does not record:
-   its Appendix logs five cycles, every one returning findings. The input line now says what Align logs.
+   its Appendix logs a review cycle per round, every one returning findings. The input line now says what
+   Align logs, without restating a total.
 5. **P2 — this very section's description of the offset correction** (*"four of six … did not reproduce"*,
    *"a capture artefact"*) named a cause that the re-measurement in finding 1 refutes. Rewritten; the
    withdrawn claim is named as withdrawn rather than left standing in the log.
@@ -375,3 +376,12 @@ number and keeps every directional claim the epic rests on.
 
 **No conclusion changes.** The recency evidence stands as restored; the epic's argument does not depend on
 how many cycles Align's own document logged.
+
+## Review — third post-hoc cycle at the PR's head (fresh context), 1 finding, fixed
+
+**P2 — a citation that resolves to the wrong date.** The `#14936` Raw Notes entry credited the relay to
+comment `7484407697` *at 2026-12-01*; that comment is the **2026-12-07** DECISION RELAY, and the actual
+2026-12-01 relay is `7328560624` (with `7334491349` the next day, and `7484525921` the correction to the
+07 Dec relay). A lane chasing a "2026-12-01" comment would land on nothing. The entry now names all four
+with their real dates and states the conclusion they support: the per-pack axis and the loss statement are
+**recorded on the issue**, not merely relayed.
