@@ -266,10 +266,10 @@ RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
 #: figures are **102x** (191.8/1.887) and **231x** (436.5/1.887).
 #: ⛔ Do not quote a wider spread from this comment: 65x/148x need a SECOND restore
 #: (``#7846``'s 20 000-node vector restore, **2.955 s**,
-#: ``docs/evidence/7846-indexed-graph-restore/README.md``), which this module does not name and
-#: does not measure. The sibling README names it explicitly and quotes all four pairings there;
-#: this comment quotes only the two its own figures support. Carry the M-effect, never the
-#: seconds.
+#: ``docs/evidence/7846-indexed-graph-restore/README.md``) — named here as a POINTER, not as
+#: something this module measured: no arm in this file carries a VECTOR index. The sibling
+#: README quotes all four pairings against both denominators; this comment deliberately quotes
+#: only the two its own figures support. Carry the M-effect, never the seconds.
 VECTOR_DDL = (
     "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
     f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "
