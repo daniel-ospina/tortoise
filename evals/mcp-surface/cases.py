@@ -109,8 +109,27 @@ CASES = [
     {
         "tool": "tortoise_review_link_candidates",
         "args": {"kind": "connections"},
+        # ⛔ NO `add.#` HERE (#15482). A COUNT over the whole queue is not this
+        # tool's contract and not a property of this seed: the queue also holds
+        # whatever ELSE clears the 0.72 band, and the seed's `calibrated` Point
+        # (`tests/test_13036_capstone_v2.py` `s["calibrated"]`) sits at 0.747
+        # under the dense bge-small cosine while the
+        # TF-IDF fallback puts it below the band — so the same tree answered
+        # `add.# = 3` on a CI runner that loads the model and `1` on a
+        # keyword-only box. The number graded WHICH SIMILARITY ARM LOADED, not
+        # the tool. What the arm must answer is arm-independent and is asserted
+        # below: the engineered pair is verbatim-identical, so it scores 1.000
+        # under either scorer, which `add.0.similarity` pins. (`add.0` is the
+        # MOST-SIMILAR row — `_review_add` sorts most-similar-first — so on a
+        # keyword-only box, where the queue holds one row, it is first vacuously;
+        # the ORDER itself is a dense-arm observation, not something this line
+        # exercises on both.) The depth row for this behaviour — the pair is
+        # proposed, its payload, the ordering, and that the CONNECTED pair is
+        # skipped — is `tests/test_13036_capstone_v2.py`'s
+        # `test_review_link_candidates_answers_both_directions`, where it is
+        # asserted over the pair itself rather than over a corpus total.
         "expect": {"add.0.similarity": 1.0, "prune": []},
-        "why": "the engineered unconnected pair is proposed and RANKS FIRST at full similarity; the connected pair is skipped (`prune` empty). \u26d4 LIMIT — the candidate COUNT is not graded, and that is deliberate rather than a gap: `add.#` is a function of WHICH similarity implementation loaded, not of the tool's contract. `tortoise/sdk.py`'s `_default_pairwise_similarity` uses embedding cosine and degrades to deterministic TF-IDF when the model is unavailable (#399), so the same seed scores two matrices against the same 0.72 threshold and the count moves with it — MEASURED on #15482: `add.# == 1` on the TF-IDF path (a box without the embedder, `28 passed`) and `add.# == 3` on the dense path (CI's `Embedding model REQUIRED` step: the engineered pair at 1.00 plus two pairs at 0.747), on an UNCHANGED seed and an UNCHANGED case (`git log 571700e90e..b3d19b63e45e -- tests/test_13036_capstone_v2.py evals/mcp-surface/cases.py` is empty — pinned to this PR's BASE, not to `origin/main`, because the commit that corrects this line is itself a change to `cases.py`: against a moving ref the range stops being empty the moment the fix lands and the parenthetical would then falsify the very measurement it reports). A count therefore pins an arm, not the behaviour. If the dense path's extra proposals ARE duplicates rather than legitimate 0.747 candidates, that is #15482's open product question and needs its own behaviour assertion — this line must not pre-judge it by encoding either number.",
+        "why": "the engineered unconnected pair is proposed at full similarity (verbatim ⇒ 1.000 under the embedding cosine AND the TF-IDF fallback) — arm-independent — and `prune` is the empty list a crash would break. ⛔ LIMIT — the queue's LENGTH is not asserted: it is a function of the seeded corpus and of which similarity scorer loaded (#15482), not of this tool's contract; and `add.0` heading the queue is only meaningful on an arm whose queue holds more than one row (dense measured 3, keyword-only 1). The per-arm depth row in `tests/test_13036_capstone_v2.py` asserts the connected pair is skipped.",
     },
     {
         "tool": "tortoise_update_knowledge",
