@@ -49,7 +49,7 @@ edge's endpoints have those kinds.** 43 declared relations across 7 packs; 40 ca
 > 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated here at **this** head: **40 kind-bearing,
 > 40 `IMPL` + 0 `NAND`, 33 Object↔Object (39 direct-shape), 14 disabled by §5.2**. The argument does not move — every
 > kind-bearing declaration still rides the operator path, and `create_edge` is still the wrong seam — but the
-> counts are what a lane implements against and what pins 1, 8 and 16 assert, so they are stated at the head
+> counts are what a lane implements against, so they are stated at the head
 > they were measured on. ⛔ The figures are NO LONGER re-derived on every run: the remembered-figure rows
 > that did that (`TestTheInventoryTheScopeCites::test_totals`, the §1.1 partition row and the
 > `docs/00_index.md` ledger row) were DELETED, because re-cutting them on every pack declaration is the

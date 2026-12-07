@@ -12,7 +12,8 @@ What is pinned, and the failure each pin catches:
       move the census. The artifact rots silently otherwise.
   H2  the denominator is DERIVED (`Σ relations + Σ hierarchies`) per pack and in
       total, and every pack appears with BOTH surface keys — a relations-only
-      census (this issue's own stated failure: it under-counts 6 of 42) and a
+      census (this issue's own stated failure: it under-counts 6 of 49 — the 6
+      `hierarchies[]` rows) and a
       pack silently dropped.
   H3  ruling (b) as it now stands: `produces` is a MEANING (`<-`, IMPL) and has
       left `SEMANTICS_TRANSITION`; `funds` is NOT a meaning and STAYS retired —

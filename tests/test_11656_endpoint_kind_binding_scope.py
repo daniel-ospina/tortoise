@@ -522,7 +522,7 @@ class TestTheInventoryTheScopeCites:
         for kind in ("organization", "team", "role", "naturalPerson"):
             assert kind in expanded, (
                 f"`{kind}` missing from expand_kind('Subject') — #11000's §6 leg regressed and every "
-                f"`toKind: Subject` declaration (assignedTo ×2, holds) is `unbound` again"
+                f"`toKind: Subject` declaration (assignedTo ×2, holds, ownedBy) is `unbound` again"
             )
             assert f"core:{kind}" in expanded, f"`core:{kind}` spelling missing from expand_kind('Subject')"
         assert "Subject" in expanded, "INVARIANT (#6146): the argument is always in its own expansion"
