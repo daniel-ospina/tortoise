@@ -109,10 +109,10 @@ EXPECTED_DOCS_DRIFT_STEP = "\n".join(DOCS_DRIFT_STEP_COMMANDS)
 #: ⛔ The value's OWNER is `.github/scripts/pip-constraints-check.py`, not this file: it decides the
 #: one accepted spelling (`_EXPORT_PREFIXES` + `_accepted_value`, exact match, never a substring) and
 #: already refuses a workflow that stops exporting the file, across all three exporters including
-#: `ci.yml`. The same value is therefore stated in three places by necessity — that gate, this
-#: guard, and `tests/test_capstone_preregistration_9075.py::_SAFE_ENV_VALUES` (which pins it for
-#: `python-ci.yml`'s gate) — so a spelling change must move all three together. That coupling is
-#: MECHANICAL here rather than documented:
+#: `ci.yml`. The same value is therefore stated in two places by necessity — that gate and this
+#: guard (the third reader, `tests/test_capstone_preregistration_9075.py::_SAFE_ENV_VALUES`, went
+#: with the CI-shape pin this repo deleted) — so a spelling change must move both together. That
+#: coupling is MECHANICAL here rather than documented:
 #: `tests/test_merge_throughput.py::test_the_allowance_value_is_the_spelling_the_pip_gate_accepts`
 #: feeds this constant to the gate's own `_accepted_value()` and reds if the gate would refuse it,
 #: which is the false-block a prose-only pointer cannot catch (#15284 review round 2).

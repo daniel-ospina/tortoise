@@ -4379,8 +4379,8 @@ def test_the_superseded_census_note_only_claims_what_its_path_set_returns():
     # and the un-guarded form summed that to `measured == 0` and failed
     # `measured == pre_count` on a CORRECT tree on every PR — a
     # false RED produced by a guard whose purpose is to stop false GREENs. The repo already
-    # records this environment fact (`tests/test_capstone_preregistration_9075.py:550-566`:
-    # "CI test jobs check out at `fetch-depth: 1`") and carries five `--is-shallow-repository`
+    # records this environment fact (`.github/workflows/ci.yml`: "`test` job checks out at the
+    # default `fetch-depth: 1`") and carries five `--is-shallow-repository`
     # guards for it; this is the sixth, in `_ensure_commit`'s shape (bounded deepen when
     # SHALLOW only, else an explicit skip — never a silent pass, never a false red).
     # ... and the MECHANISM above is executed, not merely named: this file's `tier1`

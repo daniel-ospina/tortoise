@@ -15273,7 +15273,7 @@ def test_no_required_check_names_a_fast_leg():
     # (#9984 kept it that way on purpose — the two checkouts, this repo and the pinned
     # agent-infra holding the shared predicate, live in the SEPARATE
     # `ci-introduced-failure` job, because a `uses:`/`with:`/`env:` step added to this
-    # aggregate would widen the shim defence the capstone pin enforces). So the pin
+    # aggregate would widen the shim defence THIS test's one-step assertion enforces). So the pin
     # names the property that matters — exactly one step, and exactly one reader of
     # the join — instead of a positional index. (A previous revision of this comment
     # claimed the two checkouts sat ahead of the rollup in THIS job; they never did,
@@ -15537,7 +15537,7 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     The env is asserted through `_effective_step_env` (job + step, merged per
     step) and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
-    job scope is barred by the capstone pin; the emitter set is DISCOVERED from
+    job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
     silently miss the lever either.
     """
@@ -15813,57 +15813,37 @@ def test_a_warning_names_an_unusable_declaration(capsys):
 def test_the_changes_job_carries_no_job_scope_env():
     """#10186 review ISSUE 1 (blocking): the lever may NOT live at JOB scope.
 
-    `changes` also owns the capstone pre-registration gate step, and
-    `tests/test_capstone_preregistration_9075.py` refuses ANY `env:` key in a
-    scope above that step — `_SAFE_JOB_ENV` is empty for every job — because a
-    key there can hook the gate's interpreter or shell (`BASH_ENV`, a
+    `changes` also owns the capstone pre-registration gate step, and ANY `env:` key in a
+    scope above that step can hook the gate's interpreter or shell (`BASH_ENV`, a
     `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so `python3` exits 0
     with the real check never running. A job-scope lever therefore reds a
-    required FAST shard: measured at head `3eaf43fda`, that pin reported 44
-    failures (`ci_ordering_half_violations` returned one violation, and the
-    unmutated-workflow assertion runs once per silencing-idiom parametrization).
+    required FAST shard: measured at head `3eaf43fda`, the pin that then read this
+    rule reported 44 failures.
 
-    So the rule is DERIVED from the pin instead of restated: whatever
-    `_SAFE_JOB_ENV` permits for `changes` is the entire allowance, and the lever
-    is carried by each emitter STEP's own `env:` instead. A future pin edit that
-    permits a key here loosens this test automatically, which is the point —
-    one rule, two readers.
+    The allowance is EMPTY — the lever is carried by each emitter STEP's own `env:`
+    instead. It used to be imported from the capstone pin's `_SAFE_JOB_ENV`; that
+    `env:` allow-list was deleted with the rest of the CI-shape pin, so the empty
+    allowance is now stated here, at its only reader.
 
     Non-vacuous: at `3eaf43fda` the job carried
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
     ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
-    and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
-    the comment ending "… and job scope is now forbidden by
-    `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
-    both advertised
+    sends an operator here by name, and it advertised
     `test_the_changes_job_carries_no_job_scope_env` while the function carried a
     longer, unrelated name — so `pytest -k test_the_changes_job_carries_no_job_scope_env`
     collected ZERO tests and its green "no tests ran" read as confirmation
-    (#10186 review, FINDING 1). Renamed to the name the documents already
-    advertise; `test_every_test_name_the_runbook_names_exists` in
+    (#10186 review, FINDING 1). Renamed to the name the document already
+    advertises; `test_every_test_name_the_runbook_names_exists` in
     `tests/test_ci_runner_x64_install.py` now keeps the two in sync.
-
-    ⛔ THE CAPSTONE RELAY IS CITED BY SYMBOL, NOT BY `path:line`, AND THE REASON IS MEASURED. The
-    number was re-derived seven times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because
-    that file is the one this branch edits, and the eighth falsification came from the very commit
-    that added the paragraph arguing against re-deriving numbers: it inserted 56 lines above the
-    sentence and left this cite pointing at an unrelated `#:` line, so
-    `test_the_relays_a_sibling_test_file_makes_land_on_what_they_name` redded. A bare number here
-    is asserted by nothing between edits, so it goes stale silently; the sentence below does not.
-    The pin anchors this relay on that sentence (must match exactly once in the target) instead of
-    on a line index.
     """
-    from tests.test_capstone_preregistration_9075 import _SAFE_JOB_ENV
-
     wf = _load_python_ci()
     job = wf["jobs"]["changes"]
-    allowed = set(_SAFE_JOB_ENV.get("changes", frozenset()))
-    extra = sorted(set(job.get("env") or {}) - allowed)
+    extra = sorted(set(job.get("env") or {}))
     assert not extra, (
-        "the `changes` job must not carry `env:` keys above the capstone gate "
-        f"step (#10186); only {sorted(allowed)} are permitted, found {extra}")
+        "the `changes` job must carry no job-scope `env:` at all above the capstone "
+        f"gate step (#10186); found {extra}")
     emitters = [s for s in job["steps"]
                 if "--emit-push-matrix" in str(s.get("run") or "")
                 or "--split" in str(s.get("run") or "")]
@@ -15873,8 +15853,8 @@ def test_the_changes_job_carries_no_job_scope_env():
             not in str((s.get("env") or {}).get("CI_SHARD_ROUTING", ""))]
     assert not bare, (
         "each matrix emitter must carry `CI_SHARD_ROUTING` in its OWN `env:` "
-        "(step scope) — inheriting it from the job is what reds the capstone "
-        f"gate pin (#10186): {bare}")
+        "(step scope) — inheriting it from the job is what the `extra` assertion above "
+        f"refuses (#10186): {bare}")
 
 
 def test_carve_out_mirrors_test_no_redirect_stems():
@@ -28058,7 +28038,11 @@ _CUT_CLAIM_FILES = (
     # source records, so none of them was graded — the same "a record nothing grades"
     # defect this pin exists for, one level up.
     "tests/test_ci_timing.py",
-    "tests/test_capstone_preregistration_9075.py",
+    # ⛔ `tests/test_capstone_preregistration_9075.py` was here (a docstring calling a restored
+    # arm a B7 casualty). The CI-shape pin that paragraph belonged to was DELETED 2026-12-06 as a
+    # re-cut treadmill, and with it the file's last CUT claim — so the entry goes too. The scan's
+    # scope is a list of RECORDS; a source whose last verdict is gone is not one, and leaving it
+    # here would ask the scan to grade silence.
 )
 
 
