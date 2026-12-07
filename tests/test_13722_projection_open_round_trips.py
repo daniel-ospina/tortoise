@@ -63,11 +63,16 @@ file that carried the attribution arm AND the capstone cite pin. The cite pin wa
 deleted on 2026-12-07 (section 6), so this file runs the eight-arm populations
 again; neither move touches a revert delta, because the attribution arm opens no
 store and the cite pin read two files as text, so a probe revert reddened
-neither. Each figure
-names the
-lane it was taken on: a reader who re-runs the documented command without a
-store must get the SECOND pair, and treating the store lane's `8 passed` as
-this file's no-store result is how "1 of 7" outlived the arm it counted.)
+neither. Each figure names the lane it was taken on: a reader who re-runs the
+documented command without a store must get the NO-STORE figure, and treating
+the store lane's figure as this file's no-store result is how "1 of 7" outlived
+the arm it counted. ⛔ WHICH no-store figure depends on the head, so it is named
+by head and not by position: with the cite pin gone this file runs the EIGHT-arm
+population, whose no-store figures are `6 passed, 2 skipped` as it stood and
+`1 failed, 5 passed, 2 skipped` with the probe reverted — both re-measured here
+on 2026-12-07 by patching `_probe_ok` back to `count(n)`. The `7 passed, 2
+skipped` / `1 failed, 6 passed, 2 skipped` pair belongs to the NINE-arm head and
+to nothing in this tree.)
 
 A FOURTH PIN RODE ALONG HERE AND IS NOW GONE — DELETED 2026-12-07. It re-derived the
 ``file:line`` number the #7949 capstone probe's ``_a4_pointkind`` docstring quotes for the
