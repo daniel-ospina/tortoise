@@ -408,6 +408,10 @@ GRAPH_EVENT_TYPES = frozenset({
     "PointAdded", "OperatorAdded", "PointRetracted", "PointSuperseded",
     "OperatorAnnotated", "PointPromoted", "OperatorPromoted", "DedupeRecorded",
     "DedupeRejected", "ObjectSuperseded", "PointInvalidated",
+    # #15195 — the choice-set journal. Their journal counterpart is the SAME
+    # record (the fold re-appends them verbatim), which is why they need no
+    # `TYPE_ALIASES` entry: the report can compare payloads directly.
+    "SetCreated", "MemberAdded", "MemberRetired",
 })
 
 #: Store event type → the journal record type that carries the SAME meaning, where
