@@ -1849,7 +1849,7 @@ _IDLE_CITES: dict[str, str] = {
         "`if vet_enabled and complete_list:` (:16763) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15628 and :15631)."
+        "returns {} on its fail-open path, :15839 and :15842)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
