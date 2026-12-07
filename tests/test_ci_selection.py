@@ -23248,14 +23248,36 @@ def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
     `git --attr-source log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
     value of `--attr-source` and `rm` as the subcommand.
     """
-    if not toks or depth > 8 or len(toks) > 64:
+    if not toks or depth > 8:
         return set()
+    # ⛔ PAST THIS POINT IS NOT A PERMISSION, IT IS A REFUSAL. The recursion bounds are there to stop
+    # an adversarial option run from exhausting the stack; a guard that answers `set()` at the bound
+    # would FAIL OPEN, and its own comment two lines up promises an unlisted option "can only ADD
+    # candidates, never hide one". So the bound returns a token that can never be in
+    # `_READ_ONLY_GIT`, which reds the arm instead of clearing it (measured: 66 tokens after `git`
+    # hid `rm -f docs/evidence/…/capstone.log` and the arm stayed GREEN).
+    if len(toks) > 64:
+        return {"<git invocation too long to grade — refused, not skipped>"}
     tok = toks[0]
     if not tok.startswith("-"):
         return {tok}
     if tok in _VALUED_GIT_OPTS:
         return _git_subcommand_candidates(toks[2:], depth + 1)
     if tok in _VALUELESS_GIT_OPTS:
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    # ⛔ AN ATTACHED VALUE IS SELF-CONTAINED, AND TREATING IT AS UNKNOWN-ARITY REFUSES LEGITIMATE
+    # STEPS: the comment on `_VALUED_GIT_OPTS` already claims every other `-…` token is "an ATTACHED
+    # value (`-C.`, `-cgc.auto=0`, `--git-dir=.git`)", and the both-ways expansion below did the
+    # opposite for exactly those spellings — it read the NEXT token as the subcommand, so the
+    # read-only `git --git-dir="$PWD/.git" rev-parse HEAD` reddened as `['PWD/.git']` and
+    # `git -C. rev-parse HEAD` as `['HEAD']` (measured, review pass 19). Four spellings, all
+    # legitimate, all refused. An attached value consumes nothing after it.
+    if tok.endswith("="):
+        # `--git-dir=` + a value the break-set spliced off into its own token.
+        return _git_subcommand_candidates(toks[2:], depth + 1)
+    if "=" in tok and tok.split("=", 1)[0] in _VALUED_GIT_OPTS:
+        return _git_subcommand_candidates(toks[1:], depth + 1)
+    if len(tok) > 2 and tok[:2] in ("-C", "-c"):
         return _git_subcommand_candidates(toks[1:], depth + 1)
     return (_git_subcommand_candidates(toks[1:], depth + 1)
             | _git_subcommand_candidates(toks[2:], depth + 1))
@@ -23270,7 +23292,14 @@ def _executable(text: str) -> str:
     non-space character is `#` runs nothing at all, while an INLINE comment stays part of the text.
     The cost is stated rather than hidden — a `run:` whose code merely mentions a graded word still
     reds, and that is the over-block this helper does not fix.
+
+    ⛔ AND A BACKSLASH-NEWLINE IS JOINED FIRST, because a LINE CONTINUATION is not a line: grading
+    per line meant `git \\<newline>   restore --source=origin/main docs/evidence/` found no subcommand
+    at all and stayed GREEN, while the same test refuses `\` in the gate step for exactly the reason
+    a continuation matters (bash runs the joined command). Measured, review pass 19; it is inside
+    the declared claim (an ordinary spelling of the same program), not in the disclosed residual.
     """
+    text = text.replace("\\\n", " ")
     return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
 
 
@@ -23751,6 +23780,48 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     assert not extra, (
         "a workflow-scope `env:` key reaches the gate step; the allowance is an ALLOW-list because "
         f"a deny-list fails open on the next key: {extra}")
+
+
+def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
+    """The locator's own contract, table-driven — and the reason it is COMMITTED.
+
+    ⛔ WHY THIS EXISTS. Review passes 10-19 each hardened `_git_subcommands`,
+    `_git_subcommand_candidates` and `_executable` against one more spelling of the same bypass, and
+    every one of those refinements was INERT IN PRACTICE: the arm's only other caller grades the real
+    `python-ci.yml`, which contains no line where the difference shows, so reverting any single
+    refinement left the whole file green (measured, review pass 19 — four reverts, four
+    `1 passed`). An unexercised refinement is indistinguishable from its absence, so the next
+    cleanup that drops it re-opens a measured bypass silently.
+
+    The table pins the CONTRACT (a `run:` body -> the subcommands the arm must find), not the
+    workflow's lines, so a legitimate edit to `python-ci.yml` never re-cuts it. Adding a row is free;
+    deleting one is a decision about the guard's claim, which is the point.
+    """
+    subject = "--source=origin/main docs/evidence/"
+    bypass = {
+        f"git restore {subject}": {"restore"},
+        f"'git' restore {subject}": {"restore"},           # quoted program
+        f'"git" restore {subject}': {"restore"},
+        f"\\git restore {subject}": {"restore"},           # escaped program
+        f"(git restore {subject})": {"restore"},           # subshell
+        f"X=$(git restore {subject})": {"restore"},        # command substitution
+        f"X=`git restore {subject}`": {"restore"},         # backtick
+        f'bash -c "git restore {subject}"': {"restore"},  # nested interpreter
+        f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
+        f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
+        "git --attr-source log rm -f docs/evidence/x": {"rm"},  # unknown-arity option
+        "git -C. rev-parse HEAD": set(),                    # attached value, READ-ONLY
+        'git --git-dir="$PWD/.git" rev-parse HEAD': set(),  # attached value, quoted, READ-ONLY
+        "git --git-dir .git rev-parse HEAD": set(),         # separated value, READ-ONLY
+        "ls .git/hooks": set(),                             # not a git invocation
+        "git-lfs install": set(),                           # a lookalike program
+    }
+    for body, expected in bypass.items():
+        found = {sub for sub, _rest in _git_subcommands(_executable(body))}
+        mutated = found - _READ_ONLY_GIT
+        assert mutated == expected, (
+            f"the sibling-git arm must grade {body!r} as {sorted(expected)}, got {sorted(mutated)} "
+            f"(all candidates: {sorted(found)})")
 
 
 def test_required_gate_covers_the_long_legs():
