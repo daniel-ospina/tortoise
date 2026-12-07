@@ -110,12 +110,14 @@ version: 1
 # registrations `#15179` (`5f5b7ab`) landed (`tests/test_15147_decision_state_table.py` and
 # `tests/test_15147_event_lifecycle.py`, both `core`, neither of which held a
 # `durations` row when this clause was written; the sweeps since have given each a reading). ⛔ This change's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — and at THIS head it is ONE member ADDED and nothing
-# retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
-# `test_mcp_surface_eval.py`, this lane's own (dual `api`+`core`, TWO registrations,
-# ONE pool member), while the reverse returns `[]`; ONE `durations` key moves with it (the flat
-# `DEFAULT_FAST_WEIGHT` row this lane adds) and no existing key does — stated once, in the head-delta
-# paragraph below. ⛔ THE
+# SET DIFFERENCE below, not by a possessive. ⛔ AND AT THIS HEAD THAT DELTA IS GONE — `main` registered
+# the same file before this base (`#15434`), so both directions of
+# `set(fast_pool(head)) - set(fast_pool(main))` are `[]` here (measured), and what this head changes
+# instead is stated in the supersession note below (23 added `durations` keys and 1,116 re-cut
+# values, no registrations) and NOTHING retires. On the base this delta was measured against the
+# forward set was `test_mcp_surface_eval.py` alone (dual `api`+`core`, TWO registrations, ONE pool
+# member), the reverse `[]`, and one `durations` key moved with it; per-row claim spellings are graded
+# by the header-block pins, this paragraph is not. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
 # that one added row came with `main` (`#14916`), and they do NOT all land the same way — the ONE
@@ -162,8 +164,13 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# ONE member and ONE `durations` key, and it is stated ONCE, there: the forward difference returns
-# exactly that one file and the reverse is empty.
+# ONE member and ONE `durations` key ON THE BASE IT WAS MEASURED AGAINST, and it is stated ONCE, there:
+# ⛔ THAT DELTA IS SUPERSEDED BY `main`'S OWN ADVANCE and is NOT a delta at this head — `#15434`
+# registered the same file on `api`+`core` before this base, so `set(fast_pool(head)) -
+# set(fast_pool(main))` is `[]` in BOTH directions here (measured), and the only thing this refresh
+# contributes to that file is its `durations` VALUE re-cut (2.0 -> 44.1). What this head's sweep
+# changes map-wide is 23 added keys and 1,116 re-cut values — no registrations at all. Every
+# "this delta's" below is read as the delta of the BASE it was measured on, never as this head's.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -216,22 +223,23 @@ version: 1
 # registration this lane once added is `main`'s now (`#15198`,
 # `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
 # on `durations` this delta adds ONE key of its own while no existing key changes value (measured:
-# the keys-only-head set is `['test_mcp_surface_eval.py']`, while the
+# the keys-only-head set WAS `['test_mcp_surface_eval.py']` on the base it was measured against, while the
 # keys-only-main and VALUE-diff sets are both `[]`).
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
 # packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints the two
 # groups the graded emission clause above states — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
-# registrations and its one `durations` key) and re-packing reproduces the
+# ATTRIBUTED, NOT ASSUMED: deleting the file's two registrations (BOTH `main`'s since `#15434`) and its
+# one `durations` key from this manifest and re-packing reproduces the
 # `ten at 942.5 / two at 942.4` split on THIS map (measured: `a`-`i` and `l` at 942.5 s, `j`/`k` at
 # 942.4 s, the same 32 m watchdog on every one of them), so the move to the split the graded
 # emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` was **`origin/main` at the revision that fold cut its base
-# against**, not the fold's own tree: an earlier cut swept both figures into one attribution, which
+# while the `10/2 at 795.2 / 795.1` was **`origin/main` two landings AFTER that fold** (`e5b1fda84d`
+# through `d222000e4b`, i.e. the `#15173`/`#15439` window), not the fold's own tree and not its base
+# (`b0c304f4a9` emits `8/4`): an earlier cut swept both figures into one attribution, which
 # is wrong for the second, and the same cut had typed that `10/2` as this DELTA's, which is wrong
 # the other way. ⛔ NO `793.x` / `794.x` / `795.x` ANCHOR IN THIS PASSAGE IS CURRENT: the 2026-12-07
 # sweep re-cut ~1,500 `durations` values at once, so it moved every one of them (and `origin/main`
@@ -251,7 +259,7 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. A bin DOES move at this delta: this delta's one added member (and the one
 # `durations` key that comes with it) re-packs the pool from the
-# `10/2 at 795.2 / 795.1` `origin/main` carries to the split the graded clause above states (attributed above by
+# `10/2 at 795.2 / 795.1` `origin/main` emitted before `#15434` registered the file to the split the graded clause above states (attributed above by
 # deleting its three lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
@@ -384,7 +392,9 @@ version: 1
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
 # they read the split the graded clause above states here against `origin/main`'s `ten at 795.2 /
-# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
+# two at 795.1` AS IT EMITTED BEFORE `#15434` (that landing registered the file on `api`+`core`, so
+# `origin/main` emits a different split now; each figure is measured with the verb on its own tree,
+# never restated from the other) — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -461,7 +471,8 @@ version: 1
 # (those DID carry one), and FALSE HERE for a second reason as well: `#15198` (`ea5ba926f28a`) took
 # the ONE `core` registration this lane then carried (`test_15170_record_tenant_count.py`), but this
 # head adds ONE of its own (`test_mcp_surface_eval.py`, dual `api`+`core`),
-# so the forward difference returns that one and the reverse returns `[]` (measured). That is the same rot in the other direction, and it is why the reading is re-done per
+# so the forward difference returned that one and the reverse returned `[]` on THAT base (measured) —
+# at THIS head both directions are `[]`, for the reason the supersession note above gives. That is the same rot in the other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
 # `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
@@ -750,7 +761,7 @@ version: 1
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
 # CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` at
-# THIS head, which emits `10/2 at 795.2 / 795.1` (measured on both trees), and the `8/4 at
+# THIS head as it emitted BEFORE `#15434` (`10/2 at 795.2 / 795.1`, measured on both trees then), and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
 # pointed at the old figure. With
 # `4d1cf139c849c` re-packing the bins between the first
