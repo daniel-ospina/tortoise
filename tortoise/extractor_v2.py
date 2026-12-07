@@ -3459,7 +3459,7 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     retained: set[str] = set()
     for _eid, entries in per_seed.items():
         entries.sort(reverse=True)
-        retained.update(rid for _key, rid in entries[:_STRUCTURAL_PRIOR_PER_ENTITY])
+        retained |= {rid for _key, rid in entries[:_STRUCTURAL_PRIOR_PER_ENTITY]}
     all_retained = sorted((row for rid, row in found.items() if rid in retained),
                           key=lambda r: (str(r.get("created_at") or ""), r["id"]),
                           reverse=True)

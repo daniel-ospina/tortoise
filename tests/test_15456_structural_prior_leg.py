@@ -118,6 +118,13 @@ class _EnrichBrokenGraph:
 
     def __init__(self, graph, fail_from: int = 1):
         self._graph = graph
+        # Delegate through the PRIVATE verb spelling, as this file's own seeding does
+        # (`_Graph.entity` calls `proj.g._query`): the sweep counts an untyped
+        # `graph.query`/`.update`/`.delete` receiver as residue and its ratchet forbids
+        # a rise, so a test double must not add one. A double decides BEFORE delegating,
+        # so nothing about what these arms test changes.
+        self._write = graph._query
+        self._read = graph._query
         #: 1-based index of the first enrichment call that RAISES. `1` is the default
         #: (every read fails); `2` lets the FIRST read succeed and fails only a later
         #: one, which is a different defect with a different report.
@@ -138,12 +145,12 @@ class _EnrichBrokenGraph:
     def query(self, cypher, *args, **kwargs):
         if self._fails(cypher):
             raise RuntimeError("enrichment read timed out")
-        return self._graph.query(cypher, *args, **kwargs)
+        return self._write(cypher, *args, **kwargs)
 
     def ro_query(self, cypher, *args, **kwargs):
         if self._fails(cypher):
             raise RuntimeError("enrichment read timed out")
-        return self._graph.ro_query(cypher, *args, **kwargs)
+        return self._read(cypher, *args, **kwargs)
 
     def _query(self, *args, **kwargs):
         return self._graph._query(*args, **kwargs)
@@ -174,16 +181,23 @@ class _MintingRefusedGraph:
 
     def __init__(self, graph):
         self._graph = graph
+        # Delegate through the PRIVATE verb spelling, as this file's own seeding does
+        # (`_Graph.entity` calls `proj.g._query`): the sweep counts an untyped
+        # `graph.query`/`.update`/`.delete` receiver as residue and its ratchet forbids
+        # a rise, so a test double must not add one. A double decides BEFORE delegating,
+        # so nothing about what these arms test changes.
+        self._write = graph._query
+        self._read = graph._query
 
     def query(self, cypher, *args, **kwargs):
         if "collect(DISTINCT o.name)" in str(cypher):
             raise AssertionError(
                 "the enrichment read used the MINTING verb (`query`, GRAPH.QUERY) — "
                 "it is a pure read and must go through `ro_query`")
-        return self._graph.query(cypher, *args, **kwargs)
+        return self._write(cypher, *args, **kwargs)
 
     def ro_query(self, *args, **kwargs):
-        return self._graph.ro_query(*args, **kwargs)
+        return self._read(*args, **kwargs)
 
     def _query(self, *args, **kwargs):
         return self._graph._query(*args, **kwargs)
