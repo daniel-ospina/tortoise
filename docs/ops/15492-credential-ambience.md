@@ -73,6 +73,12 @@ tenant, and the production credential is never the path of least resistance.
    `org_id`, so a team comparison alone is dead on exactly the boxes this exists for — that is the
    shape `~/keys.env` produces. Naming the tenant's own credential a "scratch target" is precisely
    how the fixtures got in.
+   ⚠️ **Residual, stated rather than implied:** `minted_by` is a self-declared literal and cannot be
+   provenance on its own. A hand-copied production store that also carries the marker passes when the
+   ambient credential is env-sourced AND its key differs from the store's — there is no org metadata
+   on an env value to compare. What closes the realistic path is the combination: `init` plants a key
+   this box has never seen, and `run` compares keys. The marker is a guard against the accidental
+   copy, not against a deliberate one.
 
 ## Evidence (measured 2026-12-07, this box)
 
@@ -113,7 +119,7 @@ And the property that matters — the disposable credential **cannot reach the p
 
 ```text
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
-credential in force: TORTOISE_API_KEY (tt_9d75…)
+credential in force: TORTOISE_API_KEY (tt_9d75…)  url: https://api.premiselabs.co/mcp/
 read  prod session    (404, '{"detail":"Session not found"}')
 write prod graph      (404, '{"detail":{"error_code":"GRAPH_NOT_FOUND","message":"no active graph
                       'live-v4' in this organization that this credential may write", …}}')
@@ -175,7 +181,8 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
 - **Not a gate.** No flag guards the write path; the refusal is a credential scope that already
   existed, and `scratch_tenant.py`'s one check decides only whether the tool may *call* a target
   disposable — it is not on any write path.
-- **Not test bloat.** Three behaviours, one test each, at the coarsest grain that proves them.
+- **Not test bloat.** Two behaviours, one test each, at the coarsest grain that proves them (the
+  scope half is pinned by `test_tenancy_spine.py`, not re-proved).
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
 - **No record data deleted.** `down` removes a local credential file and nothing else. There is no
