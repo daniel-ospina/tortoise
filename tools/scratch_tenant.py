@@ -661,7 +661,8 @@ def cmd_down(args: argparse.Namespace) -> int:
     try:
         target.unlink()
     except OSError as exc:
-        raise Refused(f"could not remove {target}: {exc}") from exc
+        raise Refused(
+            f"could not remove {target}: {exc} — the credential is still there.") from exc
     print(f"✔ removed {target}"
           + (" (a throwaway tenant's credential — the tenant is abandoned, not deleted)"
              if store.get("minted_by") == MINT_MARKER else " (--force)"))
