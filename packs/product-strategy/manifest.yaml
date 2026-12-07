@@ -156,11 +156,49 @@ ontology:
     semantics: addresses
     fromKind: product-strategy:feature
     toKind: product-strategy:customerSegment
+  # ⛔ RETIRED IN EFFECT, KEPT DECLARED (#15195, `docs/architecture/CHOICE-SETS.md`
+  # §8). The row used to bind `mechanism: NAND` + `semantics: opposes` (a retired
+  # spelling, resolved to `mutuallyExclusive`) over `feature → competitor`, and a
+  # declared MECHANISM binds the write path: an agent stating `relation:
+  # "competesWith"` got a two-way exclusion mechanically, on a kind pair nothing
+  # enforced and that did not describe the writes.
+  #
+  # ⛔ DROPPING `mechanism` WHILE KEEPING `fromKind` IS NOT ENOUGH — `list_relations()`
+  # fills `mechanism: "IMPL"` for ANY row with a `fromKind`, so the word would bind
+  # IMPL again and every NAND set write would carry a `mechanism_mismatch` warning.
+  # This row must carry NEITHER, which is the `pm:onBoard` shape.
   - predicate: competesWith
-    mechanism: NAND
-    semantics: opposes
-    fromKind: product-strategy:feature
-    toKind: product-strategy:competitor
+    from: Object
+    to: Object
+    cardinality: many_to_many
+    declarationOnly: true
+    declarationOnlyReason: >-
+      Competition is a CHARGED SET, not a pair (owner, 2026-12-03, #15195): a
+      source entity carries a membership list and the set's charge follows from
+      the word, so N rivals cost O(N) links instead of N²/2 couplings. The word
+      stays declared so the write path's own label (`label="competesWith"`) is a
+      declared predicate and raises no `undeclared_relation` warning -- but it
+      binds no mechanism and no kind pair, because the charge belongs to the set
+      (NAND) and the source decides the kind. `declared_mechanisms(
+      label='competesWith')` is therefore [] and a `relation:` write gets no
+      automatic exclusion.
+  # `options` is the other word a choice set labels its pairs with (a decision's
+  # options are a NAND set over the decision event). It never had a row, so it
+  # would be an UNDECLARED label on every options operator; kept declaration-only
+  # for the same reason as `competesWith` -- the charge is the set's, never the
+  # row's.
+  - predicate: options
+    from: Object
+    to: Object
+    cardinality: many_to_many
+    declarationOnly: true
+    declarationOnlyReason: >-
+      A decision's options are a charged SET over the decision event
+      (`docs/architecture/CHOICE-SETS.md` §5, #15195): the word names the
+      membership list, and the charge (NAND) is derived from the word at the set,
+      never stored on a declared pair. Declared so the label the set writes is a
+      declared predicate; it binds no mechanism and no kind pair, because a
+      decision event is an `:Event` and the option members may be any kind.
   - predicate: targets
     mechanism: IMPL
     semantics: addresses

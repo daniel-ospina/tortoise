@@ -3893,6 +3893,98 @@ def test_strict_main_gate_resolves_the_prefixed_main_health_name(monkeypatch):
     assert run_check("main-gate", json=payload, strict=True) == 2
 
 
+def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is_not(capsys):
+    """#15291: a required context that CANNOT report on `main` must not red the gate forever.
+
+    `dependencies (dependency-review)` is `if: github.event_name == 'pull_request'`, so a push
+    to `main` produces a `completed/skipped` check-run. While the context was ADVISORY that was
+    invisible to S1; promoting it to required made `check main-gate --strict` return 2 forever —
+    the "instrument that can never report green" class (measured on main `b3d19b63e4`).
+
+    Discriminating in BOTH directions: the declared name is excluded, and an undeclared
+    `skipped` is still `soft`, so this cannot become a global laundering of `skipped`. A RED for
+    the declared name still returns 1, and a set of ONLY the excluded name still returns 2 — the
+    non-vacuity guard is not drained by the exclusion.
+
+    ⛔ THE TWO-GROUP ARM IS THE ONE THAT MATTERS. `(app, workflow, name)` is the grouping key, so
+    one name can span several groups (a second workflow publishing it, or an unresolvable workflow
+    on one attempt). The first cut of this fix keyed the exclusion on the whole-list NEWEST
+    attempt, so a `skipped` in one group masked a `failure` in another and the gate returned 0
+    over a red context — a false PASS. The second cut keyed it on each group's NEWEST, which still
+    let a `failure` and a LATER `skipped` in the SAME group read as a skip. The grain is now every
+    ATTEMPT: the context is excluded only when every attempt ever recorded for it is `skipped`.
+    """
+    ctx = "dependencies (dependency-review)"
+    assert ctx in mt.PR_ONLY_CONTEXTS, "the declared map lost the promotion's PR-only context"
+    live_main = [_gcheck("docs", "success"), _gcheck("secrets (gitleaks)", "success")]
+    required = ["docs", "secrets (gitleaks)", ctx]
+
+    # The real shape on a main push: reports, skips, and is excluded with its reason.
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "skipped")], required),
+                     strict=True) == 0
+    # Control: an UNLISTED skipped context is still the misconfigured-check case → 2.
+    assert run_check("main-gate",
+                     json=_gate([*live_main, _gcheck("mystery", "skipped")],
+                                [*required[:2], "mystery"]), strict=True) == 2
+    # Control: the exclusion is for `skipped` only — a RED is still a RED.
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "failure")], required),
+                     strict=True) == 1
+    # Control: a set of ONLY the excluded name observes no success → 2 (non-vacuity intact).
+    assert run_check("main-gate", json=_gate([_gcheck(ctx, "skipped")], [ctx]), strict=True) == 2
+    # ⛔ THE FALSE-PASS ARM: one group RED, a second group `skipped` with the HIGHER id, so the
+    # whole-list newest is `skipped`. Before the per-group fix this returned 0 over a red context.
+    split = [_gcheck(ctx, "failure", wf="wfA.yml", id=100),
+             _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *split], required), strict=True) == 1
+    # ... and the mirror: EVERY group skipped is a declared PR-only skip, so it IS excluded.
+    both_skipped = [_gcheck(ctx, "skipped", wf="wfA.yml", id=100),
+                    _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *both_skipped], required),
+                     strict=True) == 0
+    # ⛔ THE SAME-GROUP MASK (review cycle 6): a `failure` and a LATER `skipped` in ONE group.
+    # Newest-per-group reads only the skip, so this returned 0 over a check-run that failed, and
+    # 2 once the grain was `every ATTEMPT skipped` — neither told the reader a check had failed.
+    # A declared name is excluded only if EVERY attempt is `skipped`; a RED attempt is a RED.
+    masked = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True) == 1
+    # ...while a re-run that really succeeded is still a pass, so the strict reading is not a
+    # blanket "any past failure blocks" — only a RED that nothing non-skipped has answered.
+    rerun = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "success", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *rerun], required), strict=True) == 0
+    # ⛔ AN UNCOMPLETED ATTEMPT IS NOT A RED (cycle 7). `_conclusion_token` yields the `in_flight`
+    # sentinel for a non-completed run and `_token_verdict` calls anything outside its allow-lists
+    # RED, so a declared name that is merely STILL RUNNING must stay UNKNOWN(2) — reporting it as
+    # a failing check would be a false "main is red", the inverse of the false pass above.
+    running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100},
+               _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *running], required), strict=True) == 2
+    only_running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                     "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100}]
+    assert run_check("main-gate", json=_gate([*live_main, *only_running], required),
+                     strict=True) == 2
+    # ...but a COMPLETED run with a null conclusion IS a red under this module's polarity, even
+    # with a newer `skipped` beside it — the `None` sentinel that a `next(..., None)` would use
+    # cannot tell "no red attempt" from "a red that reported null", and demoting the second to
+    # `soft` is the wrong answer (cycle 7).
+    nulled = [_gcheck(ctx, None, id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *nulled], required), strict=True) == 1
+    # ...and the MESSAGE must name the conclusion that failed, never the newest attempt's token.
+    # It printed `=skipped` inside the sentence "has a failing check" for exactly this payload, so
+    # the exit code was right while the stated cause was the opposite of the verdict (#15480
+    # cycle 7). Nothing pinned the sentence before this arm.
+    # ⛔ DRAIN FIRST (cycle 8): `capsys.readouterr()` returns everything printed SINCE THE LAST
+    # READ, and the arms above already print `...={ctx}=failure` under the CORRECT code — so
+    # without this drain the assertion below passed even with the newest-token bug restored
+    # (measured by reinstating `hard.append(f"{name}={token}")`: the suite still went green).
+    # An arm that cannot fail is worse than no arm: it reads as coverage.
+    capsys.readouterr()
+    masked_rc = run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True)
+    masked_out = capsys.readouterr().out
+    assert masked_rc == 1
+    assert masked_out.strip() == f"1: required gate has a failing check: {ctx}=failure", masked_out
+
+
 def test_ci_yml_declares_the_main_health_workflow_call_input():
     on = _on_block(_load_workflow("ci.yml"))
     assert "pull_request" in on, "the PR trigger must remain"

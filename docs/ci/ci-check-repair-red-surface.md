@@ -58,7 +58,7 @@ rail reads `main`'s runs, so this is not cosmetic." That is measurably false for
 
 | Claim | Anchor | Measured |
 |---|---|---|
-| `repair` is not a branch-protection required context | `.mergify.yml` (`queue_conditions`/`merge_conditions`) and `.github/scripts/check-required-set.py`'s enumeration of the seven — **not** `.github/settings.yml`, whose own header says it is INERT and that `check-required-set.py` exists because of that; `.github/workflows/ci-check-repair.yml`'s job comment is the intent statement | the seven required contexts do not include `repair`; `grep -c repair .mergify.yml` → `0`. (`docs/ci/required-contexts.json` does mention `repair`, but as an *emitter* map entry, not as part of the required set — do not read it as one.) |
+| `repair` is not a branch-protection required context | `.mergify.yml` (`queue_conditions`/`merge_conditions`) and `.github/scripts/check-required-set.py`'s enumeration of the nine — **not** `.github/settings.yml`, whose own header says it is INERT and that `check-required-set.py` exists because of that; `.github/workflows/ci-check-repair.yml`'s job comment is the intent statement | the nine required contexts do not include `repair`; `grep -c repair .mergify.yml` → `0`. (`docs/ci/required-contexts.json` does mention `repair`, but as an *emitter* map entry, not as part of the required set — do not read it as one.) |
 | the rail's red-relative clock skips non-code events | `tools/merge_throughput.py:101` `NON_CODE_EVENTS = frozenset({"schedule", "issues", "issue_comment"})`, used by `base_blocking_reds()` (`:3111-3112`) | a `schedule`-event red on `main` is **exempt** — it never enters the staleness clock |
 
 So the residual is the **fleet's own "main is red" reading**, not the merge rail. The exemption is

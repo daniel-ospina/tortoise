@@ -3701,6 +3701,15 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           asserts in both directions. No early return, no `env:`/`uses:`/`$GITHUB_ENV`
 #:           write, no exit-code swallowing; the `failure|cancelled` sweep and the row set
 #:           are unchanged, and the job still has exactly ONE step.
+#:   #15475 (#1503) — `python-ci-gate` → `Aggregate matrix result`: the `ruff` leg joins the
+#:           `needs:` list and the LEGS heredoc gains ONE row (`ruff|${{ needs.ruff.result }}|-`,
+#:           no diff gate, so a skipped ruff is a lost leg and reds). #15475 edited this job
+#:           without re-cutting this allow-list and so left `main` red on this pin (measured:
+#:           every `test_the_ci_pin_rejects_every_silencing_idiom` case plus
+#:           `test_ci_runs_the_ordering_half_on_full_history`, reproduced on this head). Still
+#:           ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code
+#:           swallowing, no early return; the `failure|cancelled` sweep is a literal line and
+#:           the job-level `if: always()` is unchanged.
 #:   #15408 review (re-cut) — `python-ci-gate` → `Aggregate matrix result`, second cut of the
 #:           same change. The first cut left TWO holes a fresh reviewer reproduced, and both
 #:           are in this step's text, so the digest moves again:
@@ -3765,6 +3774,27 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           which left them in place — and RESTORED by `#14481`, so `resolve_fold_runner` is
 #:           graded again; the emitter-reach arm that proves the workflow's env KEYS are the
 #:           selector's constants is live too.)
+#:   #15475 — `python-ci-gate` → `Aggregate matrix result`: ONE row appended to the LEGS heredoc
+#:           (`ruff|…|-`), so a lint-red PR reds the required aggregate by name instead of merging.
+#:           The edit landed (#15475, `afeab208cc`) without re-cutting this allow-list — the third
+#:           instance of the #10206 shape — so `main` was red on this pin: measured on a pristine
+#:           `origin/main` worktree at `18166c3a73`, **46 failures** of `test_the_ci_pin_*` / the
+#:           ordering-half arm, all from the one `the unmutated workflow must stay clean` assertion.
+#:           Verified by diffing the step's `run:` at the last re-cut (`1f5e3499e5`) against this
+#:           head, NOT by reading the patch: exactly one added line, the row above, and nothing
+#:           else. The row is a STRENGTHENING one and it is reachable — `ruff` is a declared job in
+#:           `needs:`, and it is NOT deferrable — so a lint-red PR blocks the merge by name.
+#:           ⛔ An earlier revision of this entry said the job "carries no job-scope `if:`".
+#:           That was true when #15475 shipped it and is FALSE now: the job carries exactly ONE
+#:           `if:` and it is the fork-PR SKIP (#15267/#15408), because `ubuntu-latest` is
+#:           pool-eligible and a fork PR's checked-out tree must not be linted on a fleet box.
+#:           The `-` selector is still the honest row: the skip is not a diff selector, and the
+#:           aggregate's `skipped` arm takes its fork branch and `continue`s before the
+#:           lost-shard `::error::` (which is what `tests/test_fork_pr_pool_guard.py` and the
+#:           fork arm of this very pin both grade) — the result decides the aggregate the way every
+#:           other leg does. Key set is still `{name, run}`, still exactly ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH`
+#:           write, no exit-code swallowing, no early return; the sweep's marker words are
+#:           unchanged, which is why every other check in this pin stays quiet.
 _GATE_SENTINEL = "<the gate step — pinned by its own allow-list>"
 _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     "changes": (
@@ -3796,7 +3826,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "5c440b7368b301b223198445e6ab4fcde94da671db027564177cb1f47ca783ff"),
+         "cc16fc71f31e557fe89788ddf55a24f86040956554821a9cfb2fdd5cb87b54d3"),
     ),
 }
 
@@ -4061,7 +4091,7 @@ def ci_ordering_half_violations(workflow: dict) -> list[str]:
 
     # The SINK. `needs` membership says a red leg FEEDS the aggregate; it says nothing about the
     # aggregate still being able to report it — and the aggregate is the ONLY `merge_condition`
-    # (`.mergify.yml`; it is one of 7 contexts in `docs/ci/required-contexts.json`), so silencing it
+    # (`.mergify.yml`; it is one of 9 contexts in `docs/ci/required-contexts.json`), so silencing it
     # turns a red ordering half into a merge-green PR with every producer-side check still green.
     if gate_job.get("if") not in _ALWAYS_RUN:
         violations.append(
