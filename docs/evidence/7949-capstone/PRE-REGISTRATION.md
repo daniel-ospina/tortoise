@@ -1078,7 +1078,7 @@ steps:
     - step: S2.3
       condition: >-
         the S2 map left at least one candidate's kind missing or `unclassified`, so
-        `_collect_classify_items` (tortoise/extractor_v2.py:14252, `def _collect_classify_items`) had an item to hand the classifier;
+        `_collect_classify_items` (tortoise/extractor_v2.py:14301, `def _collect_classify_items`) had an item to hand the classifier;
         when the map types every candidate the pass has no work and neither classify pass runs
       idle_evidence: >-
         the run's own classify surface reads enabled=true with empty s2/union, the receipt's
@@ -1207,7 +1207,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | 90 of 90 m2 baseline | `tests/eval/write_path/baselines/m2.json` at this `fixtures_hash` |
 | 53/37, 7/8, 5/9, 21/8 split counts | the per-session sums above, partitioned by §2.1 |
 | 9 of 15 shape coverage (60%) | §1.3, `is_positively_bare_definite_description` |
-| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14252-14274` (`_collect_classify_items`, the collector's item set), `:16740` and `:16893` (the two `if items:` gates, one per classify pass) |
+| 7 unconditional / 1 conditional step (§11) | `tortoise/extractor_v2.py:14301-14323` (`_collect_classify_items`, the collector's item set), `:16789` and `:16942` (the two `if items:` gates, one per classify pass) |
 | 148 / 433 (0.34180), 148 / 383 (0.38642) | `capstone-measured-e0fc940b.log`'s `E3 census` block: `e3 label=Point nodes=338 anchored=141`, `Object 50/0`, `Event 45/7`, no `Document` written (§10.1) |
 | 141/150 (0.940000), 159 turn rows, 29 operator Points | the same census block's `point composition` line — reported, NOT adopted as E3's denominator (§10.1) |
 | 5/25 (20%) vs 13/25 (52%) recovered; 0.4800 raw absolute on n=25 | §10 @ `ecc7bc8ca` (run 1 losses 80.0%/48.0%) and `capstone-measured-e0fc940b.log`'s E5 row (§10.2) |
@@ -2170,9 +2170,9 @@ the condition; the gate reads the declaration below instead of asserting eight.
 
 ### 11.1 The finding, and what it is not
 
-`_collect_classify_items` (`tortoise/extractor_v2.py:14252-14274`) collects only candidates whose kind
+`_collect_classify_items` (`tortoise/extractor_v2.py:14301-14323`) collects only candidates whose kind
 is **missing or the `unclassified` sentinel**. Both classify passes are gated on that list being
-non-empty — `if items:` at `:16740` (the S2 pass) and `:16893` (the post-S4 pass). So S2.3 has work **iff the S2 map left
+non-empty — `if items:` at `:16789` (the S2 pass) and `:16942` (the post-S4 pass). So S2.3 has work **iff the S2 map left
 something untyped** — and that is a property of the candidate set, not of the pipeline's health. A
 corpus whose map assigns a concrete kind to every candidate legitimately idles the pass.
 
@@ -2216,7 +2216,7 @@ evidence or its evidence issue.
    run log, so making a step conditional is a reviewed edit to a hash-pinned artefact rather than a
    lane's local choice. A log whose declaration the frozen record does not confirm is **refused**.
 
-**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16753`, `classify(S2) failed` / `:16904`, `classify(union) failed`) leaves
+**Why (2) is a witness and not a loophole.** The extractor's fail-open `except` (`:16802`, `classify(S2) failed` / `:16953`, `classify(union) failed`) leaves
 the *same* empty `s2`/`union` block as an idle pass — `#9823` measured that. Accepting a bare empty
 block would therefore hand a **crashed** classify pass the same verdict as a pass with nothing to do,
 which is the fail-open shape a gate may not have. The failure is visible: the extractor appends
@@ -4016,9 +4016,9 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 - **The carriers this entry names are re-cut in the same commit**, in
   `docs/evidence/7949-capstone/README.md`,
   `docs/evidence/7949-capstone/probes/capstone_measure.py`'s `_IDLE_CITES`, `docs/00_index.md` and
-  this file's live cites, together with `result["classify_later"]` `:17573` and
-  `result["vet"]` `:17583`, and the collector §11's argument rests on at
-  `tortoise/extractor_v2.py:14252-14274`. Every number was re-derived from the tree, not shifted by
+  this file's live cites, together with `result["classify_later"]` `:17628` and
+  `result["vet"]` `:17638`, and the collector §11's argument rests on at
+  `tortoise/extractor_v2.py:14301-14323`. Every number was re-derived from the tree, not shifted by
   a remembered delta.
 - **Scope: cites and comments, no behaviour beyond the report envelope.** No metric, denominator,
   threshold, class set, corpus pin, split or salience pin is touched. Items 2-4 are documentation;

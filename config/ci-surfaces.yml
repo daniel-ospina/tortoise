@@ -189,26 +189,17 @@ version: 1
 # pin; it held no `durations` entry when this clause was written — the sweeps since have measured it) and,
 # the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
-# own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS DELTA'S: it sits in BOTH pools (measured at this head:
-# `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`, reverse `[]`; on the base this delta was
-# measured against the forward set was `['test_mcp_surface_eval.py']` and the reverse `[]`),
-# so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
-# and is re-attributed here — beside THIS delta's own ONE added member,
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
-# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
-# and is re-attributed here — beside the ONE added member THIS delta carried on the base it was
-# measured against (at this head that delta is `[]`, per the supersession note above),
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row,
-# which was the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet
-# and which the 2026-12-07 sweep has since replaced with a measured reading) — the verb
-# packs eleven shards at 946.5 s (a, b, c, d, e, f, g, h, i, j, k) and one at 946.4 s (l), so
-# `ceil(946.5/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# own `durations` row, whose value the sweeps re-cut — no figure is quoted here) — ⛔ NOT THIS
+# DELTA'S, and neither is `test_mcp_surface_eval.py` (dual `api`+`core`, ONE pool member, whose
+# `durations` row the sweeps have since measured): measured with
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
+# `test_15456_structural_prior_leg.py` and the reverse is `[]`, so this delta adds ONE pool member,
+# retires nothing and adds NO `durations` key (its registration carries none, so it packs at the
+# header default — a file a PR ADDS has no junit reading yet) — the verb
+# packs seven shards at 946.7 s (a, b, c, d, f, i, j) and five at 946.6 s (e, g, h, k, l), so
+# `ceil(946.7/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.5 = 2.0285) on every one of the twelve shards, so the two agree by construction
+# (1920 / 946.7 = 2.0281) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -220,20 +211,6 @@ version: 1
 # an `on_demand: <dir>/**` subtree expanded with `rglob` — stated in full in the pool-census clause
 # below — and those four are excluded by the LISTS rather than by it); naming them here as pool
 # members is the class this block
-# polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
-# this clause called them "this PR's delta", which is false and is the same possessive
-# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
-# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
-# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
-# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
-# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
-# `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
-# `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
-# before this base — so none of them is this delta's, and none is quoted as a figure here.
-# ⛔ The emission is re-derived from THIS tree's own pool with `--emit-push-matrix`, never carried
-# from a fold's other side: EVERY prior attribution paragraph this one replaces stated a split for
-# a head that is no longer this one.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
