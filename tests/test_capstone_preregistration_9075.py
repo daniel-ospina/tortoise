@@ -3701,6 +3701,15 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           asserts in both directions. No early return, no `env:`/`uses:`/`$GITHUB_ENV`
 #:           write, no exit-code swallowing; the `failure|cancelled` sweep and the row set
 #:           are unchanged, and the job still has exactly ONE step.
+#:   #15475 (#1503) — `python-ci-gate` → `Aggregate matrix result`: the `ruff` leg joins the
+#:           `needs:` list and the LEGS heredoc gains ONE row (`ruff|${{ needs.ruff.result }}|-`,
+#:           no diff gate, so a skipped ruff is a lost leg and reds). #15475 edited this job
+#:           without re-cutting this allow-list and so left `main` red on this pin (measured:
+#:           every `test_the_ci_pin_rejects_every_silencing_idiom` case plus
+#:           `test_ci_runs_the_ordering_half_on_full_history`, reproduced on this head). Still
+#:           ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code
+#:           swallowing, no early return; the `failure|cancelled` sweep is a literal line and
+#:           the job-level `if: always()` is unchanged.
 #:   #15408 review (re-cut) — `python-ci-gate` → `Aggregate matrix result`, second cut of the
 #:           same change. The first cut left TWO holes a fresh reviewer reproduced, and both
 #:           are in this step's text, so the digest moves again:
