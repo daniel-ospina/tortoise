@@ -226,9 +226,8 @@ graph.** This lane **does not reverse it and does not propose to reverse it.** I
 cost, and the measurement supports keeping it: the kept path is the cheap index, its **RESTORE** is
 5.5× cheaper than the one the decision removes, and there is a mitigation that moves the pause out
 of the restore (measured by #12766 on its own payload). Nothing here argues for moving fulltext
-search to Postgres — and if a later lane reads these numbers that
-way, that is **a reopen argued on `#13103`/`#4051` with these numbers**, not a change to be made in
-an evidence record.
+search to Postgres — and if a later lane reads these numbers that way, that is **a reopen argued on
+`#13103`/`#4051` with these numbers**, not a change to be made in an evidence record.
 
 `#13082` (the graph is a capped projection, the record is the source of truth) and `#13989`
 (curate, don't refuse) govern the surrounding design; neither is touched or contradicted here.
@@ -294,16 +293,18 @@ measurements are unaffected; a fresh run prints MiB and refuses rather than prin
   now **refuses (exit 2)** if an INDEX arm records zero overlapping restore samples, because that is
   exactly the cell the verdict rests on and it would otherwise print `—` and exit 0.
 - **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
-  charges a probe in flight across the boundary to **both** windows, and the `DEL` between them means
-  the windows are adjacent rather than gapped. ⚠️ **Whether a double-charge actually occurred in the
-  90 000 floor arm is NOT established** — an earlier revision of this bullet asserted *which* probe
-  it was, which the log refutes: that arm's restore column has `query_samples` 1 and a 286 ms window,
-  so its single probe was blocked across essentially the whole window — released at the restore's end
-  it started ≈0.700 s, **inside** the restore window and after the dump closed at ≈0.652 s. So the
-  restore-column figure (237.4 ms) is restore-only, and the 475.8 ms probe is dump-only. The
-  non-partition property follows from the windows themselves, not from this pair, and it moves no
-  published verdict: the index arms' restores outrun their dumps by **2.5–24×** (vector
-  12.2–19.3×, fulltext 2.5–3.4×, both 15.3–24.3×).
+  charges a probe in flight across the boundary to **both** windows, and the `DEL` between them is
+  sub-millisecond (0.4–0.8 ms across the committed logs), so the boundary is effectively a point:
+  any probe in flight across it is charged to both. ⚠️ **What the 90 000 floor arm's aggregates do
+  and do not pin:** `during_restore` is `{query_samples: 1, query_worst_ms: 237.4}`, and `worst` is a
+  max, so the **475.8 ms probe cannot have been in the restore column** — that much IS established.
+  The **237.4 ms probe's start is not** pinned: because the filter is *overlap*, a probe starting up
+  to 237.4 ms before the window opened (≈0.414–0.652 s, inside the dump) also qualifies and leaves
+  the worst unchanged, so whether it additionally spanned the dump **is not established** — an
+  earlier revision of this bullet asserted that it was restore-only, which the aggregates cannot
+  support. The non-partition property follows from the windows and the overlap rule themselves, not
+  from this pair, and it moves no published verdict: the index arms' restores outrun their dumps by
+  **2.5–24×** (vector 12.2–19.3×, fulltext 2.5–3.4×, both 15.3–24.3×).
 - **In the `both-kept` arm the two kinds share one catalogue row** (both are declared on `:Doc`), so
   `numDocuments` is not independent per kind and the VECTOR entry carries the FULLTEXT term count
   (`terms` 25 035 / 450 035 in the logs). Population independence comes from the **live probe**, not
