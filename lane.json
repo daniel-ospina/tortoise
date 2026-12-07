@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-ontology-trim-1796680729-p762285-f8f2e3a5",
+  "_sha": "b8e9ce1a95571f01a4424d0960c2b78ae919fd2f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-ontology-trim.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/15147-ontology-trim"
+    },
+    {
+      "kind": "sha",
+      "value": "d0b62bf4f15091dcb003707a107b841c728abea9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-ontology"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3559,
+  "ended_at": 1796684288,
+  "exit_code": 0,
+  "heartbeat_at": 1796684288,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-ontology-trim-1796680729-p762285-f8f2e3a5",
+  "lease_until": 1796720888,
+  "pid": 762285,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796680729,
+  "state": "DONE",
+  "tag": "15147-ontology-trim",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-ontology"
+}
