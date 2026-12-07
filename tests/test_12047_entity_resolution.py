@@ -2104,8 +2104,14 @@ class TestThe12120ReadersOutsideTheEntityModule:
         which is the exact class #12047 exists to remove."""
         sdk = sdk_factory()
         obj = sdk._create_object("Widget", "document")["id"]
-        point = sdk._create_point("decision", "the widget ships in Q3")["id"]
-        sdk._create_edge("aboutObject", point, obj)
+        # #15147 S7: the timeline serves concluded decision EVENTS, so the
+        # fixture is one — the fold-resolving property this test owns is the
+        # topic coordinate, not the retired Point shape.
+        event = sdk.create_entity(
+            "event", "the widget ships in Q3", eventKind="decision",
+            startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-02T00:00:00Z",
+            outcome="none", status="live", aboutObject="Widget")["node"]
+        assert event.get("eventId") or event.get("id")
 
         named = sdk._belief_timeline("Widget")
         folded = sdk._belief_timeline("the widget")
@@ -2131,8 +2137,15 @@ class TestThe12120ReadersOutsideTheEntityModule:
 
         out = sdk.record_decision(
             approver_id="the acme corp", artifact_id=artifact, point_ids=[claim])
-        assert out["event_id"] and out["decision_point_id"], (
-            f"the approval was not recorded: {out}")
+        # #15147 S7: the record is the Event and there is no decision Point, so
+        # the proof that the approval landed is the Event plus the `approvedBy`
+        # endpoint — not a `decision_point_id`.
+        assert out["event_id"], f"the approval was not recorded: {out}"
+        assert out["decision_point_id"] is None, out
+        endpoints = {row[0] for row in sdk._get_proj().g.ro_query(
+            "MATCH (op:Point {label:'approvedBy'})-[:IMPL]->(c) "
+            "RETURN coalesce(c.id, c.eventId)").result_set}
+        assert out["event_id"] in endpoints, endpoints
 
 
 class TestThe12120AnchorReaderCollapsesToo:
