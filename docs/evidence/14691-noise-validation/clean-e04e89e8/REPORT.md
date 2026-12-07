@@ -171,7 +171,10 @@ accounts … eighteen today … twenty-two are outstanding"* — against doc-03'
 
 **Classification: admission-test failure at the retrieval layer.** There is no shared content token for the
 numbers (`40` vs `forty`), so the near-duplicate leg is never handed a candidate to fold. The merge machinery
-itself exists (mechanism 1 above shows it firing). Named gap — the rule's "carrying two sources" leg is **not
+itself exists and resolves what it *is* handed — mechanism 1 above records the **9** `content_hash_hit` rows
+resolving to the existing pass-1 node — but the paraphrase/merge leg never fires (`merges: 0`, `deletions: 0`,
+`rephrase_linked` **0** in both passes); ⛔ "it exists" is not "it fired", and this run shows the first only.
+Named gap — the rule's "carrying two sources" leg is **not
 graded** (D7: the `sources` door answers per-Source point counts, not point→Source links).
 
 ## 5. T3 — the share passes; the naming band does not
