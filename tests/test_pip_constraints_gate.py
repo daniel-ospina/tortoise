@@ -174,7 +174,12 @@ def _arm_dir(tmp_path: Path, prefix: str, ordinal: int) -> Path:
     key derived from something two arms are free to share — the next arm whose
     first 12 characters match would collide permanently instead of intermittently.
     ``_tree()``'s strict mkdir turns either into the same bare ``FileExistsError``,
-    so every per-arm site keys on the ordinal, and the prefix only names the arm.
+    so every arm site the ``hash()``/slice spellings fed now keys on the ordinal, and
+    the prefix only names the arm. ⛔ NOT yet converted, and safe only because each
+    key comes from a literal tuple of distinct values: the four content-keyed sites
+    ``shadow_{stem}``, ``reader_{stem}``, ``unreadable_{using}`` and
+    ``_SHADOW_BODIES``'s ``name``. A NEW arm must use ``_arm_dir`` — adding a fifth
+    content-keyed site re-opens exactly the hazard this function closes.
     """
     return tmp_path / f"{prefix}{ordinal}"
 
