@@ -48,8 +48,12 @@ Usage::
     python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py <port> <nodes> \
         [--arms noindex,vector-kept,fulltext-kept,both-kept]
 
-Exit codes: **2** INVALID HARNESS (an index was not populated, or did not come back
-populated after the restore) — a missing reading is a REFUSAL, never a proceed.
+Exit codes: **2** INVALID HARNESS — four refusals: an index was not populated before the
+restore; it did not come back populated after it; the payload did not come back whole; the
+bystander took no successful samples at all; or (index arms only) no bystander sample
+overlapped the restore window — which is fail-closed for BOTH "the instrument missed the
+block" and "the restore was shorter than the 50 ms poll", i.e. below this instrument's own
+resolution. A missing reading is a REFUSAL, never a proceed.
 """
 
 from __future__ import annotations
@@ -295,11 +299,13 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
     # block is still in flight when the restore returns (#12766 §4).
     result.update(bystander.summary())
     # ⛔ PHASE ATTRIBUTION, because the cycle contains TWO operations that block — DUMP
-    # and RESTORE — and a whole-cycle number credits neither. Measured here: the floor
-    # arm (no index at all) shows a ~109 ms stall in a cycle whose RESTORE is 67 ms;
-    # that stall is the DUMP of a 10.5 MB payload, not the restore. Without this split
-    # the floor would read as a restore block it does not have, and every index cost
-    # would be inflated by it.
+    # and RESTORE — and a whole-cycle number credits neither. In the COMMITTED 20 000-node
+    # floor log the dump window costs a 104.8 ms query stall (107.5 ms PING) against a
+    # 0.069 s RESTORE: the floor's largest stall is the DUMP of a 10.5 MiB payload, not the
+    # restore. (An earlier UNCOMMITTED run of this harness showed the same defect as
+    # "109 ms in a 67 ms restore"; the committed figures are above — that pair is in no
+    # committed log and must not be cited as one.) Without this split the floor would read
+    # as a restore block it does not have, and every index cost would be inflated by it.
     result["during_dump"] = bystander.phase(dump_window)
     result["during_restore"] = bystander.phase(restore_window)
     # ⛔ The empty-sample refusal is SESSION-wide below; an INDEX arm additionally needs a sample
@@ -311,8 +317,8 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
     if kinds and result["during_restore"]["query_samples"] == 0:
         h._invalid_harness(
             f"arm {arm!r} restored in {result['restore_s']:.3f}s but NO bystander query overlapped "
-            f"the restore window — the block this arm exists to measure was never sampled, so the "
-            f"row would print an empty cell and read as 'no block'"
+            f"the restore window — either the block fell between polls or the restore is shorter "
+            f"than the 50 ms poll interval; either way the row cannot be reported as 'no block'"
         )
     if not bystander.ping_samples or not bystander.query_samples:
         # ⛔ A vacuous reading is a REFUSAL. `worst` returns 0.0 for an empty sample set,
@@ -412,7 +418,7 @@ def _summary(results, nodes: int) -> None:
     floor = by_arm.get("noindex")
     baseline = results[0]["idle_baseline"] if results else {}
     print(f"\n=== {nodes} nodes · engine graph module {h.ENGINE.get('graph_module')} "
-          f"· payload {results[0]['dump_mb'] if results else '?'} MB ===")
+          f"· payload {results[0]['dump_mb'] if results else '?'} MiB ===")
     print(f"idle baseline (nothing in flight): ping {baseline.get('bystander_ping_p50_ms')} ms p50 / "
           f"{baseline.get('bystander_ping_worst_ms')} ms worst · "
           f"other-tenant query {baseline.get('bystander_query_p50_ms')} ms p50 / "
