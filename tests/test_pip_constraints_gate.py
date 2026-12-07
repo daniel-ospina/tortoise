@@ -168,6 +168,13 @@ def _arm_dir(tmp_path: Path, prefix: str, ordinal: int) -> Path:
     be asserted against a tree the first arm had already mutated. The arms are a
     literal tuple, so its index is stable, unique by construction, and readable in
     a failure.
+
+    The same reasoning retires the ``body[:12].replace(...)`` spellings other arms
+    used: a content SLICE is deterministic rather than salted, but it is still a
+    key derived from something two arms are free to share — the next arm whose
+    first 12 characters match would collide permanently instead of intermittently.
+    ``_tree()``'s strict mkdir turns either into the same bare ``FileExistsError``,
+    so every per-arm site keys on the ordinal, and the prefix only names the arm.
     """
     return tmp_path / f"{prefix}{ordinal}"
 
@@ -588,11 +595,11 @@ def test_a_continuation_line_cannot_hide_the_flag(tmp_path, capsys) -> None:
 
 
 def test_an_inline_assignment_or_unset_reds(tmp_path, capsys) -> None:
-    for body, reason in (
+    for ordinal, (body, reason) in enumerate((
         ("PIP_CONSTRAINT=/dev/null pip install -e .", "assigns `PIP_CONSTRAINT`"),
         ("unset PIP_CONSTRAINT", "unsets `PIP_CONSTRAINT` for a command"),
-    ):
-        root = _tree(tmp_path / body[:12].replace(" ", "_").replace("/", "_"), workflow=
+    )):
+        root = _tree(_arm_dir(tmp_path, "asg", ordinal), workflow=
                      _RUNTIME_WRITE.replace(
                          '          echo "PIP_CONSTRAINT=$RUNNER_TEMP/decoy.txt" >> "$GITHUB_ENV"\n',
                          f"          {body}\n"))
@@ -712,11 +719,11 @@ def test_reading_the_variable_is_not_a_shadow(tmp_path, capsys) -> None:
     """The false-block half: `echo "…${PIP_CONSTRAINT}…"` and the natural self-check
     `test -n "${PIP_CONSTRAINT:-}" || exit 1` were both REFUSED by the first cut, and
     the self-check is the step anyone would add to prove the pins reach pip."""
-    for body in (
+    for ordinal, body in enumerate((
         'echo "constraint in force: ${PIP_CONSTRAINT:-unset}"',
         'test -n "${PIP_CONSTRAINT:-}" || exit 1',
-    ):
-        root = _tree(tmp_path / body[:14].replace(" ", "_").replace("/", "_").replace('"', ""),
+    )):
+        root = _tree(_arm_dir(tmp_path, "read", ordinal),
                      workflow=_RUNTIME_WRITE.replace(
                          '          echo "PIP_CONSTRAINT=$RUNNER_TEMP/decoy.txt" >> "$GITHUB_ENV"\n',
                          f"          {body}\n"))
@@ -1060,12 +1067,12 @@ def test_a_pure_echo_of_shell_syntax_is_prose(tmp_path, capsys) -> None:
     `echo "we never run env -u PIP_CONSTRAINT here"` red, because the unset arm read the RAW line
     and the assignment arm read a quote-blanked one. Both are prose in a PURE output statement — and
     neither is prose once the line can run a second command."""
-    for body in (
+    for ordinal, body in enumerate((
         'echo "note (PIP_CONSTRAINT=/dev/null is not used here)"',
         'echo "we never run env -u PIP_CONSTRAINT here"',
-    ):
+    )):
         root = _tree(
-            tmp_path / body[6:20].replace(" ", "_").replace("/", "_"),
+            _arm_dir(tmp_path, "prose", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n", f"      - run: {body}\n"
             ),
@@ -1073,12 +1080,12 @@ def test_a_pure_echo_of_shell_syntax_is_prose(tmp_path, capsys) -> None:
         rc, err = _verdict(root, capsys)
         assert rc == 0, f"a pure echo of shell syntax is prose and must pass ({body!r}):\n{err}"
 
-    for body, reason in (
+    for ordinal, (body, reason) in enumerate((
         ("echo hi && env -u PIP_CONSTRAINT pip install -e .", "unsets `PIP_CONSTRAINT`"),
         ("echo hi; PIP_CONSTRAINT=/dev/null pip install -e .", "assigns `PIP_CONSTRAINT`"),
-    ):
+    )):
         root = _tree(
-            tmp_path / body[6:20].replace(" ", "_").replace("/", "_").replace(";", "_"),
+            _arm_dir(tmp_path, "chained", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n", f"      - run: {body}\n"
             ),
@@ -1143,12 +1150,12 @@ def test_the_round_seven_false_blocks_stay_fixed(tmp_path, capsys) -> None:
     exported lock (the arm searched the path for its own filename), and a body whose COMMENT quotes
     the hazard (the indirection scan ran over raw lines, comments included) while the accused line
     was a provable read."""
-    for body in (
+    for ordinal, body in enumerate((
         'sudo make install && echo "PIP_CONSTRAINT=${PIP_CONSTRAINT}"',
         "uv pip install --constraint requirements.txt -e .",
-    ):
+    )):
         root = _tree(
-            tmp_path / body[:16].replace(" ", "_").replace("/", "_").replace('"', ""),
+            _arm_dir(tmp_path, "r7", ordinal),
             workflow=EXPORTING_WORKFLOW.replace(
                 "      - run: pip install -e .\n", f"      - run: {body}\n"
             ),
