@@ -246,18 +246,29 @@ re-derived by this bundle to `774`/`782`), `edges.py:2168-2192` (`link_source_to
 it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 cause string cites
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
-positions are the ones the step tables below print, and every one of those is re-derived and
-checked against the tree by the cite sweep.
+positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
+checked against the tree UNTIL 2026-12-06 — the file-named ones by the bundle's cite sweep,
+the bare call-site ones by the README/probe address pins in
+`test_7949_capstone_verdict_check.py` — when both went with the rest of the `file.py:line`
+pins (AGENTS.md: a pin on an absolute line number measures the artifact ABOUT the product, and
+its only repair is a re-typed number).
+Two of them are still re-checked, because a surviving pin derives them from the tree:
+`test_7949_capstone_measure.py::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
+README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
+table-scoped one: the same two spans also print elsewhere in this document, so a step-table
+row alone dropping or misprinting them would NOT red it. Every other number this table prints —
+the bare `:NNNN` call-site cites and the `sdk.py` fold cite alike — is re-checked by nothing: the symbol each row names is the claim, and the
+number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
-the `result["classify_later"]` block at `:16171-16177` here, not in the log. The `8288-8292` cite is
-the `result["vet"]` block, and it is corrected to `:16181-16185` here — **not** to the `:8534-8538`
+the `result["classify_later"]` block at `:16894-16900` here, not in the log. The `8288-8292` cite is
+the `result["vet"]` block, and it is corrected to `:16904-16908` here — **not** to the `:8534-8538`
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes
-this line checkable: a bare number in this paragraph is read by no pin — the paragraph is
-`_BUNDLE_HISTORICAL`, deliberately — so a reader re-deriving it must land on the block the sentence
-names, not on the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
+this line checkable: a reader re-deriving it must land on the block the sentence names, not on
+the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
 that a row moves only by RE-RUNNING the probe and removing the file it replaces, never by editing a
 number in place. Read this README (and the probes it pins) for CURRENT cites; read the log for the
 numbers measured at `e0fc940b5`. A re-run under a new `<new-head8>` is the supersede path.
@@ -973,8 +984,8 @@ An earlier revision of it cited
 — a real name in a real file, which pins the **5087** document (`tools/s3_prior_ablation.py`'s
 `PREREG_REL`) and therefore stays GREEN on an edited 7949 registration. That is worse than citing
 nothing: it turns "unchecked" into "checked and green" for exactly the lane this paragraph is
-warning. `test_every_test_name_the_evidence_bundles_cite_exists` resolves a citation's *existence*
-and structurally cannot see its *subject*, so this one is held by
+warning. The (now deleted, 2026-12-06) `test_every_test_name_the_evidence_bundles_cite_exists`
+resolved a citation's *existence* and structurally could not see its *subject*, so this one is held by
 `tests/test_capstone_preregistration_9075.py::test_the_supersession_record_cites_the_pin_that_guards_this_bundles_bytes`
 instead — and reproduce it by hand by appending a byte to `PRE-REGISTRATION.md` and running the cited
 test (it must FAIL) before changing this line.
@@ -1187,20 +1198,27 @@ this bundle's probes now drive the private `sdk._capture_session`) →
 `sdk._extract_session_v2` (`sdk.py:21392`; called at `:20261`) →
 `extractor_v2.extract_session_v2` (`extractor_v2.py:15480`), which calls, in one pass.
 
-📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds is
-re-derived from the tree at the head it is stamped at and is paired with the symbol it names —
-plus a short quote for the `sdk.py` cites — so a number that stops resolving is self-detecting:
-**the symbol is authoritative and the line is a convenience**. Where a cite cannot be pinned
-without drift it is symbol-only on purpose. (`tests/test_7949_capstone_measure.py` pins the cite
-each cause string and the composition line carry, so one cannot be dropped silently; the
-number's resolution is checked against the tree when it is re-derived.)
+📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds WAS
+re-derived from the tree at the head it was stamped at, paired with the symbol it names — plus a
+short quote for the `sdk.py` cites. ⛔ THE SWEEP THAT RESOLVED THEM WAS DELETED 2026-12-06, with
+the rest of the line-number pins (`AGENTS.md`: a pin on an absolute line number measures the
+artifact about the product) — and it is NOT replaced by a general check. TWO NARROW LEGS DO STILL
+GRADE SOMETHING HERE, and naming them keeps this box from over-claiming in the other direction:
+`tests/test_7949_capstone_measure.py` pins the cite each cause string carries (a pin on the
+EMITTER, not on these numbers), and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+grades the S2.2/S2.3 `extractor_v2.py` spans below against `_EXTRACTOR_SITES` (see the ⚠️ paragraph
+below, above the step table). Every OTHER number here is graded by nothing: **the symbol is authoritative
+and the line is a convenience that may be stale**, and it resolves only when a reader greps the
+symbol at the head they care about. Where a cite could not be pinned without drift it was written
+symbol-only.
 
-⚠️ **What that sweep can and cannot read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
-they_do` resolves a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
+⚠️ **What the sweep could and could not read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
+they_do` resolved a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
 prefixed cite
 says which tree to look in. A bare `` `:NNNN` `` / `` `:NNNN-NNNN` `` continuation — the shape the
 step table and the S2.2/S2.3 paragraphs use for the second and later cites into a file they have
-already named — names no file, so that sweep does not match it and CANNOT resolve it. The per-
+already named — names no file, so that sweep did not match it and could not resolve it. That leg
+is deleted now, with the rest of the line-number pins (2026-12-06). The per-
 surface numbers are still checked, from the other side: `_EXTRACTOR_SITES` derives each of them
 from the tree and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers` requires
 this document and the `docs/00_index.md` row to print exactly those numbers. Every OTHER bare
