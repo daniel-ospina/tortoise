@@ -242,8 +242,18 @@ def build(client, graph, nodes, with_embeddings=False):
 
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
 RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
-#: The form ``projection/__init__.py`` emits (#7846 §1, ``_ensure_vector_index_api``),
-#: minus the fixed options: same engine, same options, so a timing is comparable.
+#: ⛔ NOT the form ``projection/__init__.py`` emits, and an earlier comment here said it
+#: was (#13103 review, cycle 7). The projection's cypher branch
+#: (``_ensure_vector_index_api``) emits ``OPTIONS {dimension: 384, similarityFunction:
+#: 'cosine'}`` and sets NEITHER ``M`` nor ``efConstruction``, so the engine defaults
+#: (16/200/10 — see ``tests/test_7846_index_safe_restore_guard.py``) apply there. This
+#: pins ``M: 4``, which is #7846's own measured harness form
+#: (``docs/evidence/7846-indexed-graph-restore/``), not the production index.
+#: ⚠️ M is LOAD-BEARING for the rebuild the RESTORE performs (measured: 436.5 s at
+#: M=16/efC=200 vs 191.8 s at M=4, 20k x 384-d), and M=4 builds CHEAPER — so the
+#: vector arm's restore here is if anything understated against production, which makes
+#: this record's "fulltext is the cheaper index" verdict conservative, not inflated.
+#: A later lane citing these numbers as "the production vector index" would be wrong.
 VECTOR_DDL = (
     "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
     f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "

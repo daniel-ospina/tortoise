@@ -262,9 +262,10 @@ The harness **writes nothing itself** — the committed logs were produced by te
 **Exit codes: 2 = INVALID HARNESS.** Any of these suppresses the table — the list is not counted
 here, because a numeral kept against a list drifts: the server reports no graph module; the index
 was not populated before the restore; it did not come back populated after it; the payload did not
-come back whole; the other-tenant probe took no successful samples at all (that probe's block columns
-would render `—` while the arm exited 0 with no reading — see §9; ⚠️ it is NOT that an empty set
-reads as `0.0`, which is `#12766`'s `Bystander.worst_ms` mechanism, not this harness's); or — **index
+come back whole; either bystander probe took no successful samples at all — the QUERY probe's
+columns would render `—` and so would the PING one, while the arm exited 0 with no reading (see §9;
+⚠️ it is NOT that an empty set reads as `0.0`, which is `#12766`'s `Bystander.worst_ms` mechanism,
+not this harness's); or — **index
 arms only** — no bystander sample overlapped
 the restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
@@ -322,7 +323,17 @@ refuses rather than printing `—` or a non-elevated block.
 
 ## 9. What is NOT measured (residuals, stated rather than assumed)
 
-- ⛔ **There is no `RANGE` arm, so the range half of the §7 leg is NOT settled here.** The leg this
+- ⛔ **The vector arm's HNSW parameters are NOT production's, and this understates the vector
+  cost — so it does not weaken the verdict.** `VECTOR_DDL` pins `M: 4, efConstruction: 200`,
+  which is `#7846`'s own measured harness form; `tortoise/projection/__init__.py`'s
+  `_ensure_vector_index_api` emits `OPTIONS {dimension: 384, similarityFunction: 'cosine'}` and
+  sets **neither** knob, so production runs the engine defaults (16/200/10). `M` is
+  load-bearing for exactly the rebuild a restore performs — measured elsewhere at **436.5 s
+  (M=16/efC=200) vs 191.8 s (M=4)** for 20 000 x 384-d — and M=4 builds **cheaper**, so arm B/D
+  here are if anything *faster* than production would be. The "fulltext is 5.5× cheaper than
+  vector" direction therefore holds **a fortiori**; only the multiplier is a harness-M figure.
+  A later lane that needs the production number must re-measure with the projection's DDL.
+- **There is no `RANGE` arm, so the range half of the §7 leg is NOT settled here.** The leg this
   record answers is stated in `SEARCH-ARCHITECTURE.md` §7 as *"if a kept `db.idx.fulltext` — **or a
   range** — index blocks a restore the way the vector index did"*, and `ARMS` carries four arms over
   **VECTOR** and **FULLTEXT** only (`index_block_matrix.py`, `ARMS`). The ✅ in §7 was narrowed to the

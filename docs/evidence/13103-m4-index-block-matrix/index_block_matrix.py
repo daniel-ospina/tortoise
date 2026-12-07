@@ -390,8 +390,9 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
             f"cell the verdict rests on"
         )
     if not bystander.ping_samples:
-        # The PING column is opportunistic (§1), so losing it alone does not cost the verdict — but
-        # it is still a missing reading, and a missing reading is a refusal, never a proceed.
+        # The PING column is opportunistic (module docstring: no row's verdict rests on it), so
+        # losing it alone does not cost the verdict — but it is still a missing reading, and a
+        # missing reading is a refusal, never a proceed.
         h._invalid_harness(
             f"the bystander PING probe took no successful samples in arm {arm!r} "
             f"({bystander.failures} failed) — the PING column would render `—` while the arm "
