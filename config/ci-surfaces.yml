@@ -187,10 +187,10 @@ version: 1
 # and is re-attributed here — beside THIS delta's own ONE added member,
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -217,18 +217,24 @@ version: 1
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints six shards at
-# 795.4 s and six at 795.3 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
-# registrations and its one `durations` key) and re-packing reproduces the
-# ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
-# the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints ten shards at
+# 795.5 s and two at 795.6 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's registration row from this manifest
+# (`- test_15429_search_wire_shape.py`) and re-packing reproduces the
+# six-at-795.3 / six-at-795.4 split `origin/main` emits (the same six names at the same 795.3 s and
+# the same six at 795.4 s, measured on both trees), so the move to
+# 10/2 at `795.5 / 795.6` IS this delta's. ⛔ THE `10/2 at 795.2 / 795.1` AN EARLIER CUT OF THIS
+# CLAUSE CALLED `origin/main`'S INPUT IS STALE: `origin/main` re-packed after that fold wrote it
+# (measured on `b3d19b63e4`: `a, d, h, j, k, l` at 795.3 s, `b, c, e, f, g, i` at 795.4 s), so the
+# pair this head is derived FROM is 6/6, not 10/2. ⛔ AND THE PREVIOUS LANE'S DELTA IS `main`'S
+# NOW: `test_mcp_surface_eval.py` sits in BOTH pools at this head (it landed with `#15434`), so the
+# row this head ADDS is `test_15429_search_wire_shape.py` alone — the clause above is re-derived
+# from THAT pool, never carried from the fold that wrote this paragraph. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
+# while the `6/6 at 795.3 / 795.4` is **`origin/main` at THIS head**, not the fold's base:
 # an earlier cut swept both figures into one attribution, which is wrong for the second, and
-# the same cut had typed that `10/2` as this DELTA's, which is wrong the other way.
+# the same cut had typed that pair as this DELTA's, which is wrong the other way.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
@@ -242,8 +248,8 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. A bin DOES move at this delta: this delta's one added member (and the one
 # `durations` key that comes with it) re-packs the pool from the
-# `10/2 at 795.2 / 795.1` `origin/main` carries to `6/6 at 795.4 / 795.3` here (attributed above by
-# deleting its three lines),
+# `6/6 at 795.3 / 795.4` `origin/main` carries to `10/2 at 795.5 / 795.6` here (attributed above by
+# deleting its registration row),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the same 27 m watchdog. ⛔ THIS
@@ -372,8 +378,8 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `six at 795.4 / six at 795.3` here against `origin/main`'s `ten at 795.2 /
-# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
+# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `six at 795.3 /
+# six at 795.4` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -739,7 +745,7 @@ version: 1
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
 # CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` at
-# THIS head, which emits `10/2 at 795.2 / 795.1` (measured on both trees), and the `8/4 at
+# THIS head, which emits `6/6 at 795.3 / 795.4` (measured on both trees), and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
 # pointed at the old figure. With
 # `4d1cf139c849c` re-packing the bins between the first
