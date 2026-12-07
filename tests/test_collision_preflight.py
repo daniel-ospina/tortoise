@@ -674,8 +674,15 @@ def _fake_lane_argv(seconds: int = 120) -> list[str]:
     served from the fixture's row table, and the tool reads that same table through
     `PS_STUB_ROWS` — so no arm in this file observes this argv through a REAL `ps`,
     and deleting the tail would leave the file green on both shells (measured:
-    `FAKE_LANE_PROGRAM="/bin/bash"` with the tail deleted still passes all seven arms
-    that start a fake lane and wait on the census). `test_fleet_state` still pins the
+    `FAKE_LANE_PROGRAM="/bin/bash"` with the tail deleted still passes every arm
+    that starts a fake lane and waits on the census). ⛔ No count is given on
+    purpose: this said "seven arms", which was never right (the file has five
+    such tests, six `_wait_for_pi_cwd` sites among them), and a number here has
+    to be re-derived every time an arm is added — the same fragile count the
+    growth-reader ledger above just stopped asserting (#14948 review P2). If a
+    single arm needs naming, name it by its test, not by its ordinal.
+
+    `test_fleet_state` still pins the
     matcher (and the `-ww`) end-to-end, so the tail is kept as the true shape of a
     real lane rather than as something this fixture proves. If a future arm reads an
     UNSTUBBED census, the warning above becomes load-bearing again — do not delete the
