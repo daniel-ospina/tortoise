@@ -23148,13 +23148,30 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         assert "no leg row named it" in out, out
 
 
-#: Env keys that can hook the INTERPRETER or the SHELL a `run:` body uses, so a step carrying one
-#: exits 0 with the real command never running. A DENY-list, not an allow-list: a legitimate new
-#: variable never has to be re-cut here, and the hooks are named.
-_ENV_HOOKS = ("BASH_ENV", "PATH", "PYTHONPATH", "LD_PRELOAD", "ENV", "SHELLOPTS")
-
 #: The only `if:` forms that do not drop enforcement.
 _ALWAYS_FORMS = (None, "always()", "${{ always() }}")
+
+#: A `run:` body's shell is `bash -e {0}` unless `shell:` says otherwise, so these operators MAKE
+#: THE EXIT CODE something other than the command's: `||`/`&&`/`;` chain it, `|` hands the status to
+#: the last stage (there is no `pipefail`), and `&` backgrounds it so the step exits 0. Refusing the
+#: OPERATORS is what "one command" means; it is a property of the shape, so a legitimate argument
+#: change never re-cuts it.
+_SHELL_OPERATORS = ("||", "&&", ";", "|", "&")
+
+#: `env:` keys that hook the interpreter or the shell BEFORE the command runs. At the two jobs'
+#: own scope the rule is stronger and simpler — no `env:` at all — so this set governs only the
+#: WORKFLOW scope, where an allow-list is deliberate rather than a treadmill: enumeration fails
+#: OPEN on the next key, and `BASH_FUNC_<name>%%=() { exit 0; }` is a live bash hook whose name
+#: no deny-list of bare keys can hold without matching a PREFIX. A new key here is a security
+#: edit, not a routine one.
+_SAFE_WORKFLOW_ENV = frozenset(
+    {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
+)
+
+#: Writes that reach every LATER step in the job: `$GITHUB_ENV` sets variables for the rest of the
+#: job, `$GITHUB_PATH` prepends to `PATH`. Either one, written by a SIBLING step, puts a hook in
+#: front of the gate without the gate step itself changing.
+_ENV_AND_PATH_SINKS = ("$GITHUB_ENV", "$GITHUB_PATH")
 
 
 def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
@@ -23170,21 +23187,28 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
 
     The properties, and why each is a silent-green hole rather than tidiness:
 
-      * ONE command at FULL HISTORY. The ordering half compares the pre-registration's
-        add-commit against each evidence log's; on a `fetch-depth: 1` checkout the ancestor does
-        not exist, so the step reports UNPROVABLE rather than evaluating, and a `|| true` /
-        `; exit 0` / `&& …` tail makes the shell's exit code the one CI reads instead of the
-        gate's. The full-history checkout is the whole reason the step lives in this job.
-      * NO SILENCING KNOB anywhere above or on it. `BASH_ENV` is sourced by the non-interactive
-        bash every `run:` uses, a `PYTHONPATH`/`PATH`/`LD_PRELOAD` hook replaces the interpreter,
-        `if:` / `continue-on-error:` / `shell:` / `working-directory:` / `container:` each let
-        the command report success without running — and `python-ci-gate` is the ONE required
-        check, so a silenced aggregate certifies a red leg.
+      * ONE command at FULL HISTORY, GIVEN ITS BASE. The ordering half compares the
+        pre-registration's add-commit against each evidence log's, measured against the branch the
+        PR merges INTO. A `|| true` / `; exit 0` / `| tee` / `&` tail makes CI read the shell's
+        exit code instead of the gate's; a `fetch-depth: 1` checkout makes the ancestor not exist,
+        so the step reports UNPROVABLE; dropping `--base-ref` silently falls back to `origin/main`
+        (`tools/capstone_preregistration_check.py::resolve_base_ref`), which answers a different
+        question on a PR against another branch.
+      * NO SILENCING KNOB above, on, or BESIDE it. `BASH_ENV` is sourced by the non-interactive
+        bash every `run:` uses; `$GITHUB_ENV`/`$GITHUB_PATH` written by a SIBLING step reach the
+        gate just the same; `if:` / `continue-on-error:` / `shell:` / `working-directory:` /
+        `container:` each let it report success without running — and `python-ci-gate` is the ONE
+        required check, so a silenced aggregate certifies a red leg.
 
-    Non-vacuity is the deleted pin's own parametrization (`#9518`'s 46 cases, each measured to
-    leave the pre-fix pin green and to be refused by name); this file re-checks the two that a
-    digest was the only thing catching — an appended step on the aggregate (below, by count) and
-    an `env:` hook on either job (by `_ENV_HOOKS`).
+    Scope, stated honestly: a sibling step that writes an `exit 0` stub into `/usr/local/bin` is
+    NOT caught here — refusing it needs the whole-definition digest this file exists to retire. The
+    `$GITHUB_ENV`/`$GITHUB_PATH` route it would otherwise use IS refused below, so that bypass
+    costs a visible binary write in review.
+
+    Non-vacuity is measured, not claimed; 20 mutations were run against this test (each of the
+    operators, `continue-on-error`, `if: false` on both, `shell:`, step/job/workflow `env:` hooks,
+    `container:`, `fetch-depth: 1`, a deleted `--base-ref`, a sibling `$GITHUB_ENV` writer, and a
+    second invoking step) — every one RED, the unmutated workflow GREEN (`/tmp/nonvac.py` shape).
     """
     wf = _load_python_ci()
     jobs = wf["jobs"]
@@ -23200,14 +23224,20 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     run = str(gate_step.get("run") or "")
 
     assert "\n" not in run and "\\" not in run, (
-        "the capstone gate step must stay ONE command — a backslash continuation is a second command "
-        f"whose exit code CI reads instead of the gate's: {run!r}")
+        "the capstone gate step must stay ONE command — a backslash continuation is a second "
+        f"command whose exit code CI reads instead of the gate's: {run!r}")
     # `${{ … }}` spans are GITHUB expressions, not shell: the `|| 'main'` fallback in the
     # `--base-ref` argument is the one legitimate `||`, and it is evaluated before bash sees
     # anything. Strip the spans, then look for a shell operator on the bare command.
     bare = re.sub(r"\$\{\{.*?\}\}", "", run)
-    assert not any(tok in bare for tok in ("||", "&&", ";")), (
-        f"no shell operator may follow the gate command (`|| true`, `&& …`, `; exit 0`): {run!r}")
+    ops = sorted(tok for tok in _SHELL_OPERATORS if tok in bare)
+    assert not ops, (
+        "no shell operator may sit in the gate command — `|| true` masks the exit code, `; exit 0` "
+        f"replaces it, `| tee` hands it to the last stage (no `pipefail`), `&` backgrounds it: {ops} "
+        f"in {run!r}")
+    assert "--base-ref" in run and "github.base_ref" in run, (
+        "the gate must be TOLD its base: without `--base-ref` it falls back to `origin/main`, so a "
+        f"PR against another branch is measured against the wrong epoch: {run!r}")
     assert gate_step.get("if") in _ALWAYS_FORMS, (
         f"a false `if:` drops the gate silently; only {_ALWAYS_FORMS} keep it: {gate_step.get('if')!r}")
     assert set(gate_step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
@@ -23220,12 +23250,22 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
         f"`{gate_job_id}` must check out at `fetch-depth: 0` — on a shallow clone the ordering "
         f"half reports UNPROVABLE instead of evaluating: {[s.get('with') for s in checkouts]}")
 
-    for jid, job in (("workflow", wf), (gate_job_id, gate_job), ("python-ci-gate", jobs["python-ci-gate"])):
-        assert not job.get("defaults"), (
-            f"`{jid}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
-        hooks = sorted(set(job.get("env") or {}) & set(_ENV_HOOKS))
-        assert not hooks, f"`{jid}` carries a hook key at job scope: {hooks}"
-        assert not job.get("container"), f"`{jid}` must not run in a `container:` (it replaces the image)"
+    assert not gate_job.get("continue-on-error"), (
+        f"`{gate_job_id}` must not be continue-on-error: a failed gate would report success to "
+        "`python-ci-gate`, which is the one required check")
+    for step in gate_job.get("steps") or []:
+        sinks = sorted(s for s in _ENV_AND_PATH_SINKS if s in str(step.get("run") or ""))
+        assert not sinks, (
+            f"`{gate_job_id}` step {step.get('name')!r} writes {sinks} — that reaches every LATER "
+            "step, so a sibling can hook the gate's interpreter without touching the gate step")
+
+    assert not gate_job.get("defaults"), (
+        f"`{gate_job_id}` must carry no `defaults.run.*` — a `shell:` there swallows every exit code")
+    assert not gate_job.get("container"), (
+        f"`{gate_job_id}` must not run in a `container:` (it replaces the image)")
+    assert not gate_job.get("env"), (
+        f"`{gate_job_id}` must carry no job-scope `env:` at all: any key there sits above the gate "
+        f"and can hook its interpreter or shell: {sorted(gate_job.get('env') or {})}")
 
     aggregate = jobs["python-ci-gate"]
     assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
@@ -23234,9 +23274,25 @@ def test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced():
     step = aggregate["steps"][0]
     assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
         f"the aggregate step may carry NO silencing key: {sorted(step)}")
-    hooks = sorted(set(step.get("env") or {}) & set(_ENV_HOOKS))
-    assert not hooks, f"the aggregate step carries a hook key: {hooks}"
+    assert step.get("if") in _ALWAYS_FORMS, (
+        "the aggregate's ONE step must run unconditionally — a step-level `if: false` skips it and "
+        f"the job still concludes success: {step.get('if')!r}")
+    assert not step.get("env"), (
+        f"the aggregate step must carry no `env:` - a `BASH_ENV`/`PATH` hook there exits 0 with "
+        f"the sweep never running: {sorted(step.get('env') or {})}")
+    assert not aggregate.get("env"), (
+        "`python-ci-gate` must carry no job-scope `env:` either — the aggregate is the ONE required "
+        f"check, so a `BASH_ENV`/`PATH` key at ITS scope is the same false PASS: {sorted(aggregate.get('env') or {})}")
+    assert not aggregate.get("defaults") and not aggregate.get("container"), (
+        f"`python-ci-gate` must carry no `defaults.run.*` and no `container:`: {sorted(aggregate)}")
 
+    assert not wf.get("defaults") and not wf.get("container"), (
+        "the workflow must carry no `defaults.run.*` and no `container:` — both apply to the "
+        f"aggregate too: {sorted(k for k in ('defaults', 'container') if wf.get(k))}")
+    extra = sorted(set(wf.get("env") or {}) - _SAFE_WORKFLOW_ENV)
+    assert not extra, (
+        "a workflow-scope `env:` key reaches the gate step; the allowance is an ALLOW-list because "
+        f"a deny-list fails open on the next key: {extra}")
 
 
 def test_required_gate_covers_the_long_legs():
