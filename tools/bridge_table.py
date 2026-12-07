@@ -92,6 +92,12 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15147 S9 (owner-approved 2026-12-04): the read-only, decision-scoped
+    # ranking. It is on the target for the reason it cannot be a MODE of an
+    # existing target: `check_confidence` PERSISTS (its `recompute` arm writes
+    # posteriors), so a contract that writes nothing cannot live on it. This is
+    # the one name added since #3540.
+    "rank_options",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -123,6 +129,8 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── Decision ranking → rank_options (#15147 S9) ──────────────────
+    "tortoise_rank_options": "rank_options",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",

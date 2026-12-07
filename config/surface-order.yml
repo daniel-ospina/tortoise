@@ -317,10 +317,18 @@ family_rank:
 #                         row from the move, and the total falls by exactly the archived one.
 # ⛔ `link`, `find`, `delete` and `trace` are unmoved, and that is the derivation's
 # own output rather than a hand-count: the nine retired rows simply do not derive them.
+#   · `fetch` 5 -> 6   (#15147 S9) — this is the one move in this table's history that ADDS a
+#                         row rather than removing one: `tortoise_rank_options` is a new
+#                         advertised tool, and it derives `fetch` (it is a read — it returns an
+#                         ordering, and it writes nothing). Every other keyword is unmoved, so
+#                         the total rises by exactly the added one. The addition is
+#                         owner-approved and recorded in `docs/product/canonical-mcp-tools.md`;
+#                         the growth pin in `config/surface-manifest.yml` was raised in the same
+#                         change, deliberately.
 # Recorded deliberately, per the rule above: the distribution moved WITH the registry, and a
 # re-cut that left this table alone would turn the AC13 check off instead of re-basing it.
 baseline_counts:
-  fetch: 5
+  fetch: 6
   create: 4
   list: 1
   check: 4

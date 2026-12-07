@@ -16,7 +16,7 @@ aboutObjects: [tortoise-mcp, tortoise-sdk]
 ## The vision, in one paragraph
 
 **A developer should be able to read our entire surface in a sitting and know what to call.**
-Today they cannot: the MCP server serves **109 tools** (27 of them advertised, 82 retired shims — the `graph_overview`
+Today they cannot: the MCP server serves **110 tools** (28 of them advertised, 82 retired shims — the `graph_overview`
 container retired five names into one, #4282 Phase 3.2 deleted five `run_onboarding` tools, the
 batch-1 archives of #11609 removed four no-destination tools, #11609 Phase 2's READ/QUERY
 containers retired nine more, its WRITE/MUTATE containers retired fourteen more into six, its
@@ -79,7 +79,7 @@ leaves the response unchanged is **not** a gate failure, but must be recorded.
 
 ## The reconciliation — MCP 91 → 27
 
-> Every figure below is the MERGED surface (**27 live + 82 retired shims = 109 served**), not either
+> Every figure below is the MERGED surface (**28 live + 82 retired shims = 110 served**), not either
 > wave's own measurement: the vision started at **99**, the five `run_onboarding` deletions removed
 > five (#4282 Phase 3.2, 81 → 76 advertised), the `graph_overview` container added one served name
 > while retiring five (#4282, 76 → 72 advertised), #11609 batch 1 archived four no-destination
@@ -127,15 +127,15 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 
 | | |
 |---|---|
-| Registry tools | **109** |
-| Absorbed into the 27 MCP targets | **109** |
+| Registry tools | **110** |
+| Absorbed into the 28 MCP targets | **110** |
 | Absorbed into a builder-only SDK method (not on the MCP) | **0** |
 | Tenancy (SDK/REST only) | **0** |
 | Retired | **0** |
-| MCP target tools | **27** |
+| MCP target tools | **28** |
 
-**The four bucket rows sum to 109.** (The last row is the target *surface*, not a bucket —
-27 targets received those 109 absorbed tools many-to-one, so it is not part of the sum.)
+**The four bucket rows sum to 110.** (The last row is the target *surface*, not a bucket —
+28 targets received those 110 absorbed tools many-to-one, so it is not part of the sum.)
 
 > ✅ **These bucket rows are the GENERATED split, not a hand cut.** They are read out of
 > `docs/product/bridge-table.md`'s headline by
@@ -144,8 +144,9 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 > rather than a silent drift. The note that used to sit here — that the split had **no generator**
 > and so could not be re-derived without re-bucketing by hand — is false: the generator emits
 > exactly this split.
-> What the counts are OVER: the **served** registry, i.e. the **27** live tools plus the **82**
-> retired-forward names that still answer through the #3883 shim (27 + 82 = the 109 above). Those
+> What the counts are OVER: the **served** registry, i.e. the **28** live tools plus the **82**
+> retired-forward names that still answer through the #3883 shim (28 + 82 = the 110 above; the 28th
+> is `tortoise_rank_options`, added by #15147 S9). Those
 > two halves are what #11609's door-retirement waves and its confidence-arms wave moved (55 live /
 > 53 retired shims before any of them), so read them from
 > this tree, not from an earlier wave's arithmetic. `Retired: 0` is the no-destination sense
@@ -168,7 +169,7 @@ to 67 live + 30 retired shims (97 served at that wave): the SOURCES/MINE/SESSION
 approved names in and retired SEVEN advertised ones into them (#3883 keeps every retired
 name answering, which is why the served count RISES while the advertised count falls).
 Composed at this head with lane B (#4282's WRITE/MUTATE wave, which landed on `main` first), the
-same population reads **27 live + 82 retired shims = 109 served** — measured off the merged
+same population reads **28 live + 82 retired shims = 110 served** — measured off the merged
 registry, not added by hand (`tools/bridge_table.py --check` reports 109 registry tools). The
 door-retirement waves move the SPLIT only: seven advertised doors left the surface in #13052's
 wave, two more in #11609 lane P1 and two more again in #11609 P2's confidence-arms wave, and
@@ -199,7 +200,7 @@ advertised — a SPLIT move only, so the population holds at 112; then #11609 la
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
 112 -> 109:
-**27 live + 82 retired shims = 109 served** — the figures the table above records, the
+**28 live + 82 retired shims = 110 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives.
 (#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, so the
 advertised half is the owner's approved **27** — the target, reached.) Every

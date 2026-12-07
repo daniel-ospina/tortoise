@@ -46,7 +46,7 @@ WHAT `check` DOES NOT PROVE — APPROVAL IS NOT MACHINE-CARRIED
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
@@ -326,7 +326,7 @@ _PROVENANCE_RECORD = """\
 
 
 MANIFEST_HEADER = (
-    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
+    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
     "#\n"
     "# ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface\n"
     "# as it exists today (`counts.sdk_public_methods`, derived \u2014 never typed into a comment)\n"    "# because the required `surface-guard` job compares the live class against them and is run\n"
@@ -350,6 +350,15 @@ MANIFEST_HEADER = (
     "# deliberate, reviewable act in the approving PR \u2014 so a re-cut over a grown surface\n"
     "# cannot be green by construction.\n"
     "#\n"
+    "#\n"
+    "# RAISED 27 \u2192 28 (tools) on 2026-12-05 by #15147 S9, the batch that ADDED\n"
+    "# `tortoise_rank_options` \u2014 the read-only, decision-scoped ranking. This is a DELIBERATE\n"
+    "# raise, not a re-cut artifact: the tool exists because the contract it serves CANNOT live\n"
+    "# on `tortoise_check_confidence` (that tool persists; this one writes nothing), and the\n"
+    "# owner approved the addition on #15147 (2026-12-04), recorded as the fourth entry in\n"
+    "# `docs/product/canonical-mcp-tools.md`. The pin moves WITH the approved target, 27 \u2192 28;\n"
+    "# every rule below still applies, including the one this raise must not be used to relax \u2014\n"
+    "# slack above the live surface is a false PASS waiting to happen.\n"
     "#\n"
     "# LOWERED 28 \u2192 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED\n"
     "# `tortoise_ingest` \u2014 the LAST door outside the approved 27. The door could not leave\n"
@@ -1112,7 +1121,7 @@ def read_approval(path: Path | None = None) -> dict:
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 

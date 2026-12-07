@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment; it was 26)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 28 as of the 2026-12-04 #15147 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -78,7 +78,8 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count is 27** (it was 26), because the two retired
+moves the other way: the **MCP target count was 27** at that ruling (26 before it; 28 since
+#15147, see the 2026-12-04 amendment below), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -471,13 +472,51 @@ need an archive batch rather than a forward pointer
 (`docs/architecture/11609-STRUCTURAL-BLOCKERS.md` §1.4/§1.6). status: unchanged (the surface
 remains the approved one) · principal: daniel-ospina · date: 2026-11-20.
 
+**Amended 2026-12-04** (owner surface approval on **#15147**, **PR #15520**): the served tool
+surface follows the design of record for the decision process and its options
+(`docs/plans/2026-12-03-decision-process-and-options.md`) — a decision **is** an event with a
+lifecycle, its options are **entities**, and ranking is a **read-only scenario**. **One tool is
+ADDED and three are RESHAPED in place; no name is retired**, so the retired population is unchanged
+at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 28** (it was 27).
+This change moved the live surface 27 → 28 and left the served population at 110 rows.
+
+`tortoise_rank_options(decision)` is the 28th and the only addition, and it is its own tool rather
+than a mode of `tortoise_check_confidence` for one reason: **that tool persists** (`recompute=True`
+writes posteriors) and this one **writes nothing** — no posterior, no edge message, no journal
+record, no dirty flag — so a non-writing contract cannot live on a writing tool. It refuses anything
+that is not a decision (`eventKind: decision`) by name, ranks that decision's options with
+`TortoiseEP.scenario()` over the committed neighbourhood plus that decision's drafts, and puts a
+**mandatory `basis`** on every row (the number came from a scenario, and the marker says which state
+it stood on) so a what-if cannot be read as stored confidence. It declares `risk="read"`.
+
+`tortoise_write_question` writes entity options instead of `pointKind: "option"` Points: a new
+defaulted `option_entities` list names existing ids (a *use* decision — nothing is minted), and when
+it is omitted one draft `WorkItem` entity per description is created (a *do* decision, the common
+one); each option joins the menu through the one participation predicate `consideredIn` (#15173),
+and the reply is `{decision_id, outcome, option_ids, evidence_ids}`.
+
+`tortoise_record_decision` keeps its `humanApproval` Event, its `approvedBy` fan-out and its
+Beta(10,1) prior, and **stops creating the decision Point** — `decision_point_id` stays in the reply,
+valued `None`, because dropping the key is a different (breaking) change from making it null.
+`tortoise_belief_timeline` serves **concluded decision Events** (`endedAt` set **and** an outcome
+recorded, `aboutObject`-linked to the topic, oldest first, `limit` a newest-end window) instead of
+`pointKind: "decision"` Points; its parameters and its `{"result": […]}` envelope are unchanged.
+
+The descriptions of all four are inside the 300-character budget #9660 implies (every connecting
+agent re-reads the tool list every session), pinned by `tests/test_tool_registry.py`.
+
+- `tortoise_write_question` — **CHANGED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
+- `tortoise_record_decision` — **CHANGED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
+- `tortoise_belief_timeline` — **CHANGED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
+- `tortoise_rank_options` — **ADDED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
+
 **Composed at this head — ALL THREE waves.** The records above describe waves that are now on the
 SAME tree, so they COMPOSE rather than replace one another, and no single wave's number is the
 answer (each was measured on its own base). They retire DISJOINT door sets — the READ/QUERY
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **27 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -489,11 +528,12 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15147-surface wave's +1
+  (the only term in this chain that ADDS a row rather than retiring one) = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **109** rows (27 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (109 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 109` — and `surface_manifest.py check` re-derives the 27/82 split.
+  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -513,7 +553,7 @@ name — so the composed surface is:
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 27**, not the served 109, so it cannot total a served population;
+  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110

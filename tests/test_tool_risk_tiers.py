@@ -179,8 +179,11 @@ class TestTheRiskAxis:
         # ⛔ #14919: 110 -> 109 — `tortoise_ingest` (tier `write`) ARCHIVED, so it leaves the
         # SERVED census and the WRITING half; the READING half is untouched at 55. Same
         # arithmetic as the two archives above, third time.
-        assert len(reading) == 55, sorted(reading)
-        assert len(served()) == 109, sorted(e.name for e in served())
+        # ⛔ #15147 S9: 109 -> 110 — the FIRST entry in this chain that ADDS a row rather
+        # than removing one. `tortoise_rank_options` is tier `read` (it returns an ordering
+        # and writes nothing), so BOTH halves move: served +1, reading 55 -> 56.
+        assert len(reading) == 56, sorted(reading)
+        assert len(served()) == 110, sorted(e.name for e in served())
 
     def test_the_destructive_set_is_pinned_by_name(self):
         """`destructive` means "removes or overwrites user-authored state".
