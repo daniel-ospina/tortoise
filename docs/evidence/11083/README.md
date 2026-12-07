@@ -59,9 +59,16 @@ RULE only, because only a computed cell may carry a count.
 | | before #11083 | after #11083 | at this stamp |
 |---|---|---|---|
 | `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **40** |
-| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them without endpoints) |
+| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them binding no mechanism and no kind pair) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without endpoints, and `competesWith` became declaration-only) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without kind endpoints, and `competesWith` became declaration-only) |
+
+⚠️ **The three verdict rows count the 43 `relations[]` rows only**, while `declared
+population` counts **49** rows over BOTH surfaces: the census's `verdicts` filters
+`surface == "relations"` (`tools/pack_relation_census.py`). Over all 49 rows it is
+**46 `writable` / 3 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `40 + 3 = 43` against the `49`
+two rows below it as a gap.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -75,7 +82,7 @@ the row's own write path invoked, the graph read back):
 | `none` | 3 | `pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options` — `declaration-only`, reason printed in the row |
 
 ⚠️ **A census that asked only "written?" would report 46/49 and hide that the
-direct Object→Object class is 9/49 and that 37 rows are operator bridges.**
+direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 37 rows are operator bridges.**
 That is the whole argument for the three-way column.
 
 **Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written

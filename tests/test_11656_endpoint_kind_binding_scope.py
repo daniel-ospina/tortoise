@@ -14,16 +14,20 @@ produced the same way: asserted from a partial reading instead of re-measured.
   * "`fromKind`/`toKind` are acted on in exactly one place" — there are **four** production readers (the
     fourth — `pack_hierarchy._matching_row` + `_binding` — is the pair→writer resolver §5.5 says to reuse,
     not rebuild).
-  * "a `create_edge`-only pin leaves 31 untested" — 2 declarations also bind the structural path, so 33
+  * "a `create_edge`-only pin leaves 31 untested" — 3 declarations also bind the structural path
+    (`hasPart`, `dependsOn`, and `ownedBy` since `#11001`), so 37
     (this line read "31 → 30" before `main` added three). ⛔ The kind-bearing POPULATION is not restated
     here: it moves with every pack declaration (#15195 moved it again) and the census artifact is its
     graded home.
 
 The assertions below read `packs/*/manifest.yaml` directly (offline: no graph, no SDK construction, no
 network; the pack registry is loaded from `packs/`), so the SHAPE they grade — the mechanism set, the
-routing, the kind/axis map — reds here rather than rotting in prose. ⛔ The aggregate COUNTS are not
+routing, the kind/axis map — reds here rather than rotting in prose. ⛔ The population TOTALS
+(declared / kind-bearing / per-axis partition) are not
 restated: they move with every pack declaration, and their graded home is
-`docs/evidence/11083/pack-relation-census.json` (held to a live re-derivation). This is the "dogfood the
+`docs/evidence/11083/pack-relation-census.json` (held to a live re-derivation). What reds here is the
+SHAPE — which includes enumerating WHICH declarations are involved (the 6 shipped hierarchies, the
+predicates that repeat), because that identity is the shape. This is the "dogfood the
 repo's own declared relations" pin the brief's CI shape asks for.
 
 It also pins the three DEFECTS the review found in the docs themselves — all are cheap, mechanical, and would
