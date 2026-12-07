@@ -908,8 +908,9 @@ def _superseded_below_successor(ann: list[dict], *,
     as exhaustive without checking the carrier. (Two former residents are CLOSED:
     the ``:Subject`` arm, which has its own bullet above, and the ``:Object``
     NAME carrier — those rows ride the ``_tortoise_fts_query`` served-page bullet.)
-      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
-        ``properties(p)`` rows, no carrier dict at all.
+      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — ``properties(p)``
+        rows projected to the wire shape (the vector family removed, #15429), no
+        carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
         ``_tortoise_fts_query`` (``sdk.py:47985`` and ``sdk.py:48096``, the
         ``#13557`` routing DECISIONS being ``sdk.py:47507-47529`` /
