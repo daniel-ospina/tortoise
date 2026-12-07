@@ -108,8 +108,10 @@ DURABLE_ROW = {"id": "k-paste", "name": "agent key", "key_prefix": PASTED_KEY[:1
 # sources" card INSTEAD of the grid — so any spec that asserts the grid must
 # SERVE a projection. `fork` is deliberately ABSENT: the re-entry door then
 # resumes ON the fork card (`resumeStep` → step 1, #2005) and `_walk_to_connect`
-# reaches the connect step. `github_connected` is false so the done screen's
-# incomplete-setup variant ("GitHub was not connected") is the one asserted.
+# reaches the connect step. `github_connected` is false so the done screen CAN be
+# checked for the ABSENCE of the deleted incomplete-setup variant ("GitHub was not
+# connected" — #14907 wave 3 removed it: a data source must never be reported on a
+# page that is not about it).
 GRID_PROJECTION = {"org_id": "team_o", "status": "active",
                    "onboarding_complete": False, "completed_steps": [],
                    "session_recording": False, "github_connected": False}
@@ -650,33 +652,37 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # connection (blocking an opt-in wizard is worse than a partial state), so
     # it is the control that advances here.
     page.get_by_role("button", name="Continue →", exact=True).click()
-    # STEP 4: done — the wizard REPORTS what the server observed; NO
-    # `harness-connected` write and NO onboarding_complete PATCH (the node's
-    # gate owns completion; accept-and-drop).
-    # #2912 (PR-gate UX): the <h1> names the state, never "You're all set" —
-    # the opposite — directly above the not-connected body. #14907: BOTH
-    # observation strings are deleted; the heading states the outstanding ACTION
-    # and (this fork) the harness it is outstanding IN.
-    expect(page.locator(".welcome-title")).to_have_text(
-        "Finish connecting in Claude Code", timeout=10_000)
-    # #3428/#2937 (lane B3, review cycle 1 P1-2): the old paused body
-    # ("…your agent isn't connected yet") was deleted with the human writer;
-    # retarget the surviving copy on the VISIBLE final screen.
-    # #3428 (lane B3, review cycle 2 P0-1): scope to `div.done` — the wizard
-    # progress crumbs render `<span class="wizard-step done">` per completed
-    # step, so the bare `.done` selector is ambiguous (strict-mode violation).
-    # #14907: the not-observed body was reworded with the rest of the negative
-    # vocabulary — it names what is outstanding instead of the internal fact.
-    # #14907: the not-observed sentence NAMES the established pick, so a walk
-    # that chose Claude Code reads "We haven't seen Claude Code call Tortoise
-    # yet" (the neutral "your agent" is the no-picker arm — see the unsure-fork
-    # test). One regex pins the sentence on both arms without re-deriving it.
-    expect(page.locator("div.done")).to_contain_text(
-        re.compile(r"We haven't seen .+ call Tortoise yet"), timeout=10_000)
-    # the done step's exit (wizardComplete) — scoped: the header carries its own
-    # exit ("Open my dashboard →"). No longer a same-named twin — review cycle 1
-    # (P2-6): the done button was renamed to "Go to dashboard".
-    page.locator(".wizard-actions").get_by_role("button", name="Go to dashboard").click()
+    # STEP 4: done — NO `harness-connected` write and NO onboarding_complete
+    # PATCH (the node's gate owns completion; accept-and-drop).
+    # ⛔ #14907 WAVE 3 (DECISION 12): the last page is a SUCCESS SCREEN. Its
+    # heading is one string in every connection state ("Finish connecting in
+    # Claude Code" and both observation phrases are gone), and its body is the
+    # owner's prompt plus ONE control. This walk reaches it with nothing
+    # connected and must read the same page — that is the point of the change:
+    # the connection is reported on the HARNESS step now, not here.
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
+    expect(page.locator(".welcome-lede")).to_have_text(
+        "Try giving this prompt to your agent", timeout=10_000)
+    done = page.locator("div.done")
+    # the owner's prompt, VERBATIM, in the block the copy button copies
+    expect(done.locator(".wizard-prompt-text")).to_contain_text(
+        "Let's use Tortoise Decide skill to determine what we should prioritize over the next two weeks.",
+        timeout=10_000)
+    expect(done.locator(".wizard-prompt-text")).to_contain_text(
+        "Store the relevant business context, evidence and decision rationale in Tortoise "
+        "so we can build on them in future sessions.")
+    # exactly ONE control, and it is the copy
+    expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 1, \
+        "#14907: the last page carries exactly ONE control (the copy) — the owner rejected the rest"
+    # and none of the deleted reporting
+    done_text = done.inner_text()
+    for gone in ("We haven't seen", "GitHub was not connected", "Finish connecting",
+                 "Open Setup guide", "Go to dashboard"):
+        assert gone not in done_text, f"#14907 wave 3 deleted this from the last page: {gone!r}"
+    # The only exit is the header's ("Open my dashboard →") — the done step's own
+    # "Go to dashboard" / "Open Setup guide" buttons were owner-rejected.
+    page.locator("header").get_by_role("button", name="Open my dashboard →").click()
 
     # #2494: account menu expansion — after the dashboard loads ("Overview loaded"
     # status), click the account menu trigger and verify both labeled sections
@@ -775,8 +781,18 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     # Continue does not block on an incomplete connection and reaches done.
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
-    # the incomplete-setup variant names what did not finish (GitHub unconnected)
-    expect(page.locator("div.done")).to_contain_text("GitHub was not connected", timeout=10_000)
+    # ⛔ #14907 WAVE 3: the incomplete-setup variant is DELETED. It printed
+    # "GitHub was not connected, so issue and document indexing will start once
+    # the connection completes" UNCONDITIONALLY whenever the Organization's GitHub
+    # flag was off — including for a user who never opened the GitHub tile, on the
+    # one page that is not about data sources (owner-rejected). Assert its absence
+    # at both grains: the text and the gating flag.
+    expect(page.locator("div.done")).not_to_contain_text("GitHub was not connected", timeout=5_000)
+    # …and the page is the success screen: the one line is the HEADER lede (the
+    # page's title + sentence), the body is the prompt block.
+    expect(page.locator(".welcome-lede")).to_have_text(
+        "Try giving this prompt to your agent", timeout=5_000)
+    expect(page.locator("div.done")).to_contain_text("Decide skill", timeout=5_000)
 
 
 def test_coming_soon_modal_dialog_contract_and_skip_reaches_done(page: Page) -> None:
@@ -1291,30 +1307,20 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # VISIBLE final screen. review cycle 6 (item 2): the deleted observation
     # phrase was also text inside the sr-only step announcement (clipped, not
     # display:none), so an unscoped `body` assertion would still pass if only the
-    # `.done` body reverted to the deleted "Your agent is connected — it files
-    # your decisions and findings…" claim.
-    # #14907: both observation phrases are deleted; the heading names the
-    # outstanding ACTION and the harness it happens in (`_walk_to_connect` picks
-    # Claude Code, so this is the self fork with an established pick).
-    expect(page.locator(".welcome-title")).to_have_text(
-        "Finish connecting in Claude Code", timeout=10_000)
-    expect(page.locator("div.done")).to_contain_text(
-        re.compile(r"We haven't seen .+ call Tortoise yet"))
-    assert "Your agent is connected" not in page.locator("div.done").inner_text(), \
-        "#3428: the final screen rendered the connection claim with nothing connected"
+    # `.done` body reverted to a connection claim.
+    # ⛔ #14907 WAVE 3 (DECISION 12): the page makes NO connection claim at all any
+    # more — heading, sentence and capture claim are all deleted — so this control
+    # now asserts the STRONGER property: the same success screen renders whether or
+    # not anything connected, and nothing on it reports the server's observation.
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
+    done_text = page.locator("div.done").inner_text()
+    for claim in ("Your agent is connected", "is capturing your agent",
+                  "We haven't seen", "Finish connecting"):
+        assert claim not in done_text, \
+            f"#14907 wave 3 deleted this claim from the last page: {claim!r}"
+    expect(page.locator("div.done")).to_contain_text("Copy the prompt", timeout=5_000)
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
         f"#3428: the connect step's advance must NOT write the harness-connected checkpoint: {cap['checkpoint']}"
-    # review cycle 1 (P2-5), corrected in cycle 4 (item 5): this file never
-    # reports `harness-connected` — the route serves GET /v1/onboarding/state
-    # from `onboarding_projection`, which DEFAULTS to None and so fulfils the
-    # pre-existing 401 fall-through (an explicit handler, not an unmocked call),
-    # and the checkpoint mock always answers completed_steps: []. The Connected
-    # branch is therefore unreachable here — this line can only catch the
-    # present-tense sentence leaking OUTSIDE it. The branch-gated claim is
-    # pinned structurally in wizardConnectTripwire.test.js
-    # (doneCaptureClaim === 'present').
-    assert "is capturing your agent" not in page.locator("div.done").inner_text(), \
-        "#3428: the present-tense capture sentence must not leak outside the Connected branch"
     page.locator("header").get_by_role("button", name="Open my dashboard →").click(timeout=15_000)
     _expect_left_wizard(page)
     assert page.locator("[role=dialog]").count() == 0, \
@@ -1324,10 +1330,15 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
 
 
 def test_owner_wizard_complete_exit_after_mint_is_modal_free(page: Page) -> None:
-    """#2710 (both exit paths): the SECOND wizard exit (`wizardComplete`, the
-    done step's ".wizard-actions" button — the path an owner actually takes
-    after minting) must also clear the shared modal. The header escape is
-    covered above; a leak on this path would otherwise ship untested."""
+    """#2710 (both exit paths): the wizard exit on the path an owner actually takes
+    after minting must clear the shared modal.
+
+    ⛔ #14907 WAVE 3: there is only ONE exit now. DECISION 12 deleted the last
+    page's own "Go to dashboard"/"Open Setup guide" buttons, and the header's
+    "Open my dashboard →" (`wizardComplete`) is the only way out of the wizard.
+    This journey therefore still exercises the case it was written for — a mint
+    inside the connect step, an advance to the last page, then the exit — and a
+    leak here would ship untested, exactly as before."""
     _seed_cookie(page, "u-owner-exit")
     _wire(page, role="owner")
     _walk_to_connect(page)
@@ -1335,12 +1346,9 @@ def test_owner_wizard_complete_exit_after_mint_is_modal_free(page: Page) -> None
     _advance_connect_to_data_sources(page)
     # #3513: the connect skip lands on the Data-sources step; take its Skip.
     _skip_data_sources_to_done(page)
-    # #2912 (PR-gate UX): the advance clears `wizardPaused`, and #14907 gives the
-    # heading ONE arm for both — it states the outstanding ACTION, never an
-    # observation about the server, so the old paused wording is gone.
-    expect(page.locator(".welcome-title")).to_have_text(
-        "Finish connecting in Claude Code", timeout=10_000)
-    page.locator(".wizard-actions").get_by_role("button", name="Go to dashboard").click(timeout=15_000)
+    # #14907 wave 3: the last page is the success screen in every state.
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
+    page.locator("header").get_by_role("button", name="Open my dashboard →").click(timeout=15_000)
     _expect_left_wizard(page)
     assert page.locator("[role=dialog]").count() == 0, \
         "#2710: the wizardComplete exit leaked the shared key-create modal"
@@ -1724,16 +1732,17 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     # unscoped body — the step label also lives in the sr-only step
     # announcement, so a body-wide assertion cannot falsify a `.done`-body
     # regression.
-    # #14907: both observation phrases are deleted; the heading names the
-    # outstanding ACTION and the harness it happens in (this walk picked `surface`).
-    expect(page.locator(".welcome-title")).to_have_text(
-        f"Finish connecting in {surface}", timeout=10_000)
-    expect(page.locator("div.done")).to_contain_text(
+    # ⛔ #14907 wave 3: the last page no longer NAMES the harness (DECISION 13:
+    # "the done step no longer names a harness at all"), and no longer reports the
+    # observation — so this key-less walk asserts the success screen and the
+    # untouched checkpoint, which is the #2937 claim the test exists for.
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
+    expect(page.locator("div.done")).not_to_contain_text(
         re.compile(r"We haven't seen .+ call Tortoise yet"))
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
         f"#2937/#3428: a key-less advance must NOT write the checkpoint: {cap['checkpoint']}"
-    expect(page.locator(".wizard-actions").get_by_role(
-        "button", name="Go to dashboard")).to_be_visible(timeout=10_000)
+    expect(page.locator("div.done").get_by_role(
+        "button", name="Copy the prompt")).to_be_visible(timeout=10_000)
 
 
 def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
@@ -2186,105 +2195,44 @@ def _advance_to_done(page: Page) -> None:
     _skip_data_sources_to_done(page)
 
 
-def test_connected_screen_states_capture_in_present_tense_on_an_observed_receipt(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 2 P2-2a): a per-harness capture
-    RECEIPT is the only state in which the owner-approved present-tense sentence
-    is truthful. Runtime-proven here (it was source-pinned before)."""
-    _seed_cookie(page, "u-b3-receipt")
-    _wire(page, role="owner",
-          onboarding_projection=_connected_projection(receipt="claude"))
-    _walk_to_connect(page)
-    _advance_to_done(page)
-    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
-    done = page.locator("div.done")
-    expect(done).to_contain_text("Connected", timeout=10_000)
-    expect(done).to_contain_text("Tortoise is capturing your agent's sessions.")
-    assert "will capture your agent's sessions" not in done.inner_text(), \
-        "a receipt must yield the PRESENT tense, never the future one"
+def test_done_page_is_one_success_screen_across_every_capture_projection(page: Page) -> None:
+    """#3428/#2937 (lane B3) → #14907 WAVE 3 (DECISION 12).
 
+    The four tests this replaces proved the last page's DERIVED capture sentence:
+    present tense on a per-harness receipt, future tense (naming the per-machine
+    opt-in) after an install probe, the honest "No sessions yet" when neither was
+    observed, and silence for a leaf with no capture install path.
 
-def test_connected_screen_states_capture_in_future_tense_after_an_install_probe(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 2 P2-2b), corrected by #3782: capture
-    available, NO receipt, but an install PROBE was observed server-side. The
-    probe is exactly what makes the future tense honest — the screen states what
-    WILL happen, must NOT print the present-tense sentence, and must NOT claim
-    the honest "No sessions yet" state (the install was observed)."""
-    _seed_cookie(page, "u-b3-no-receipt")
-    _wire(page, role="owner", onboarding_projection=_connected_projection(probe="claude"))
-    _walk_to_connect(page)
-    _advance_to_done(page)
-    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
-    done = page.locator("div.done")
-    expect(done).to_contain_text("Connected", timeout=10_000)
-    # #3661: claude's hook seam is gated on the machine opt-in, so the future
-    # tense must NAME the opt-in it still requires — the bare promise is only
-    # honest for seams whose install IS the opt-in (pi). The STEM plus the
-    # opt-in clause is asserted rather than the whole sentence: the branch and
-    # the condition are this test's contract, exact copy is the snapshot's.
-    expect(done).to_contain_text("Tortoise will capture your agent's sessions")
-    expect(done).to_contain_text(
-        "once this machine opts in (export TORTOISE_CAPTURE=1)")
-    assert "Tortoise is capturing your agent's sessions." not in done.inner_text(), \
-        "no receipt means the present-tense claim is false"
-    # #5450: asserted against the CURRENT honest wording, not a retired one — a
-    # negative assertion on a string that no longer exists anywhere would pass
-    # vacuously and stop catching this at all. #14907 stage 4 retired
-    # "not yet observed" in favour of `No sessions yet`, so THAT is what this
-    # negative now asserts (the label table the done screen reads is the same
-    # one the rows read — one declaration).
-    assert "No sessions yet" not in done.inner_text(), \
-        "#3782/#5450: an observed install probe means the server DID observe the install — the nothing-observed label is false"
+    DECISION 12 deletes that sentence, so the tests would now be asserting a
+    surface that no longer exists — the coverage moves with the behaviour, to the
+    HARNESS step's status strip (`harnessConnectionEvidence`), and this test keeps
+    what the old four jointly guaranteed in the direction that still matters:
+    the same success screen renders on every one of those projections, and NO
+    capture claim leaks back onto it. That is the falsifiable form of "this page
+    reports nothing", and it fails loudly if any of the deleted sentences returns.
 
-
-def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page: Page) -> None:
-    """#3782: the live defect. `harness-connected` (a real server-observed
-    connection) with recording ON but NEITHER an install probe NOR a capture
-    receipt must not promise a capture the server never observed. The screen
-    states the honest "No sessions yet" (#14907's plain words for the same
-    state, shared with the Settings rows) — and neither the present- nor the
-    future-tense sentence."""
-    _seed_cookie(page, "u-b3-no-probe-no-receipt")
-    _wire(page, role="owner", onboarding_projection=_connected_projection())
-    _walk_to_connect(page)
-    _advance_to_done(page)
-    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
-    done = page.locator("div.done")
-    expect(done).to_contain_text("Connected", timeout=10_000)
-    expect(done).to_contain_text("No sessions yet")
-    text = done.inner_text()
-    assert "Tortoise is capturing your agent's sessions." not in text, \
-        "#3782: no receipt — the present-tense claim is false"
-    # #3661: the future-tense STEM (no trailing period) is asserted absent, so
-    # the pin still catches the opt-in-gated wording the screen now renders —
-    # the old full-sentence form only matched the pre-#3661 copy and would
-    # wave through a leaked promise.
-    assert "Tortoise will capture your agent's sessions" not in text, \
-        "#3782: no probe — the future-tense promise is not server-observed"
-
-
-def test_keyless_no_capability_leaf_prints_no_capture_sentence(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 2 P2-2c): Claude Web has
-    `HARNESS_CAPTURE_SUPPORT === false` (no live install path), so even a
-    server-observed connection prints NO capture sentence — present or future."""
-    _seed_cookie(page, "u-b3-web")
-    _wire(page, role="member",
-          onboarding_projection=_connected_projection(receipt="claude-web"))
-    _walk_to_connect(page)
-    page.get_by_role("button", name=re.compile("Claude Web")).click()
-    page.get_by_role(
-        "button", name=re.compile(r"I've connected it — Continue")).click()
-    # #3513: the keyless advance lands on the Data-sources step; take its Skip.
-    _skip_data_sources_to_done(page)
-    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
-    done = page.locator("div.done")
-    expect(done).to_contain_text("Connected", timeout=10_000)
-    text = done.inner_text()
-    # review cycle 3 (P2-1): assert the STEM shared by BOTH tenses — the
-    # present-tense sentence carries "capturing your agent's sessions" and the
-    # future-tense one "capture your agent's sessions", so a future-tense leak
-    # used to stay green under the present-only pin.
-    assert "your agent's sessions" not in text, \
-        f"#3428: a leaf with no capture install path must print no claim, present or future: {text}"
+    (Runtime-proven here because main.jsx is JSX and cannot be imported by the
+    JS suite; `captureStatus.test.js` pins the evidence predicate itself.)"""
+    projections = [
+        ("u-w3-receipt", _connected_projection(receipt="claude")),
+        ("u-w3-probe", _connected_projection(probe="claude")),
+        ("u-w3-neither", _connected_projection()),
+    ]
+    for cookie, proj in projections:
+        _seed_cookie(page, cookie)
+        _wire(page, role="owner", onboarding_projection=proj)
+        _walk_to_connect(page)
+        _advance_to_done(page)
+        expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
+        expect(page.locator(".welcome-lede")).to_have_text(
+            "Try giving this prompt to your agent", timeout=5_000)
+        done = page.locator("div.done")
+        expect(done).to_contain_text("Copy the prompt", timeout=5_000)
+        text = done.inner_text()
+        for claim in ("your agent's sessions", "No sessions yet", "Connected",
+                      "We haven't seen", "Finish connecting"):
+            assert claim not in text, \
+                f"#14907 wave 3: the last page reports nothing about capture or connection: {claim!r} in {text!r}"
 
 
 def test_build_fork_done_step_never_claims_a_harness_or_filing(page: Page) -> None:
@@ -2342,84 +2290,42 @@ def test_build_fork_done_step_never_claims_a_harness_or_filing(page: Page) -> No
         f"#3428 P1-F/P2-10: the unreachable location claim must be gone (and the canonical spelling is 'Setup guide'): {text!r}"
 
 
-def test_unsure_fork_done_step_names_no_harness(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 3 P1-A): the 'unsure' fork answer
-    advances straight to step 3, so step 2's harness chooser NEVER renders — yet
-    `wizardHarness` keeps its untouched 'claude' default. Naming Claude there is
-    the build-fork defect ("names a harness the branch never offered")."""
-    _seed_cookie(page, "u-b3-unsure")
+def test_done_page_names_no_harness_and_offers_no_remedy(page: Page) -> None:
+    """#3428/#2937 (lane B3) → #14907 WAVE 3 (DECISION 12/13).
+
+    The three tests this replaces pinned the DERIVED not-connected remedy: the
+    neutral arm for a fork that never offered a picker (so no harness may be
+    named), the "ask an owner or admin for an API key" arm for a member who cannot
+    mint, and the deleted fresh-key clause for an owner who hit the wizard's own
+    402 cap.
+
+    DECISION 12 deletes the body those clauses repaired, and DECISION 13 records
+    the consequence — "the done step no longer names a harness at all, which
+    removes the 'which one?' question there". So the surviving contract is the
+    one all three shared: NO harness name, NO remedy, no Setup-guide pointer, on
+    the forks and roles where those arms were reachable. The path-independence is
+    the point — the same page for the unsure fork, a member, and an owner who
+    just hit the cap."""
+    # (a) the 'unsure' fork: the connect step's chooser never renders at all.
+    _seed_cookie(page, "u-w3-unsure")
     _wire(page, role="owner")  # GET unmocked → nothing connected
     _walk_to_fork(page)
     page.get_by_role("button", name="Not sure yet — decide later").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
     text = page.locator("div.done").inner_text()
-    # review cycle 6 (item 9): assert the REDIRECT clause, not the substring
-    # "your agent" — the static body already contains "your agent's first write
-    # through its Tortoise tools yet", so the old assertion could not fail. MUTATION: if `doneHarnessName`
-    # leaked a real harness on the no-picker fork (e.g. 'Cursor'), this clause
-    # disappears while the adjacent 'Claude' check would still pass.
-    # #14907: the neutral clause is the reworded not-observed sentence ("call
-    # Tortoise yet", never "first write through its Tortoise tools") — it still
-    # names no harness, which is what this pair exists to prove.
-    assert "We haven't seen your agent call Tortoise yet" in text, \
-        f"#3428 P1-A: with no picker the harness degrades to the neutral phrase: {text!r}"
-    assert "Claude" not in text, \
-        f"#3428 P1-A: the unsure fork never offered Claude: {text!r}"
-    assert "Settings → Setup guide" in text, \
-        f"#3428 P2-10: the canonical surface name is 'Setup guide': {text!r}"
+    for gone in ("Claude", "Cursor", "ask an owner or admin", "Settings → Setup guide",
+                 "We haven't seen", "running it creates a fresh key"):
+        assert gone not in text, \
+            f"#14907 wave 3: the last page names no harness and repairs nothing: {gone!r} in {text!r}"
+    assert "Decide skill" in text, f"the page hands over the prompt: {text!r}"
 
-
-def test_member_done_step_remedy_asks_for_an_api_key(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 3 P1-D): a member cannot mint, and the
-    connect step's procedure block is key-gated — so a member on a KEYED leaf
-    sees only the paste escape. The not-connected remedy must name the one action
-    they have, not a Setup-guide command they can never see."""
-    _seed_cookie(page, "u-b3-member")
-    _wire(page, role="member")  # GET unmocked → nothing connected
+    # (b) a MEMBER on a keyed leaf: the old remedy's mint arm must not print either.
+    _seed_cookie(page, "u-w3-member")
+    _wire(page, role="member")
     _walk_to_connect(page)
     _advance_to_done(page)
     text = page.locator("div.done").inner_text()
-    assert "ask an owner or admin for an API key" in text, \
-        f"#3428 P1-D: a member is told the action they can actually take: {text!r}"
-    assert "(running it creates a fresh key)" not in text, \
-        f"#3428 P1-D: a member cannot mint, so this clause is false: {text!r}"
+    assert "ask an owner or admin" not in text and "Settings → Setup guide" not in text, \
+        f"#14907 wave 3: no remedy renders on the last page: {text!r}"
 
 
-def test_member_unsure_done_step_uses_the_neutral_remedy(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 4 item 12): a MEMBER who answers
-    'unsure' never establishes a harness pick (the fork stays None), so
-    `wizardHarness` keeps its untouched 'claude' default. Deriving the remedy
-    from it told the member to "ask an owner or admin for an API key" for a
-    surface this branch never offered; the neutral arm must print instead."""
-    _seed_cookie(page, "u-b3-member-unsure")
-    _wire(page, role="member")  # GET unmocked → nothing connected
-    _walk_to_fork(page)
-    page.get_by_role("button", name="Not sure yet — decide later").click()
-    expect(page.locator("div.done")).to_be_visible(timeout=10_000)
-    text = page.locator("div.done").inner_text()
-    assert "ask an owner or admin for an API key" not in text, \
-        f"#3428 item 12: no pick was established, so the member must not be sent for a key: {text!r}"
-    assert "(running it creates a fresh key)" not in text, \
-        f"#3428 item 12: no pick was established, so no fresh key may be promised: {text!r}"
-    assert "Settings → Setup guide" in text, \
-        f"#3428 item 12: the neutral arm names the surface every branch reaches: {text!r}"
-    assert "Claude" not in text, \
-        f"#3428 item 12: the unsure fork never offered Claude: {text!r}"
-
-
-def test_wizard_mint_cap_done_step_drops_the_fresh_key_clause(page: Page) -> None:
-    """#3428/#2937 (lane B3, review cycle 3 P2-7): the wizard's OWN mint 402 sets
-    `wizardDurableError`, not the Keys-tab `capNotice` — so an owner who hit the
-    cap inside the wizard must not still be told a fresh key will be created."""
-    _seed_cookie(page, "u-b3-cap")
-    _wire(page, role="owner", mint_status=402,
-          mint_error_detail="You've reached your plan's limit of 2 API keys.")
-    _walk_to_connect(page)
-    page.get_by_role("button", name="Create an API key").click()
-    expect(page.locator('[role="alert"]').first).to_be_visible(timeout=10_000)
-    _advance_to_done(page)
-    text = page.locator("div.done").inner_text()
-    assert "(running it creates a fresh key)" not in text, \
-        f"#3428 P2-7: the wizard's cap 402 means no fresh key can be created: {text!r}"
-    assert "Settings → Setup guide" in text, \
-        f"#3428 P2-7: the cap arm still names the setup guide: {text!r}"

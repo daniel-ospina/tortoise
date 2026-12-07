@@ -15,17 +15,17 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, knownHarnessName, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
 // removed with the consent gate (default-ON, ToS-covered).
-import { captureClaimForHarness, captureStatusLabelForHarness } from './captureStatus.js'
+import { harnessConnectionEvidence } from './captureStatus.js'
 // #4915: the per-harness rows are their own module so the DOM lane
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
@@ -2208,26 +2208,17 @@ function claimIntentInFlight() {
   // (#3782 added the pending state: nothing observed is not a promise). Computed
   // here so the derivation is a plain value (unit-testable without a React
   // harness, which this repo does not have).
-  // ⛔ #14918 review cycle 20: resolve the LEAF to its RECORDER SEAM before asking
-  // for a claim. This is the third instance of the same leaf-vs-seam confusion, and
-  // the most costly: `captureStatusForHarness` builds its state keys from whatever
-  // it is handed (`session_capture_receipt_${harness}`), and the server writes them
-  // ONLY for its registered capture values (`hosted_api.py`'s
-  // `session_capture_receipt_{claude, claude-desktop, claude-web, codex, cursor,
-  // pi, openclaw, hermes}` — there is no `codexDesktop`). So asking with the LEAF
-  // read a key nothing ever writes and froze the done screen at
-  // "Session capture is not yet observed." for a leaf whose recorder files under
-  // `codex`. `HARNESS_RECORDER` is the map that says which seam a leaf's recorder
-  // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
-  const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
-  const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
-  // #3700 (and #14907 stage 4): the PLAIN per-harness state word — the done
-  // screen's `install-pending` sentence reads it through the shared label
-  // helper. (The Settings row renders the same helper; the `present` / `future`
-  // sentences are literal prose that names no harness.) The label table no
-  // longer carries any attribution fragment — #14907 deleted it with its
-  // derivation; a row's ACTION is what makes the row honest about scope now.
-  const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, captureHarness)
+  // ⛔ #14907 WAVE 3: the capture CLAIM and its state word were derived here for
+  // the last page's success sentence ("Tortoise is capturing your agent's
+  // sessions." / "Tortoise will capture … once this machine opts in" / "Session
+  // capture: <word>"). That sentence is DELETED with the rest of that page's
+  // connection/capture reporting (DECISION 12), so both derivations are gone
+  // with it — a derived claim nothing renders is a claim waiting to be
+  // re-asserted by the next reader. The per-harness evidence itself has NOT
+  // gone: the harness step reads it directly
+  // (`harnessConnectionEvidence` in captureStatus.js) for its status strip and
+  // its checkmarks, and the Settings rows keep the same vocabulary via
+  // `captureStatusLabelForHarness`.
   const wizardFocusInit = React.useRef(false)
   const lastWizardStepRef = React.useRef(-1)  // #2361 r4: focus only on step change
   const onboardingRefreshedAtDoneRef = React.useRef(false)
@@ -2473,19 +2464,13 @@ function claimIntentInFlight() {
   // the branch did not offer" guarantee still holds: no picker, no
   // `wizardHarness`, no name.
   const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
-  const doneHarnessName = harnessPickEstablished
-    ? (knownHarnessName(wizardHarness) || 'your agent')
-    : 'your agent'
-  // A sentence-INITIAL form of `doneHarnessName` lived here until review cycle 10
-  // (918bb3fb15). Its only reader was the connect page's live line, and that line
-  // no longer names a harness at all — the observation it reports is
-  // Organization-wide, so a per-harness subject cannot be supported. The two
-  // remaining readers below interpolate mid-sentence, which is why
-  // `doneHarnessName` stays lowercase.
-  // The heading arm names a harness ONLY when one was really chosen — a
-  // 'Finish connecting in your agent' title would be worse than no name at all,
-  // so the null arm drops the suffix (`wizardStageLabel`).
-  const doneHarnessHeadingName = harnessPickEstablished ? knownHarnessName(wizardHarness) : null
+  // ⛔ #14907 WAVE 3: `doneHarnessName` and `doneHarnessHeadingName` lived here.
+  // Both named a harness ON THE LAST PAGE (its body and its not-connected <h1>),
+  // and both are deleted with that arm: the page names no harness at all now —
+  // DECISION 13 records why ("the done step no longer names a harness, which
+  // removes the 'which one?' question there", settled by multi-select). The
+  // remaining readers of a per-harness NAME are the harness step's own status
+  // strip, which derives it from the leaf it is rendering.
 
   // #2323 (Option B): name-first first-run — an org exists once the wizard
   // provisioned it (welcomeTeamReady) or the account already held one
@@ -2516,7 +2501,7 @@ function claimIntentInFlight() {
     // screen readers announce four steps while sighted users saw five. The
     // label still comes from the SAME derivation the visible <h1> uses, so the
     // two cannot drift (the #2361/#2912 rule this effect already depended on).
-    setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName }))
+    setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork }))
     if (!wizardFocusInit.current) {
       wizardFocusInit.current = true
       // #3728 review (P2): seed the last-announced step HERE. The init run
@@ -2562,10 +2547,12 @@ function claimIntentInFlight() {
     // (with `teams`), so listing it is legal. Without it a flag flip at step 0
     // re-rendered the <h1> to the organisation variant while the sr-only region
     // kept the create-your-organisation label until some unrelated dep moved.
-    // #14907: `doneHarnessHeadingName` is the new label input (the done step's
-    // "Finish connecting in <harness>" arm), hoisted above this effect with
-    // `harnessPickEstablished` for exactly the #3728 reason.
-  }, [wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg, doneHarnessHeadingName])
+    // ⛔ #14907 WAVE 3 dropped `doneHarnessHeadingName` from this dep list with
+    // the label arm it fed: the last page's <h1> is one string in every
+    // self-fork state now (the success screen), and the build fork's arm reads
+    // `buildFork` — already a dep. Listing a removed input here was the #3728
+    // hazard in reverse: a dep nothing reads.
+  }, [wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg])
   // ⛔ #2426 e2e catch (P0): `wizardShowPaste` is declared LATER in
   // this giant component — a hook dep array evaluates eagerly DURING render, so
   // listing it here would throw "Cannot access … before initialization" on
@@ -9424,60 +9411,19 @@ function claimIntentInFlight() {
   // through "← Go back to the setup steps", so a fork-choice term rejects a
   // real pick. The prose taught the deleted rule while the pin asserted the
   // corrected one.
-  // #14907: `harnessPickEstablished` and `doneHarnessName` are derived ABOVE the
-  // step-announcement effect (they decide the done step's <h1>). Both done-step
-  // claims key on that gate: the name falls back to the neutral 'your agent',
-  // and the capture claim falls to 'none' (silence) rather than asserting a
-  // harness-specific capability for a branch that never ran it.
-  const doneCaptureClaim = harnessPickEstablished ? harnessCaptureClaim : 'none'
-  const doneCaptureStatusLabel = harnessPickEstablished ? harnessCaptureStatusLabel : ''
-  // #3428/#2937 (lane B3, review cycle 2 P2-4 / cycle 3 P1-D + P2-7): the
-  // not-connected body's remedy clause is DERIVED, the same way the capture
-  // claim is. "(running it creates a fresh key)" is true only where the user
-  // can actually mint a fresh key for a KEYED harness: false on the key-less
-  // OAuth leaves (no key is involved at all — the connector recipe has no
-  // command with a key) and false for any non-owner/admin (a member has no key
-  // and cannot mint one, so pointing them at the Setup guide's command is a
-  // dead end — the one action they have is asking an owner/admin).
-  // `wizardDurableCapped` is the wizard's OWN mint 402 (`capNotice` is set only
-  // by the Keys-tab create/rotate 402s), so an owner who hit the cap inside the
-  // wizard is not promised a fresh key either. Where the clause is false it is
-  // dropped rather than asserted.
-  // review cycle 4 (item 12): the remedy derives from the harness ONLY where a
-  // pick was established. `wizardHarness` starts `null` on the 'unsure' fork
-  // and the capped re-entry (since #14907 nothing is pre-selected), so with no
-  // established pick the arms below
-  // would tell a member to ask for an API key for a surface the branch never
-  // showed them, and promise an owner a fresh key for a recipe that may have no
-  // command at all. Without an established pick the neutral arm names the one
-  // surface every branch can reach.
-  const doneHarnessForRemedy = harnessPickEstablished ? wizardHarness : null
-  const doneKeylessLeaf = doneHarnessForRemedy !== null && HARNESS_OAUTH.includes(doneHarnessForRemedy)
-  const doneCanMintFresh = isOwnerAdmin && !capNotice && !wizardDurableCapped
-  // review cycle 9 (UX F1 + code F4): the Setup guide renders "Resume setup →"
-  // ONLY while it can render the active checklist — the card returns a skeleton
-  // while loading, an error card when the projection never landed, an
-  // "Unavailable" card when the server reports FLOW unavailable, and a
-  // collapsed card once complete; the button sits inside the active branch
-  // (SetupGuideCard: `onResume && g.status === 'active'`). Naming a control
-  // that is not on screen is the same defect class as naming a harness the
-  // branch never offered — and it is REACHABLE: a failed onboarding GET leaves
-  // `onboarding === null`, so this remedy's minting arm would point at a card
-  // that is concurrently rendering "Couldn't load setup status — refresh to
-  // retry." Derive the clause from the SAME predicate the card uses. The mint
-  // clause is true only when reopening would mint: a key already resolved
-  // (minted this session, or matching a durable row) is reused, not re-minted.
-  const guideCanResume = !!onboarding && !onboardingLoading && setupGuide(onboarding).status === 'active'
-  const doneReopenClause = guideCanResume
-    ? 'reopen it from Settings → Setup guide (Resume setup)'
-    : 'the steps are in Settings → Setup guide'
-  const doneSetupRemedy = (!harnessPickEstablished || doneKeylessLeaf)
-    ? 'the steps are in Settings → Setup guide'
-    : (!isOwnerAdmin
-        ? 'ask an owner or admin for an API key'
-        : (doneCanMintFresh && !harnessKey
-            ? `${doneReopenClause} — the connect step mints a fresh key`
-            : doneReopenClause))
+  // ⛔ #14907 WAVE 3 — THE WHOLE DERIVED-REMEDY / DERIVED-CAPTURE-CLAIM BLOCK IS
+  // DELETED, not reworded. It existed to keep the LAST PAGE honest while that
+  // page reported the connection: `doneCaptureClaim` (a present/future/pending
+  // capture sentence), `doneCaptureStatusLabel`, `doneHarnessForRemedy`,
+  // `doneKeylessLeaf`, `doneCanMintFresh`, `guideCanResume`, `doneReopenClause`
+  // and `doneSetupRemedy` (the "reopen Settings → Setup guide … mints a fresh
+  // key" clause). DECISION 12 removed the page's reporting, and every one of
+  // these had exactly one reader — that arm. Each was a DERIVATION guarding a
+  // claim; with the claim gone the derivation has nothing to guard, and leaving
+  // it behind is how a deleted claim gets re-asserted by the next reader.
+  // The facts they guarded are not lost: the harness step now reports the
+  // per-harness evidence (`harnessConnectionEvidence`) and the Settings rows
+  // keep `captureStatusLabelForHarness`, both of which stay.
 
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
@@ -9824,7 +9770,7 @@ function claimIntentInFlight() {
                     <p className="welcome-eyebrow">{shownOrgName}</p>
                   )}
                   <h1 className="welcome-title">
-                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName })}
+                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork })}
                   </h1>
                   {(() => {
                     // Step 0 on an org-holding account is a read-only summary
@@ -9889,8 +9835,8 @@ function claimIntentInFlight() {
                       }
                       // #2940: keyed on `capNotice` ALONE this arm was skipped on
                       // the reachable build-fork cap path — the 402 mint handler
-                      // sets the wizard's own `wizardDurableCapped` (see the
-                      // `doneCanMintFresh` gate) and never sets `capNotice` — so
+                      // sets the wizard's own `wizardDurableCapped` and never sets
+                      // `capNotice` — so
                       // the lede below rendered "Create an API key and call the
                       // Tortoise SDK from your app." directly above the body's
                       // role="alert" reporting that the plan's key limit was
@@ -10946,14 +10892,23 @@ function claimIntentInFlight() {
                       {isBuildFork ? (
                         // #3428/#2937 (lane B3, review cycle 2 P1-2): the build
                         // fork never offers a harness — its step 2 is the SDK
-                        // call (`POST /v1/points`). The self-fork body is
-                        // therefore false twice here: "hasn't filed anything" is
-                        // false the moment the user runs the wizard's own curl,
-                        // and a harness name would be one the branch never
-                        // offered (since #14907 `wizardHarness` starts `null` on
-                        // the build fork rather than defaulting to 'claude').
-                        // This body names the SDK call the user actually has and
-                        // asserts nothing about filing.
+                        // call (`POST /v1/points`). The self-fork body would be
+                        // false twice here: "hasn't filed anything" is false the
+                        // moment the user runs the wizard's own curl, and a
+                        // harness name would be one the branch never offered
+                        // (since #14907 nothing is pre-selected).
+                        //
+                        // ⛔ #14907 WAVE 3 — WHY THIS ARM SURVIVES THE SUCCESS
+                        // SCREEN: DECISION 12 moves connection checking into the
+                        // HARNESS step, and this fork has no harness step. Its
+                        // step 2 IS the SDK call, so this page is the only place
+                        // the build-fork user is ever told what the server
+                        // observed about their app. Deleting it would not slim a
+                        // page, it would remove that fork's only feedback. What
+                        // DECISION 12 does delete applies here too, and is gone:
+                        // the unconditional "GitHub was not connected" sentence
+                        // (a data source reported on a page that is not about it)
+                        // and both exit buttons (the header carries one).
                         //
                         // #5378: the rationale that used to sit here ("no REST
                         // route reaches `_maybe_onboarding_auto_complete()` —
@@ -10993,189 +10948,55 @@ function claimIntentInFlight() {
                           </p>
                         )
                       ) : (
-                        <>
-                          {serverHarnessConnected ? (
-                            // #3428/#2937 (lane B3, charter 5703012625): the
-                            // owner-approved success screen (2026-09-14). Reachable
-                            // ONLY on a server-observed `harness-connected` — the
-                            // deleted human writer can no longer produce it from a
-                            // click, and neither can a keyless one (#2937).
-                            <>
-                              <p aria-hidden="true" style={{ fontSize: 26, lineHeight: 1.2, margin: '0 0 0.15rem' }}>✓</p>
-                              <p style={{ fontWeight: 600, margin: '0 0 0.5rem' }}>Connected</p>
-                              <p className="dim" style={{ lineHeight: 1.6 }}>
-                                {/* Lane B3, option (a) / review cycle 3 P1-A,
-                                    corrected in cycle 4 (item 8), and #3782: the
-                                    sentence printed follows the server's
-                                    OBSERVATION, not the capability flag.
-                                    'present' prints only on a per-harness
-                                    capture RECEIPT — and that receipt proves
-                                    the CAPTURE, not the harness: the harness in
-                                    the key is the caller's declaration (#3700),
-                                    so this sentence may claim the capture and
-                                    nothing more. 'future' only once an
-                                    install PROBE was observed (an install
-                                    signal arrived server-side, capture has not
-                                    fired) — and, #3700, the probe's harness is
-                                    likewise caller-declared, so this sentence
-                                    claims the install signal, not the harness;
-                                    'install-pending' — recording on, nothing
-                                    observed for this harness — renders the SAME
-                                    `No sessions yet` state word Settings shows
-                                    for the identical state (#14907's plain
-                                    words replaced the old jargon), instead of promising
-                                    a capture the server never saw (#3782: live,
-                                    probe AND receipt were null while Settings
-                                    said the same — #5450: the wording states
-                                    what was OBSERVED, never a non-installation
-                                    conclusion drawn from its absence). The capability
-                                    flag still decides whether ANY sentence may
-                                    print ('none' for no install path, recording
-                                    off, or NO HARNESS PICKER offered). #3575 was
-                                    resolved by the in-repo Pi capture seam, so
-                                    the capability flag is derived from a real
-                                    install step; the general "flag true with no
-                                    installed seam" class is pinned by the
-                                    harness registry's tests, not here. */}
-                                {doneCaptureClaim === 'present' && "Tortoise is capturing your agent's sessions. "}
-                                {/* #3661: a capture PROMISE is only honest for the seams the opt-in
-                                    does not gate. The install probe proves an install was observed,
-                                    not that capture will happen — a hook seam files nothing until
-                                    this machine exports TORTOISE_CAPTURE=1, so the sentence names
-                                    what is still required instead of promising the capture. Pi is
-                                    the exception (installing the extension IS its opt-in), which is
-                                    why the map decides rather than a blanket clause. */}
-                                {/* ⛔ #14918 review cycle 18: index the map by SEAM, not by
-                                    leaf. `HARNESS_CAPTURE_REQUIRES_OPT_IN` is keyed by capture
-                                    seam (`harnesses.test.js` pins its key set to
-                                    `HARNESS_CAPTURE_INSTALL`'s four), while `wizardHarness` is a
-                                    chooser LEAF. They differ on exactly one value —
-                                    `HARNESS_RECORDER['codexDesktop'] === 'codex'` — so the direct
-                                    leaf lookup was `undefined` on the Codex Desktop leaf, which
-                                    is precisely the leaf whose recorder IS the codex recorder
-                                    that `TORTOISE_CAPTURE` gates. The indirection is what makes
-                                    the clause follow the recorder the leaf installs. */}
-                                {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardHarness]]
-                                  ? `Tortoise will capture your agent's sessions once this machine opts in (export ${CAPTURE_OPT_IN_LINE}). `
-                                  : "Tortoise will capture your agent's sessions. ")}
-                                {doneCaptureClaim === 'install-pending' && `Session capture: ${doneCaptureStatusLabel}. `}
-                                You can ask your agent to query it, use it to make decisions, and embed it in your workflows.
-                              </p>
-                              {/* The redirect is PROSE, not a control: we cannot open
-                                  the user's terminal, so a "Go to your agent"
-                                  button would be a control that does nothing. */}
-                              <p className="dim" style={{ fontWeight: 600, margin: '0.9rem 0 0' }}>
-                                Head back to {doneHarnessName}.
-                              </p>
-                            </>
-                          ) : (
-                            // Not observed. #14907 SLIMS this arm: one line, and a
-                            // LINK back to the harness step. The old body was four
-                            // sentences of explanation, a remedy clause and a
-                            // live-update promise — on the one page whose job is
-                            // to hand the user back to the application they are
-                            // setting up. The prompt is deliberately NOT
-                            // re-printed here: it lives on the page the link goes
-                            // to, and two copies of one prompt is how they drift.
-                            //
-                            // What each clause is still doing:
-                            //   * `doneHarnessName` — the derived name (neutral
-                            //     'your agent' when the connect step never offered
-                            //     a picker), so this can never name a harness the
-                            //     branch did not show;
-                            //   * `doneSetupRemedy` — the derived remedy, so it
-                            //     never promises a fresh key to a non-minting role
-                            //     or on a key-less leaf;
-                            //   * the stall-keyed clause — while the poll cannot
-                            //     check, the body must not assert the very promise
-                            //     the stall notice below withdraws (#3428 cycle 5
-                            //     item 7);
-                            //   * the wording states the missing OBSERVATION, not
-                            //     a graph fact: a captured-session Organization can
-                            //     have memories while `harness-connected` is absent
-                            //     (#3428 cycle 5 item 6).
-                            <p className="dim" style={{ lineHeight: 1.6 }}>
-                              We haven't seen {doneHarnessName} call Tortoise yet — if you haven't finished
-                              the setup, {doneSetupRemedy}; then {wizardConnectPollStalled
-                                ? "we'll show it as soon as we can check"
-                                : 'this page updates on its own'}.
-                            </p>
-                          )}
-                        </>
+                        // ── #14907 WAVE 3 (DECISION 12): THE SUCCESS SCREEN ──────
+                        // Four things and nothing else: the heading ("You're all
+                        // set", from WIZARD_STEPS[4]), the one line
+                        // (`wizardStepSub`, the header lede), the owner's prompt
+                        // VERBATIM in a copyable block, and ONE control.
+                        //
+                        // ⛔ DELETED from this page, all of it owner-rejected, and
+                        // not to be re-introduced "for balance":
+                        //   * "We haven't seen <harness> call Tortoise yet — …"
+                        //     (owner: "wtf does that mean") — and with it the
+                        //     derived harness name, the derived remedy clause and
+                        //     the capture claim. Every one of them reported the
+                        //     CONNECTION, which is now the harness step's job
+                        //     (its status strip, its Re-check and the warning
+                        //     popup on advance).
+                        //   * "GitHub was not connected, so issue and document
+                        //     indexing will start once the connection completes.
+                        //     Back to sources" — printed unconditionally whenever
+                        //     the Organization's GitHub flag was off, whether or
+                        //     not the user ever touched GitHub. A data source must
+                        //     never be reported on a page that is not about it.
+                        //   * "Open Setup guide" and "Go to dashboard" — the
+                        //     header already carries a dashboard exit.
+                        //   * the two Back affordances and the poll's stall notice:
+                        //     this page no longer makes a live-update promise, so
+                        //     there is nothing to soften, and a success screen with
+                        //     a way backwards is a page that has not finished.
+                        // The header's <h1> and lede are this page's title and one
+                        // line (wizardStageLabel / wizardStepSub) — rendering them
+                        // again here would say one thing twice in one viewport.
+                        <WizardPromptCard
+                          text={DECIDE_PROMPT}
+                          label={COPY_PROMPT_LABEL}
+                        />
                       )}
                       {/* #3428/#2937 (lane B3, review cycle 3 P2-8): the poll
                           backs off after consecutive failures; past its threshold
                           the live-update promise can no longer be kept, so say so
-                          quietly instead of leaving the screen asserting it. */}
-                      {!serverHarnessConnected && (
+                          quietly instead of leaving the screen asserting it.
+                          ⛔ #14907 wave 3: gated to the BUILD fork — it is that
+                          arm's standing promise (see above) and the only one left.
+                          The self fork makes no live-update claim at all now. */}
+                      {!serverHarnessConnected && isBuildFork && (
                         <p className="dim small" role="status" style={{ margin: '0.9rem 0 0', lineHeight: 1.6 }}>
                           {wizardConnectPollStalled
                             ? "We haven't been able to check for your connection for a moment — we'll keep trying. If this persists, reload the page."
                             : ''}
                         </p>
                       )}
-                      {/* #3513: the incomplete-setup variant. Continue and Skip
-                          both reach `done` WITHOUT blocking, so this step must
-                          name what did not finish instead of silently passing.
-                          The affordance goes back to the grid (index 3), where
-                          the unfinished tile carries its own honest state. */}
-                      {!githubConnected && (
-                        <p className="dim" style={{ lineHeight: 1.6 }}>
-                          GitHub was not connected, so issue and document indexing will start once the
-                          connection completes.{' '}
-                          <button type="button" className="small" onClick={() => setWizardStep(3)}>Back to sources</button>
-                        </p>
-                      )}
-                      {serverHarnessConnected && (
-                        <div className="wizard-nav">
-                          {/* #3513: Back from `done` lands on the Data-sources step
-                              (index 3) — the step before it — never on connect.
-                              The renumbered guard is regression-tested: it must not
-                              re-fire the advance.
-                              #14918 review: gated to the CONNECTED arm. The
-                              not-connected arm renders its own way back (to the
-                              harness step) immediately below, so leaving this one
-                              too put two identically-styled `←` ghost controls on
-                              one screen pointing at DIFFERENT steps — a mis-click
-                              trap, and the spec's not-connected control set
-                              (the way back + the two exits) does not include it. */}
-                          <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
-                        </div>
-                      )}
-                      {/* #14907: the way BACK. The last page is the handoff, so
-                          its primary recovery path is the step that prints the
-                          prompt — and the harness pick is still selected on
-                          arrival, so the user lands where they left. */}
-                      {!serverHarnessConnected && (
-                        <div className="wizard-nav">
-                          <button type="button" className="ghost small" onClick={() => setWizardStep(2)}>
-                            ← Go back to the setup steps
-                          </button>
-                        </div>
-                      )}
-                      <div className="wizard-actions">
-                        {/* #14907: "Open Setup guide" is the second control the
-                            spec keeps. It is the same exit as "Go to dashboard"
-                            (one cleanup, one place) landing on Settings, where the
-                            served steps and the resume path live. */}
-                        <button type="button" className="btn-primary small" onClick={() => wizardComplete('settings')}>
-                          Open Setup guide
-                        </button>
-                        {/* #3428 (lane B3): the only real control is deliberately
-                            demoted — nothing on this screen IS the next step
-                            (the next step happens in another application), so
-                            the dashboard exit is a quiet text link: no fill, no
-                            border, and no arrow (an arrow means "advance", and
-                            this link is explicitly not the advance path).
-                            Owner-approved 2026-09-14. Lane B3 review cycle 1
-                            P2-2: the approved screen has exactly ONE control
-                            beneath the redirect (the design decision names this
-                            dashboard link as "the only real control"), so the
-                            docs link is dropped HERE to match it — it remains
-                            on the header/legacy surfaces. Spec fidelity, not a
-                            deletion. */}
-                        <button type="button" className="done-link" onClick={wizardComplete}>Go to dashboard</button>
-                      </div>
                     </div>
                   )}
                 </div>

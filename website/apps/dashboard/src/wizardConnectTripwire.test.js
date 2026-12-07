@@ -513,18 +513,36 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   // #3232: Claude Code and Codex moved to the two-block handshake, which removed
   // the single-prompt arm from the Codex-Desktop-only branch — so the connect
   // step renders FOUR cards (the two config-writing blocks, the Codex Desktop
-  // TOML block, and the Claude connector leaves' workflows block).
+  // TOML block, and the Claude connector leaves' workflows block). #9660 added
+  // the ChatGPT surface's first-job card, so five are PER-HARNESS copies.
+  //
+  // ⛔ #14907 wave 3 adds TWO cards that are deliberately NOT per-harness, and
+  // this census is where that distinction has to be visible rather than a count
+  // bump: the end page's `DECIDE_PROMPT` block and the advance warning's
+  // `HARNESS_DIAGNOSTIC_PROMPT` block. Neither names a harness (DECISION 13: the
+  // diagnostic prompt is harness-AGNOSTIC; DECISION 12: the end page names no
+  // harness at all), so neither has a `(harness, section)` pair to beacon — the
+  // beacon's whole vocabulary is per-harness attribution (#2936/#3700), and a
+  // copy that must not name a harness must not invent one to attribute it to.
   const cards = wizardPromptCardElements(mainJsx)
-  // #9660 owner ruling added the ChatGPT surface's first-job card, so the count
-  // is five (two config-writing blocks, the Codex Desktop TOML block, the Claude
-  // connector leaves' workflows block, and ChatGPT's).
-  assert.equal(cards.length, 5,
-    `the wizard renders 5 prompt cards — found ${cards.length}; a new card must be given an ` +
-    'onCopied (or it copies without any attribution, which is #2936)')
+  const attributed = cards.filter((card) => card.includes('onCopied='))
+  assert.equal(attributed.length, 5,
+    `exactly the 5 per-harness cards report their copy — found ${attributed.length}; a per-harness `
+    + 'card that lost its onCopied copies without attribution (#2936)')
+  // The unattributed ones are pinned POSITIVELY by the CONSTANT they render, not
+  // by a count: a per-harness card silently losing its beacon cannot hide among
+  // them, and the list is an allow-list of the harness-AGNOSTIC prompts.
+  const unattributed = cards.filter((card) => !card.includes('onCopied='))
+  const AGNOSTIC = ['DECIDE_PROMPT', 'HARNESS_DIAGNOSTIC_PROMPT']
+  for (const card of unattributed) {
+    const ident = (card.match(/text=\{(\w+)\}/) || [])[1]
+    assert.ok(AGNOSTIC.includes(ident),
+      `an unattributed prompt card may only be a harness-agnostic one (${AGNOSTIC.join('/')}), got ${ident}: ${card}`)
+  }
   const sections = new Set()
-  for (const card of cards) {
+  for (const card of attributed) {
     const m = card.match(/onCopied=\{\(\) => wizardBeacon\((wizardConnectHarness), '([a-z]+)'\)\}/)
-    assert.ok(m, `every card must report its copy through wizardBeacon: ${card}`)
+    assert.ok(m, `every per-harness card must report its copy through wizardBeacon: ${card}`)
     sections.add(m[2])
   }
   // The section vocabulary the client actually uses — a new one has to be a
@@ -1027,71 +1045,49 @@ test('#3428/#2937 (cycle 8 item 4, M4): completed_steps is never written client-
     '(array literal, `.concat()`, or any other expression)')
 })
 
-test('#3428: the done screen is gated on the SERVER-observed connection, not a click', () => {
+test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connection and offers no exit', () => {
+  // ⛔ This pin used to be the opposite claim: "the done screen is gated on the
+  // SERVER-observed connection, not a click", asserting `{serverHarnessConnected
+  // ? (` around the connected body plus the derived capture sentences. DECISION
+  // 12 DELETED that body — the page reports nothing about the connection any more,
+  // so the gate has nothing left to gate.
+  //
+  // What must stay true is the reason the old gate existed: no client path may
+  // MANUFACTURE a connection claim. The page can no longer make one at all, which
+  // is the strongest form of that guarantee — so the pin is now the ABSENCE of
+  // every claim, plus the presence of the one thing the page does say.
   const src = stripBlockAndWholeLineComments(mainJsx)
   // #3513: `done` moved to index 4 (the Data-sources step took index 3).
   const i = src.indexOf('{wizardStep === 4 && (')
   assert.ok(i > -1, 'the done step renders')
-  // review cycle 1 (P2-4): assert the end marker before slicing. The file's own
-  // contract is that a lost marker fails loudly instead of silently widening the
-  // slice to EOF — the label this marker anchors was just renamed once.
-  const end = src.indexOf('Go to dashboard', i)
-  assert.notEqual(end, -1,
-    'the done-step slice end marker (Go to dashboard) must exist — refusing a slice to EOF')
+  // Bound the slice on CODE: the dead ARCHIVED render below carries a
+  // byte-identical success screen, so a slice to EOF would be satisfied by it.
+  const end = src.indexOf('LEGACY_WIZARD_ARCHIVED && welcomeOriented', i)
+  assert.ok(end > i, 'the archived rollback gate must follow the live done branch — refusing a slice to EOF')
   const done = src.slice(i, end)
-  assert.match(done, /\{serverHarnessConnected \? \(/,
-    'the connected screen must be gated on serverHarnessConnected')
-  assert.doesNotMatch(done, /\{effectivelyPaused \? \(/,
-    'the connected screen must NOT be gated on the local paused/click state')
-  // the approved screen's sentences: the capture tense is derived, never fixed
-  assert.match(done, /doneCaptureClaim === 'present'/, 'present tense is claim-gated')
-  assert.match(done, /doneCaptureClaim === 'future'/, 'future tense is claim-gated')
-  // #3782: the unobserved state renders the honest pending sentence (the same
-  // string Settings prints) rather than falling into the future-tense promise.
-  assert.match(done, /doneCaptureClaim === 'install-pending'/, 'the nothing-observed state is claim-gated')
-  // #3428 requirements 1-2: the harness name is dynamic with a neutral
-  // fallback — naming a harness we did not install for is a false claim.
-  // review cycle 3 (P1-A): the name is now the DERIVED `doneHarnessName`, which
-  // additionally requires that the connect step offered the picker (see the
-  // pick-established test below) — the lookup itself must not reappear in JSX.
-  assert.equal((done.match(/\{doneHarnessName\}/g) || []).length, 2,
-    'both self-fork arms name the derived harness (never a hardcoded one)')
-  assert.doesNotMatch(done, /knownHarnessName\(wizardHarness\)/,
-    'the knownHarnessName lookup lives in the derivation, not in the JSX')
-  assert.doesNotMatch(done, /HARNESS_NAMES\[wizardHarness\] \|\| 'your agent'/,
-    'a HARNESS_NAMES-only lookup sends a known Codex Desktop leaf to the fallback')
-  assert.doesNotMatch(done, /Claude Code/,
-    'the success screen must never hardcode a harness name')
-  // the redirect is prose and the dashboard exit is demoted: an arrow would
-  // read as "advance", and nothing on this screen is the next step
-  assert.match(done, /Head back to /, 'the redirect is prose, not a control')
-  // #14907: the spec's two controls. "Open Setup guide" IS a filled primary, so
-  // the old "no btn-primary anywhere on the done step" pin is replaced by the
-  // exact pair — one primary, labelled for the Setup guide, and the demoted
-  // dashboard exit below it.
-  assert.equal((done.match(/btn-primary/g) || []).length, 1,
-    'the done step carries exactly ONE filled primary (Open Setup guide)')
-  assert.match(done, /<button type="button" className="btn-primary small" onClick=\{\(\) => wizardComplete\('settings'\)\}>\s*Open Setup guide/,
-    'the primary opens the Setup guide (Settings), the hook #14907 adds')
-  assert.match(done, /← Go back to the setup steps/,
-    'the not-connected arm links BACK to the harness step')
-  // review cycle 1 (P2-2): the owner-approved screen has exactly ONE DEMOTED
-  // `done-link` (the design decision names the dashboard link as "the only real
-  // control"). Scope, per #3727: this guard counts the demoted link class ONLY.
-  // The shared per-step `wizard-nav` row — its bordered "← Back" ghost button
-  // sits INSIDE this slice — is NOT examined here, so this guard does not assert
-  // the done screen's TOTAL control count.
-  assert.equal((done.match(/className="done-link"/g) || []).length, 1,
-    'the approved success screen has exactly one demoted `done-link` (the dashboard exit); the shared wizard-nav row is outside this guard')
-  assert.doesNotMatch(done, /Read the docs/,
-    'the docs link must not re-appear on the approved done step')
-  // review cycle 2 (P2-4) / cycle 3 (P1-D): the not-connected remedy is
-  // DERIVED, so the "(running it creates a fresh key)" clause cannot leak onto
-  // a key-less leaf, a member, or a capped owner/admin.
-  assert.match(done, /the setup, \{doneSetupRemedy\}/,
-    'the not-connected remedy renders the derived clause, not a hardcoded one')
-  assert.doesNotMatch(done, /\(running it creates a fresh key\)/,
-    'the key-mint clause must live in the derivation, never in the JSX')
+  assert.match(done, /\{isBuildFork \? \(/,
+    'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
+  // The SELF arm: the prompt, and nothing that reports state.
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
+    "the self fork's whole body is the owner's prompt")
+  // The ONE surviving `serverHarnessConnected ? (` is the BUILD arm's own report.
+  assert.equal((done.match(/serverHarnessConnected \? \(/g) || []).length, 1,
+    'the connection report survives on the BUILD arm only (it has no harness step to move it to)')
+  for (const deleted of [
+    /We haven't seen/,                     // the not-connected sentence
+    /Tortoise is capturing your agent's sessions/,  // the capture claim
+    /Head back to /,                       // the harness hand-back
+    /GitHub was not connected/,            // a data source reported off-surface
+    /Open Setup guide/,                    // owner-rejected control
+    /Go to dashboard/,                     // owner-rejected control
+    /← Go back to the setup steps/,        // the way back is gone with the state
+  ]) {
+    assert.doesNotMatch(done, deleted,
+      `#14907 wave 3 (DECISION 12) deleted this from the last page: ${deleted}`)
+  }
+  // the exact copy, from the ONE constant, so a re-typed block reds here.
+  assert.match(mainJsx, /text=\{DECIDE_PROMPT\}/, "the block renders DECIDE_PROMPT")
+  assert.match(mainJsx, /label=\{COPY_PROMPT_LABEL\}/, 'the one control is labelled from the constant')
 })
 
 test('#3428/#2937: the done step names a harness ONLY when the connect step offered the picker', () => {
@@ -1118,10 +1114,17 @@ test('#3428/#2937: the done step names a harness ONLY when the connect step offe
   assert.match(src.slice(i, src.indexOf('\n', i)),
     /const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness/,
     'the pick-established gate names a harness only when one was really PICKED')
-  assert.match(src, /const doneHarnessName = harnessPickEstablished\n\s*\? \(knownHarnessName\(wizardHarness\) \|\| 'your agent'\)\n\s*: 'your agent'/,
-    'the done harness name falls back to the neutral phrase without a pick')
-  assert.match(src, /const doneCaptureClaim = harnessPickEstablished \? harnessCaptureClaim : 'none'/,
-    'the capture sentence is silenced (never asserted) without a pick')
+  // ⛔ #14907 wave 3: the two derivations this used to pin (`doneHarnessName`,
+  // `doneCaptureClaim`) are DELETED with the last page's reporting — the page
+  // names no harness, so there is no name to gate and no capture sentence to
+  // silence. The gate itself still exists and is still pinned above; what it now
+  // protects is the WIZARD MOUNT's harness prop (`harnessPickEstablished ?
+  // wizardHarness : null`), and the absence of the old claims is what this
+  // asserts.
+  assert.doesNotMatch(src, /const doneHarnessName = /,
+    'the done page names no harness (DECISION 12/13) — a re-added name derivation is a re-added claim')
+  assert.doesNotMatch(src, /const doneCaptureClaim = /,
+    'the capture sentence is gone from the last page with the rest of its reporting')
   // the path this gate exists for: 'unsure' never establishes a fork — it
   // advances straight to the DONE step (index 4 since #3513), which is why
   // step 2's chooser never renders.
@@ -1187,44 +1190,33 @@ test('#14907 stage 6: the fork card answers, locks and defers on the REAL answer
     'a deferral clears the local echo of the answer it supersedes')
 })
 
-test('#3428/#2937: the not-connected remedy is derived per role, leaf and cap state', () => {
-  // review cycle 3 (P1-D + P2-7 + P2-10): the remedy has THREE arms — key-less
-  // OAuth leaves (the connector steps), a non-owner/admin (who cannot mint, so
-  // the one action they have is asking an owner/admin), and a keyed leaf for a
-  // user who can still mint (the only case that may promise a fresh key).
+test('#14907 w3: the not-connected remedy is DELETED from the last page, with the body it repaired', () => {
+  // ⛔ This test pinned the derived remedy clause ("reopen it from Settings →
+  // Setup guide (Resume setup) — the connect step mints a fresh key" / "ask an
+  // owner or admin for an API key") that sat in the last page's not-connected
+  // body. DECISION 12 deletes that body, so the clause and its five
+  // preconditions are deleted with it rather than reworded — a derived remedy
+  // that nothing renders is a claim waiting for its next reader.
+  //
+  // The property the old derivation protected is NOT dropped: it was "never
+  // name a control / promise a mint the user cannot get". The surfaces that
+  // still make a setup promise keep their own derivations —
+  // `wizardKeyAffordance` (the connect step's own mint-vs-paste arm, pinned
+  // above) and the Setup guide card's `guideCanResume` predicate.
   const src = stripBlockAndWholeLineComments(mainJsx)
-  const i = src.indexOf('const doneHarnessForRemedy = harnessPickEstablished ? wizardHarness : null')
-  assert.ok(i > -1, 'the remedy derivation exists')
-  const block = src.slice(i, src.indexOf('const wizardPasteRow = (', i))
-  assert.match(block, /const doneSetupRemedy = \(!harnessPickEstablished \|\| doneKeylessLeaf\)/,
-    'review cycle 4 (item 12): no established pick short-circuits to the neutral arm')
-  assert.match(block, /\? 'the steps are in Settings \u2192 Setup guide'/,
-    'the key-less leaf points at the connector steps')
-  assert.match(block, /!isOwnerAdmin\n\s*\? 'ask an owner or admin for an API key'/,
-    'a member is told the action they can actually take')
-  assert.match(block, /const doneCanMintFresh = isOwnerAdmin && !capNotice && !wizardDurableCapped/,
-    'the mint precondition is owner/admin and uncapped (Keys tab + wizard mint)')
-  // review cycle 9 (UX F1 + code F4): "(Resume setup)" renders ONLY under the
-  // Setup guide card's active branch — naming it unconditionally pointed at a
-  // control that is absent when the onboarding GET failed (the card then shows
-  // "Couldn't load setup status"). The clause is derived from the card's OWN
-  // predicate, and the mint clause may claim a FRESH key only when no key is
-  // already resolved (a minted/pasted key is reused on reopen, not re-minted).
-  assert.match(block,
-    /const guideCanResume\s*=\s*!!onboarding\s*&&\s*!onboardingLoading\s*&&\s*setupGuide\(onboarding\)\.status\s*===\s*'active'/,
-    "the Resume-setup clause is derived from the Setup guide card's own render predicate " +
-    '(projection present, not a loading transient, active branch) — never assumed')
-  assert.match(block,
-    /const doneReopenClause = guideCanResume\s*\?\s*'reopen it from Settings \u2192 Setup guide \(Resume setup\)'\s*:\s*'the steps are in Settings \u2192 Setup guide'/,
-    'the reopen clause names the button only when the card renders it, else names the surface')
-  assert.match(block,
-    /doneCanMintFresh\s*&&\s*!harnessKey\s*\?\s*`\$\{doneReopenClause\} \u2014 the connect step mints a fresh key`\s*:\s*doneReopenClause/,
-    'the fresh-key clause sits only on the no-key minting arm; every other arm names the same derived reopen clause')
-  assert.doesNotMatch(block, /the command is in Settings/,
-    'the Setup guide renders no command — the remedy must not send the user to one')
-  // P2-10: ONE canonical surface name. "Settings \u2192 Setup Guide" must not return.
-  assert.doesNotMatch(block, /Setup Guide/,
-    'the canonical spelling is "Setup guide" everywhere')
+  for (const gone of [
+    /doneSetupRemedy/,
+    /doneReopenClause/,
+    /doneHarnessForRemedy/,
+    /doneKeylessLeaf/,
+    /doneCanMintFresh/,
+    /doneCaptureStatusLabel/,
+  ]) {
+    assert.doesNotMatch(src, gone,
+      `the last page's derived remedy/claim subtree is deleted — ${gone} must not come back on its own`)
+  }
+  // The canonical surface spelling is still enforced (a re-typed "Setup Guide"
+  // anywhere in main.jsx is the same defect it always was).
   assert.doesNotMatch(src, /Settings \u2192 Setup Guide/,
     'the non-canonical "Setup Guide" must be gone from main.jsx')
 })
@@ -1244,9 +1236,13 @@ test('#3428/#2937: the build-fork done body names no harness and asserts nothing
   // #3513: `done` moved to index 4 (the Data-sources step took index 3).
   const i = src.indexOf('{wizardStep === 4 && (')
   assert.ok(i > -1, 'the done step renders')
-  const end = src.indexOf('Go to dashboard', i)
-  assert.notEqual(end, -1,
-    'the done-step slice end marker (Go to dashboard) must exist — refusing a slice to EOF')
+  // ⛔ The end marker used to be the `Go to dashboard` button, which DECISION 12
+  // DELETED — so it is the ARCHIVED rollback gate now, the same CODE bound the
+  // other done-step pins use (a slice to EOF would include the dead render, which
+  // carries a byte-identical arm).
+  const end = src.indexOf('LEGACY_WIZARD_ARCHIVED && welcomeOriented', i)
+  assert.ok(end > i,
+    'the archived rollback gate must follow the live done branch — refusing a slice to EOF')
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step branches on the build fork (the self-fork body is false there)')
@@ -1455,13 +1451,15 @@ test('#3428/#2937: the live-update promise and the poll cadence agree (cycle 6 i
   // bound for a claim of immediacy. MUTATION: raising the cap (the old 60 s) or
   // dropping a promise string fails here.
   const src = stripBlockAndWholeLineComments(mainJsx)
-  // #14907 reworded the self arm's standing promise as part of slimming the
-  // body to one line; the CLAIM (this page updates without a reload) is the
-  // property, so it is what stays pinned.
-  assert.match(src, /this page updates on its own/,
-    'the self arm carries the standing live-update promise')
+  // ⛔ #14907 wave 3: the SELF arm's standing promise ("this page updates on its
+  // own") is DELETED with the whole body it lived in — the last page no longer
+  // reports the connection, so it can no longer promise an update. The BUILD arm
+  // keeps its promise (it is the only report that fork gets), and the staleness
+  // bound below is now about that ONE sentence.
+  assert.doesNotMatch(src, /this page updates on its own/,
+    'the self arm\'s live-update promise is gone with the body (DECISION 12)')
   assert.match(src, /it shows up here on its own/,
-    'the build arm carries the same standing promise (cycle 6 item 1)')
+    'the build arm keeps the same standing promise (cycle 6 item 1)')
   const cap = src.match(/wizardConnectPollNextAtRef\.current = successes >= 3\n\s*\? Date\.now\(\) \+ Math\.min\(4000 \* 2 \*\* \(successes - 2\), (\d+)\)/)
   assert.ok(cap, 'the success backoff cap is located')
   assert.ok(Number(cap[1]) <= 20000,
@@ -1552,8 +1550,12 @@ test('#3428/#2937: the not-connected body states only the observed fact and the 
   // item 6 — no graph fact the projection cannot establish.
   assert.doesNotMatch(src, /hasn't filed anything to this Organization's graph yet/,
     'the body must not assert a graph fact a captured session can falsify')
-  assert.match(src, /We haven't seen \{doneHarnessName\} call Tortoise yet/,
-    'it states the missing OBSERVATION instead (#14907: one line, naming the harness)')
+  // ⛔ #14907 wave 3: the self body itself is DELETED (DECISION 12). The
+  // sentence it carried has MOVED to the harness step, where it is the status
+  // strip's not-connected line — asserted there instead (stage 3's pins), with
+  // the same neutral fallback so it can never name a harness that was not picked.
+  assert.doesNotMatch(src, /We haven't seen \{doneHarnessName\} call Tortoise yet/,
+    'the last page no longer states the observation — the harness step does')
   // review cycle 8 item 6: the observation is about the AGENT-TOOLS write path.
   // A captured session writes Session nodes + extracted points WITHOUT the
   // harness-connected checkpoint, so for that user the server HAS seen writes and
@@ -1573,9 +1575,11 @@ test('#3428/#2937: the not-connected body states only the observed fact and the 
   // the stall notice left the suite 33/33 green (cycle-6 mutation finding).
   // MUTATION: dropping `role="status"` (or re-adding the `wizardConnectPollStalled`
   // mount gate) fails here.
+  // ⛔ #14907 wave 3 gated this notice to the BUILD fork — it is that arm's
+  // standing promise and the only one left on this page.
   assert.match(src,
-    /\{!serverHarnessConnected && \(\s*<p className="dim small" role="status"[^>]*>\s*\{wizardConnectPollStalled\n\s*\?\s*"We haven't been able to check for your connection for a moment[^"]*"\n\s*:\s*''\}/,
-    'the stall notice is a live region MOUNTED at step-3 entry, and the stall message is keyed on the flag inside it')
+    /\{!serverHarnessConnected && isBuildFork && \(\s*<p className="dim small" role="status"[^>]*>\s*\{wizardConnectPollStalled\n\s*\?\s*"We haven't been able to check for your connection for a moment[^"]*"\n\s*:\s*''\}/,
+    'the stall notice is a live region MOUNTED at step-3 entry on the build fork, and the stall message is keyed on the flag inside it')
   assert.match(src, /wizardConnectPollStalled\n\s*\? "we'll show it as soon as we can check"/,
     'the live-update promise softens while stalled')
 })
@@ -1593,9 +1597,11 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
   // #3513: `done` moved to index 4 (the Data-sources step took index 3).
   const i = src.indexOf('{wizardStep === 4 && (')
   assert.ok(i > -1, 'the done step renders')
-  const end = src.indexOf('Go to dashboard', i)
-  assert.notEqual(end, -1,
-    'the done-step slice end marker (Go to dashboard) must exist — refusing a slice to EOF')
+  // ⛔ The end marker used to be the `Go to dashboard` button, deleted by
+  // DECISION 12; the bound is the ARCHIVED gate's own CODE.
+  const end = src.indexOf('LEGACY_WIZARD_ARCHIVED && welcomeOriented', i)
+  assert.ok(end > i,
+    'the archived rollback gate must follow the live done branch — refusing a slice to EOF')
   const done = src.slice(i, end)
   const buildStart = done.indexOf("Your project's graph is set up")
   assert.ok(buildStart > -1, 'the build not-connected body is located')
@@ -1608,20 +1614,21 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
     /not\s+through the <code>\/v1\/points<\/code> REST call/,
     'the REST route DOES mark the connection on an agent credential (#3670) — ' +
     'the false negation must not return')
-  // #14907 slimmed the self body to ONE line: the missing observation (named
-  // for the harness), the derived remedy, and the stall-keyed live-update
-  // promise. The clauses below are the ones whose removal would change the
-  // meaning; the 'ask it to file a memory' sentence was dropped with the
-  // paragraph and its replacement is the way-back link (pinned above).
-  assert.match(done,
+  // ⛔ #14907 wave 3 deleted the self body ENTIRELY (DECISION 12). Its clauses are
+  // not reworded — they are gone, and the negative pins below are what makes that
+  // deletion falsifiable instead of silent.
+  assert.doesNotMatch(done,
     /We haven't seen \{doneHarnessName\} call Tortoise yet/,
-    'the self body states the missing observation (named for the harness)')
-  assert.match(done, /the setup, \{doneSetupRemedy\}/,
-    'the self body offers the DERIVED remedy')
+    'the missing-observation sentence left this page (it now lives on the harness step)')
+  assert.doesNotMatch(done, /the setup, \{doneSetupRemedy\}/,
+    'the derived remedy is deleted with the body it repaired')
   assert.doesNotMatch(done, /file\s+its first memory/,
-    'the body must not presuppose nothing has been filed (a captured session can have written points)')
+    'the page must not presuppose nothing has been filed (a captured session can have written points)')
   assert.doesNotMatch(done, /hasn't filed anything/,
     'nor assert any graph fact the projection cannot establish')
+  // what the self arm says instead, from the one constant:
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
+    'the self arm renders the owner\'s prompt and nothing else')
 })
 
 test('#3428/#2937 (cycle 8 item 5): the stall flag is cleared when the done step is LEFT, not only on re-entry', () => {

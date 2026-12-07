@@ -1057,26 +1057,40 @@ test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on th
     'the disclosure TEXT must be present, not just its class name')
 })
 
-test('#14918 c20: the capture claim is asked for the RECORDER seam, never the chooser leaf', () => {
-  // ⛔ The call-site half of the leaf-vs-seam fix, and the half that a
-  // derivation-only pin cannot see: `captureStatusForHarness` builds
-  // `session_capture_receipt_${harness}` from whatever it is handed, and the
-  // server writes those keys only for its registered capture values (no
-  // `codexDesktop`). Calling it with `wizardHarness` therefore read a key nothing
-  // writes and froze the done screen at "Session capture is not yet observed."
-  // forever, on the one leaf whose recorder files under `codex`.
+test('#14918 c20 / #14907 w3: per-harness evidence is read through the RECORDER seam, never the chooser leaf', () => {
+  // ⛔ The call-site half of the leaf-vs-seam fix, and the half a
+  // derivation-only pin cannot see: the per-harness state keys are built as
+  // `install_probe_${harness}` / `session_capture_receipt_${harness}` from
+  // whatever they are handed, and the server writes them only for its registered
+  // capture values (there is no `codexDesktop`). Asking with the LEAF therefore
+  // read a key nothing writes and froze the old done screen at "Session capture
+  // is not yet observed." forever, on the one leaf whose recorder files under
+  // `codex`.
   //
-  // Falsifiable: passing `wizardHarness` straight in reds this (it reds on the
-  // bare-leaf call), and dropping the `|| wizardHarness` fallback reds the first
-  // assertion.
-  assert.match(mainJsx, /const captureHarness = HARNESS_RECORDER\[wizardHarness\] \|\| wizardHarness/,
-    'the claim must be resolved through the recorder map, with the leaf as fallback '
-    + 'so every leaf that IS its own seam is unchanged')
-  assert.match(mainJsx, /captureClaimForHarness\(onboarding, captureHarness\)/,
-    'captureClaimForHarness must receive the resolved seam, not the leaf')
+  // #14907 wave 3 MOVED the reader: the done page's claim sentence is deleted
+  // (DECISION 12), and the same evidence is now read by the harness step's status
+  // strip / checkmarks / advance warning through ONE predicate,
+  // `harnessConnectionEvidence`. The PROPERTY is unchanged and is what this pin
+  // asserts — resolve the leaf to its seam, with the leaf as fallback so every
+  // leaf that IS its own seam is unchanged — so the pin follows the reader
+  // instead of being deleted with the call site.
+  //
+  // Falsifiable both ways: passing the leaf straight in reds this (nothing may
+  // build a state key from a bare leaf), and dropping the `|| harness` fallback
+  // reds the first assertion.
+  const status = readFileSync(join(here, 'captureStatus.js'), 'utf8')
+  assert.match(status, /const seam = HARNESS_RECORDER\[harness\]/,
+    'the evidence predicate must resolve through the recorder map')
+  assert.match(status, /if \(!seam\) return false/,
+    'and refuse a harness with no recorder — the teach-human leaves have no evidence to read')
+  assert.match(status, /state\[`install_probe_\$\{seam\}`\] \|\| state\[`session_capture_receipt_\$\{seam\}`\]/,
+    'both state keys are built from the SEAM')
+  assert.match(status, /export function harnessConnectionEvidence\(state, harness\)/,
+    'the predicate is the one the harness step reads')
+  // …and main.jsx never rebuilds the key itself, and never reads the removed
+  // done-page claim derivations.
   assert.doesNotMatch(mainJsx, /captureClaimForHarness\(onboarding, wizardHarness\)/,
     'a bare-leaf claim is the bug: the leaf is not a state key the server writes')
-  assert.match(mainJsx, /captureStatusLabelForHarness\(onboarding, captureHarness\)/,
-    'the status label must be resolved the same way — two derivations of one fact '
-    + 'must not disagree about which key they read')
+  assert.doesNotMatch(mainJsx, /const captureHarness = /,
+    'the done page\'s seam resolution is gone with the sentence it fed (DECISION 12)')
 })

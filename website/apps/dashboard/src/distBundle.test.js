@@ -486,11 +486,18 @@ test('#3661: the shipped bundle states the capture opt-in and never claims captu
     `${entryName} must keep the Settings sentence that separates the organization permission from the per-machine opt-in (#3661)`)
   assert.ok(js.includes('installing the extension is the opt-in'),
     `${entryName} must keep the Pi exception — the Pi seam reads no TORTOISE_CAPTURE (#3575)`)
-  // The success screen promises capture from an install PROBE, which is not
-  // consent-gated — so on a hook seam the promise must name the remaining
-  // requirement. Pinned exactly because main.jsx is JSX and cannot be imported.
-  assert.ok(js.includes('once this machine opts in'),
-    `${entryName} must not promise capture on a hook seam without naming the per-machine opt-in (#3661)`)
+  // ⛔ #14907 WAVE 3 removed the LAST PAGE's capture sentence ("… once this
+  // machine opts in", DECISION 12 deletes that page's reporting), so this pin no
+  // longer has a success-screen promise to grade. The PROPERTY it existed for
+  // (#3661) is unchanged and still measured — a rendered sentence that mentions
+  // capture on a hook seam must name the per-machine opt-in — so it is asserted
+  // where that promise now lives: the harness step's block 4, which names
+  // `export TORTOISE_CAPTURE=1` for the seams the opt-in still gates. That
+  // sentence is pinned as RENDERED copy by wizardRenderedCopy.test.js; here it is
+  // pinned as SHIPPED BYTES, which is the only thing this file can see.
+  assert.ok(js.includes('also requires') && js.includes('TORTOISE_CAPTURE=1'),
+    `${entryName} must keep block 4's per-machine opt-in sentence — deleting the done page's promise `
+    + 'must not delete the disclosure that replaced it (#3661)')
   // Both the Claude note and the Pi copy must keep the probe disclosure: the
   // probe reaches the server without consent, so a "nothing is sent" reading
   // would be false. (This literal is the Claude note's; the Pi copy states its

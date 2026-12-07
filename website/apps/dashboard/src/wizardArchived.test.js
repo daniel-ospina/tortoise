@@ -865,15 +865,17 @@ test('live wizard renders WIZARD_STEPS (the 5 human steps), not legacy labels', 
   // The overrides are the #2912/#3428/cycle-4 contract: read as key -> identifier
   // from the AST, so a reformat (spacing, key quoting, line breaks) is a no-op and
   // a REMOVED override reddens with the key named.
+  // ⛔ #14907 wave 3 removed the `harnessName` override with the label arm it fed
+  // ("Finish connecting in <harness>"): the last page is a success screen whose
+  // heading is one string in every self-fork state, so there is no harness to
+  // name there. The other four are unchanged — `paused`/`connected` are now
+  // call-shape only (they select nothing), which `wizardFlow.test.js` pins.
   assert.deepEqual(stage.overrides, {
     hasOrg: 'welcomeHasOrg',
     paused: 'effectivelyPaused',
     connected: 'serverHarnessConnected',
     buildFork: 'isBuildFork',
-    // #14907: the done step's "Finish connecting in <harness>" arm names the
-    // harness, and the name is a HOISTED derivation so it can legally be a dep.
-    harnessName: 'doneHarnessHeadingName',
-  }, 'the org-holding, paused, #3428 not-connected, cycle-4 build-fork and #14907 harness-name overrides are all passed to wizardStageLabel')
+  }, 'the org-holding, paused and build-fork overrides are still passed to wizardStageLabel')
   // The NEGATIVE pin's region: the live welcome card, from the card element to the
   // archived block that legitimately keeps the in-card label. The bounds are derived
   // ONCE, by a helper that asserts both ends, and shared with the ready-copy pin
@@ -1674,7 +1676,7 @@ const classified = mergeCopyReads(Object.values(copyReadsByFile))
 // would have certified a surface that no longer included the rows.
 const COPY_READ_CENSUS = Object.freeze({
   CANONICAL_MCP_URL: [4, 0],
-  CAPTURE_OPT_IN_LINE: [4, 0],
+  CAPTURE_OPT_IN_LINE: [3, 0],
   HARNESS_CAPTURE_INSTALL: [1, 0],
   HARNESS_CAPTURE_REASON: [1, 0],
   // #14918 c16: 1 → 2. Block 4 now names the extra opt-in for the leaves that
@@ -1682,7 +1684,7 @@ const COPY_READ_CENSUS = Object.freeze({
   // a SECOND live read alongside the done step's `doneCaptureClaim` clause. This
   // is the deliberate update the census's own message asks for — the constant is
   // still read live on both sites, so nothing became reference-only.
-  HARNESS_CAPTURE_REQUIRES_OPT_IN: [2, 0],
+  HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
   HARNESS_CAPTURE_SUPPORT: [1, 0],
   HARNESS_CONTINUE_LABEL: [1, 1],
   HARNESS_COPY_LABEL: [1, 1],
@@ -1695,7 +1697,7 @@ const COPY_READ_CENSUS = Object.freeze({
   // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
   // read became reference-only, which is what this pin exists to detect.
   HARNESS_NAMES: [3, 1],
-  HARNESS_OAUTH: [3, 1],
+  HARNESS_OAUTH: [2, 1],
   // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
   // to render them, and the legend under the list now asks
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
@@ -1709,19 +1711,19 @@ const COPY_READ_CENSUS = Object.freeze({
   // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
   // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
   // the single live read.)
-  // #14918 c18: 1 → 3. The two opt-in clauses (block 4 and the done screen) now
-  // index the SEAM-keyed `HARNESS_CAPTURE_REQUIRES_OPT_IN` through
-  // `HARNESS_RECORDER[<leaf>]`, because a bare leaf index is `undefined` for
-  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam. Both
-  // are LIVE reads (they decide a shipped sentence), so this is the deliberate
-  // update the census's own message asks for.
-  // #14918 c20: 3 → 4. The capture claim now resolves the chooser LEAF to its
-  // recorder SEAM (`const captureHarness = HARNESS_RECORDER[wizardHarness] ||
-  // wizardHarness`) before asking `captureStatusForHarness`, because that function
-  // builds `session_capture_receipt_${harness}` and the server never writes a
-  // `codexDesktop` key — a bare leaf froze the done screen at
-  // "Session capture is not yet observed." forever.
-  HARNESS_RECORDER: [4, 0],
+  // #14918 c18 recorded 1 → 3 for the two opt-in clauses (block 4 AND the done
+  // screen). #14907 wave 3 deleted the done screen's, so ONE live read remains:
+  // block 4's, which still indexes this SEAM-keyed map through
+  // `HARNESS_RECORDER[<leaf>]` because a bare leaf index is `undefined` for
+  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam.
+  // ⛔ #14918 c20 recorded 3 → 4 here for the capture claim's leaf→seam
+  // resolution on the done screen. #14907 wave 3 DELETED that page's claim, so
+  // the count drops back to the two remaining live reads (block 4's
+  // `recordingCapable` gate and its per-leaf opt-in clause). The leaf→seam
+  // resolution moved into `captureStatus.js::harnessConnectionEvidence`, which is
+  // where the harness step's evidence now comes from — it is not a read in THIS
+  // module, so it is correctly outside this census.
+  HARNESS_RECORDER: [2, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1737,9 +1739,18 @@ const COPY_READ_CENSUS = Object.freeze({
   analyticsHarnessOf: [1, 0],
   harnessDisplayName: [1, 0],
   harnessFamilyOf: [1, 0],
-  // #14907: +1 live read — the hoisted `doneHarnessHeadingName` derivation
-  // (the done step's "Finish connecting in <harness>" heading arm).
-  knownHarnessName: [2, 0],
+  // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports: its
+  // only two readers were the done page's harness-name derivations
+  // (`doneHarnessName`, `doneHarnessHeadingName`), and that page names no harness
+  // at all now — it is a success screen (DECISION 12/13). The per-harness NAME
+  // lives on in the harness step's status strip, which does not need this helper.
+  //
+  // #14907 wave 3 ADDS the two prompts the wizard now hands over as data:
+  // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the
+  // one control that copies it). Both are live reads of a rendered string — the
+  // #3802 reason this census exists.
+  DECIDE_PROMPT: [1, 0],
+  COPY_PROMPT_LABEL: [1, 0],
   wizardPromptText: [3, 0],
   wizardWorkflowsText: [1, 0],
 })

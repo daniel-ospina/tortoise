@@ -391,11 +391,12 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "wizardStep, welcomeMode, authed, serverHarnessConnected",
   "wizardStep",
   // #14907: the harness page's live-connection poll (a separate, simpler effect
-  // than the done step's stall/backoff one), and the announcement's deps which
-  // now carry the hoisted `doneHarnessHeadingName` that decides the done step's
-  // "Finish connecting in <harness>" <h1>.
+  // than the done step's stall/backoff one), and the announcement's deps.
+  // ⛔ #14907 wave 3 removed `doneHarnessHeadingName` from the announcement's dep
+  // list with the label arm it fed (the last page no longer names a harness): a
+  // dep nothing reads is the #3728 hazard in reverse.
   "wizardStep, welcomeMode, authed, serverHarnessConnected",
-  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg, doneHarnessHeadingName",
+  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
   "",
   "tab",
   "",
