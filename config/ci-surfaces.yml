@@ -209,19 +209,6 @@ version: 1
 # `ceil(946.2/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
 # (1920 / 946.2 = 2.0292) on every one of the twelve shards, so the two agree by construction
-# own `durations` row at 9.0 s) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# own `durations` row at 9.0 s) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
-# `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_mcp_surface_eval.py']`, reverse `[]`),
-# so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
-# and is re-attributed here — beside THIS delta's own ONE added member,
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
-# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -249,24 +236,6 @@ version: 1
 # ⛔ THE SET DIFFERENCE AT THAT BASE WAS ONE ADDED member and ONE added `durations` key (the
 # reverse empty; at this head it is `[]` both ways, see the supersession note above), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints the two
-# groups the graded emission clause above states — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting the file's two registrations (BOTH `main`'s since `#15434`) and its
-# one `durations` key from this manifest and re-packing reproduces the
-# `ten at 942.5 / two at 942.4` split on THIS map (measured: `a`-`i` and `l` at 942.5 s, `j`/`k` at
-# 942.4 s, the same 32 m watchdog on every one of them), so the move to the split the graded
-# emission clause above states IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
-# CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
-# `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` was **`origin/main` from the fold's OWN landing `e5b1fda84d`
-# (`#15173`) until `#15434` registered the file at `571700e90e`** — twenty-two landings, the
-# manifest byte-identical across the last seven of them — so it is neither the fold's base
-# (`b0c304f4a9`, which emits `8/4`) nor this head's reading: an earlier cut swept both figures into one attribution, which
-# is wrong for the second, and the same cut had typed that `10/2` as this DELTA's, which is wrong
-# the other way. ⛔ NO `793.x` / `794.x` / `795.x` ANCHOR IN THIS PASSAGE IS CURRENT: the 2026-12-07
-# sweep re-cut ~1,500 `durations` values at once, so it moved every one of them (and `origin/main`
-# emits a different split now than the one the fold cut against) — each is bound to the revision it
-# was read at, and the CURRENT reading of either tree is the verb's.
 # `six at 793.7 / six at 793.8` is the
 # packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints `6/6` at
 # `795.4 / 795.3` — measured here, not read off another tree. ⛔ THE RE-PACK IS ATTRIBUTED, NOT
@@ -318,9 +287,6 @@ version: 1
 # `durations` key that comes with it) re-packs the pool from the
 # `10/2 at 795.2 / 795.1` `origin/main` emitted before `#15434` registered the file to the split the graded clause above states (attributed above by
 # deleting its three lines),
-# includes" either. A bin DOES move at this delta: this delta's one added member re-packs the pool
-# from the `6/6` `origin/main` carries (`795.3 / 795.4`) to `10/2 at 795.5 / 795.6` here (attributed
-# above by deleting its one line),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the watchdog the graded clause states here. ⛔ THIS
@@ -458,10 +424,6 @@ version: 1
 # two at 795.1` AS IT EMITTED BEFORE `#15434` (that landing registered the file on `api`+`core`, so
 # `origin/main` emits a different split now; each figure is measured with the verb on its own tree,
 # never restated from the other) — and the
-# they read `six at 795.4 / six at 795.3` here against `origin/main`'s `ten at 795.2 /
-# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
-# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `six at 795.3 /
-# six at 795.4` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
