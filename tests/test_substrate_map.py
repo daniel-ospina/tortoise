@@ -2130,14 +2130,16 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (`tortoise/hosted_backup.py` — a file the population had not previously reached,
     carrying no `:Document` mention at `4f68a2aa7`; its added mentions are the
     dump-and-restore prose about pre-D10 artifacts), #11682's own
-    `tortoise/search_engine.py:3544` corpus-join comment (one line, an existing
-    file; the block opens at `:3542` — re-measured at this head, because the
+    `tortoise/search_engine.py:3562` corpus-join comment (one line, an existing
+    file; the block opens at `:3560` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
     re-measure left in one copy only; ⛔ and AGAIN at #14796's round 8 — +29 lines
     (22 for F1's two `SearchResult` fields and their `to_dict()` emit, then 7 for
     that round's comment corrections, all above this block) — `3512`→`3544`,
-    `3510`→`3542` (+29 there, then +3 at `#15136`'s `search_engine.py` insert), re-cut in
+    `3510`→`3542` (+29 there, then +3 at `#15136`'s `search_engine.py` insert, and
+    further landings above it since), so at this head the pair reads `:3562`/`:3560` —
+    re-measured BY CONTENT and re-cut in
     `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
     this docstring is §5's hand-maintained second copy and the two must state the
     same addresses), #12015's edge-vector prose — three lines in
@@ -2147,15 +2149,20 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4978`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
+    re-measured: `mcp_server.py:4870` is the `# prop named "error"` comment, the prose is at `:4978`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
-    (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
-    the two `:Document` docstring lines are `:38686` / `:38728` (re-measured by
-    content at this head: both took a `+6` fold above them) — ⛔ and these four
+    (`9b4e18787d153`, +12/−4), then `+34` from `main`'s landings between `#15348` and this
+    branch's last fold base `1d3d4413`, where the pair read `:4602`/`:4710`, and then `+268` from
+    `main`'s landings between that base and the folded `origin/main` — `git diff --numstat 1d3d4413 origin/main --
+    tortoise/mcp_server.py` prints `307 42`, and the SIX hunks of it that sit above both anchors
+    net exactly `+268` (its other three hunks are below them and net `−3`), while this branch's own
+    `9 0` insert sits at `:10611`/`:10727`, BELOW them, so it moves them 0; re-derived BY CONTENT
+    rather than by adding a constant);
+    the two `:Document` docstring lines are `:38686` / `:38728` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2184,7 +2191,7 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
     carries it, never by adding a constant: `:38315`→`:38395`, `:38357`→`:38437` — that fold's `+80`, then `main`'s `#15108` net `+40` (`tortoise/sdk.py` inserts
     at `:14259` and `:29580`, which is where `:38435`/`:38477` come from), then `#15163`'s
-    `+197` above these lines (`+131` then `+66`), which is where `:38632`/`:38674` come from (`38315 + 80 + 40 + 197 = 38632`) — and this docstring
+    `+197` above these lines (`+131` then `+66`), which is where the `:38632` pair of that era came from (`38315 + 80 + 40 + 197 = 38632`), and further landings since (48 lines) brought the pair to `:38680`, which `#15453` then moved `+6` to today's `:38686` — and this docstring
     is §5's hand-maintained second copy, so the two must state the same addresses. ⛔ The document's
     copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
     still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
@@ -2200,6 +2207,13 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     are that head's: each fragment was grepped in `tortoise/sdk.py` and the pin re-anchored on the line
     carrying it, which is the only method this paragraph claims — the offsets that fold produced differ
     from `#15158`'s, so a carried constant would have been wrong for one of the two.
+
+    ⛔ AND AGAIN AT `main`'s `#15453` (`6a5c2a07cc148`, `sdk.py` `39/19`, hunks above both):
+    the pair moved `:38680`/`:38722`→`:38686`/`:38728`, a net `+6`. Re-derived BY CONTENT at
+    the folded head — grepping the fragment in `tortoise/sdk.py` returns exactly those two
+    lines, one in `record_decision` (below its `:38666` def) and one in `_file_human_approval`
+    (below its `:38706` def), with their `Args:` lines four above at `:38682`/`:38724` — never
+    by adding the offset to the old number.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
     the four FIGURES, and the address pin below reads the four addresses above — but

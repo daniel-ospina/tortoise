@@ -353,6 +353,16 @@ _UNBOUND_OPENERS = frozenset({
     # `_INSTALLING_OPENERS`, so a member here alone would be judged as a HANDLE
     # while its own call site was never counted as a construction site.
     "_gate_sdk_for",
+    # #14342: the intake drain's ONE opener. It is branch-shaped — a REQUEST org
+    # goes through `_data_sdk` (which installs a record tenant), while a
+    # RECOVERED tenant is opened by the graph name its envelope carries
+    # (`_make_sdk(graph_name=…)`, no credential to resolve against, and NO
+    # tenant installed). Classified UNBOUND on purpose: the class that must not
+    # be looked past is the recovered one, and `_handle_state`'s order makes an
+    # unbound operand win, so a write that rides the recovered branch is judged
+    # rather than skipped. NOT `_NOT_A_LANE_OPENER` — it does construct an
+    # org-scoped SDK and a write can ride it.
+    "_capture_intake_open_sdk",
 })
 #: The carriers that install a record tenant on an SDK that already exists.
 _TENANT_INSTALLERS = frozenset({

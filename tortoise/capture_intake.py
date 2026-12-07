@@ -1,0 +1,1437 @@
+"""#14342: the capture INTAKE queue — accepted work that is not yet processed.
+
+## The defect this module removes
+
+`POST /v1/sessions` reserves one of `hosted_api._CAPTURE_MAX_IN_FLIGHT` capture
+slots at ADMISSION and **refuses** the request over that ceiling:
+
+    {"code":"capture_capacity_saturated","in_flight":8,"limit":8,"retry_after":30}   (429)
+
+Every refusal pushed the turn back onto the client, and the client's second
+producer (`agent-infra/extensions/reflect-hook.ts`) parked a recovery copy in
+`~/.tortoise/session-events/` — a folder nothing ever drained: 106 MB / 22
+day-files / 17 894 records, measured on the owner's box 2026-11-25 (#14342).
+That folder is not a duplicate store; **it is the failure parking lot**, and its
+size is the size of the refusal.
+
+For a background memory product, refusing an agent's turn is the one thing that
+must never happen: the agent has already moved past the turn and cannot retry it.
+
+## ⛔ WHERE THE TEXT LIVES — the placement rule, and it is not negotiable
+
+**No turn's text is ever written to FalkorDB.** The queue row is an INDEX; the
+conversation body is a file on the tenant's staged volume, and the row carries
+only a POINTER plus a FINGERPRINT:
+
+    row  : item_id, org_id, graph, session_id, staged_path, content_sha256,
+           enqueued_at, attempts, state, last_error, failed_at, rearms
+    body : <stage root>/<org dir>/<item_id>.body      (staged, never in a graph)
+
+This is `docs/architecture/STORAGE-ARCHITECTURE.md` §2.0 (owner, 2026-10-08:
+*Postgres is the system of record; FalkorDB is a derived hot cache*) and §9.1
+(owner, 2026-09-23: *"the narrative is not something we're suggesting to store in
+the graph (same as raw) but store in supabase"* — where "supabase" means the
+DATABASE, not the object bucket, and where the shipped state of #10000/#10017 is
+recorded as *"0 turn nodes and no node carrying a turn's text"*).
+
+⛔ **WHY THE EARLIER REVISION OF THIS MODULE WAS WRONG, SAID PLAINLY (#14707
+review P1-a).** It stored `payload = body.model_dump(mode="json")` — every
+`conversation[].content` — as `i.payload` on a `:CaptureIntake` node, and claimed
+the row was therefore "durable under §2.0". Both halves were false. FalkorDB is
+the **RAM-resident** layer, so at the plan's own ~2.5 MB/row bound the measured
+908-row backlog of 2026-11-21 was up to **~2.3 GB of raw transcript in the hot
+cache** — the exact hazard the capacity refusal at `hosted_api.py`'s
+`_CAPTURE_MAX_IN_FLIGHT` comment exists to avoid ("~2 MBs on a 4 GB VM"). And a
+row in the graph is not in the record: `tortoise-rebuild` replays the JOURNAL, no
+journal record describes this node, so a documented recovery path DROPPED every
+queued row while the client had already pruned its spool entry on our 2xx.
+
+⛔ **THE PLACEMENT IS A PRODUCT RULE, NOT AN OPERATIONAL ONE.** Tortoise ships
+hosted AND self-hosted. On self-hosted the CUSTOMER pays for the RAM, on hardware
+we do not control, so a graph-inflation regression is invisible to us until they
+hit it. A rule enforced only on the hosted tier would ship a defect that surfaces
+in the customer's own deployment — which is why it lives here, in code that runs
+in both.
+
+**The staging shape is `batch_ingest.stage_text`'s** (`tortoise/batch_ingest.py`,
+`stage_text` — atomic tmp + `os.replace`, both path components PROVEN to resolve
+inside the base by `tortoise.security.resolve_under_base`, one file per item).
+That module is the correct precedent for keeping text OUT of the graph, and this
+module copies the shape rather than inventing a second one. ⚠️ It is the SHAPE
+that is copied, not the directory: batch bodies are documents staged under
+`_batches/`, and a capture body is not a document, so it stages under
+`_capture_intake/` with the same containment proof and the same atomic write.
+
+## The four invariants, all enforced HERE rather than by a caller
+
+1. ⛔ **ASSUME-ACCEPTED MEANS RECORDED.** `accept()` returns only after (a) the
+   body is on disk AND (b) the row exists in the store. A failure to write either
+   is RAISED — never swallowed into a would-be success — because the caller
+   answers 2xx on the strength of it. The client treats any 2xx as filed and may
+   prune its spool entry, so a body or row that did not land is a destroyed turn
+   (#10479).
+2. ⛔ **NO DEPTH CEILING EVER DROPS WORK.** `CAPTURE_QUEUE_MAX_DEPTH` is a
+   **PUBLISHING** threshold, not a refusal and not a pacer: at or above it the
+   queue still accepts and the condition is published on the 202's `intake`
+   block (`depth`, `over_depth`, `position` — see `_capture_intake_ack`).
+   ⛔ `stats()` is this module's own accessor for those numbers; it is NOT wired
+   into `/health`, which publishes the counters only, because a deploy-wide depth
+   would have to scan every tenant's graph on a health path that collects no I/O
+   (plan §6 records that withdrawal). What bounds intake GROWTH is the door's per-org ingest
+   window (`commit_ingest_admit`, charged before the accept — see
+   `hosted_api._capture_accept_into_intake`'s caller), not this number. The
+   ceiling exists so an operator can SEE a stuck drain instead of discovering
+   it from a 106 MB folder.
+3. ⛔ **A CLAIMED ITEM IS NEVER LOST BY THE CLAIM.** Claiming is a state
+   transition inside one statement (`queued` → `extracting`); an item whose
+   worker died is reclaimed by `reclaim_stale()` after
+   `CAPTURE_INTAKE_RECLAIM_AFTER_S` — the same lease shape the drain claim uses
+   on the client (`tortoise/drain_claim.py`), and for the same reason: a crash
+   must not convert an accepted turn into a missing one.
+4. ⛔ **EXHAUSTION AND PARKING ARE NOT DELETION, AND NEITHER IS TERMINAL.**
+   Past `CAPTURE_INTAKE_MAX_ATTEMPTS` the item moves to `failed`; a VERDICT about
+   the org (402 quota, 409 recording-off, 422) parks it there immediately. In
+   both cases the row STAYS in the store with its last error, and
+   `rearm_failed()` puts it back in the queue after a backoff — because those
+   refusals are CONDITIONS that change, and the client has already pruned its
+   copy, so a terminal park is a lost conversation (#14707 review P1-b). The
+   row is not deleted until the capture path reports a terminal outcome.
+
+## What this module deliberately does NOT do
+
+* It does not extract, embed, or write memory. The body is handed back verbatim
+  to the capture path; this module has no opinion about its content.
+* It does not delete anything on `accept`, `claim` or `fail`. `finish()` is the
+  only row deletion, and it runs only after the capture path reported a terminal
+  outcome.
+* It stores NO credential — not in the row and not in the staged body. The
+  envelope carries `org_id` and the resolved graph name only; the worker
+  re-resolves the tenant through the API's own tenancy resolver, so no key,
+  token or hash is ever copied to disk or to a graph.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import tempfile
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Protocol
+
+__all__ = [
+    "CAPTURE_INTAKE_LABEL",
+    "CAPTURE_INTAKE_MAX_ATTEMPTS",
+    "CAPTURE_INTAKE_REARM_AFTER_S",
+    "CAPTURE_INTAKE_RECLAIM_AFTER_S",
+    "CAPTURE_INTAKE_STAGE_SUBDIR",
+    "CAPTURE_QUEUE_MAX_DEPTH",
+    "CaptureIntake",
+    "CaptureIntakeItem",
+    "GraphIntakeStore",
+    "IntakeCounters",
+    "IntakeState",
+    "IntakeStoreUnavailable",
+    "MemoryIntakeStore",
+    "StagedBodyUnavailable",
+    "capture_intake_stage_root",
+    "enrol_staged_bodies",
+    "item_id_for",
+    "read_staged_meta",
+    "staged_body_paths",
+]
+
+
+#: The record label of one accepted-but-unprocessed capture. A dedicated label
+#: (rather than a flag on `:Session`) because the queue's lifecycle is NOT the
+#: session's: a session can be captured once and queued many times (a TRUE
+#: retry), and a queued item can be dropped after its session was already
+#: recorded — the two must be countable independently.
+CAPTURE_INTAKE_LABEL = "CaptureIntake"
+
+#: The subdirectory of the tenant's storage root the capture BODIES are staged
+#: in. Bodies never touch a graph (see the placement block above), so this
+#: directory is the durable copy of every accepted-but-unprocessed turn.
+CAPTURE_INTAKE_STAGE_SUBDIR = "_capture_intake"
+
+#: How many times a drain may attempt one item before it is parked as `failed`.
+#: Small on purpose: the capture path's own retry semantics are `capture_key`
+#: idempotency plus the #2335 TRUE-retry lane, so an item that fails this many
+#: times is a systemic fault (a broken graph handle, a bad body), not
+#: transient contention. Parking it keeps it VISIBLE — and, since #14707's
+#: review, `rearm_failed` brings it back rather than ending its life.
+CAPTURE_INTAKE_MAX_ATTEMPTS = 5
+
+#: How long a claim may sit before another drain may take it over. Generous:
+#: one capture is ~19 s of model calls on a 4-core box, and the reclaim window
+#: must exceed the longest legitimate capture by a wide margin or a healthy
+#: drain's own item would be stolen mid-flight.
+CAPTURE_INTAKE_RECLAIM_AFTER_S = 900.0
+
+#: How long a PARKED (`failed`) item waits before `rearm_failed` puts it back in
+#: the queue. ⛔ Parking is a VISIBILITY state, not a verdict on the
+#: conversation's life (#14707 review P1-b): the parked classes are org
+#: CONDITIONS — 402 quota, 409 recording-off, 400 turn cap, 422 — and every one
+#: of them changes. The client has already pruned its spool copy on our 202, so
+#: a terminal park is a permanently lost turn.
+CAPTURE_INTAKE_REARM_AFTER_S = 1800.0
+
+#: The SECOND re-arm tier: after `_REARM_FAST_TIERS` re-arms an item parks for
+#: this long instead. A condition that has survived several re-arms is either
+#: still true (the org is still over quota next month) or the item can never
+#: pass — either way, retrying it every 30 minutes re-burns a model call per
+#: pass for no gain. The row is never dropped: it stays `failed` and visible.
+CAPTURE_INTAKE_REARM_SLOW_AFTER_S = 21600.0
+
+#: How many re-arms run on the FAST tier before an item drops to the slow one.
+CAPTURE_INTAKE_REARM_FAST_TIERS = 3
+
+#: A staged body is only ENROLLED (turned into a queue row by
+#: `enrol_staged_bodies`) once it is older than this. Two reasons, one order:
+#: a fresh accept writes the body and then the row, so enrolling inside that
+#: window would race the accept for no benefit; and a body whose row was deleted
+#: by `finish()` is normally unlinked within milliseconds, so the grace window is
+#: what stops a completed capture being re-enrolled by a listing taken between
+#: the two steps. A resurrection inside the crash window is harmless — the
+#: capture path is idempotent by `capture_key` (plan D5, falsifier 3).
+CAPTURE_INTAKE_ENROL_GRACE_S = 600.0
+
+#: The OVER-DEPTH publishing threshold (see invariant 2). Not a refusal, not a
+#: drop, and NOT a pacer: intake growth is bounded by the door's per-org ingest
+#: window, which is charged before an accept is written.
+CAPTURE_QUEUE_MAX_DEPTH = 512
+
+#: Attempts are stored per item; this backoff spaces a retry out so a
+#: persistently failing item cannot spin the drain. Mirrors `batch_ingest`'s
+#: ceiling shape rather than inventing a second schedule.
+_RETRY_BASE_S = 15.0
+_RETRY_MAX_S = 600.0
+
+#: The envelope version of a staged body. Bumped when the envelope's shape
+#: changes, so a rollback reads an OLD body rather than mis-parsing a new one.
+_ENVELOPE_VERSION = 1
+
+#: The row's column order, in ONE place: the Cypher `RETURN`s and `_row_dict`
+#: both read it, so a column added to a statement cannot silently shift a field.
+_ROW_COLUMNS = (
+    "item_id", "org_id", "graph", "session_id", "staged_path", "content_sha256",
+    "enqueued_at", "attempts", "state", "last_error", "failed_at", "rearms",
+)
+
+
+class IntakeState(StrEnum):
+    """The item's state. There are no other states — a state machine with an
+    unlisted member is how a row becomes invisible to every query."""
+
+    QUEUED = "queued"
+    EXTRACTING = "extracting"
+    FAILED = "failed"
+
+
+class IntakeStoreUnavailable(RuntimeError):
+    """The store could not be read or written.
+
+    ⛔ Raised, never swallowed on the accept path: `accept()` returning an item
+    is the CALLER's licence to answer 2xx. A store that cannot write must make
+    the door refuse with a retryable 503, which keeps the turn on the client
+    (the safe direction) instead of acknowledging work that was never stored.
+    """
+
+
+class StagedBodyUnavailable(IntakeStoreUnavailable):
+    """The staged BODY could not be produced from its row.
+
+    A subclass of :class:`IntakeStoreUnavailable` on purpose: from the caller's
+    side "the store is unreachable" and "the body this row points at is gone"
+    are the same fact — the item cannot be processed — and the settle path
+    already classifies that fault class. The distinct type is what lets the
+    message name which half failed.
+    """
+
+
+def item_id_for(now: float | None = None) -> str:
+    """A FIFO-sortable, collision-free item id.
+
+    ⛔ The ordering IS the id. `claim_next` orders by `item_id` and nothing else,
+    so an id that does not sort by arrival time would make the queue LIFO under
+    load — and a LIFO intake starves the oldest turn, which is the opposite of
+    "the head falls monotonically" (D1's capstone).
+
+    ⛔ It is ALSO the staged body's filename, so it must be one safe path
+    component: digits, `_` and hex only, which is what the two format fields
+    produce.
+    """
+    ts = time.time() if now is None else now
+    return f"ci_{int(ts * 1000):013d}_{uuid.uuid4().hex[:12]}"
+
+
+# ── the staged body: the placement rule, in code ───────────────────────────
+def capture_intake_stage_root() -> str | None:
+    """Where accepted-but-unprocessed BODIES are staged, or `None`.
+
+    `TORTOISE_CAPTURE_INTAKE_STAGE_DIR` wins; otherwise the tenant's document
+    storage root (`TORTOISE_INGEST_BASE_DIR`) is used with
+    `_capture_intake/` under it, which is the volume `fly.toml` mounts at
+    `/data` — i.e. the SAME durable mount the document staging already uses,
+    not a fresh local spool.
+
+    ⛔ `None` means "we cannot store the turn", and the door answers a retryable
+    503 on it. It must never mean "store it in the graph instead": that is the
+    placement this module exists to enforce, and a fallback would silently
+    reinstate it on exactly the deployment that did not configure a volume.
+    """
+    direct = os.environ.get("TORTOISE_CAPTURE_INTAKE_STAGE_DIR")
+    if direct:
+        return direct
+    base = os.environ.get("TORTOISE_INGEST_BASE_DIR")
+    if not base:
+        return None
+    return os.path.join(base, CAPTURE_INTAKE_STAGE_SUBDIR)
+
+
+def _org_dir_component(org_id: str) -> str:
+    """One safe directory name per tenant, and never a traversal.
+
+    The readable half keeps a directory identifiable to an operator reading the
+    volume; the digest half is what makes two tenants that sanitise to the same
+    string land in different directories. `resolve_under_base` still has the
+    final word on containment — this is a naming helper, not the safety proof.
+    """
+    readable = "".join(c if (c.isalnum() or c in "-._") else "_"
+                       for c in str(org_id))[:48] or "org"
+    digest = hashlib.sha256(str(org_id).encode("utf-8")).hexdigest()[:8]
+    return f"{readable}-{digest}"
+
+
+def _body_path(root: str, org_id: str, item_id: str) -> str:
+    """Resolve one body's path, PROVEN to stay inside ``root``.
+
+    Same rule as `batch_ingest.stage_text`: `resolve_under_base` realpaths BOTH
+    sides, so a symlink or `..` component that escapes the root is refused
+    rather than written through. A caller-supplied component that cannot be
+    proven contained is a `ValueError`, never a best-effort write.
+    """
+    from tortoise.security import resolve_under_base
+
+    org_dir = resolve_under_base(
+        os.path.join(root, _org_dir_component(org_id)), root)
+    if org_dir is None:
+        raise ValueError(
+            f"capture intake stage dir for org {org_id!r} does not resolve "
+            f"inside {root!r} — refusing to stage outside it")
+    target = resolve_under_base(os.path.join(org_dir, f"{item_id}.body"),
+                               str(org_dir))
+    if target is None:
+        raise ValueError(
+            f"item id {item_id!r} does not resolve inside {str(org_dir)!r} — "
+            "refusing to stage outside it")
+    return str(target)
+
+
+def _envelope_header(*, item_id: str, org_id: str, graph: str | None,
+                     session_id: str, enqueued_at: float) -> dict:
+    """The FIRST LINE of a staged body: everything a re-enrol or a drain's
+    tenant resolution needs, and nothing that carries a turn's text.
+
+    ⛔ It is a separate line ON PURPOSE. `enrol_staged_bodies` has to read the
+    tenancy of every staged body it finds, and reading a 2.5 MB payload to learn
+    an `org_id` would make a recovery pass cost the sum of the backlog. One
+    `readline` per file answers it.
+    """
+    return {
+        "v": _ENVELOPE_VERSION,
+        "item_id": item_id,
+        "org_id": org_id,
+        "graph": graph,
+        "session_id": session_id,
+        "enqueued_at": float(enqueued_at),
+    }
+
+
+def stage_body(root: str, *, item_id: str, org_id: str, graph: str | None,
+               session_id: str, enqueued_at: float,
+               payload: Mapping[str, Any]) -> tuple[str, str]:
+    """Stage one capture body OUTSIDE every graph. Returns ``(path, sha256)``.
+
+    The bytes are written BEFORE the row exists — the order is the promise: an
+    ACK must never name a turn we cannot read back (`batch_ingest` records the
+    same ordering for the same reason).
+
+    Written atomically (tmp + `os.replace`) so a crash mid-accept leaves either
+    no file or a whole one, and two items can never collide. `content_sha256`
+    covers the whole file, so a truncated or edited body is REFUSED at read time
+    rather than captured as if it were the turn the client sent.
+    """
+    target = _body_path(root, org_id, item_id)
+    directory = os.path.dirname(target)
+    header = json.dumps(
+        _envelope_header(item_id=item_id, org_id=org_id, graph=graph,
+                         session_id=session_id, enqueued_at=enqueued_at),
+        separators=(",", ":"), sort_keys=True)
+    # ⛔ ONE LINE OF HEADER, THEN THE PAYLOAD: the payload is dumped on ONE line
+    # too (`ensure_ascii` escapes every control character, so a turn containing
+    # a newline cannot break the split), which is what lets a recovery pass read
+    # the header without reading the body.
+    body = json.dumps(dict(payload), separators=(",", ":"), default=str)
+    blob = f"{header}\n{body}"
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".stage-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(blob)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return target, hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def read_staged_meta(path: str) -> dict:
+    """The staged body's header line only — no payload read.
+
+    Raises :class:`StagedBodyUnavailable` on anything unreadable or unversioned,
+    including a SHORT file (a truncated header is not a header).
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            line = fh.readline()
+    except OSError as exc:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} is unreadable: "
+            f"{type(exc).__name__}: {exc}") from exc
+    try:
+        meta = json.loads(line)
+    except ValueError as exc:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} has no readable header: {exc}"
+        ) from exc
+    if not isinstance(meta, dict) or meta.get("v") != _ENVELOPE_VERSION:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} carries envelope version "
+            f"{meta.get('v') if isinstance(meta, dict) else None!r}, this build "
+            f"reads {_ENVELOPE_VERSION}")
+    return meta
+
+
+def read_staged_body(path: str, expected_sha256: str) -> dict:
+    """Read a staged body, VERIFY its fingerprint, and return its payload.
+
+    ⛔ The verification is the point of `content_sha256`: without it a pointer
+    says where a body *was*, and a half-written or replaced file would be
+    captured as the turn. A mismatch raises rather than captures.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            blob = fh.read()
+    except OSError as exc:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} is unreadable: "
+            f"{type(exc).__name__}: {exc}") from exc
+    actual = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    if expected_sha256 and actual != expected_sha256:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} does not match its fingerprint "
+            f"(recorded {expected_sha256[:16]}…, measured {actual[:16]}…) — "
+            "refusing to capture bytes that are not the ones accepted")
+    header, _, body = blob.partition("\n")
+    try:
+        meta = json.loads(header)
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} is not a readable envelope: {exc}"
+        ) from exc
+    if not isinstance(meta, dict) or meta.get("v") != _ENVELOPE_VERSION:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} carries an unsupported envelope "
+            f"version; this build reads {_ENVELOPE_VERSION}")
+    if not isinstance(payload, dict):
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} carries no payload object")
+    return payload
+
+
+def staged_body_paths(root: str) -> list[tuple[str, float]]:
+    """Every staged body under ``root`` with its mtime, oldest first.
+
+    Used by the recovery/enrol pass. Bounded to two directory levels by
+    construction (`<root>/<org dir>/<item>.body`) and it never follows a symlink
+    out of the root: a body it cannot prove contained is skipped, not read.
+    """
+    from tortoise.security import resolve_under_base
+
+    found: list[tuple[str, float]] = []
+    try:
+        org_dirs = os.scandir(root)
+    except OSError:
+        return found
+    with org_dirs:
+        for entry in org_dirs:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if resolve_under_base(entry.path, root) is None:
+                continue
+            try:
+                bodies = os.scandir(entry.path)
+            except OSError:
+                continue
+            with bodies:
+                for body in bodies:
+                    if not body.name.endswith(".body"):
+                        continue
+                    path = resolve_under_base(body.path, str(entry.path))
+                    if path is None:
+                        continue
+                    try:
+                        found.append((str(path), body.stat().st_mtime))
+                    except OSError:
+                        continue
+    found.sort(key=lambda pair: pair[1])
+    return found
+
+
+def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
+                        now: float,
+                        grace_s: float = CAPTURE_INTAKE_ENROL_GRACE_S,
+                        limit: int = 256) -> list[dict]:
+    """Turn staged bodies that have no row back into queue rows.
+
+    ⛔ **THIS IS WHAT MAKES A GRAPH REBUILD NON-LOSSY, AND IT IS WHY THE
+    `#14712` RESIDUAL IS GONE RATHER THAN TRACKED.** The durable copy of an
+    accepted turn is the staged BODY (see the placement block); the row is an
+    index over it. A rebuild replays the journal and therefore lands no
+    `:CaptureIntake` node, but nothing under the stage root is touched by a
+    rebuild — so the index can be REBUILT by listing the bodies, which is what
+    this function does. An accepted turn can no longer be destroyed by a
+    recovery operation, which is the whole of what `#14712` recorded.
+
+    The PUT is an insert-if-absent (`MERGE … ON CREATE SET`), so a body whose row
+    still exists is a no-op rather than a reset: re-enrolment can never clear a
+    live row's attempts, state or backoff.
+
+    Returns the envelopes it enrolled, so a caller can log (or drain) exactly
+    what it recovered.
+    """
+    cutoff = float(now) - max(0.0, float(grace_s))
+    enrolled: list[dict] = []
+    for path, mtime in staged_body_paths(root):
+        if len(enrolled) >= max(1, int(limit)):
+            break
+        if float(mtime) > cutoff:
+            continue
+        try:
+            meta = read_staged_meta(path)
+        except StagedBodyUnavailable:
+            # A body we cannot even read the header of is not enrolled — but it
+            # is also NOT deleted: it stays on disk, where an operator can see
+            # it, which is the safe direction for bytes that may be a turn.
+            continue
+        row = {
+            "item_id": str(meta.get("item_id") or ""),
+            "org_id": str(meta.get("org_id") or ""),
+            "graph": (str(meta["graph"]) if meta.get("graph") is not None
+                      else None),
+            "session_id": str(meta.get("session_id") or ""),
+            "staged_path": path,
+            "content_sha256": _sha256_of_file(path),
+            "enqueued_at": float(meta.get("enqueued_at") or mtime),
+            "attempts": 0,
+            "state": IntakeState.QUEUED.value,
+            "last_error": None,
+            "failed_at": None,
+            "rearms": 0,
+        }
+        if not row["item_id"] or not row["org_id"] or not row["content_sha256"]:
+            continue
+        put(row)
+        enrolled.append(meta)
+    return enrolled
+
+
+def _sha256_of_file(path: str) -> str:
+    # `hashlib.file_digest` (3.11+) rather than a read loop with `.update`: one
+    # call, no chunk arithmetic, and it streams the file instead of reading it.
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.file_digest(fh, "sha256").hexdigest()
+    except OSError:
+        return ""
+
+
+@dataclass(frozen=True)
+class CaptureIntakeItem:
+    """One accepted capture.
+
+    ⛔ **IT CARRIES NO TEXT** (#14707 review P1-a). `staged_path` +
+    `content_sha256` are the whole of the body's presence here; the conversation
+    lives in the staged file and in no graph. `body()` is the one way to read it
+    back, and it verifies the fingerprint first.
+    """
+
+    item_id: str
+    org_id: str
+    graph: str | None
+    session_id: str
+    staged_path: str
+    content_sha256: str
+    enqueued_at: float
+    attempts: int = 0
+    state: str = IntakeState.QUEUED.value
+    last_error: str | None = None
+    failed_at: float | None = None
+    rearms: int = 0
+
+    def as_row(self) -> dict:
+        """The wire/db shape. Pointer and fingerprint only — never the payload."""
+        return {
+            "item_id": self.item_id,
+            "org_id": self.org_id,
+            "graph": self.graph,
+            "session_id": self.session_id,
+            "staged_path": self.staged_path,
+            "content_sha256": self.content_sha256,
+            "enqueued_at": float(self.enqueued_at),
+            "attempts": int(self.attempts),
+            "state": str(self.state),
+            "last_error": self.last_error,
+            "failed_at": (float(self.failed_at)
+                          if self.failed_at is not None else None),
+            "rearms": int(self.rearms),
+        }
+
+    def body(self) -> dict:
+        """Read the staged payload, fingerprint-verified."""
+        return read_staged_body(self.staged_path, self.content_sha256)
+
+
+def _item_from_row(row: Mapping[str, Any]) -> CaptureIntakeItem:
+    def _float(name: str) -> float | None:
+        value = row.get(name)
+        return float(value) if value is not None else None
+
+    return CaptureIntakeItem(
+        item_id=str(row["item_id"]),
+        org_id=str(row["org_id"]),
+        graph=(str(row["graph"]) if row.get("graph") is not None else None),
+        session_id=str(row["session_id"]),
+        staged_path=str(row.get("staged_path") or ""),
+        content_sha256=str(row.get("content_sha256") or ""),
+        enqueued_at=float(row.get("enqueued_at") or 0.0),
+        attempts=int(row.get("attempts") or 0),
+        state=str(row.get("state") or IntakeState.QUEUED.value),
+        last_error=(str(row["last_error"])
+                    if row.get("last_error") is not None else None),
+        failed_at=_float("failed_at"),
+        rearms=int(row.get("rearms") or 0),
+    )
+
+
+class IntakeStore(Protocol):
+    """The storage seam. One implementation per substrate, no business logic."""
+
+    def put(self, item: CaptureIntakeItem) -> None: ...
+
+    def claim_next(self, now: float) -> CaptureIntakeItem | None: ...
+
+    def complete(self, item_id: str) -> None: ...
+
+    def release(self, item_id: str, *, error: str, now: float,
+                next_attempt_at: float | None,
+                terminal: bool, refund_attempt: bool = False) -> None: ...
+
+    def depth(self) -> int: ...
+
+    def oldest_queued_at(self) -> float | None: ...
+
+    def reclaim_stale(self, now: float,
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int: ...
+
+    def rearm_failed(self, now: float) -> int: ...
+
+    def rows(self, *, state: str | None = None,
+             limit: int = 100) -> list[CaptureIntakeItem]: ...
+
+    def session_item(self,
+                     session_id: str) -> CaptureIntakeItem | None: ...
+
+
+class MemoryIntakeStore:
+    """Process-local store — tests and single-process dev only.
+
+    ⛔ NOT the production store, and the difference is the whole point of the
+    module: a queue held in RAM is lost on restart, which is the exact class of
+    loss the intake exists to remove. Production wires `GraphIntakeStore`.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def put(self, item: CaptureIntakeItem) -> None:
+        with self._lock:
+            self._rows[item.item_id] = item.as_row()
+
+    def put_row(self, row: Mapping[str, Any]) -> None:
+        """Insert a row IF ABSENT — the enrol path's shape, mirrored here."""
+        with self._lock:
+            self._rows.setdefault(str(row["item_id"]), dict(row))
+
+    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+        with self._lock:
+            for item_id in sorted(self._rows):
+                row = self._rows[item_id]
+                if row["state"] != IntakeState.QUEUED.value:
+                    continue
+                if float(row.get("next_attempt_at") or 0.0) > now:
+                    continue
+                row["state"] = IntakeState.EXTRACTING.value
+                row["attempts"] = int(row.get("attempts") or 0) + 1
+                row["claimed_at"] = now
+                return _item_from_row(row)
+            return None
+
+    def complete(self, item_id: str) -> None:
+        with self._lock:
+            self._rows.pop(item_id, None)
+
+    def release(self, item_id: str, *, error: str, now: float,
+                next_attempt_at: float | None, terminal: bool,
+                refund_attempt: bool = False) -> None:
+        with self._lock:
+            row = self._rows.get(item_id)
+            if row is None:
+                return
+            row["state"] = (IntakeState.FAILED.value if terminal
+                            else IntakeState.QUEUED.value)
+            row["last_error"] = error
+            row["claimed_at"] = None
+            row["next_attempt_at"] = next_attempt_at
+            # ⛔ `failed_at` is what `rearm_failed` measures the backoff from, so
+            # a terminal release MUST stamp it and a requeue MUST clear it —
+            # otherwise a row that was parked and then retried keeps its old
+            # stamp and is re-armed instantly.
+            row["failed_at"] = float(now) if terminal else None
+            if refund_attempt:
+                row["attempts"] = max(0, int(row.get("attempts") or 0) - 1)
+
+    def depth(self) -> int:
+        with self._lock:
+            return sum(1 for r in self._rows.values()
+                       if r["state"] == IntakeState.QUEUED.value)
+
+    def oldest_queued_at(self) -> float | None:
+        with self._lock:
+            envs = [float(r["enqueued_at"]) for r in self._rows.values()
+                    if r["state"] == IntakeState.QUEUED.value]
+            return min(envs) if envs else None
+
+    def reclaim_stale(self, now: float,
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+        """The same lease reclaim the graph store does (see its docstring).
+
+        Present on BOTH stores: a drain that only survives a kill on one
+        substrate is a drain whose kill-survival depends on configuration.
+        """
+        cutoff = float(now) - float(after_s)
+        with self._lock:
+            reclaimed = 0
+            for row in self._rows.values():
+                if row["state"] != IntakeState.EXTRACTING.value:
+                    continue
+                claimed_at = row.get("claimed_at")
+                if claimed_at is None or float(claimed_at) > cutoff:
+                    continue
+                row["state"] = IntakeState.QUEUED.value
+                row["claimed_at"] = None
+                row["next_attempt_at"] = None
+                row["last_error"] = ("previous drain stopped before this item "
+                                     "finished (claim reclaimed)")
+                reclaimed += 1
+            return reclaimed
+
+    def rearm_failed(self, now: float) -> int:
+        """Put PARKED rows back in the queue once their backoff has elapsed.
+
+        The two tiers and the reason they exist are the graph store's (see
+        `GraphIntakeStore.rearm_failed`); this implementation must agree with it
+        or a lane's recovery behaviour would depend on which store it got.
+        """
+        fast_cut = float(now) - CAPTURE_INTAKE_REARM_AFTER_S
+        slow_cut = float(now) - CAPTURE_INTAKE_REARM_SLOW_AFTER_S
+        with self._lock:
+            rearmed = 0
+            for row in self._rows.values():
+                if row["state"] != IntakeState.FAILED.value:
+                    continue
+                failed_at = row.get("failed_at")
+                if failed_at is None:
+                    continue
+                rearms = int(row.get("rearms") or 0)
+                cutoff = slow_cut if rearms >= CAPTURE_INTAKE_REARM_FAST_TIERS \
+                    else fast_cut
+                if float(failed_at) > cutoff:
+                    continue
+                row["state"] = IntakeState.QUEUED.value
+                row["attempts"] = 0
+                row["rearms"] = rearms + 1
+                row["failed_at"] = None
+                row["claimed_at"] = None
+                row["next_attempt_at"] = float(now)
+                rearmed += 1
+            return rearmed
+
+    def rows(self, *, state: str | None = None,
+             limit: int = 100) -> list[CaptureIntakeItem]:
+        with self._lock:
+            out = [
+                _item_from_row(r) for _, r in sorted(self._rows.items())
+                if state is None or r["state"] == state
+            ]
+            return out[:limit]
+
+    def session_item(self, session_id: str) -> CaptureIntakeItem | None:
+        """The OLDEST live row for one session, else the oldest PARKED one.
+
+        ⛔ The parked half is not decoration (#14707 review P1-b). A row that
+        parked used to answer NOTHING on the 202's `status_url`, so the one
+        address the client was given said "unknown session" for a turn we
+        accepted — the state had no reader at all, which is how a lost
+        conversation looked like an ordinary 404.
+        """
+        with self._lock:
+            live = None
+            parked = None
+            for _, row in sorted(self._rows.items()):
+                if row["session_id"] != session_id:
+                    continue
+                if row["state"] == IntakeState.FAILED.value:
+                    if parked is None:
+                        parked = _item_from_row(row)
+                    continue
+                if live is None:
+                    live = _item_from_row(row)
+            return live if live is not None else parked
+
+
+#: One statement does the claim, so two workers cannot both win it. FalkorDB
+#: (and Neo4j) execute a single `MATCH … SET … RETURN` atomically per row;
+#: a read-then-write pair would let both see `queued`.
+_CLAIM_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
+    "WHERE i.state = $queued AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= $now) "
+    "WITH i ORDER BY i.item_id ASC LIMIT 1 "
+    "SET i.state = $extracting, i.claimed_at = $now, "
+    "    i.attempts = coalesce(i.attempts, 0) + 1 "
+    "RETURN " + ", ".join(f"i.{c}" for c in _ROW_COLUMNS)
+)
+
+#: ⛔ THE ROW CARRIES NO PAYLOAD (#14707 review P1-a). A pointer and a
+#: fingerprint, and nothing that carries a turn's text — see the module
+#: docstring's placement block. Anyone adding a `payload` property here is
+#: reinventing the defect this statement's shape exists to remove.
+_PUT_CYPHER = (
+    f"MERGE (i:{CAPTURE_INTAKE_LABEL} {{item_id: $item_id}}) "
+    "ON CREATE SET i.org_id = $org_id, i.graph = $graph, "
+    "              i.session_id = $session_id, i.staged_path = $staged_path, "
+    "              i.content_sha256 = $content_sha256, "
+    "              i.enqueued_at = $enqueued_at, i.attempts = $attempts, "
+    "              i.state = $state, i.last_error = $last_error, "
+    "              i.failed_at = $failed_at, i.rearms = $rearms "
+    "RETURN i.item_id"
+)
+
+_COMPLETE_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{item_id: $item_id}}) DETACH DELETE i"
+)
+
+_RELEASE_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{item_id: $item_id}}) "
+    "SET i.state = $state, i.last_error = $error, i.claimed_at = null, "
+    "    i.next_attempt_at = $next_attempt_at, i.failed_at = $failed_at, "
+    "    i.attempts = CASE WHEN $refund AND coalesce(i.attempts, 0) > 0 "
+    "                      THEN coalesce(i.attempts, 0) - 1 "
+    "                      ELSE coalesce(i.attempts, 0) END "
+    "RETURN i.item_id"
+)
+
+_DEPTH_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) WHERE i.state = $queued "
+    "RETURN count(i)"
+)
+
+_OLDEST_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) WHERE i.state = $queued "
+    "RETURN min(i.enqueued_at)"
+)
+
+_ROWS_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
+    "WHERE $state IS NULL OR i.state = $state "
+    "RETURN " + ", ".join(f"i.{c}" for c in _ROW_COLUMNS) + " "
+    "ORDER BY i.item_id ASC LIMIT $limit"
+)
+
+#: `reclaim_stale`: an item claimed by a worker that died is `extracting`
+#: forever unless something takes it back. Same lease shape as the client's
+#: drain claim (`tortoise/drain_claim.py`), same reason.
+_RECLAIM_STALE_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
+    "WHERE i.state = $extracting AND i.claimed_at IS NOT NULL "
+    "  AND i.claimed_at <= $cutoff "
+    "SET i.state = $queued, i.claimed_at = null, i.next_attempt_at = null, "
+    "    i.failed_at = null, i.last_error = $error "
+    "RETURN count(i)"
+)
+
+#: `rearm_failed`: a PARKED row is re-queued once its backoff elapses.
+#: ⛔ TWO CUTOFFS, ONE STATEMENT, and the split is deliberate: the tier is a
+#: property of the ROW (`rearms`), so the cutoff has to be chosen per row. Doing
+#: it in Cypher with two predicates keeps the decision in the same atomic
+#: statement as the write — a read-then-write would let two drains re-arm the
+#: same row and reset `attempts` twice. `exp()` is not portable across the
+#: engines this store runs on, hence two cutoffs rather than a computed delay.
+_REARM_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
+    "WHERE i.state = $failed AND i.failed_at IS NOT NULL "
+    "  AND ( (coalesce(i.rearms, 0) < $fast_tiers "
+    "         AND i.failed_at <= $cutoff_fast) "
+    "     OR (coalesce(i.rearms, 0) >= $fast_tiers "
+    "         AND i.failed_at <= $cutoff_slow) ) "
+    "SET i.state = $queued, i.attempts = 0, i.claimed_at = null, "
+    "    i.next_attempt_at = $now, i.failed_at = null, "
+    "    i.rearms = coalesce(i.rearms, 0) + 1, i.last_rearmed_at = $now "
+    "RETURN count(i)"
+)
+
+
+class GraphIntakeStore:
+    """The durable store: one `:CaptureIntake` node per accepted capture.
+
+    `query` is injected — `(cypher, params) -> result_set` — so this class holds
+    no handle and no tenancy of its own (the caller owns both, exactly as
+    `tortoise/batch_ingest.GraphBatchStore` does).
+
+    ⛔ **THE NODE IS AN INDEX, NOT THE QUEUE'S RECORD, AND THAT IS THE POINT.**
+    It holds a pointer and a fingerprint; the accepted turn's TEXT is a staged
+    body on the tenant's storage volume (`stage_body`), per
+    `STORAGE-ARCHITECTURE.md` §2.0/§9.1 — FalkorDB is the RAM-resident cache and
+    raw turn text must never be in it. The earlier docstring here claimed the row
+    "lands in the org's RECORD graph … durable under §2.0", which was false twice
+    over: the graph is not the record, and the payload it carried was exactly the
+    text §9.1 puts in Postgres. `#14712` recorded the loss that claim hid; the
+    staging placement plus `enrol_staged_bodies` is what closes it.
+
+    ⛔ Nothing here reads or writes a credential. `org_id` and the resolved graph
+    name are the only tenancy facts stored; the drain re-resolves the tenant
+    through the API's own resolver.
+    """
+
+    def __init__(self, query: Callable[..., Iterable], *,
+                 label: str = CAPTURE_INTAKE_LABEL) -> None:
+        self._query = query
+        self.label = label
+
+    def _run(self, cypher: str, params: Mapping[str, Any]) -> list:
+        """Run one statement and return its ROWS.
+
+        ⛔ THE ROWS LIVE ON `.result_set` (#14707 review P3). `proj.g.query`
+        returns FalkorDB's `QueryResult`, which is NOT iterable, so the previous
+        `list(result)` raised `TypeError` on EVERY statement — `put`, `claim`,
+        `complete`, `release`, `depth`, `rows`, `session_item` and
+        `reclaim_stale` — i.e. the whole store, on the only substrate production
+        wires. Measured on a real engine: `put` -> `TypeError: 'QueryResult'
+        object is not iterable`, so `accept()` answered the door's retryable 503
+        for every over-capacity capture and the queue never accepted anything.
+        The sibling `batch_ingest.GraphBatchStore._q` reads `.result_set` for the
+        same reason; this store now does the same, and the conversion is INSIDE
+        the `try` so an engine fault surfaces as the one fault class the callers
+        classify instead of a bare `TypeError`.
+
+        `getattr(result, "result_set", result)` keeps a plain list answer (and
+        the narrowed fake interpreters the unit tests use) working: the seam's
+        contract is "gave me rows", and both shapes satisfy it.
+        """
+        try:
+            result = self._query(cypher, params=dict(params))
+            rows = getattr(result, "result_set", result)
+            return [] if rows is None else list(rows)
+        except Exception as exc:  # noqa: BLE001, RUF100 - normalised to ONE fault class
+            raise IntakeStoreUnavailable(
+                f"capture intake store query failed: {type(exc).__name__}: {exc}"
+            ) from exc
+
+    def put(self, item: CaptureIntakeItem) -> None:
+        self.put_row(item.as_row())
+
+    def put_row(self, row: Mapping[str, Any]) -> None:
+        """Insert a row IF ABSENT — never a reset (the enrol path's shape)."""
+        self._run(_PUT_CYPHER, dict(row))
+
+    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+        rows = self._run(_CLAIM_CYPHER, {
+            "queued": IntakeState.QUEUED.value,
+            "extracting": IntakeState.EXTRACTING.value,
+            "now": float(now),
+        })
+        if not rows:
+            return None
+        return _item_from_row(_row_dict(rows[0]))
+
+    def complete(self, item_id: str) -> None:
+        self._run(_COMPLETE_CYPHER, {"item_id": item_id})
+
+    def release(self, item_id: str, *, error: str, now: float,
+                next_attempt_at: float | None, terminal: bool,
+                refund_attempt: bool = False) -> None:
+        self._run(_RELEASE_CYPHER, {
+            "item_id": item_id,
+            "state": (IntakeState.FAILED.value if terminal
+                      else IntakeState.QUEUED.value),
+            "error": error,
+            "next_attempt_at": next_attempt_at,
+            "failed_at": float(now) if terminal else None,
+            "refund": bool(refund_attempt),
+        })
+
+    def depth(self) -> int:
+        rows = self._run(_DEPTH_CYPHER, {"queued": IntakeState.QUEUED.value})
+        return int(rows[0][0]) if rows and rows[0] else 0
+
+    def oldest_queued_at(self) -> float | None:
+        rows = self._run(_OLDEST_CYPHER, {"queued": IntakeState.QUEUED.value})
+        if not rows or not rows[0] or rows[0][0] is None:
+            return None
+        return float(rows[0][0])
+
+    def rows(self, *, state: str | None = None,
+             limit: int = 100) -> list[CaptureIntakeItem]:
+        return [_item_from_row(_row_dict(r))
+                for r in self._run(_ROWS_CYPHER,
+                                   {"state": state, "limit": int(limit)})]
+
+    def session_item(self, session_id: str) -> CaptureIntakeItem | None:
+        """The live row for one session if there is one, else its parked row.
+
+        ⛔ Keyed on `session_id` — the 202's `status_url` addresses the SESSION,
+        and a session can be queued many times (a TRUE retry), so the OLDEST live
+        row is the one the caller's address is about. The parked arm is what
+        makes a parked row READABLE at the address we handed out; before it, the
+        status address answered "unknown session" for a turn we had accepted
+        (#14707 review P1-b).
+        """
+        rows = self._run(_SESSION_CYPHER, {
+            "session_id": session_id,
+            "failed": IntakeState.FAILED.value,
+        })
+        if rows:
+            return _item_from_row(_row_dict(rows[0]))
+        parked = self._run(_PARKED_SESSION_CYPHER, {
+            "session_id": session_id,
+            "failed": IntakeState.FAILED.value,
+        })
+        if parked:
+            return _item_from_row(_row_dict(parked[0]))
+        return None
+
+    def reclaim_stale(self, now: float,
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+        """Return items whose worker died to `queued`.
+
+        ⛔ A claim is a LEASE, not a move: without this, a process that dies
+        between `claim_next` and `complete` converts an accepted turn into an
+        invisible one (`extracting` forever, which no query for `queued` will
+        ever see again). The reclaim is bounded by `after_s`, which must exceed
+        the longest legitimate capture.
+        """
+        rows = self._run(_RECLAIM_STALE_CYPHER, {
+            "extracting": IntakeState.EXTRACTING.value,
+            "queued": IntakeState.QUEUED.value,
+            "cutoff": float(now) - float(after_s),
+            "error": ("previous drain stopped before this item finished "
+                      "(claim reclaimed)"),
+        })
+        return int(rows[0][0]) if rows and rows[0] else 0
+
+    def rearm_failed(self, now: float) -> int:
+        """Put PARKED rows back in the queue once their backoff has elapsed.
+
+        ⛔ WHY THIS EXISTS AT ALL (#14707 review P1-b). The parked classes are
+        org CONDITIONS — 402 quota, 409 recording-off, 400 turn cap, 422 — and
+        every one of them changes. The client pruned its spool copy on our 202,
+        so `failed` as a terminal state IS the lost conversation #10479 forbids.
+        Parking stays, because a visible row is how an operator sees the
+        condition; it just stops being the end of the row's life.
+        """
+        rows = self._run(_REARM_CYPHER, {
+            "failed": IntakeState.FAILED.value,
+            "queued": IntakeState.QUEUED.value,
+            "fast_tiers": CAPTURE_INTAKE_REARM_FAST_TIERS,
+            "cutoff_fast": float(now) - CAPTURE_INTAKE_REARM_AFTER_S,
+            "cutoff_slow": float(now) - CAPTURE_INTAKE_REARM_SLOW_AFTER_S,
+            "now": float(now),
+        })
+        return int(rows[0][0]) if rows and rows[0] else 0
+
+
+#: `session_item`: what the 202's `status_url` reads. Bounded by the session,
+#: not by the queue — `_ROWS_CYPHER` scans the whole queue.
+_SESSION_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{session_id: $session_id}}) "
+    "WHERE i.state <> $failed "
+    "RETURN " + ", ".join(f"i.{c}" for c in _ROW_COLUMNS) + " "
+    "ORDER BY i.item_id ASC LIMIT 1"
+)
+
+#: …and the PARKED arm, so the address we handed out can say what happened to a
+#: turn we accepted instead of answering "unknown session".
+_PARKED_SESSION_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{session_id: $session_id}}) "
+    "WHERE i.state = $failed "
+    "RETURN " + ", ".join(f"i.{c}" for c in _ROW_COLUMNS) + " "
+    "ORDER BY i.item_id ASC LIMIT 1"
+)
+
+
+def _row_dict(row: Any) -> dict:
+    """Accept the two shapes FalkorDB drivers return a row in.
+
+    A `RETURN` of N columns arrives as a positional row (list/tuple) from
+    `proj.g.query`; a dict row arrives from other drivers and from the memory
+    store. Normalising here keeps the column order in ONE place
+    (`_ROW_COLUMNS`), so a column added to a query cannot silently shift a field.
+    """
+    if isinstance(row, Mapping):
+        return dict(row)
+    return dict(zip(_ROW_COLUMNS, list(row), strict=False))
+
+
+@dataclass
+class IntakeAcceptance:
+    """What the door tells the caller about one acceptance."""
+
+    item_id: str
+    session_id: str
+    enqueued_at: float
+    #: `None` when `depth()` could not be read — the acceptance still stands
+    #: (the row is what matters); the count is an observability nicety and must
+    #: never fail an accept.
+    position: int | None = None
+    depth: int | None = None
+    over_depth: bool = False
+
+    def as_payload(self) -> dict:
+        out: dict = {
+            "item_id": self.item_id,
+            "session_id": self.session_id,
+            "accepted_at": self.enqueued_at,
+            "status": "queued",
+        }
+        if self.position is not None:
+            out["position"] = self.position
+        if self.depth is not None:
+            out["depth"] = self.depth
+        out["over_depth"] = self.over_depth
+        return out
+
+
+@dataclass
+class IntakeCounters:
+    """Counters since process start — observability only, never a verdict.
+
+    ⛔ A SEPARATE object from :class:`CaptureIntake` because the queue is built
+    per REQUEST (the store is tenant-scoped, so one object cannot serve two
+    tenants). Without this seam every caller would mint its own counters and
+    every published number would read as zero — the "observability that cannot
+    observe" shape.
+    """
+
+    accepted: int = 0
+    completed: int = 0
+    failed: int = 0
+    rearmed: int = 0
+    deferred: int = 0
+    enrolled: int = 0
+    #: When the last item was parked and why. ⛔ The `failed` COUNT alone says a
+    #: turn was parked but never WHY, and the whole point of parking is that a
+    #: human can act on it (#14707 review P1-b: "publish a `failed` count/reason
+    #: on `/health` so the state has a reader").
+    last_failure_at: float | None = None
+    last_failure_reason: str | None = None
+
+    def note_failure(self, reason: str, at: float) -> None:
+        self.failed += 1
+        self.last_failure_at = float(at)
+        self.last_failure_reason = str(reason)[:200]
+
+
+@dataclass
+class CaptureIntake:
+    """The queue's policy layer: accept, claim, settle, publish depth.
+
+    Holds no storage of its own (`store`) and no clock of its own (`now`), so
+    every rule below is testable without a graph, a server or a sleep.
+    """
+
+    store: IntakeStore
+    now: Callable[[], float] = time.time
+    max_attempts: int = CAPTURE_INTAKE_MAX_ATTEMPTS
+    depth_ceiling: int = CAPTURE_QUEUE_MAX_DEPTH
+    counters: IntakeCounters = field(default_factory=IntakeCounters)
+    #: Where bodies are staged. A CALLABLE, not a path: the seam is resolved at
+    #: the moment it is used (so a test can inject one, and a process that
+    #: receives its configuration after import is not frozen to `None`).
+    stage_root: Callable[[], str | None] = capture_intake_stage_root
+
+    # ── the door ───────────────────────────────────────────────────────────
+    def accept(self, *, org_id: str, graph: str | None, session_id: str,
+               payload: Mapping[str, Any]) -> IntakeAcceptance:
+        """Stage the body, write the row, return what to tell the caller.
+
+        ⛔ ORDER IS THE PROMISE, and it is `batch_ingest`'s: the BODY is written
+        before the ROW exists (an ACK must never name a turn we cannot read
+        back), and the row is written before this returns.
+
+        ⛔ Raises `IntakeStoreUnavailable` if the body could not be staged or the
+        row could not be written. The caller MUST NOT answer 2xx on that path:
+        the client prunes its spool entry the moment it sees a 2xx, so an
+        unstored item is a destroyed turn (#10479). A 503 keeps the turn where it
+        still exists.
+        """
+        root = self.stage_root()
+        if not root:
+            # ⛔ NO FALLBACK TO THE GRAPH. A deployment with no staging volume
+            # cannot accept work; saying so is the safe direction, and a silent
+            # fallback would reinstate the placement §9.1 forbids on exactly the
+            # deployment that noticed nothing.
+            raise IntakeStoreUnavailable(
+                "no capture intake staging directory is configured "
+                "(TORTOISE_CAPTURE_INTAKE_STAGE_DIR, or TORTOISE_INGEST_BASE_DIR "
+                "with _capture_intake/ under it) — the accepted turn cannot be "
+                "stored outside the graph, so the capture is refused")
+        now = float(self.now())
+        item_id = item_id_for(now)
+        staged_path, content_sha256 = stage_body(
+            root, item_id=item_id, org_id=str(org_id),
+            graph=(str(graph) if graph else None), session_id=str(session_id),
+            enqueued_at=now, payload=payload)
+        item = CaptureIntakeItem(
+            item_id=item_id,
+            org_id=str(org_id),
+            graph=(str(graph) if graph else None),
+            session_id=str(session_id),
+            staged_path=staged_path,
+            content_sha256=content_sha256,
+            enqueued_at=now,
+            attempts=0,
+            state=IntakeState.QUEUED.value,
+        )
+        # ⛔ DEPTH IS READ BEFORE THE PUT (#14707 review P3): the item itself is
+        # not ahead of itself. `position` is the depth the item found when it
+        # arrived (D2's "the queue depth ahead of it"); reading after `put()`
+        # made every position one too high, and the first item in an empty queue
+        # report `position: 1`.
+        depth_before = self._safe_depth()
+        try:
+            self.store.put(item)
+        except BaseException:
+            # ⛔ A row that did not land must not leave its body behind: nothing
+            # points at it, so it would be an orphan the recovery pass would
+            # enrol as though it had been accepted.
+            with contextlib.suppress(OSError):
+                os.unlink(staged_path)
+            raise
+        self.counters.accepted += 1
+        depth_after = None if depth_before is None else depth_before + 1
+        return IntakeAcceptance(
+            item_id=item.item_id,
+            session_id=item.session_id,
+            enqueued_at=now,
+            position=depth_before,
+            depth=depth_after,
+            over_depth=(depth_after is not None
+                        and depth_after >= self.depth_ceiling),
+        )
+
+    # ── the drain ──────────────────────────────────────────────────────────
+    def reclaim(self) -> int:
+        """Return any dead drain's claimed items to the queue. Idempotent.
+
+        Called at the START of a drain (not on a timer): the only moment a stale
+        claim can be acted on is when a drain is about to run anyway.
+        """
+        try:
+            return int(self.store.reclaim_stale(float(self.now())))
+        except Exception:  # noqa: BLE001, RUF100 - a reclaim failure must not stop a drain
+            return 0
+
+    def rearm(self) -> int:
+        """Re-queue PARKED items whose backoff has elapsed. Idempotent.
+
+        Next to `reclaim()` for the same reason: both are "make previously
+        accepted work runnable again", and both are only useful at the start of a
+        drain. ⛔ Unlike `reclaim`, a failure here IS counted — a store that
+        cannot re-arm is a store silently keeping conversations parked.
+        """
+        try:
+            n = int(self.store.rearm_failed(float(self.now())))
+        except Exception:  # noqa: BLE001, RUF100 - a re-arm failure must not stop a drain
+            return 0
+        self.counters.rearmed += n
+        return n
+
+    def next_item(self) -> CaptureIntakeItem | None:
+        """Claim the oldest runnable item, respecting per-item backoff."""
+        return self.store.claim_next(float(self.now()))
+
+    def body(self, item: CaptureIntakeItem) -> dict:
+        """The item's staged payload, fingerprint-verified.
+
+        Raises :class:`StagedBodyUnavailable` — never returns an empty payload —
+        because an item whose body is gone is a fact the drain must report, not
+        a turn it may silently capture as nothing.
+        """
+        return item.body()
+
+    def finish(self, item: CaptureIntakeItem) -> None:
+        """Terminal success: the ONLY row deletion, then the body is released.
+
+        ⛔ Called only after the capture path reported a terminal outcome. An
+        item deleted on a merely-attempted pass is the silent loss class.
+
+        The body is unlinked AFTER the row: a crash between the two leaves an
+        orphan file, and `enrol_staged_bodies`' grace window plus the capture
+        path's `capture_key` idempotency make re-enrolling it a no-op rather than
+        a duplicate capture. The reverse order would leave a live row pointing at
+        nothing, which the drain could only park.
+        """
+        self.store.complete(item.item_id)
+        self.counters.completed += 1
+        with contextlib.suppress(OSError):
+            os.unlink(item.staged_path)
+
+    def fail(self, item: CaptureIntakeItem, error: str) -> str:
+        """Requeue with backoff, or park as `failed` past the attempt bound.
+
+        Returns the state the item now has, so the caller's log line names the
+        truth instead of assuming a requeue.
+
+        ⛔ THE ATTEMPT IS ALWAYS CHARGED HERE, which is what keeps the bound
+        REACHABLE (#14707 review P2). An earlier revision also routed
+        `500`/`502`/`503`/`504` through `defer()`'s refund, so a persistent 5xx
+        re-entered the whole pipeline every 15 s forever, never parked, was
+        invisible in `failed`, and re-burned extraction tokens per pass. The
+        classes that must NOT park a turn (capacity, a same-session capture in
+        flight, our own store refusal) are CONDITIONS and go through `defer()`;
+        a fault the item keeps failing on is the bound's business.
+        """
+        now = float(self.now())
+        terminal = int(item.attempts) >= int(self.max_attempts)
+        next_at = None
+        if not terminal:
+            delay = min(_RETRY_BASE_S * (2 ** max(0, int(item.attempts) - 1)),
+                        _RETRY_MAX_S)
+            next_at = now + delay
+        self.store.release(item.item_id, error=error, now=now,
+                           next_attempt_at=next_at, terminal=terminal)
+        if terminal:
+            self.counters.note_failure(error, now)
+            return IntakeState.FAILED.value
+        return IntakeState.QUEUED.value
+
+    def defer(self, item: CaptureIntakeItem, error: str,
+              delay_s: float = _RETRY_BASE_S) -> str:
+        """Put an item back WITHOUT charging it an attempt.
+
+        ⛔ The distinction this exists for (#14707 review P1/P2): a CONDITION —
+        capacity, a same-session capture already in flight, our own store
+        answering 503 — is not the item's fault, so counting it against
+        `CAPTURE_INTAKE_MAX_ATTEMPTS` would convert a busy box into a `failed`
+        row. The set is CLOSED and small on purpose: widening it is how the
+        attempt bound became unreachable, which is the defect this method's
+        caller-side split exists to keep out.
+        """
+        now = float(self.now())
+        self.store.release(item.item_id, error=error, now=now,
+                           next_attempt_at=now + max(0.0, float(delay_s)),
+                           terminal=False, refund_attempt=True)
+        self.counters.deferred += 1
+        return IntakeState.QUEUED.value
+
+    # ── observability ──────────────────────────────────────────────────────
+    def park(self, item: CaptureIntakeItem, error: str) -> str:
+        """Park an item as `failed` NOW, on a verdict that cannot change YET.
+
+        ⛔ `fail()` exists for the ATTEMPT BOUND; this exists for a refusal that
+        is about the ITEM or the ENTRY (the org does not fit its quota, recording
+        is off, the payload is over the turn cap). Retrying those five times over
+        four minutes cannot change the answer, and while it waits the row is the
+        queue's head. Parking keeps it VISIBLE (`failed`, with the refusal as
+        `last_error`) — the design's "exhaustion is not deletion" rule, applied
+        one step earlier than the bound.
+
+        ⛔ **PARKING IS NOT THE END OF THE ROW'S LIFE** (#14707 review P1-b).
+        Those refusals are CONDITIONS OF THE ORG that change, and the client has
+        already pruned its copy, so a terminal park is a lost conversation.
+        `rearm()` puts the row back after `CAPTURE_INTAKE_REARM_AFTER_S`, with a
+        longer tier after `CAPTURE_INTAKE_REARM_FAST_TIERS` re-arms. The row is
+        never dropped.
+        """
+        now = float(self.now())
+        self.store.release(item.item_id, error=error, now=now,
+                           next_attempt_at=None, terminal=True)
+        self.counters.note_failure(error, now)
+        return IntakeState.FAILED.value
+
+    def _safe_depth(self) -> int | None:
+        try:
+            return int(self.store.depth())
+        except Exception:  # noqa: BLE001, RUF100 - a count must never fail an accept
+            return None
+
+    def stats(self) -> dict:
+        """This module's own view of the queue: depth, oldest age, over-depth.
+
+        ⛔ NOT the `/health` shape, and the earlier docstring said it was
+        (#14707 review P3): `_capture_health` publishes the COUNTERS only, and a
+        deploy-wide depth would have to scan every tenant's graph on a health
+        path that collects no I/O. This accessor has no production caller — it is
+        the module's own seam for a tool or an operator, and the numbers the
+        DOOR publishes are `acceptance.as_payload()`'s `depth`/`over_depth`.
+        Claiming `/health` here made the plan's /health promise look delivered
+        when §6 had already withdrawn it.
+        """
+        c = self.counters
+        try:
+            depth = int(self.store.depth())
+        except IntakeStoreUnavailable:
+            return {"available": False, "accepted": c.accepted,
+                    "completed": c.completed, "failed": c.failed}
+        oldest = None
+        try:
+            oldest = self.store.oldest_queued_at()
+        except IntakeStoreUnavailable:
+            oldest = None
+        now = float(self.now())
+        return {
+            "available": True,
+            "depth": depth,
+            "oldest_age_s": (round(now - oldest, 3)
+                             if oldest is not None else None),
+            "over_depth": depth >= self.depth_ceiling,
+            "depth_ceiling": self.depth_ceiling,
+            "accepted": c.accepted,
+            "completed": c.completed,
+            "failed": c.failed,
+            "rearmed": c.rearmed,
+            "deferred": c.deferred,
+        }
