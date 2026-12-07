@@ -3230,11 +3230,11 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     inversion and both halves are kept: the COUNT is what was read, and the FLAG
     is what says a wider set existed.
 
-    ⛔ The "newest first" ranking is COMPLETE only below the fetch ceiling: the
-    graph-side slice is unranked, so past ``_STRUCTURAL_PRIOR_PER_ENTITY *
-    _STRUCTURAL_ECHO_OVERFETCH`` attached rows per entity the retained window is
-    the newest of an ARBITRARY fetch (stated on that constant). The report carries
-    no flag for it because the ceiling is a property of the read, not of the run.
+    ⛔ The ranking is COMPLETE AT EVERY SIZE: the window is a correlated
+    ``CALL { … ORDER BY … LIMIT $fetch }``, so the fetched rows ARE the entity's
+    newest and the retained per-entity window is the newest at any attachment
+    count (#15495 — the earlier `collect(p)[0..$fetch]` returned an ARBITRARY
+    subset past 64 that no caller-side sort could repair).
     """
     #: `entities` counts the seeds this leg will ACTUALLY traverse: the binder
     #: applies `_STRUCTURAL_PRIOR_MAX_SEEDS` per label, so counting the raw buckets
