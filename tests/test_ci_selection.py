@@ -23250,12 +23250,18 @@ def _git_subcommand_candidates(toks: list[str], depth: int = 0) -> set[str]:
     """Every token that could be the SUBCOMMAND of a `git` invocation, given unknown option arity.
 
     An option whose arity the guard does not know is expanded BOTH ways (it may or may not consume
-    the next token), so an unrecognised global option can only add candidates. That is what makes
-    `git --exec-path log rm …` RED: `rm` is a candidate even though git itself reads `log` as the
-    value of `--exec-path` and `rm` as the subcommand. (The `--attr-source` example this paragraph
-    used to carry was FALSE: that option is in `_VALUED_GIT_OPTS`, so it is the ENUMERATED branch
-    that reds it — `--exec-path` is the case the both-ways rule is actually load-bearing for, which
-    is why the contract table now has a row for each.)
+    the next token), so an unrecognised global option can only add candidates.
+
+    ⛔ THAT IS A FAIL-CLOSED HEDGE, NOT A MEASURED BYPASS, AND THE TWO ARE NOT THE SAME CLAIM. The
+    guard cannot know the arity of an option it does not list, so it grades both readings and can
+    therefore REFUSE a harmless invocation — measured on git 2.43.0: `git --exec-path log rm -f x`
+    prints the exec path and exits 0 (`log` is never read as a value and `rm` never runs), so
+    grading it as a write is an over-block the rule accepts in exchange for never missing a verb
+    behind an unknown option. This paragraph has carried TWO wrong examples and review caught both,
+    so the standard here is that a claim is measured: the earlier `--attr-source` example was FALSE
+    because that option is ENUMERATED in `_VALUED_GIT_OPTS` (that branch reds it), and
+    `--exec-path` is not a bypass either — it is the cheapest spelling that exercises the hedge.
+    The contract table has a row for each, labelled for what it actually pins.
     """
     if not toks:
         return set()
@@ -23391,7 +23397,10 @@ def _sibling_write_targets(text: str) -> list[str]:
     same false-PASS shape this PR exists to remove. What is graded: a REDIRECT (`>`, `>>`, `>|`,
     with a leading fd), and git's `--output=<path>` / `--output <path>` switch, in each case
     followed by a guarded subject. What is NOT graded, stated instead of implied: an ABBREVIATED
-    long option (`--outp=`), which git accepts and this regex does not, and any program that writes
+    long option (`--outp=`) — git 2.43.0 REFUSES that spelling for every read-only subcommand this
+    arm grades (`fatal: unrecognized argument`, because `--output` is handled outside
+    `parse_options`), so the arm's lack of abbreviation support is a HEDGE here, not a measured hole
+    — and any program that writes
     the corpus by other means at all (`sed -i`, `cp -r`, `python -c`) — that last class is the
     sibling arms' disclosed residual as a whole.
 
@@ -23897,12 +23906,17 @@ def test_the_sibling_git_locator_grades_bash_spellings_and_option_arity():
         f"git \\\n   restore {subject}": {"restore"},       # LINE CONTINUATION
         f"/usr/bin/git restore {subject}": {"restore"},    # path prefix
         "git --attr-source log rm -f docs/evidence/x": {"rm"},  # ENUMERATED valued option (skip 2)
-        # ⛔ AND THIS ONE IS THE BOTH-WAYS EXPANSION'S ONLY READER: `--exec-path` is in NEITHER
-        # `_VALUED_GIT_OPTS` nor `_VALUELESS_GIT_OPTS`, so only the unknown-arity branch (which
-        # expands an option BOTH ways) finds `rm` at all. Measured: at this head -> {'rm'}
-        # (all=['log','rm']); with the expansion reverted to skip-2-only -> {} -> this row REDS.
-        # Without it the branch had no attributing row, and the docstring above claimed
-        # `--attr-source` made it RED, which is false (`--attr-source` is enumerated).
+        # ⛔ THIS IS THE BOTH-WAYS EXPANSION'S ONLY READER, and the revert it survives is NARROWER
+        # than it looks — the first version of this comment stated it backwards, and review pass 25
+        # measured that (a claim resting on a false measurement is the defect this file exists to
+        # retire). `--exec-path` is in NEITHER set, so the rule grades it BOTH ways; at this head
+        # candidates are {'log','rm'} -> {'rm'}.
+        #   * revert the union to skip-ONE (the code before `f5ddcec0`: `i += 1` for an unlisted
+        #     option) -> candidates {'log'} -> mutated set() -> THIS ROW REDS (measured);
+        #   * revert it to skip-TWO -> candidates {'rm'} -> the row still PASSES (measured).
+        # Both halves are one rule, so the row is the mechanism's reader either way; it is just not
+        # a witness for the skip-two half. The write is harmless on git 2.43.0 (`--exec-path`
+        # prints and exits 0): this row pins the MECHANISM, not a measured bypass.
         "git --exec-path log rm -f docs/evidence/x": {"rm"},  # UNLISTED option — both-ways arity
         # ⛔ A BOUND THAT ANSWERS `set()` IS A PERMISSION. Both recursion bounds refuse rather than
         # skip: the LENGTH bound used to hide `rm -f` behind 63 paths, and the DEPTH bound hides a
