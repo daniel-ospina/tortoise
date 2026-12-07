@@ -156,7 +156,9 @@ def test_the_real_gate_observes_exactly_the_legs_its_table_names(guard):
     # introduced-failure verdict as one more leg, so a red verdict is a leg the gate
     # observes and names (it is the one failure that can never be deferred, since
     # deferring it would make the verdict ask itself).
-    assert len(needs) == len(legs) == 13, (
+    # 14 since #15475 added `ruff` as a leg of its own (a lint-red PR can no longer
+    # merge) — the count moves WITH the workflow, which is what this arm is for.
+    assert len(needs) == len(legs) == 14, (
         "python-ci-gate's claim changed shape — update the enumeration's "
         "coverage accounting for the new leg")
     for leg in ("test", "test-slow", "test-carve-out"):

@@ -3718,6 +3718,14 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           Still ONE step, still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no
 #:           exit-code swallowing, no early return; the row set, the `failure|cancelled` sweep and
 #:           the `if: always()` on the job are all unchanged.
+#:   #15475 — `python-ci-gate` → `Aggregate matrix result`: ONE row appended to the LEGS
+#:           heredoc (`ruff|${{ needs.ruff.result }}|-`) and the matching name added to the
+#:           job's `needs:` list, so a lint-red PR can no longer merge (#1503). Verified as
+#:           the WHOLE change to this step: `afeab208cc` touches the step in exactly two
+#:           hunks — the `needs:` line and that one row — and nothing else, so no sweep,
+#:           no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code swallow and
+#:           no early return was added. The row's selector is `-`, which the aggregate
+#:           already handles for the non-deferrable class. Re-cut deliberately.
 #:   #15284 — `PIP_CONSTRAINT` is allowed at workflow scope, but ONLY with ONE pinned VALUE
 #:           (`_SAFE_ENV_VALUES`), and that distinction is the whole finding. The key does not hook
 #:           the interpreter by itself — it is read by `pip` alone — but this job RUNS pip
@@ -3796,7 +3804,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "5c440b7368b301b223198445e6ab4fcde94da671db027564177cb1f47ca783ff"),
+         "cc16fc71f31e557fe89788ddf55a24f86040956554821a9cfb2fdd5cb87b54d3"),
     ),
 }
 
