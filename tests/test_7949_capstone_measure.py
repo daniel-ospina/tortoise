@@ -1368,10 +1368,10 @@ def test_e6_refuses_a_pack_the_registry_isolated_on_a_real_input(tmp_path):
 
     `PackRegistry.load_all` isolates a pack whose manifest fails validation instead of
     raising, so that pack's rows leave `population.declared` and the bar is satisfied over
-    the survivors. Measured on this fixture: `dev` (14 declared rows) is isolated, the
-    population falls 45 -> **31**, which is still above the floor of 30 — so without the
-    `load_errors` read the row reads **GREEN 31/31** over six packs, the exact false PASS
-    the commit that added the carry exists to refuse.
+    the survivors. Measured on this fixture: `dev` is isolated, the population falls below
+    the clean fixture's declared count and is STILL above the floor — so without the
+    `load_errors` read the row reads GREEN over six packs, the exact false PASS the commit
+    that added the carry exists to refuse.
 
     Non-vacuity: delete the `"load_errors"` entry from `measurement.update(...)` and this case
     reds on the `assert list(e6["load_errors"]) == ["dev"]` line, which sits BEFORE the row is
@@ -1391,9 +1391,11 @@ def test_e6_refuses_a_pack_the_registry_isolated_on_a_real_input(tmp_path):
     assert "[" not in e6["load_errors"]["dev"], e6["load_errors"]["dev"]
     assert "line" in e6["load_errors"]["dev"], e6["load_errors"]["dev"]
     # The population really did shrink, and it is still above the floor — so the floor is
-    # NOT what refuses this, the load-error carry is.
+    # NOT what refuses this, the load-error carry is. ⛔ The count is DERIVED from the two
+    # fixtures rather than remembered: a literal here reds on every pack declaration that lands.
     assert e6["packs"] == 6, e6["packs"]
-    assert e6["declared"] == 31, e6["declared"]
+    clean = measure.measure_e6(packs_dir=_REPO / "packs")
+    assert 0 < e6["declared"] < clean["declared"], (e6["declared"], clean["declared"])
     assert e6["declared"] >= BARS["floors"]["e6_declared_rows"]
     row = measure.build_e6_row(e6, bars=BARS)
     assert row["verdict"] == "BLOCKED", row
@@ -1464,21 +1466,26 @@ def test_measure_e6_reports_an_unloadable_registry_as_a_named_gap(tmp_path, monk
 def test_e6_reads_the_population_from_the_packs_and_written_from_the_artifact(tmp_path):
     """The two halves come from DIFFERENT inputs, and the row must show both (#11695 F4e).
 
-    At this head the committed census artifact carries the same `declared` (48) the head
+    At this head the committed census artifact carries the same `declared` the head
     re-derives, so an arm that compared the two could not tell a re-derivation from an artifact
     read. Here they are driven to DIVERGE: one pack is removed from the packs copy while the
-    artifact still declares 48, so the population can only come from the packs.
+    artifact still declares the full population, so the population can only come from the packs.
     """
     packs = tmp_path / "packs"
     shutil.copytree(_REPO / "packs", packs)
     shutil.rmtree(packs / "dev")
     e6 = measure.measure_e6(packs_dir=packs)
     assert e6["error"] is None, e6["error"]
-    assert e6["packs"] == 6 and e6["declared"] == 31, (e6["packs"], e6["declared"])
+    assert e6["packs"] == 6, e6["packs"]
     artifact = json.loads((_REPO / measure.E6_CENSUS).read_text())
-    assert artifact["population"]["declared"] == 48, (
+    # ⛔ Both figures are DERIVED from the two inputs, not remembered: the reduced pack set must
+    # carry fewer rows than the clean one, and the committed artifact must still declare MORE than
+    # the reduced set — which is what makes the two halves distinguishable.
+    clean = measure.measure_e6(packs_dir=_REPO / "packs")
+    assert 0 < e6["declared"] < clean["declared"], (e6["declared"], clean["declared"])
+    assert artifact["population"]["declared"] > e6["declared"], (
         "this pin's non-vacuity rests on the artifact declaring more rows than the reduced "
-        "pack set — if the committed census stops carrying 48, re-derive it")
+        "pack set — if the committed census stops exceeding it, re-derive it")
     # The beside column covers the HEAD's rows only: the removed pack is not in the
     # population, so it is not counted (nor silently carried as an artifact cell).
     assert sum(e6["written"].values()) == e6["declared"], e6["written"]
@@ -3148,7 +3155,10 @@ def test_the_renderer_renders_a_log_from_the_committed_record(monkeypatch, tmp_p
     isolated_block = cvc.extract_block(render(_prereg(), isolated))["run"]["e6_census"]
     assert list(isolated_block["load_errors"]) == ["dev"], isolated_block["load_errors"]
     assert isolated_block["outcome"] == "REFUSED", isolated_block["outcome"]
-    assert isolated_block["population"]["declared"] == 31, isolated_block["population"]
+    # ⛔ Derived, not remembered: the isolated pack must have LEFT the denominator relative to
+    # the clean render above, which is the fact the fixture exists to demonstrate.
+    assert 0 < isolated_block["population"]["declared"] < \
+        census_block["population"]["declared"], isolated_block["population"]
     # ⛔ AND A NAMED GAP THAT IS NOT A REGISTRY FAULT IS NOT *RENDERED* AS ONE (#14060 review
     # round 12, P3): `render_log` said "the pack registry could not be loaded" for EVERY
     # `e6["error"]` — and this diff is what made that line able to lie, because `measure_e6`'s
