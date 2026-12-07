@@ -948,14 +948,16 @@ version: 1
 # from this history — so `git merge-base --is-ancestor <sha> HEAD` is the test before any sha is
 # restated as a fact here, and a fact that loses that test belongs on the commit/lane that measured
 # it. The derivation reads ONCE because each fold was checked on
-# its OWN commit. ⛔ THOSE FOLDS' ATTRIBUTION IS NOT CARRIED FROM THE FOLD THAT DID: the `ff10fb328891`
-# fold before them spliced this block on NEITHER side — it left the derivation reading once — and
-# spliced `durations` instead: under the same `merge=union` driver
-# `test_14560_operator_vectors.py` and `test_13098_cypher_inventory.py` each arrived as a DUPLICATE
-# `durations` key, with no conflict marker raised. ⛔ It is the SILENT form of the same defect, and
-# the scope of "silent" is exact rather than rhetorical: plain `yaml.safe_load` keeps the LAST copy
-# and discards the first without a word. This repo's own `parse_manifest_text` REFUSES instead —
-# measured on the spliced tree, it raised `DuplicateManifestKeyError` naming both lines — which is
+# its OWN commit. ⛔ THOSE FOLDS' ATTRIBUTION IS NOT CARRIED FROM THE FOLD THAT DID: the fold onto
+# `origin/main` `ff10fb328891` (`24493da53136`, a SIBLING branch's merge — not an ancestor of this
+# head, and `ff10fb328891` itself is a plain commit, not the fold) spliced this block on NEITHER
+# side — it left the derivation reading once — and spliced `durations` instead: under the same
+# `merge=union` driver `test_14560_operator_vectors.py` and `test_13098_cypher_inventory.py` each
+# arrived as a DUPLICATE `durations` key, with no conflict marker raised. ⛔ It is the SILENT form
+# of the same defect, and the scope of "silent" is exact rather than rhetorical: plain
+# `yaml.safe_load` keeps the LAST copy and discards the first without a word. This repo's own
+# `parse_manifest_text` REFUSES instead — measured on `24493da53136`'s tree, it raised
+# `DuplicateManifestKeyError` naming both lines (13593 repeats 13591, 13594 repeats 13592) — which is
 # why both readers are cited: the red is the arm, and the silence is what the arm exists for.
 # Resolved by PROVENANCE rather than by a side — this branch owns the `#14560` row's rewrite (`main`
 # never touched it), `main` owns the `#13098` row's (`#14625` rewrote it; this branch inherited the
