@@ -552,7 +552,19 @@ scheduling question, not a feasibility one — *for the vector index***, which i
 removes. ⚠️ **The window KEEPS the fulltext index in the graph** (decision item 2, §6.2), so the index that
 stays is exactly the one that record did not measure: if a kept `db.idx.fulltext` — or a range — index blocks
 a restore the way the vector index did, then the window is a feasibility question again, and that leg is
-**M4's** to settle rather than this document's to assume. The residual cost is exactly what §1.5 item 3
+**M4's** to settle rather than this document's to assume. ✅ **M4 has now settled it — a kept fulltext index
+does block, and it is the CHEAPER index:** `docs/evidence/13103-m4-index-block-matrix/` measures all four arms
+on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander issuing a real query on a
+**different graph**. At 20 000 nodes the other tenant is blocked **319.0 ms** by the kept fulltext index
+against a **2.4 ms** idle baseline, where the vector index blocks **1 870.3 ms** — **5.5×** more on the same
+engine and payload (7.4× at 90 000, where fulltext blocks **1 566.5 ms**) — and the two costs **add**
+(**2 308.0 ms** with both, against **2 164 ms** for the sum of the parts less the 69 ms floor — mildly
+super-additive, +6.7 %, never multiplicative). So the pause the window keeps is a **tail-latency
+event, not an outage**, and it is a scheduling rule (§7's admission-control row, do not cluster first touches)
+rather than a reason to revisit the index decision. ⛔ It is also **removable without throughput cost**: dropping
+the fulltext index *before* the dump moves the rebuild to a background build and takes the bystander to
+**10.6 ms / 41.2 ms** for a whole cycle that is a wash (`docs/evidence/12766-fulltext-restore/` §3–§4) — the
+lever is widening `restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
 

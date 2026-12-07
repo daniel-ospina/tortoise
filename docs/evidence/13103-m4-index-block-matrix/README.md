@@ -1,0 +1,256 @@
+---
+title: "Measurement — the four-arm index/restore block matrix (M4, #13103)"
+type: engineering
+domain: platform
+doc_status: draft
+created: 2026-12-07
+subjects.team: epistemic-team
+issue: "#13103"
+aboutSubjects: Tortoise memory graph
+aboutObjects: SEARCH-ARCHITECTURE.md, FalkorDB, fulltext index, vector index, graph-key DUMP/RESTORE, residency window, graph eviction
+---
+
+# Measurement — the four-arm index/restore block matrix (M4, #13103)
+
+Measured at `chore/m4-fulltext-index-restore` on 2026-12-07, on a **disposable lane-local
+container** (`fdb-lane-85308889d8`, `127.0.0.1:16391`, via `tools/test_lane.py up`), persistence
+off (`save ""`, `appendonly no`). ⛔ No production graph, no `live-v5`, no customer graph.
+
+> The measured artifact is the **FalkorDB engine image**, not this repository's tree. The tree
+> hosts the harness. Engine: redis **8.6.3**, graph module **42006** (the CI pin), recorded in each
+> committed log's `start` line.
+
+**Verdict — a kept fulltext index DOES block the restore, and it blocks other tenants' queries:
+319.0 ms at 20 000 nodes against a 2.4 ms idle baseline, and 1 566.5 ms at 90 000.** On
+one engine and one payload it is **5.5×** cheaper than the vector index it was generalised from
+(**0.346 s** vs **1.887 s** at 20 000), and the two costs **add** (both = **2.308 s**, ≈ 1.887 +
+0.346 − 0.069). So the window's fault-in has a **real cross-tenant stall** — it is a tail-latency
+event, not an outage, and it is the cheaper of the two index costs rather than the expensive one.**
+
+| 20 000 nodes, 10.5 MB | RESTORE | other-tenant query blocked | vs idle |
+|---|---|---|---|
+| **A** no index | 0.069 s | **62.8 ms** | 26× |
+| **B** vector only | 1.887 s | **1 870.3 ms** | 779× |
+| **C** fulltext only | 0.346 s | **319.0 ms** | 133× |
+| **D** both | 2.308 s | **2 300.0 ms** | 958× |
+| *idle baseline (nothing in flight)* | — | *2.4 ms* | *1×* |
+
+---
+
+## 1. The leg this settles, and why it was still open
+
+`docs/architecture/SEARCH-ARCHITECTURE.md` §7's window **removes** the vector index from the graph
+(§12.1c) and **KEEPS** the fulltext index (decision item 2, §6.2). The record says of itself that
+the block was *"measured for the VECTOR index; whether a fulltext or range index blocks a restore
+the same way is not measured in that record"* — and hands that leg to M4.
+
+`docs/evidence/12766-fulltext-restore/` settled the fulltext leg: it **does** block, 0.405 s
+restore / 358.9 ms bystander at 20 000 nodes. That record is the prior work and this one extends it
+rather than re-deriving it. **It also states, twice, what it could not do**, and both gaps are what
+this matrix exists to close:
+
+| gap, in #12766's own words | why it matters | what this record does |
+|---|---|---|
+| *"the vector comparison row is itself **cross-engine and cross-payload** (42201 / 9.66 MB at 20 000; 60001 / 43.19 MB at 90 000), which is why it is used for direction only"* | the one number §7's feasibility worry rests on has **never** been compared to fulltext on a common engine and payload | all four arms here run on **one engine (42006)** and **one payload**, so the ratio is a ratio |
+| its bystander *"does not measure **other graphs** specifically"* (its §10) | the stake is a **cross-tenant** stall, and a `PING` measures serving-ness, not another tenant's query | the bystander issues a **real Cypher query against a different graph** |
+| no arm carrying **both** indexes | nobody has measured whether the kept fulltext cost adds to the removed vector cost or is dominated by it | arm **D** |
+
+## 2. The payload — and why these seconds are not #12766's seconds
+
+Every node, **in every arm including the floor**, carries prose `content` (~12 words), a
+flat-string `search_keys` (4 identifier tokens), an integer `score`, and a **384-d `vecf32`
+`embedding`** (`tortoise/embeddings.py::EMBEDDING_DIM`, the pinned `bge-small-en-v1.5` encoder).
+
+That is what makes A/B/C/D like-for-like — a vector arm is impossible on #12766's text-only payload
+— and it is also the realistic Point shape, since a real Point carries text fields **and** an
+embedding. ⚠️ **It also means these absolute seconds are NOT comparable to #12766's**: that
+payload carries no embedding, so its 20 000-node `DUMP` is 1.11 MiB and this one is 10.5 MB. What
+is comparable across the two records is the *shape* of the answer, never the number.
+
+⛔ `vecf32` is load-bearing, not style: #7846 §1 measured that a **plain float-list** `embedding`
+is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the index
+`OPERATIONAL`. Every index arm gates on a **live query** before any timer starts and refuses
+(exit 2) otherwise, and again **after** the restore.
+
+## 3. Results — three sizes
+
+| | 5 000 nodes (2.65 MB) | 20 000 nodes (10.5 MB) | 90 000 nodes (47.58 MB) |
+|---|---|---|---|
+| **A** no index — RESTORE | 0.018 s | 0.069 s | 0.286 s |
+| **A** block | — | 62.8 ms | 237.4 ms |
+| **B** vector — RESTORE | 0.468 s | 1.887 s | 11.946 s |
+| **B** block | 502.7 ms | 1 870.3 ms | 11 897.6 ms |
+| **C** fulltext — RESTORE | 0.077 s | 0.346 s | 1.616 s |
+| **C** block | 32.6 ms ⚠️ | 319.0 ms | 1 566.5 ms |
+| **D** both — RESTORE | 0.541 s | 2.308 s | 14.270 s |
+| **D** block | 503.4 ms | 2 300.0 ms | 14 219.1 ms |
+| *idle baseline (query)* | *2.4 ms* | *2.4 ms* | *3.6 ms* |
+| DUMP | 0.022–0.039 s | 0.115–0.163 s | 0.587–0.655 s |
+
+"block" is the worst **other-tenant query** latency whose probe overlapped the RESTORE phase, in
+milliseconds. Every arm's count of successful samples is in its JSON line (11–14 per phase).
+
+Four readings:
+
+1. **The block IS the restore.** In every index arm the other tenant's worst query tracks the
+   restore duration (1 870.3 / 1 887 = 0.99; 319.0 / 346 = 0.92; 1 566.5 / 1 616 = 0.97). A restore
+   that were merely *slow* would leave the other tenant answering at its 2.4–3.6 ms baseline
+   throughout; it answers **nothing** for the duration instead. Zero failed samples in any arm: the
+   instance is **blocked, never dead**, and it recovers the moment the restore returns.
+2. **Fulltext is 5.5–7.4× cheaper than vector on the same engine and payload** — 6.1× at 5 000,
+   **5.5× at 20 000**, 7.4× at 90 000. This is the like-for-like ratio #12766 could not produce,
+   and it is **consistent with, and narrower than**, that record's cross-engine 7.30×: the real
+   ratio is *smaller* than the cross-engine comparison suggested, because part of that 7.30× was
+   engine and payload, not index type.
+3. **The two costs ADD.** D ≈ B + C − A: predicted 0.527 / 2.164 / 13.276 s against measured
+   0.541 / 2.308 / 14.270 s — **+2.7 % / +6.7 % / +7.5 %**, mildly super-additive at the larger
+   sizes and never multiplicative. So keeping the fulltext index costs *on top of* whatever the
+   vector index costs, and removing the vector index (as §12.1c does) leaves the fulltext cost
+   standing rather than absorbing it.
+4. **The cost is real at the top of the range.** 319 ms is a tail-latency event for every other
+   tenant; **1.57 s at 90 000 nodes is not small**, and it is ~435× the idle baseline. This is the
+   same conclusion #12766 reached for fulltext alone, now with the vector arm and D measured.
+
+⚠️ **The 5 000-node fulltext block (32.6 ms) is UNDERSAMPLED, not absent.** The bystander samples
+every 50 ms, so a 77 ms block is only ~1.5 intervals wide and the probe may not be in flight across
+it. The 5 000 fulltext row is reported for completeness; **the verdict rests on the 20 000 and
+90 000 rows**, which are 6× and 31× clear of the resolution limit.
+
+## 4. The bystander — a query on ANOTHER graph, which #12766 could not do
+
+The bystander is **two independent probes on two connections in two threads**: a `PING`, and a real
+Cypher query (`MATCH (n:Other) … RETURN count(n)`) against `t_13103_other_tenant`, a **different
+graph in the same instance** carrying 1 000 nodes. Both are sampled every 50 ms, and
+`socket_timeout` is set far above any block so **one probe spans the block and its latency IS the
+outage** (#7846 §3a's trap: with a short timeout `redis-py`'s default `Retry` lists `TimeoutError`
+in `supported_errors`, so a blocked probe is silently retried and returns the **retry-summed** wall
+time — a true number that cannot tell one 1.5 s stall from four 0.4 s ones).
+
+The idle baseline is taken **per arm, in the same run**, with the graph fully built and indexed but
+nothing in flight — so a busy reading is always read against a same-run baseline, never a number
+carried from elsewhere.
+
+## 5. Two instrument corrections — both were false results first, and both are kept in the code
+
+These are recorded because each produced a **plausible, wrong** answer, and either would have
+changed the verdict.
+
+1. **A single-threaded bystander that PINGed then queried reported 1.2 ms against a 192 ms block.**
+   The `PING` absorbed the block, so the query always began after it ended — reporting *"the other
+   tenant was never stalled"* while the instance answered nothing. **Fix:** two connections, two
+   threads, independently in flight. Confirmed by the fix, not by reasoning: the query then reported
+   **185.1 ms** against a 187 ms restore.
+2. **The cycle contains TWO blocking operations, not one.** The floor arm showed a **109 ms** stall
+   in a cycle whose RESTORE is **67 ms** — that is the `DUMP` of a 10.5 MB payload, not the restore.
+   Without attribution the floor reads as a restore block it does not have, and every index cost is
+   inflated by it. **Fix:** each sample is attributed to the phase its **span overlaps**. ⚠️
+   Start-time attribution would be wrong for the same reason in the other direction: the probe that
+   spans a block **started before** it, so a start-time filter discards exactly the sample that
+   measured the stall.
+
+The committed runs carry `during_dump` and `during_restore` as separate JSON objects; the DUMP
+column in §3 shows it is a real, separate contributor (up to 104.8 ms at 20 000) that the window
+pays on the way out as well as on the way back.
+
+## 6. The consequence, stated plainly
+
+**Yes — the window's fault-in has a real cross-tenant stall, and the number is 319 ms at 20 000
+nodes and 1.57 s at 90 000.** A kept `db.idx.fulltext` blocks the whole instance exactly as the
+vector index did; it is simply the cheaper of the two.
+
+That does **not** make "drop the fulltext index from the graph" the change the measurement
+supports, and the distinction is the point of this section:
+
+- **Moving text search out of the graph** (the §12.1c treatment the vector index gets) would be a
+  real cost: fulltext search currently runs in-engine over the resident graph, and relocating it
+  means a second text index with its own write path, its own consistency question and its own
+  fetch. **This record does not recommend that**, and it would be a **reopen of §6.2 decision item
+  2** argued on the issue — not a change this lane made.
+- **The cheap lever already exists and was measured by #12766:** dropping the fulltext index
+  *before the `DUMP`* removes the block entirely (bystander 10.6 ms / 41.2 ms) at **no cost in total
+  time** — the rebuild moves to a background build (whole cycle 0.536 s vs 0.422 s at 20 000; a
+  wash). **The win is the outage, not the total.** `tortoise/graph_key_restore.py::restore_graph_key_safe`
+  already drops **VECTOR** definitions and deliberately tolerates `RANGE`/`FULLTEXT`
+  (`_NON_VECTOR_TYPES = {"RANGE", "FULLTEXT"}`), so the lever is **widening its drop set** — a few
+  lines, not a migration of text search.
+- **Whether that is armed is not this lane's decision.** It is a code change with a correctness
+  surface (#12768: a payload-carried range index already answers *short* after a restore), and it
+  belongs to the issue.
+
+### ⛔ Contradiction test
+
+The recorded decision in scope is **§6.2 / §7 decision item 2: the fulltext index STAYS in the
+graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
+cost, and the measurement supports keeping it: the kept path is the cheap index, it is 5.5× cheaper
+than the one the decision removes, and there is a zero-throughput mitigation for the pause. Nothing
+here argues for moving fulltext search to Postgres — and if a later lane reads these numbers that
+way, that is **a reopen argued on `#13103`/`#4051` with these numbers**, not a change to be made in
+an evidence record.
+
+`#13082` (the graph is a capped projection, the record is the source of truth) and `#13989`
+(curate, don't refuse) govern the surrounding design; neither is touched or contradicted here.
+
+⚠️ **One distinction worth stating so this is not over-read.** The block measured here is the
+**graph-key restore** (`DUMP` → `DEL` → `RESTORE`), which is the operation that puts a demoted
+subgraph **back**. It is **not** the search-path fault-in armed by PR #15448: that leg *"restores
+nothing — it answers from the record and returns"*, so it rebuilds no index and this measurement
+says nothing about it. The two are different operations that share the word "fault-in".
+
+## 7. Reproducing
+
+```bash
+# ⛔ the lane's private container — never the shared localhost:6379 on a cell
+uv run python tools/test_lane.py up          # prints the port; this record used 16391
+docker exec fdb-lane-<id> redis-cli CONFIG SET save ""
+docker exec fdb-lane-<id> redis-cli CONFIG SET appendonly no
+
+# all four arms at one size (~30 s at 5 000, ~1.5 min at 20 000, ~6 min at 90 000)
+uv run python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py 16391 20000
+
+# one arm only
+uv run python docs/evidence/13103-m4-index-block-matrix/index_block_matrix.py 16391 20000 \
+    --arms fulltext-kept
+```
+
+The harness **writes nothing itself** — the committed logs were produced by teeing its stdout under
+`bash -o pipefail`, so its exit status is not masked by `tee`'s.
+
+**Exit codes: 2 = INVALID HARNESS.** The index was not populated before the restore, did not come
+back populated after it, the payload did not come back whole, or the bystander took no successful
+samples (an empty sample set would report a 0.0 ms worst latency — i.e. *no block* — which is the
+opposite of what an empty set means). Exit 2 prints the refusal on stderr and never prints a table.
+
+## 8. Committed logs
+
+| file | what it is |
+|---|---|
+| `matrix-42006-5000.log` | 5 000 nodes, four arms |
+| `matrix-42006-20000.log` | 20 000 nodes, four arms — the §3 headline table |
+| `matrix-42006-90000.log` | 90 000 nodes, four arms |
+
+Raw stdout: one JSON record per arm (with `during_dump` / `during_restore` / `idle_baseline`) plus
+the summary table, engine header on line 1, so each log names its own provenance.
+
+## 9. What is NOT measured (residuals, stated rather than assumed)
+
+- **The 5 000-node fulltext block is undersampled** — see the ⚠️ in §3. The 50 ms poll bounds
+  resolution, so blocks under ~100 ms are caught only by luck.
+- **One bystander query shape.** `MATCH … RETURN count(n)` over 1 000 nodes measures *serving-ness
+  of the instance*, not a realistic mixed workload. A query that is itself expensive would respond
+  differently; what is measured is that the instance serves **nothing** while it rebuilds.
+- **No CPU, thread or utilisation datum.** `thread_count` is `null` in every log (the module's args
+  are recorded, the field is not exposed). That the extra time sits **inside** the `RESTORE` call is
+  measured; "CPU-bound" is **not**.
+- **One engine.** Graph module **42006** (`falkordb-server:v4.20.6`, the CI pin). #7846 swept three
+  engines for the vector block; this record does not repeat that sweep for fulltext or for D, so
+  **no cross-engine claim is made**.
+- **The payload shape is realistic but modest.** ~12 words of prose plus four tokens per node. Much
+  longer prose, or many more `search_keys`, builds a larger inverted index and a longer rebuild —
+  the **ratio** should hold, the **absolute seconds** will move.
+- **No production path was exercised.** This measures the *engine operation* the graph-key restore
+  performs. `restore_graph_key_safe` is *read*, not edited, and **no production call site drives it
+  today** (#12766 §10 records the same; `cache_eviction.py` decides eviction, it does not restore).
+  The drop-first lever in §6 is therefore a **proposal**, not a behaviour.
+- **The D arm's super-additivity (+2.7 %…+7.5 %) is not explained.** The costs are close enough to
+  additive to say "the two add"; they are not close enough to say "the engine does exactly B + C".
+  No mechanism was determined.
