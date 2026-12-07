@@ -302,6 +302,18 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
     # would be inflated by it.
     result["during_dump"] = bystander.phase(dump_window)
     result["during_restore"] = bystander.phase(restore_window)
+    # ⛔ The empty-sample refusal is SESSION-wide below; an INDEX arm additionally needs a sample
+    # IN the restore window, because that is the cell the verdict rests on. Without this an index
+    # arm whose block fell between polls would print "—" for its block and still exit 0 — a
+    # vacuous pass on the one number that matters, which is the defect class this harness exists
+    # to refuse (#7846 §1). A FAST arm (the 5 000-node floor, restore 18 ms) legitimately has zero
+    # and is not an index arm, so it is exempt.
+    if kinds and result["during_restore"]["query_samples"] == 0:
+        h._invalid_harness(
+            f"arm {arm!r} restored in {result['restore_s']:.3f}s but NO bystander query overlapped "
+            f"the restore window — the block this arm exists to measure was never sampled, so the "
+            f"row would print an empty cell and read as 'no block'"
+        )
     if not bystander.ping_samples or not bystander.query_samples:
         # ⛔ A vacuous reading is a REFUSAL. `worst` returns 0.0 for an empty sample set,
         # which would report "no block" — the opposite of what an empty set means.

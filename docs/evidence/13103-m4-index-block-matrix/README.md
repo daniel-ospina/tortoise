@@ -27,7 +27,7 @@ one engine and one payload it is **5.5×** cheaper than the vector index it was 
 0.346 − 0.069). So the window's fault-in has a **real cross-tenant stall** — it is a tail-latency
 event, not an outage, and it is the cheaper of the two index costs rather than the expensive one.**
 
-| 20 000 nodes, 10.5 MB | RESTORE | other-tenant query blocked | vs that arm's own idle |
+| 20 000 nodes, 10.5 MiB | RESTORE | other-tenant query blocked | vs that arm's own idle |
 |---|---|---|---|
 | **A** no index | 0.069 s | **62.8 ms** | 26× (idle 2.4 ms) |
 | **B** vector only | 1.887 s | **1 870.3 ms** | 623× (idle 3.0 ms) |
@@ -68,7 +68,7 @@ flat-string `search_keys` (4 identifier tokens), an integer `score`, and a **384
 That is what makes A/B/C/D like-for-like — a vector arm is impossible on #12766's text-only payload
 — and it is also the realistic Point shape, since a real Point carries text fields **and** an
 embedding. ⚠️ **It also means these absolute seconds are NOT comparable to #12766's**: that
-payload carries no embedding, so its 20 000-node `DUMP` is 1.11 MiB and this one is 10.5 MB. What
+payload carries no embedding, so its 20 000-node `DUMP` is 1.11 MiB and this one is 10.5 MiB. What
 is comparable across the two records is the *shape* of the answer, never the number.
 
 ⛔ `vecf32` is load-bearing, not style: #7846 §1 measured that a **plain float-list** `embedding`
@@ -78,7 +78,7 @@ is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the
 
 ## 3. Results — three sizes
 
-| | 5 000 nodes (2.65 MB) | 20 000 nodes (10.5 MB) | 90 000 nodes (47.58 MB) |
+| | 5 000 nodes (2.65 MiB) | 20 000 nodes (10.5 MiB) | 90 000 nodes (47.58 MiB) |
 |---|---|---|---|
 | **A** no index — RESTORE | 0.018 s | 0.069 s | 0.286 s |
 | **A** block | — | 62.8 ms | 237.4 ms |
@@ -92,12 +92,15 @@ is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the
 | DUMP | 0.022–0.039 s | 0.115–0.163 s | 0.587–0.655 s |
 
 "block" is the worst **other-tenant query** latency whose probe overlapped the RESTORE phase, in
-milliseconds. ⚠️ **That figure rests on 1–2 samples per arm, not a distribution** — which is the
-design working, not a defect: the poll is 50 ms and `socket_timeout` is far above any block, so ONE
-probe is in flight across the whole restore and its latency **is** the outage. The 11–14 samples per
-arm in the JSON are the WHOLE-CYCLE set; `during_restore.query_samples` is 1–2 and is printed
-precisely so this is not read as a distribution. A single sample cannot give a p99 — what it gives
-is the outage's duration, and the consistency across three sizes and four arms is the check on it.
+milliseconds. Sizes are **MiB** (`len(payload) / (1024 * 1024)`, the same divisor and the same unit
+`12766` labels `1.11 MiB` — a multiplier mixing the two units mixes index type with unit, which is
+why that record refuses one). ⚠️ **That figure rests on 0–2 samples per arm, not a distribution** —
+which is the design working, not a defect: the poll is 50 ms and `socket_timeout` is far above any
+block, so ONE probe is in flight across the whole restore and its latency **is** the outage. The
+11–14 samples per arm in the JSON are the WHOLE-CYCLE set; `during_restore.query_samples` is 0–2
+(0 in the 5 000-node floor, which is why that cell is `—`) and is printed precisely so this is not
+read as a distribution. A single sample cannot give a p99 — what it gives is the outage's duration,
+and the consistency across three sizes and four arms is the check on it.
 
 Four readings:
 
@@ -116,8 +119,10 @@ Four readings:
    ⚠️ The ratio is **not** monotonic in size (6.1× → 5.5× → 7.4×), so "5.5×" is a 20 000-node
    figure and quoting it as the general one would repeat the same over-read in the other
    direction. What holds at all three sizes is the **direction**, not a constant.
-3. **The two costs ADD.** D ≈ B + C − A: predicted 0.527 / 2.164 / 13.276 s against measured
-   0.541 / 2.308 / 14.270 s — **+2.7 % / +6.7 % / +7.5 %**, mildly super-additive at the larger
+3. **The two costs ADD.** D ≈ B + C − A: predicted 0.527 / 2.164 / 13.277 s against measured
+   0.541 / 2.308 / 14.270 s — **+2.5 % / +6.7 % / +7.5 %** (from the unrounded log values;
+   subtracting the 3-dp rounded figures would read +2.7 % at the low end), mildly super-additive at
+the larger
    sizes and never multiplicative. So keeping the fulltext index costs *on top of* whatever the
    vector index costs, and removing the vector index (as §12.1c does) leaves the fulltext cost
    standing rather than absorbing it.
@@ -154,18 +159,25 @@ changed the verdict.
    The `PING` absorbed the block, so the query always began after it ended — reporting *"the other
    tenant was never stalled"* while the instance answered nothing. **Fix:** two connections, two
    threads, independently in flight. Confirmed by the fix, not by reasoning: the query then reported
-   **185.1 ms** against a 187 ms restore.
-2. **The cycle contains TWO blocking operations, not one.** The floor arm showed a **109 ms** stall
-   in a cycle whose RESTORE is **67 ms** — that is the `DUMP` of a 10.5 MB payload, not the restore.
-   Without attribution the floor reads as a restore block it does not have, and every index cost is
-   inflated by it. **Fix:** each sample is attributed to the phase its **span overlaps**. ⚠️
-   Start-time attribution would be wrong for the same reason in the other direction: the probe that
-   spans a block **started before** it, so a start-time filter discards exactly the sample that
-   measured the stall.
+   **185.1 ms** against a 187 ms restore. ⚠️ **These four figures (1.2 / 192 / 185.1 / 187) are from
+   an EARLIER, UNCOMMITTED run of this harness** — the committed logs are all from the corrected
+   instrument and carry no such pair. They are cited because the defect is worth recording, not as
+   evidence for any published number.
+2. **The cycle contains TWO blocking operations, not one.** The whole-cycle bystander charged the
+   `DUMP` to the cycle: the **20 000-node floor arm's committed log records `during_dump.ping_worst_ms`
+   = 107.5 ms and `during_dump.query_worst_ms` = 104.8 ms against a `restore_s` of 0.069 s**
+   (`matrix-42006-20000.log`), i.e. the floor's largest stall is the `DUMP` of a 10.5 MiB payload,
+   **not the restore**. Without attribution the floor reads as a restore block it does not have, and
+   every index cost is inflated by it. **Fix:** each sample is attributed to the phase its **span
+   overlaps**. ⚠️ Start-time attribution would be wrong for the same reason in the other direction:
+   the probe that spans a block **started before** it, so a start-time filter discards exactly the
+   sample that measured the stall. (An earlier uncommitted run reported this defect as 109 ms in a
+   67 ms restore; the committed figures are the 104.8 / 107.5 / 68.9 above.)
 
-The committed runs carry `during_dump` and `during_restore` as separate JSON objects; the DUMP
-column in §3 shows it is a real, separate contributor (up to 104.8 ms at 20 000) that the window
-pays on the way out as well as on the way back.
+The committed runs carry `during_dump` and `during_restore` as separate JSON objects; the logs' own
+`DUMP blk` column (not reproduced in §3, whose DUMP row is the dump's **duration**) shows the `DUMP`
+is a real, separate contributor — up to **104.8 ms at 20 000** and **475.8 ms at 90 000** — that the
+window pays on the way out as well as on the way back.
 
 ## 6. The consequence, stated plainly
 
@@ -181,13 +193,19 @@ supports, and the distinction is the point of this section:
   means a second text index with its own write path, its own consistency question and its own
   fetch. **This record does not recommend that**, and it would be a **reopen of §6.2 decision item
   2** argued on the issue — not a change this lane made.
-- **The cheap lever already exists and was measured by #12766:** dropping the fulltext index
-  *before the `DUMP`* removes the block entirely (bystander 10.6 ms / 41.2 ms) at **no cost in total
-  time** — the rebuild moves to a background build (whole cycle 0.536 s vs 0.422 s at 20 000; a
-  wash). **The win is the outage, not the total.** `tortoise/graph_key_restore.py::restore_graph_key_safe`
-  already drops **VECTOR** definitions and deliberately tolerates `RANGE`/`FULLTEXT`
-  (`_NON_VECTOR_TYPES = {"RANGE", "FULLTEXT"}`), so the lever is **widening its drop set** — a few
-  lines, not a migration of text search.
+- **The cheap lever was measured by #12766, on THAT RECORD's payload — not on this one.** Dropping
+  the fulltext index *before the `DUMP`* took the bystander to **10.6 ms / 41.2 ms** there, because
+  the rebuild moves to a background build. ⚠️ **That is not a throughput-free property and this
+  record does not test it on its own 10.5 / 47.58 MiB payload:** #12766's own numbers put the whole
+  cycle at **0.536 s dropped vs 0.422 s kept** at 20 000 (**+27 %**, not a wash — that record's
+  wording, which this one should not have repeated), its §10 states the background build is *"not
+  attributed"*, and it calls the mitigation *"a proposal, not a behaviour"*. So: **the restore-step
+  block is removable this way on a measured payload; whether it is removable on this one is
+  unmeasured, and arming it is not this lane's.** The mechanism is a few lines, though:
+  `tortoise/graph_key_restore.py::restore_graph_key_safe` already drops **VECTOR** definitions and
+  deliberately tolerates `RANGE`/`FULLTEXT` (`_NON_VECTOR_TYPES = {"RANGE", "FULLTEXT"}`,
+  `graph_key_restore.py:332`), so the lever is **widening its drop set** — not a migration of text
+  search.
 - **Whether that is armed is not this lane's decision.** It is a code change with a correctness
   surface (#12768: a payload-carried range index already answers *short* after a restore), and it
   belongs to the issue.
@@ -197,7 +215,8 @@ supports, and the distinction is the point of this section:
 The recorded decision in scope is **§6.2 / §7 decision item 2: the fulltext index STAYS in the
 graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
 cost, and the measurement supports keeping it: the kept path is the cheap index, it is 5.5× cheaper
-than the one the decision removes, and there is a zero-throughput mitigation for the pause. Nothing
+than the one the decision removes, and there is a mitigation that moves the pause out of the restore
+(measured by #12766 on its own payload). Nothing
 here argues for moving fulltext search to Postgres — and if a later lane reads these numbers that
 way, that is **a reopen argued on `#13103`/`#4051` with these numbers**, not a change to be made in
 an evidence record.
@@ -250,9 +269,22 @@ the summary table, engine header on line 1, so each log names its own provenance
 
 - **The 5 000-node fulltext block is undersampled** — see the ⚠️ in §3. The 50 ms poll bounds
   resolution, so blocks under ~100 ms are caught only by luck.
-- **The during-restore block is 1–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the
+- **The during-restore block is 0–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the
   block by construction, so the figure is the outage's **duration**, not a latency distribution, and
-  it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line).
+  it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
+  now **refuses (exit 2)** if an INDEX arm records zero overlapping restore samples, because that is
+  exactly the cell the verdict rests on and it would otherwise print `—` and exit 0.
+- **A probe that spans BOTH windows is charged in full to each.** `dump_s` 0.651 s and a 0.286 s
+  restore at 90 000 give a probe that overlapped both, so the floor arm shows 475.8 ms *and* 237.4 ms
+  for one outage. It does not move any published verdict (the index arms' restores dominate their
+  dumps by 6–41×), but the two phase columns are not a partition of the cycle and should not be added.
+- **In the `both-kept` arm the two kinds share one catalogue row** (both are declared on `:Doc`), so
+  `numDocuments` is not independent per kind and the VECTOR entry carries the FULLTEXT term count
+  (`terms` 25 035 / 450 035 in the logs). Population independence comes from the **live probe**, not
+  the document count — `hits` is 3 for VECTOR and 1 250 / 5 000 / 22 500 for FULLTEXT.
+- **The reported payload size is the FIRST arm's, not a per-arm constant.** It varies by 0.01 MiB
+  from arm to arm (5 000: 2.64 for `both-kept` vs 2.65 for the rest) because `DUMP` output varies
+  slightly; the header shows the first arm's value.
 - **One bystander query shape.** `MATCH … RETURN count(n)` over 1 000 nodes measures *serving-ness
   of the instance*, not a realistic mixed workload. A query that is itself expensive would respond
   differently; what is measured is that the instance serves **nothing** while it rebuilds.
@@ -265,6 +297,11 @@ the summary table, engine header on line 1, so each log names its own provenance
 - **The payload shape is realistic but modest.** ~12 words of prose plus four tokens per node. Much
   longer prose, or many more `search_keys`, builds a larger inverted index and a longer rebuild —
   the **ratio** should hold, the **absolute seconds** will move.
+- **Run-to-run variation is not characterised at the small sizes.** A re-run at 5 000 nodes with the
+  *final* harness (after the restore-phase refusal was added) gave **0.494 s / 0.089 s** for
+  vector / fulltext against the committed run's **0.468 s / 0.077 s** — a **5.6×** ratio against
+  6.1×, so the shape and the direction reproduce while the absolute seconds move by ~10–15 % at this
+  size. The 20 000 and 90 000 arms were measured once each; repeat-run spread there is **not** known.
 - **No production path was exercised.** This measures the *engine operation* the graph-key restore
   performs. `restore_graph_key_safe` is *read*, not edited, and **no production call site drives it
   today** (#12766 §10 records the same; `cache_eviction.py` decides eviction, it does not restore).

@@ -556,15 +556,19 @@ a restore the way the vector index did, then the window is a feasibility questio
 does block, and it is the CHEAPER index:** `docs/evidence/13103-m4-index-block-matrix/` measures all four arms
 on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander issuing a real query on a
 **different graph**. At 20 000 nodes the other tenant is blocked **319.0 ms** by the kept fulltext index
-against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks **1 870.3 ms** — **5.5×** more on the same
-engine and payload (7.4× at 90 000, where fulltext blocks **1 566.5 ms**) — and the two costs **add**
+against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks **1 870.3 ms** — **5.9×** more on the same
+engine and payload by block (its RESTORE is **0.346 s** against **1.887 s**, **5.5×**; at 90 000 the pair is
+**7.6×** by block, **7.4×** by restore, where fulltext blocks **1 566.5 ms**) — and the two costs **add**
 (**2 308.0 ms** with both, against **2 164 ms** for the sum of the parts less the 69 ms floor — mildly
 super-additive, +6.7 %, never multiplicative). So the pause the window keeps is a **tail-latency
-event, not an outage**, and it is a scheduling rule (§7's admission-control row, do not cluster first touches)
-rather than a reason to revisit the index decision. ⛔ It is also **removable without throughput cost**: dropping
-the fulltext index *before* the dump moves the rebuild to a background build and takes the bystander to
-**10.6 ms / 41.2 ms** for a whole cycle that is a wash (`docs/evidence/12766-fulltext-restore/` §3–§4) — the
-lever is widening `restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
+event, not an outage**, and it is a scheduling rule (§7's admission-control row, and `12766`'s §7 point 4: it
+matters if first touches *cluster*) rather than a reason to revisit the index decision. ⛔ **A cheap lever exists
+but is NOT recorded here as a property:** dropping the fulltext index *before* the dump moved the rebuild to a
+background build and took the bystander to **10.6 ms / 41.2 ms** on `12766`'s own (embedding-free) payload at
+**+27 %** whole-cycle cost (0.536 s vs 0.422 s; its §10 records the background build as *"not attributed"* and
+calls the mitigation *"a proposal, not a behaviour"*). It is **not measured on the payload this measurement
+owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
+`restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
 
