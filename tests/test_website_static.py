@@ -25157,17 +25157,23 @@ class TestCssDesktopReachAndSpecificity:
         tuple is a real regression (a page writing `.btn { min-block-size: 100% }
         renders the three-baseline split #13645 reported) and only a per-member
         case can see it. What is NOT pinned any more is the cross-product with
-        selector templates, or a second spelling of a member that is already
-        covered by its tuple entry.
+        selector templates, and a second spelling of a member that is already
+        covered by its tuple entry — with the flex shorthand's own parser
+        branches kept, one coarse case per outcome (#14948 review P1).
 
         ⛔ NOT COVERED ELSEWHERE, stated because an earlier draft of this
         docstring claimed otherwise (review P2): `TestProductTeamsPricingCardCtaBaseline`
         does NOT red on these mutants. Its slack row asserts only that the SHIPPED
-        page has no offender (`_cta_takes_the_slack_by_sizing(page) == []`), and its
-        own docstring records that ALL NINE of its rows stayed GREEN on exactly the
-        mutations below. The browser measurements quoted here were taken out of
-        band (1440x900, headless Chromium, page restored byte-identically) and no
-        browser runs in CI — so this row IS the guard for the reader's decision.
+        page has no offender (`_cta_takes_the_slack_by_sizing(page) == []`), so it
+        never sees a mutant this row injects; and `_cta_takes_the_slack_by_sizing`'
+        own measurement table records the verdict of the NINE rows that class held
+        at `bc6525269cba` on exactly the mutations below, all GREEN — it holds
+        eleven today. Nor could it: NO row in that class applies a mutant at all
+        (none calls `_page_with`), so every one of them reads the shipped page.
+        The browser
+        measurements quoted here were taken out of band (1440x900, headless
+        Chromium, page restored byte-identically) and no browser runs in CI, so
+        this row IS the guard for the reader's decision.
 
         Both arms are non-vacuous by construction: every case is first shown
         to really reach the CTA through `_css_reaching_decls` with the property
@@ -25186,6 +25192,16 @@ class TestCssDesktopReachAndSpecificity:
             ("block-size: 100%", True),        # CONTAINER_RELATIVE: block-size
             ("min-height: 100%", True),        # CONTAINER_RELATIVE: min-height
             ("min-block-size: 100%", True),    # CONTAINER_RELATIVE: min-block-size
+            # The flex SHORTHAND's two remaining outcomes (#14948 review P1).
+            # `grow` is the shorthand's FIRST number, so `none`/`initial` decide
+            # by keyword and `1` returns at `grow > 0`; these are the only arms
+            # that reach the two lines below `flex: 1` — an unreadable `auto`
+            # fails CLOSED (`grow is None`), and a ZERO grow with a percentage
+            # basis still grows (the `tokens[1:]` scan). Without them a mutant
+            # that deleted either line stayed GREEN here and in every other row.
+            ("flex: auto", True),             # grow is None → fail closed
+            ("flex: 0 0 100%", True),         # zero grow, percentage basis → grows
+            ("flex: 0 1 0%", False),          # zero grow, inert zero basis
             # The other direction: an over-refusal reds a correct page, so each
             # measured-equivalent spelling keeps an arm.
             ("flex: none", False),
