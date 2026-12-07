@@ -25190,13 +25190,16 @@ class TestCssDesktopReachAndSpecificity:
         cases = (
             # (declaration, refused?) — measured at 1440x900: the refused rows
             # are the three-baseline split, the permitted rows leave all four
-            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). ONE
-            # EXCEPTION, stated rather than implied: `height: calc(100% - 2rem)`
-            # carries NO browser verdict — it is not in that measurement table.
-            # It is here because `_is_nonzero_percentage`'s own docstring claims
-            # this spelling (`:7274`), a rule that holds only while its
-            # `_PERCENT_RE.finditer` scan stays unanchored, and that rule had no
-            # other guard (#14948 review P2).
+            # CTA tops equal (see `_cta_takes_the_slack_by_sizing`). TWO
+            # EXCEPTIONS, stated rather than implied — this header said ONE and
+            # the row already had two (#14948 review P2):
+            #
+            #   `height: calc(100% - 2rem)` and `flex-basis: 50%` carry NO
+            #   browser verdict. Neither is in that measurement table. They are
+            #   here because `_is_nonzero_percentage`'s docstring and tuple rule
+            #   claim those spellings, they are the only arms that hold the
+            #   predicate either side of its boundary, and dropping them
+            #   re-opens `!= 0.0` -> `== 100.0` and a `calc()`-inert scan.
             # One per member of each declared set, so the sets are pinned whole.
             ("flex: 1", True),                 # GROW_PROPS: flex
             ("flex-grow: 1", True),            # GROW_PROPS: flex-grow
@@ -25237,7 +25240,14 @@ class TestCssDesktopReachAndSpecificity:
             ("flex: 0 1 0%", False),          # zero grow, inert zero basis
             # The other direction: an over-refusal reds a correct page, so each
             # measured-equivalent spelling keeps an arm.
+            # `flex: none` and `flex: initial` are the SAME tuple entry
+            # (:7303) and each needs its own arm: `initial` is the CSS keyword
+            # whose omission from the tuple makes a correct page RED, and with
+            # only `none` an `("none",)` mutant stayed GREEN here while it was
+            # RED on `origin/main` — the collapse's one lost permission
+            # (#14948 review P1).
             ("flex: none", False),
+            ("flex: initial", False),
             ("flex-grow: 0", False),
             ("flex-basis: 0%", False),         # the inert zero basis
             ("height: 3rem", False),
