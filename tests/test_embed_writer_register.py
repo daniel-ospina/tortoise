@@ -2401,13 +2401,25 @@ STORE_CLAUSE_MARKERS = ("vecf32(", "set_embedding_clause(", "clear_then_set_pref
 STORE_CLAUSE_PATTERNS = (re.compile(r"\.embedding\s*=(?!\s*NULL)"),)
 
 #: The shapes that legitimately NAME a store clause without storing, each with the reason. Kept as
-#: data so the exemption is read and re-checked rather than being an invisible `if`: every key must
-#: still be a LIVE `no-live-vector` declaration, so the table cannot outlive the shape it exempts.
-NO_STORE_EXEMPTIONS: dict[str, str] = {
+#: data so the exemption is read and re-checked rather than being an invisible `if`.
+#:
+#: ⛔ Keyed to the NAMED NEEDLE, never to the symbol: a symbol-wide row does not silence one false
+#: positive, it `continue`s the writer past the check entirely, which is indistinguishable from
+#: deleting it from the population. That was measured twice on `#15429` — with symbol-wide rows in
+#: place, an executable `SET n.embedding = $e` injected into `search_knowledge` left the check
+#: green (and so did the same injection into the clause builder, by the same route). A row here
+#: therefore excuses exactly the needles it names, and
+#: `test_a_no_store_exemption_cannot_cover_a_store_it_does_not_name` is what holds it to that.
+#:
+#: Each value is `(the needles this body may name, the reason)`. Every key must still be a LIVE
+#: `no-live-vector` declaration AND still name every needle it excuses, so the table cannot outlive
+#: the shape it exempts in either direction.
+NO_STORE_EXEMPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     "tortoise.vector_write::set_embedding_clause": (
+        ("set_embedding_clause(", "vecf32("),
         "the store-clause BUILDER itself: it renders the fragment another (declared) writer "
         "executes, so it names `set_embedding_clause(` by defining it and `vecf32(` while "
-        "building the string — neither is a store in this body"
+        "building the string — neither is a store in this body",
     ),
 }
 
@@ -4034,21 +4046,68 @@ def test_a_no_live_vector_declaration_executes_no_store_clause() -> None:
         f"{sorted(set(NO_STORE_EXEMPTIONS) - set(no_vector))}"
     )
     offenders: dict[str, list[str]] = {}
+    stale: dict[str, list[str]] = {}
     for key in no_vector:
-        if key in NO_STORE_EXEMPTIONS:
-            continue
         bodies = _declared_symbol_bodies(key)
         hits = [m for m in STORE_CLAUSE_MARKERS if any(m in b for b in bodies)]
         hits += [f"/{p.pattern}/" for p in STORE_CLAUSE_PATTERNS
                  if any(p.search(b) for b in bodies)]
-        if hits:
-            offenders[key] = hits
+        # ⛔ A row excuses the NEEDLES IT NAMES and nothing else — the writer still runs the scan, so
+        # a store spelled differently still reds. This is the half a symbol-wide `continue` could not
+        # do: it removed the writer from the population, and an injected `.embedding =` went unseen.
+        excused, _reason = NO_STORE_EXEMPTIONS.get(key, ((), ""))
+        gone = [needle for needle in excused if needle not in hits]
+        if gone:
+            stale[key] = gone
+        remaining = [hit for hit in hits if hit not in excused]
+        if remaining:
+            offenders[key] = remaining
+    assert not stale, (
+        "these `NO_STORE_EXEMPTIONS` needles no longer match their writer's body, so the row "
+        f"excuses nothing and has stopped covering a clause that moved: {stale}. Re-derive the "
+        "row against the body or delete it"
+    )
     assert not offenders, (
         "these writers are declared `no-live-vector` but their own body executes a store clause "
         f"{offenders} — row 2 REMOVES such a writer from the map it audits, so a real store would "
-        "still print `stored-without-a-query-path: none`. Declare the label, or add a reasoned "
-        "entry to NO_STORE_EXEMPTIONS"
+        "still print `stored-without-a-query-path: none`. Declare the label, or name that exact "
+        "needle in NO_STORE_EXEMPTIONS with the reason it is rendered rather than executed"
     )
+
+
+def test_a_no_store_exemption_cannot_cover_a_store_it_does_not_name() -> None:
+    """The exemption is NEEDLE-scoped, so no row can take a writer out of the scan.
+
+    This is the falsifier for the mechanism itself, not for one entry in it. A symbol-wide row
+    (`if key in NO_STORE_EXEMPTIONS: continue`) is what let `#15429`'s two rows hide a real
+    `SET n.embedding = $e` injected into an exempted body — measured, twice, on this file. The
+    arms below drive the SAME real body, no mock of the reader, so what they pin is the property
+    a future row has to keep: excusing one needle leaves every other needle live, and a needle that
+    no longer matches is a stale row rather than a silent pass.
+    """
+    key = "tortoise.vector_write::set_embedding_clause"
+    # the row as recorded is the true shape of that body: it renders both needles, executes neither
+    test_a_no_live_vector_declaration_executes_no_store_clause()
+
+    # ⛔ THE HOLE THIS CLOSES: excuse one of the two needles and the OTHER must still red. A
+    # symbol-wide row would have excused both, and any store added later with it.
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setitem(NO_STORE_EXEMPTIONS, key, (("vecf32(",), "synthetic: one needle only"))
+        with pytest.raises(AssertionError, match="set_embedding_clause\\("):
+            test_a_no_live_vector_declaration_executes_no_store_clause()
+
+        # …and a row that names a needle the body no longer holds has stopped covering anything.
+        monkeypatch.setitem(
+            NO_STORE_EXEMPTIONS,
+            key,
+            (("set_embedding_clause(", "vecf32(", "clear_then_set_prefix("),
+             "synthetic: a needle that is not in this body"),
+        )
+        with pytest.raises(AssertionError, match="no longer match their writer's body"):
+            test_a_no_live_vector_declaration_executes_no_store_clause()
+    finally:
+        monkeypatch.undo()
 
 
 #: `#12170`. An `EXEMPT` row whose `stores` is :data:`NO_LIVE_VECTOR` because the store is
