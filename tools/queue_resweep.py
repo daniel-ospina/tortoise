@@ -210,25 +210,38 @@ def parse_config(text: str) -> QueueConfig:
         if m:
             base = m.group(1)
             continue
-        # ⛔ `(.+)`, NOT `(\S+)`: a GitHub check-run NAME may contain spaces and
-        # parentheses, and the names that do are exactly the ones #15291 promoted to
-        # required — `secrets (gitleaks)`, `dependencies (dependency-review)`, and the
-        # sharded `test (a)`/`test-carve-out (b)` family. `\S+` could not match one of
-        # them, so the promotion turned this reader into a hard `ConfigError` and the
-        # resweep refused to queue ANY PR (measured on #15480: "unsupported queue
-        # condition 'check-success=secrets (gitleaks)'").
-        # The operator is the split, not whitespace — the same rule
-        # `tools/mergify_config_guard._split_check` already uses (`partition("=")`), so
-        # the readers of this grammar cannot disagree about what a check is called.
-        # ⛔ NO `.strip()` HERE, deliberately: the other two readers of this grammar
-        # (`mergify_config_guard._split_check`, `check-required-set.py`'s
-        # `cond[len(prefix):]`) do not strip, so stripping here would make THIS reader
-        # ACCEPT a malformed `check-success= docs` that the guards REJECT — the exact
-        # disagreement the comment above forbids (review cycle 6). A well-formed file
-        # carries no padding, so nothing legitimate depends on the leniency.
-        m = re.fullmatch(r"check-success=(.+)", cond)
-        if m:
-            checks.append(m.group(1))
+        # ⛔ THE NAME IS READ FROM THE RAW CONDITION, NEVER FROM `cond`. Two reasons,
+        # and the second cost a review cycle to find.
+        #
+        # 1. A check-run NAME may contain spaces and parentheses — `secrets (gitleaks)`,
+        #    `dependencies (dependency-review)`, the sharded `test (a)` family — so the
+        #    capture is everything after the `=` and never `\S+`. `\S+` could not match
+        #    one of them, and the promotion turned this reader into a hard `ConfigError`
+        #    that refused to queue ANY PR (measured on #15480: "unsupported queue
+        #    condition 'check-success=secrets (gitleaks)'").
+        # 2. `cond = str(raw).strip()` above trims the CONDITION, and the NAME rides
+        #    inside it — so reading `cond` silently trimmed the name too. Both other
+        #    readers of this grammar keep whatever follows the `=`, unstripped:
+        #    `mergify_config_guard._split_check` (`body.partition("=")`) and
+        #    `check-required-set.py` (`cond[len("check-success="):]`). Reading `cond`
+        #    named a trailing-padded `check-success=docs ` as `docs` here while both
+        #    guards read the unsatisfiable `"docs "` — this tool would queue a PR PAST a
+        #    condition the rest of the system treats as unmet, the permissive-direction
+        #    disagreement this block exists to forbid (review cycle 7; cycle 6 fixed
+        #    only the leading-padding half). `partition("=")` is the guards' own
+        #    division, so all three now name a check identically, padding included. A
+        #    well-formed file carries no padding and nothing legitimate leans on it.
+        #
+        # ⚠️ RESIDUE, stated rather than claimed away: on the OTHER legal spelling
+        # `check-success = docs` (Mergify allows whitespace around the operator, as the
+        # `label =` branch below documents) the three readers still differ —
+        # `_split_check` returns kind `'check-success '` and name `' docs'`,
+        # `check-required-set.py` does not see the line at all (it requires the exact
+        # prefix), and this reader raises `ConfigError`. That disagreement is
+        # pre-existing and is not widened here; the repo writes no such spelling.
+        cond_kind, cond_sep, cond_value = str(raw).partition("=")
+        if cond_sep and cond_kind == "check-success" and cond_value:
+            checks.append(cond_value)
             continue
         # Mergify's label grammar allows whitespace around the operator
         # (`label = urgent`), and the repository writes it that way in

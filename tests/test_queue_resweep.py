@@ -198,6 +198,28 @@ def entered_script(n=1, cid=900):
 
 
 class TestConfig(unittest.TestCase):
+    def test_a_padded_check_name_is_read_exactly_as_the_guards_read_it(self):
+        """The three readers of this grammar must name a check IDENTICALLY (#15480).
+
+        `cond = str(raw).strip()` trims the CONDITION, and the name rides inside it — so
+        reading the stripped form named `check-success=docs ` as `docs` here while
+        `mergify_config_guard._split_check` and `check-required-set.py` both read the
+        unsatisfiable `"docs "`. That is the PERMISSIVE direction: this sweep would have
+        queued a PR past a condition the rest of the system treats as unmet. Both guards
+        keep whatever follows the `=`, so this reader must too. Measured against the real
+        guards rather than a restatement of the rule.
+        """
+        from tools import mergify_config_guard as mcg
+
+        padded = FIXTURE_CONFIG.replace(
+            "      - check-success=docs", '      - "check-success=docs "')
+        parsed = qr.parse_config(padded)
+        self.assertIn("docs ", parsed.required_checks)
+        self.assertNotIn("docs", parsed.required_checks)
+        # The guard's own reading, on the same condition, is the same name.
+        kind, name, _negated = mcg._split_check("check-success=docs ")
+        self.assertEqual((kind, name), ("check-success", "docs "))
+
     def test_reads_the_gate(self):
         c = cfg()
         self.assertEqual(c.queue_name, "main")

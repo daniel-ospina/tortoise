@@ -3893,7 +3893,7 @@ def test_strict_main_gate_resolves_the_prefixed_main_health_name(monkeypatch):
     assert run_check("main-gate", json=payload, strict=True) == 2
 
 
-def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is_not():
+def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is_not(capsys):
     """#15291: a required context that CANNOT report on `main` must not red the gate forever.
 
     `dependencies (dependency-review)` is `if: github.event_name == 'pull_request'`, so a push
@@ -3969,6 +3969,14 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
     # `soft` is the wrong answer (cycle 7).
     nulled = [_gcheck(ctx, None, id=100), _gcheck(ctx, "skipped", id=300)]
     assert run_check("main-gate", json=_gate([*live_main, *nulled], required), strict=True) == 1
+    # ...and the MESSAGE must name the conclusion that failed, never the newest attempt's token.
+    # It printed `=skipped` inside the sentence "has a failing check" for exactly this payload, so
+    # the exit code was right while the stated cause was the opposite of the verdict (#15480
+    # cycle 7). Nothing pinned the sentence before this arm.
+    masked_rc = run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True)
+    masked_out = capsys.readouterr().out
+    assert masked_rc == 1
+    assert f"{ctx}=failure" in masked_out, masked_out
 
 
 def test_ci_yml_declares_the_main_health_workflow_call_input():
