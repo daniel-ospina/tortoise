@@ -67,8 +67,8 @@ tenant, and the production credential is never the path of least resistance.
    `./.tortoise` would stop resolving and the global store would answer instead. A deliberate act by
    the lane, which is the whole point. **The scrubbed set is larger than those four names**, and the
    list to read is `tools/scratch_tenant.py`'s `AMBIENT_NAMES` (built from `AMBIENT_KEY_NAMES`,
-   `AMBIENT_URL_NAMES`, `AMBIENT_GRAPH_NAMES`, `AMBIENT_CONTROL_NAMES`) — see the write-destination
-   bullet below for what the other three cover and why.
+   `AMBIENT_URL_NAMES`, `AMBIENT_GRAPH_NAMES`, `AMBIENT_CONTROL_NAMES`, `AMBIENT_STORE_NAMES`) — see
+   the write-destination bullet below for what the other four cover and why.
    **Scope, stated so the guarantee is not over-read:** this is the ENV-FIRST path (`mcp_client.
    resolve_connection`, and the CLI/SDK's `_resolve_config_path` with `include_env=True`) — every
    surface a write probe uses, including the capture/upload verbs (which exclude only `./.tortoise`).
@@ -134,7 +134,7 @@ And the property that matters — the disposable credential **cannot reach the p
 ```text
 $ uv run python tools/scratch_tenant.py run -- python isolation.py
 → running against the disposable tenant (agent-59a88b) at https://api.premiselabs.co with the
-  ambient credential, endpoint, graph-destination and control-plane names removed:
+  ambient credential, endpoint, graph, record, control-plane and object-store names removed:
   python isolation.py
 credential in force: TORTOISE_API_KEY (present)  url: https://api.premiselabs.co/mcp/
 read  prod session    (404, '{"detail":"Session not found"}')
@@ -273,11 +273,15 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
   to write:
   `TORTOISE_DB_URI`, `TORTOISE_DB_PATH`, `TORTOISE_RECORD_SCRATCH_DSN`, `TORTOISE_RECORD_DSN`,
   `TORTOISE_RECORD_BACKUP_DSN`, `TORTOISE_AUDIT_DSN`, `SUPABASE_URL`, both service-key spellings and
-  the `R2_*` / `R2_MIRROR_*` object-store targets (`tools/scratch_tenant.py`, `AMBIENT_GRAPH_NAMES` +
+  the `R2_*` / `R2_MIRROR_*` object-store targets, plus the legacy `FALKORDB_HOST` / `FALKORDB_PORT` /
+  `FALKORDB_PASSWORD` trio (`tortoise/__main__.py` honours it as a `docker://` graph target when
+  `TORTOISE_DB_URI` is unset — and `run` removes that URI, so leaving the trio behind would hand the
+  child a real graph by the fallback path) (`tools/scratch_tenant.py`, `AMBIENT_GRAPH_NAMES` +
   `AMBIENT_CONTROL_NAMES` + `AMBIENT_STORE_NAMES`; the record, service-key and mirror names are
   IMPORTED from the product's own constants so a rename cannot leave a stale copy here, and the
-  primary `R2_*` set — which cannot be imported, because `tortoise/selfhost.py` raises at import under
-  a hosted key — is held to the product by a source-level drift test). The credential is not the only
+  primary `R2_*` set is COPIED — `tortoise/selfhost.py` is the server module, so importing it boots
+  the app and `tortoise/auth` runs at import — and is held to the product by a source-level drift
+  test). The credential is not the only
   door to a real backend: a child that constructs a `TortoiseSDK()` directly would otherwise write
   whatever graph the ambient DSN named; an inherited Supabase service-role key mints and revokes API
   keys on the production org; and an inherited `R2_*` credential opens a bucket in which

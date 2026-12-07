@@ -118,9 +118,12 @@ from pathlib import Path
 #: (`RECORD_*`) and the mirror bucket (`_MIRROR_REQUIRED`) are destinations a child would otherwise
 #: inherit. This is exactly how the asymmetry this scrub closes was introduced (the SCRATCH sibling
 #: was listed, the PRIMARY was not).
-#: ⚠️ `tortoise/selfhost.py`'s `_OFF_BOX_TARGET_ENVS` is the one set that CANNOT be imported — that
-#: module raises at import when `TORTOISE_API_KEY` is set (its stdio-MCP guard) — so its five names
-#: are copied below with a source-level drift test instead.
+#: ⚠️ `tortoise/selfhost.py`'s `_OFF_BOX_TARGET_ENVS` is the one set that is copied instead of
+#: imported, and the reason is NOT that it cannot be imported: it imports fine. `selfhost.py` is the
+#: SERVER module, so importing it boots the app — `tortoise/auth` runs at import (and raises there
+#: when a hosted key is set with no `TORTOISE_SECRET_PEPPER`), plus the embedded-FalkorDB and
+#: off-box-backup boot warnings — which is a dependency a credential helper should not drag in. So
+#: its five names are copied below with a source-level drift test instead.
 from tortoise.backup_config import _MIRROR_REQUIRED
 
 # ⛔ THE KEY NAMES ARE DERIVED, never re-listed. `resolve_connection` iterates
@@ -155,6 +158,14 @@ AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 #: a literal in `tortoise/audit_events.py` — the module exposes no constant) are Postgres
 #: destinations in exactly the same sense, and scrubbing the SCRATCH sibling while INHERITING the
 #: primary would have been the asymmetry that reads as deliberate scope and is not.
+#:
+#: ⛔ AND THE LEGACY GRAPH TRIO, which is a SECOND graph address the same review missed. Scrubbing
+#: `TORTOISE_DB_URI` is not enough on a box configured from this repo's own `.env.example`: when it
+#: is absent, `tortoise/__main__.py` honours `FALKORDB_HOST` / `FALKORDB_PORT` /
+#: `FALKORDB_PASSWORD` as a `docker://` target (still shipped in `.env.example` and still probed by
+#: `doctor`), so `tortoise init` / `tortoise index` in the child would write the REAL graph while the
+#: banner said the graph names were removed. Scrubbing the modern name and INHERITING its legacy
+#: fallback is the same asymmetry as the SCRATCH/primary split above, one level down.
 AMBIENT_GRAPH_NAMES = (
     "TORTOISE_DB_URI",
     "TORTOISE_DB_PATH",
@@ -162,6 +173,10 @@ AMBIENT_GRAPH_NAMES = (
     RECORD_DSN_ENV,
     RECORD_BACKUP_DSN_ENV,
     "TORTOISE_AUDIT_DSN",
+    # `tortoise/__main__.py`'s legacy trio, honoured as a graph address when the URI above is unset.
+    "FALKORDB_HOST",
+    "FALKORDB_PORT",
+    "FALKORDB_PASSWORD",
 )
 
 #: ⛔ The CONTROL PLANE is the third door, and it reaches FURTHER than either of the others: a
@@ -180,9 +195,10 @@ AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
 #: environment (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
 #: IMPORTED from the product (`tortoise.backup_config._MIRROR_REQUIRED`), so those four cannot
 #: drift. The primary half is copied with a pointer rather than imported because
-#: `tortoise/selfhost.py` RAISES AT IMPORT when a hosted key is set (its stdio-MCP guard: measured,
-#: `RuntimeError: TORTOISE_API_KEY is the hosted/cloud key …`) — importing it here would break this
-#: tool on precisely the boxes that most need it. Drift is closed by a SOURCE-level test instead
+#: `tortoise/selfhost.py` is the SERVER module: importing it boots the app (fastapi, env reads, the
+#: embedded-FalkorDB and off-box-backup boot warnings — all observed) and `tortoise/auth` raises at
+#: import when a hosted key is set with no `TORTOISE_SECRET_PEPPER` — so it is not a dependency this
+#: helper should take. Drift is closed by a SOURCE-level test instead
 #: (`tests/test_scratch_tenant.py`, which reads `_OFF_BOX_TARGET_ENVS` out of the product file).
 _OFF_BOX_TARGET_NAMES: tuple[str, ...] = (
     "R2_ACCOUNT_ID",

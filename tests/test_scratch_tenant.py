@@ -171,16 +171,20 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
     assert not survived, survived
 
     # …and the tuple itself must name every surface that can point a writer at a real graph, record
-    # store, CONTROL PLANE or OFF-BOX OBJECT STORE. ⛔ A FLOOR, not a proof (the shape this PR already
-    # applies at `tests/test_9121_onboarding_residual_pins.py`): it reds when a name the product
-    # declares LEAVES the tuple, and the record / service-key / mirror names are IMPORTED so a
-    # product rename cannot be missed. ⚠️ Its residual is stated rather than implied: "which env names
-    # name a store" has no single product-side register to derive from, so a destination nobody has
-    # listed yet is invisible here — that is how the Supabase control plane and then the R2 object
-    # store each stayed unnamed until a review enumerated them.
+    # store, CONTROL PLANE or OFF-BOX OBJECT STORE. ⛔ A FLOOR, not a proof (the same shape
+    # `tests/test_9121_onboarding_residual_pins.py` carries on `main` from #15516): it reds when a
+    # name the product declares LEAVES the tuple, and the record / service-key / mirror names are
+    # IMPORTED so a product rename cannot be missed. ⚠️ Its residual is stated rather than implied:
+    # "which env names name a store" has no single product-side register to derive from, so a
+    # destination nobody has listed yet is invisible here — that is how the Supabase control plane,
+    # then the R2 object store, then the legacy `FALKORDB_*` graph trio each stayed unnamed until a
+    # review enumerated them.
     assert {
         "TORTOISE_DB_URI", "TORTOISE_DB_PATH", "TORTOISE_RECORD_SCRATCH_DSN",
         "TORTOISE_AUDIT_DSN", "SUPABASE_URL", "R2_MIRROR_ENDPOINT",
+        # `tortoise/__main__.py`'s legacy graph address, honoured when `TORTOISE_DB_URI` is unset —
+        # and `run` removes that URI, so inheriting the trio would hand the child a real graph.
+        "FALKORDB_HOST", "FALKORDB_PORT", "FALKORDB_PASSWORD",
         scratch_tenant.RECORD_DSN_ENV,
         scratch_tenant.RECORD_BACKUP_DSN_ENV,
         *scratch_tenant._SERVICE_KEY_ENV,
@@ -204,9 +208,11 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
 def test_the_off_box_targets_are_derived_from_the_product_and_scrubbed():
     """The primary R2 set is copied, so it is checked against the product's OWN tuple at source.
 
-    ⛔ `tools/scratch_tenant.py` cannot IMPORT it: `tortoise/selfhost.py` raises at import when
-    `TORTOISE_API_KEY` is set (its stdio-MCP guard — measured), and that is exactly the box this
-    tool runs on. So the drift is closed the other way: read `_OFF_BOX_TARGET_ENVS` out of the
+    ⛔ `tools/scratch_tenant.py` cannot IMPORT it: `tortoise/selfhost.py` is the SERVER module, so
+    importing it boots the app — `tortoise/auth` runs at import (and raises there when a hosted key
+    is set with no `TORTOISE_SECRET_PEPPER`), plus the app's boot warnings — which is exactly the box
+    this tool runs on and a dependency a credential helper should not take. So the drift is closed
+    the other way: read `_OFF_BOX_TARGET_ENVS` out of the
     product file by AST and require every name in it to be scrubbed. A rename or an addition there
     reds here instead of leaving a bucket reachable — this tuple is destructive in the wrong hands
     (`prune_record_backups` deletes artifacts in whatever bucket the ambient creds open).
