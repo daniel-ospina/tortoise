@@ -51,11 +51,24 @@ Usage::
 Exit codes: **2** INVALID HARNESS, on any of these — a count word kept against a list
 just drifts, so there is none: the server reports no graph module; an index was not
 populated before the restore; it did not come back populated after it; the payload did
-not come back whole; the bystander took no successful samples at all; or (index arms
-only) no bystander sample overlapped the restore window — which is fail-closed for BOTH
+not come back whole; the bystander took no successful samples at all; or, on an INDEX
+arm, either no bystander query overlapped the restore window **or** that arm's worst
+overlapping query was not above its OWN idle baseline — which is fail-closed for BOTH
 "the instrument missed the block" and "the restore was shorter than the 50 ms poll",
-i.e. below this instrument's own resolution. A missing reading is a REFUSAL, never a
-proceed.
+i.e. below this instrument's own resolution.
+
+⛔ THE ELEVATION HALF IS NOT REDUNDANT WITH THE COUNT HALF, and a count gate alone was
+the record's own defect. Attribution is by OVERLAP, so a probe that completed BEFORE
+the block began still counts as an overlapping sample; with a 50 ms poll against a
+sub-100 ms restore, every overlapping probe can finish inside the calm before the block,
+`query_samples` is non-zero, `worst` is near the idle reading — and the arm prints "no
+block" and exits 0. That is a reading GAP reported as a MEASUREMENT, so an index arm
+must show elevation over its own baseline or refuse.
+
+A missing reading on the cell a row's verdict rests on — the overlapping QUERY sample,
+and on an index arm its elevation over that arm's own idle — is a REFUSAL, never a
+proceed. The PING column is reported OPPORTUNISTICALLY: it prints "—" when no ping
+overlapped, and no row's verdict rests on it.
 """
 
 from __future__ import annotations
@@ -287,7 +300,7 @@ def assert_indexes_populated(client, graph: str, kinds, nodes: int, probe_vector
 
 # ── the cycle ───────────────────────────────────────────────────────────────
 
-def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
+def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, baseline):
     """``DUMP -> DEL -> RESTORE`` with the arm's index(es) KEPT across it, timed.
 
     Unlike #12766's ``cycle`` there is no drop/re-create path here: the brief's table is
@@ -334,6 +347,26 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector):
             f"the restore window — either the block fell between polls or the restore is shorter "
             f"than the 50 ms poll interval; either way the row cannot be reported as 'no block'"
         )
+    # ⛔ A COUNT IS NOT ELEVATION, and this arm is the one that closes the gap the count leaves
+    # open. `_stats` attributes by OVERLAP, so a probe that finished BEFORE the block began is
+    # still an "overlapping" sample: with a 50 ms poll against a sub-100 ms restore, every
+    # overlapping probe can land in the calm before the block, `query_samples` is non-zero and
+    # `worst` is at the idle reading — so the count gate passes and the arm prints "no block" for
+    # an index it never actually observed under load. An index arm whose worst overlapping query
+    # is not ABOVE its own idle baseline has no measurement, only a gap, and refuses.
+    if kinds:
+        # ⛔ THE BASELINE IS A PARAMETER, NOT `result["idle_baseline"]`: the caller attaches that
+        # field only AFTER this returns, so reading it here would be None on EVERY arm and the gate
+        # would refuse a correct run — a refusal that reports itself as the defect it guards.
+        _idle_worst = (baseline or {}).get("bystander_query_worst_ms")
+        _blocked = result["during_restore"]["query_worst_ms"]
+        if _blocked is None or _idle_worst is None or _blocked <= _idle_worst:
+            h._invalid_harness(
+                f"arm {arm!r} kept {sorted(kinds)} but its worst other-tenant query during the "
+                f"restore ({_fmt(_blocked)} ms) is NOT above its own idle baseline "
+                f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window finished "
+                f"before the block began, so this is a reading gap, not a 'no block' measurement"
+            )
     if not bystander.ping_samples or not bystander.query_samples:
         # ⛔ A vacuous reading is a REFUSAL. `worst` returns 0.0 for an empty sample set,
         # which would report "no block" — the opposite of what an empty set means.
@@ -412,7 +445,7 @@ def main(argv) -> int:
             # Baseline taken with the graph fully built and indexed but NOTHING in
             # flight, so the busy reading is always read against a same-run baseline.
             baseline = idle_baseline()
-            result = kept_cycle(client, graph, arm, kinds, nodes, probe_vector)
+            result = kept_cycle(client, graph, arm, kinds, nodes, probe_vector, baseline)
             result["idle_baseline"] = baseline
         finally:
             h._cleanup(client, graph)
@@ -430,13 +463,25 @@ def _fmt(value, suffix=""):
 def _summary(results, nodes: int) -> None:
     by_arm = {r["arm"]: r for r in results}
     floor = by_arm.get("noindex")
-    baseline = results[0]["idle_baseline"] if results else {}
     print(f"\n=== {nodes} nodes · engine graph module {h.ENGINE.get('graph_module')} "
           f"· payload {results[0]['dump_mb'] if results else '?'} MiB ===")
-    print(f"idle baseline (nothing in flight): ping {baseline.get('bystander_ping_p50_ms')} ms p50 / "
-          f"{baseline.get('bystander_ping_worst_ms')} ms worst · "
-          f"other-tenant query {baseline.get('bystander_query_p50_ms')} ms p50 / "
-          f"{baseline.get('bystander_query_worst_ms')} ms worst")
+    # ⛔ ONE BASELINE LINE PER ARM, NEVER `results[0]`'s FOR ALL FOUR. The baseline is taken
+    # before EACH arm's cycle (see `idle_baseline()`), and the 'vs idle' ratio must divide by the
+    # reading for the arm it names. Printing only the first arm's line is what let a reader of an
+    # earlier version of this log compute 133x where the record says 118x — the log's own footer
+    # yielding a denominator the record does not use. The JSON lines always carried all four;
+    # only the rendered footer was lossy.
+    print("idle baseline (nothing in flight), taken per arm BEFORE that arm's cycle —")
+    print("'vs idle' on an arm must divide by THAT arm's line, never by one shared denominator:")
+    for arm in ARM_ORDER:
+        r = by_arm.get(arm)
+        if not r:
+            continue
+        baseline = r.get("idle_baseline") or {}
+        print(f"  {arm:15s} ping {baseline.get('bystander_ping_p50_ms')} ms p50 / "
+              f"{baseline.get('bystander_ping_worst_ms')} ms worst · "
+              f"other-tenant query {baseline.get('bystander_query_p50_ms')} ms p50 / "
+              f"{baseline.get('bystander_query_worst_ms')} ms worst")
     print()
     header = (
         f"{'arm':15s} {'DUMP':>8s} {'RESTORE':>9s} {'cycle':>8s} "

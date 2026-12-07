@@ -265,8 +265,17 @@ come back whole; the bystander took no successful samples at all (an empty set w
 the restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
-No committed arm hits it (the smallest index-arm restore is 77 ms). Exit 2 prints the refusal on
-stderr and never prints a table.
+No committed arm hits it (the smallest index-arm restore is 77 ms).
+
+⛔ **A COUNT IS NOT ELEVATION, so an index arm refuses on a second test too.** Attribution is by
+**overlap**, so a probe that finished *before* the block began still counts as an overlapping
+sample; against a sub-100 ms restore, every overlapping probe can land in the calm before the block,
+the count is non-zero and the worst reading is at the arm's idle — and the arm would report *no
+block* for an index it never observed under load. So an index arm whose worst overlapping query is
+**not above its own idle baseline** also refuses: a reading gap is never a measurement. No committed
+arm hits that either (§3: every index arm's block is 5× or more above its own idle).
+
+Exit 2 prints the refusal on stderr and never prints a table.
 
 ## 8. Committed logs
 
@@ -278,10 +287,15 @@ stderr and never prints a table.
 
 Raw stdout: one JSON record per arm (with `during_dump` / `during_restore` / `idle_baseline`) plus
 the summary table, engine header on line 1, so each log names its own provenance. ⚠️ These logs
-predate two label-only changes in the harness — their summary line says `MB` for a **MiB** value,
-and their JSON key is `dump_mb` for the same MiB figure — and they predate the index-arm
-restore-sample refusal (which changes no number, only a run that would print an empty cell). Their
-measurements are unaffected; a fresh run prints MiB and refuses rather than printing `—`.
+predate four later harness changes, all of which leave every number where it is: three label-only
+edits — their summary line says `MB` for a **MiB** value, their JSON key is `dump_mb` for the same
+MiB figure, and their rendered baseline footer prints **one arm's** idle reading for all four (the
+JSON lines carry all four; only the footer is lossy, so a ratio computed from that footer can differ
+from §3's — divide by the arm's own `idle_baseline` in its JSON line) — plus a rewrite of
+`build_other_tenant` from the `falkordb` writer to a raw `execute_command` with a literal `UNWIND`
+(measurement-neutral: it builds the bystander's scenery, and nothing in it is timed), plus the two
+exit-2 refusals below/§2. Their measurements are unaffected; a fresh run prints MiB, names each
+arm's own baseline, and refuses rather than printing `—` or a non-elevated block.
 
 ## 9. What is NOT measured (residuals, stated rather than assumed)
 
@@ -300,8 +314,11 @@ measurements are unaffected; a fresh run prints MiB and refuses rather than prin
 - **The during-restore block is 0–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the
   block by construction, so the figure is the outage's **duration**, not a latency distribution, and
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
-  now **refuses (exit 2)** if an INDEX arm records zero overlapping restore samples, because that is
-  exactly the cell the verdict rests on and it would otherwise print `—` and exit 0.
+  now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples **or** whose
+  worst overlapping query is not above that arm's own idle baseline — the first is exactly the cell
+  the verdict rests on and would otherwise print `—` and exit 0; the second catches the overlap
+  filter counting a probe that finished before the block began, which would print a *calm* number
+  and exit 0. Neither fires on any committed arm.
 - **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
   charges a probe in flight across the boundary to **both** windows, and the `DEL` between them is
   sub-millisecond (0.4–0.8 ms across the committed logs), so the boundary is effectively a point:
