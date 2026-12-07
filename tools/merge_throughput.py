@@ -931,13 +931,19 @@ MAIN_HEALTH_JOB_ID_TO_CONTEXT = {
 #: fail-closed improvement.
 #:
 #: ⛔ DECLARING A NAME HERE IS THE ONLY THING THAT EXCLUDES IT, and the exclusion is narrow on
-#: purpose: the context is dropped ONLY when **EVERY** `(app, workflow, name)` group of it has a
-#: newest attempt of `skipped` AND no group is `RED` — the structural state this map asserts. (A
+#: purpose: the context is dropped ONLY when **EVERY ATTEMPT** of it, in **EVERY**
+#: `(app, workflow, name)` group, is `skipped` — the structural state this map asserts. (A
 #: name can span several groups: a second workflow publishing the same check, or an unresolvable
 #: workflow on one attempt. Keying on the whole-list newest let a `skipped` attempt mask a
 #: `failure` attempt in another group and returned GREEN over a red context — review cycle 3.)
-#: A `RED` for a listed name is still reported (a PR-only job that fails cannot be a pre-existing
-#: red), and an UNLISTED name that is `skipped` still reds the gate.
+#: It is every ATTEMPT and not every group's **newest**, deliberately: a `skipped` attempt
+#: exercised nothing, so it cannot CLEAR a red any more than it could establish a green — the
+#: module's own `MEASURING_CONCLUSIONS` doctrine. Newest-per-group is the right grain for
+#: ORDINARY contexts (`_group_verdict`/`mergify_mergeable`), but over a declared PR-only name it
+#: would let a re-run that skipped launder an earlier `failure` in the same group, and the next
+#: name added to this map may be a job that DOES run on main and so CAN fail (review cycle 6).
+#: A `RED` at ANY attempt of a listed name is therefore reported as a hard red, and an UNLISTED
+#: name that is `skipped` still reds the gate.
 #: Widening `skipped` → excluded globally would drain the misconfigured-check case S1 exists for,
 #: which is why this is a declared map and not a polarity change.
 #:
@@ -1324,13 +1330,20 @@ def _strict_main_gate(runs, required) -> int:
     check-run is `NO_MAIN_SIGNAL` — REPORTED and EXCLUDED (S1 cycle 7), never
     counted green. A name in `PR_ONLY_CONTEXTS` is `PR_ONLY` — REPORTED and
     EXCLUDED for the same reason (it can never report on `main` by design,
-    #15291) — but ONLY when **EVERY** group of that name has a newest attempt of
-    `skipped` and no group is `RED`. Every other shape is judged normally: an
-    UNLISTED `skipped`, an in-flight or `cancelled` group, an unorderable group,
-    and a `RED` in ANY group all fall through to hard/soft. The per-GROUP test is
-    load-bearing: a name can span several `(app, workflow, name)` groups, and
-    keying on the whole-list newest let a `skipped` attempt mask a `failure`
-    attempt in another group (review cycle 3).
+    #15291) — but ONLY when **EVERY ATTEMPT** of it, in **EVERY**
+    `(app, workflow, name)` group, is `skipped`. Every other shape is judged
+    normally: an UNLISTED `skipped`, an in-flight or `cancelled` group, an
+    unorderable group, and a `RED` at ANY attempt of a LISTED name all fall
+    through to hard/soft (a listed RED is hard, never soft).
+    ⛔ Every ATTEMPT rather than every group's NEWEST, deliberately: a `skipped`
+    attempt exercised nothing, so it cannot clear a red any more than it could
+    establish a green. Newest-per-group is the right grain for ORDINARY contexts
+    and too loose over a declared PR-only name — a re-run that skipped would
+    launder an earlier `failure` in the same group, and the next name added to
+    that map may be a job that does run on `main` and so CAN fail (cycle 6). The
+    group dimension is still load-bearing: a name can span several
+    `(app, workflow, name)` groups, and keying on the whole-list newest once let a
+    `skipped` attempt mask a `failure` attempt in another group (review cycle 3).
     """
     if not required:
         print("2: required context set is empty/unreadable (nothing to assert)")
@@ -1362,20 +1375,34 @@ def _strict_main_gate(runs, required) -> int:
         # attempt, splits it. Keying on `_newest(name_runs)` alone let a `skipped`
         # attempt in one group mask a `failure` attempt in another and the gate returned
         # 0 over a red context — the false-PASS class, measured in review cycle 3. So
-        # the exclusion requires EVERY group's newest conclusion to be `skipped`, and
-        # no group may be RED; anything else falls through to hard/soft and is reported.
+        # the exclusion requires EVERY ATTEMPT to be `skipped` — not merely each group's
+        # newest — so a re-run that skipped cannot clear an earlier `failure` and no group
+        # can be RED; anything else falls through to hard/soft and is reported.
         # `mergify_mergeable` already returned non-MERGEABLE to reach here, so this is
         # the narrow structural carve-out, not a green.
         #
         # The non-vacuity guard is untouched: a set that is ALL PR_ONLY still returns 2.
-        groups = _group_runs(name_runs)
-        every_group_skipped = bool(groups) and all(
-            (lambda n: n is not None and _conclusion_token(n) == "skipped")(_newest(g))
-            for g in groups.values()
+        every_attempt_skipped = bool(name_runs) and all(
+            _conclusion_token(r) == "skipped" for r in name_runs
         )
-        if (name in PR_ONLY_CONTEXTS and every_group_skipped
+        if (name in PR_ONLY_CONTEXTS and every_attempt_skipped
                 and "RED" not in verdicts):
             pr_only.append(name)
+            continue
+        # A DECLARED name that was not all-skipped keeps its ordinary judgment — but an
+        # attempt that is itself RED is reported as the hard red it is, rather than falling
+        # to `soft` because a NEWER attempt happens to be `skipped`. `skipped` exercised
+        # nothing, so it cannot outrank a real failure just by being later (cycle 6: this
+        # shape returned 0 before the grain fix and 2 after; neither told the reader that a
+        # check had failed). ⛔ SCOPED TO DECLARED NAMES ON PURPOSE — an UNLISTED name keeps
+        # the module-wide contract that an unorderable group is UNKNOWN(2) and not a red, so
+        # `test_unorderable_group_is_unknown_not_green` still holds; only the carve-out map
+        # gets the stricter reading.
+        any_attempt_red = name in PR_ONLY_CONTEXTS and any(
+            _token_verdict(_conclusion_token(r)) == "RED" for r in name_runs
+        )
+        if any_attempt_red:
+            hard.append(f"{name}={token}")
             continue
         if "RED" in verdicts:
             hard.append(f"{name}={token}")
@@ -1393,7 +1420,14 @@ def _strict_main_gate(runs, required) -> int:
         print("2: strict polarity (only success is green): " + ", ".join(soft))
         return 2
     if observed < 1:
-        print("2: no required context observed success (all NO_MAIN_SIGNAL)")
+        # Name the cause that actually applies: a PR_ONLY carve-out can leave nothing
+        # observed without anything being a NO_MAIN_SIGNAL, and reporting the wrong
+        # cause sends the reader to the wrong arm (review cycle 6).
+        if pr_only:
+            print("2: no required context observed success — the only contexts present "
+                  "were PR_ONLY (see above), which is reported, not green")
+        else:
+            print("2: no required context observed success (all NO_MAIN_SIGNAL)")
         return 2
     return 0
 

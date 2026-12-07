@@ -1554,8 +1554,10 @@ def run(live: bool = False) -> tuple[int, list[str], list[str]]:
     dq, dm = declared_lists()
     injected = injected_names()
     # The enumeration is the LIVE-required set, so it — not `dq | dm` — is the
-    # expected total. `dq | dm` omitted every `injected` name, which is how a
-    # SEVEN-context live protection could read as "six" and still pass.
+    # expected total. `dq | dm` omitted every `injected` name, which is how a live
+    # protection ONE SHORTER than the enumeration could read as complete and still
+    # pass (seven when this was written; the count is nine since #15291 and will
+    # move again, so the sentence states the shape rather than a number).
     expected = set(REQUIRED_SET)
 
     violations = (

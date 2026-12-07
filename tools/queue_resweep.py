@@ -220,9 +220,15 @@ def parse_config(text: str) -> QueueConfig:
         # The operator is the split, not whitespace — the same rule
         # `tools/mergify_config_guard._split_check` already uses (`partition("=")`), so
         # the readers of this grammar cannot disagree about what a check is called.
+        # ⛔ NO `.strip()` HERE, deliberately: the other two readers of this grammar
+        # (`mergify_config_guard._split_check`, `check-required-set.py`'s
+        # `cond[len(prefix):]`) do not strip, so stripping here would make THIS reader
+        # ACCEPT a malformed `check-success= docs` that the guards REJECT — the exact
+        # disagreement the comment above forbids (review cycle 6). A well-formed file
+        # carries no padding, so nothing legitimate depends on the leniency.
         m = re.fullmatch(r"check-success=(.+)", cond)
         if m:
-            checks.append(m.group(1).strip())
+            checks.append(m.group(1))
             continue
         # Mergify's label grammar allows whitespace around the operator
         # (`label = urgent`), and the repository writes it that way in

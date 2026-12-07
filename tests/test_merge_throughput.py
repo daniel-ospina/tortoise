@@ -3939,6 +3939,16 @@ def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is
                     _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
     assert run_check("main-gate", json=_gate([*live_main, *both_skipped], required),
                      strict=True) == 0
+    # ⛔ THE SAME-GROUP MASK (review cycle 6): a `failure` and a LATER `skipped` in ONE group.
+    # Newest-per-group reads only the skip, so this returned 0 over a check-run that failed, and
+    # 2 once the grain was `every ATTEMPT skipped` — neither told the reader a check had failed.
+    # A declared name is excluded only if EVERY attempt is `skipped`; a RED attempt is a RED.
+    masked = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True) == 1
+    # ...while a re-run that really succeeded is still a pass, so the strict reading is not a
+    # blanket "any past failure blocks" — only a RED that nothing non-skipped has answered.
+    rerun = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "success", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *rerun], required), strict=True) == 0
 
 
 def test_ci_yml_declares_the_main_health_workflow_call_input():
