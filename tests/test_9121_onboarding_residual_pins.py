@@ -871,8 +871,8 @@ def test_the_opener_inventory_is_pinned_so_a_new_lane_moves_this_file():
     )
 
 
-def test_the_detector_population_is_pinned_by_content():
-    """The DETECTOR population needs a content anchor of its own.
+def test_the_detector_population_stays_wider_than_the_projection_inventory():
+    """The DETECTOR population must stay WIDER than the inventory — a RELATION.
 
     The instrument check iterates `_DECLARATION_PRIMITIVES`, which is DERIVED, so
     it shrinks with the derivation — circular (#9150 review, P2). Measured:
@@ -880,47 +880,51 @@ def test_the_detector_population_is_pinned_by_content():
     `projection/__init__.py` (a plausible cleanup — "only projection defines
     openers") and wrapping a site in
     `tortoise/projection/edges.py::_structural_edge_write_scope` left 13/13
-    green, restoring exactly the hole round 3 closed. The members defined OUTSIDE
-    `projection/__init__.py` are the point of the wide population, so they are
-    named here.
+    green, restoring exactly the hole round 3 closed.
+
+    Stated as `detector > inventory` rather than as a remembered member list:
+    that equality fired on every WIDENING (a new opener joining, the safe
+    direction this population exists to grow in — `choice_sets.py`'s five did),
+    which made it a re-cut obligation instead of a safety pin; the NARROWING it
+    exists to refuse is exactly `detector == inventory`, and that still reds
+    here.
+
+    The floor below is a SAMPLE of the hole class #9150 measured — openers
+    declared OUTSIDE `projection/__init__.py` — not the whole outside
+    population: NINE names are outside at this head (`choice_sets.py`'s five,
+    `_onboarding_write_scope`, and the three below), and only the three below are
+    pinned BY NAME. Losing any of the other six keeps this test green: that is
+    the stated residual, and remembering the other six would restore the re-cut
+    obligation this replaces.
     """
-    expected = {
-        "_graph_metadata_write_scope",
-        # #9391: both halves of the replay declaration are recorded — the opener
-        # that holds the permit and the one it delegates to (`_DELEGATED_OPENERS`).
-        "_handle_only_write_scope",
-        "_live_write_scope",
-        "_onboarding_write_scope",
-        "_replay_write_scope",
-        "_prewipe_restore_write_scope",
-        # #9347 landed the second pre-wipe lane (the synthetic fold), so it joins
-        # the content anchor for the same reason its restore sibling is here.
-        "_prewipe_synthetic_write_scope",
-        # the three #9206 write lanes (#9349) are openers in the same projection
-        # inventory, so they belong to the population the detector iterates.
-        "_apply_first_write_scope",
-        "_derived_recompute_write_scope",
-        "_test_fixture_write_scope",
-        # those defined OUTSIDE `projection/__init__.py`:
-        # `_run` is `tortoise/webhook_delivery.py`'s opener (a name, not the
-        # onboarding funnel — `onboarding/state.py::_run` delegates through
-        # `_onboarding_write_scope`, one hop away, and is covered by that name
-        # above). Recorded because the population is what the detector iterates.
+    detector = _declaration_primitives()
+    inventory = _projection_openers()
+    assert detector > inventory, (
+        "the detector population is no wider than the projection inventory: "
+        f"detector {sorted(detector)} vs inventory {sorted(inventory)}. This "
+        "population is what makes "
+        "`test_no_escape3_function_opens_a_declaration_anywhere_yet` able to see "
+        "a site declared through ANY opener — narrowing it re-opens the hole "
+        "(#9157)"
+    )
+    # A SAMPLE of the openers defined OUTSIDE `projection/__init__.py` — the
+    # class #9150 measured, not the whole outside population. `_run` is a NAME,
+    # not a site: BOTH `tortoise/webhook_delivery.py` and
+    # `tortoise/why_snapshot.py` define a declaring `_run`, so this floor reds
+    # when the name leaves the population and cannot see either site alone.
+    # `reestablish_watermark` is `tortoise/event_store.py`'s (#9210/#9218), and
+    # `_structural_edge_write_scope` is `projection/edges.py`'s — the opener the
+    # #9150 hole was measured through.
+    floor = {
         "_run",
-        "_structural_edge_write_scope",  # projection/edges.py
-        # #9210/#9218 added the watermark re-establish path, which declares its
-        # own cache write from `tortoise/event_store.py` — outside projection
-        # entirely, and therefore exactly the class this wide population exists
-        # to see.
+        "_structural_edge_write_scope",
         "reestablish_watermark",
     }
-    derived = _declaration_primitives()
-    assert derived == expected, (
-        "the detector population changed: derived "
-        f"{sorted(derived)} vs recorded {sorted(expected)}. This population is "
-        "what makes `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
-        "able to see a "
-        "site declared through ANY opener — narrowing it re-opens the hole "
+    assert floor <= detector, (
+        "the detector population LOST a pinned opener defined outside "
+        f"`projection/__init__.py`: {sorted(floor - detector)} — those members "
+        "are what the wide population exists to see (#9150 review, P2); a site "
+        "declared through one would be invisible to the escape-(3) instrument "
         "(#9157)"
     )
 
