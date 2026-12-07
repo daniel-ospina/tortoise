@@ -291,6 +291,22 @@ _TOKEN_LESS_BY_DESIGN = {
     ("tests/test_projection.py",
      "test_inmemory_rebuild"): (
         1, "InMemoryProjection — no graph to wipe"),
+    # `#15496`'s choice-set suite reaches the wipe through a test-local wrapper,
+    # `Lane.rebuild()` (`tests/test_15195_choice_sets.py:88`), whose body threads
+    # the literal `confirm_destructive=True` into the one `rebuild_all` call. The
+    # token is one indirection deeper than this AST rule walks, so the CALL SITES
+    # read as token-less while the call itself is guarded. Each function has its
+    # own entry with its own expected count, so a second token-less call added to
+    # any of them still reds.
+    ("tests/test_15195_choice_sets.py",
+     "test_a_rebuild_reproduces_membership_liveness_and_charge"): (
+        1, "wipes through `Lane.rebuild()`, which threads the literal True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_a_rebuild_keeps_two_sets_per_pair_distinguishable"): (
+        1, "wipes through `Lane.rebuild()`, which threads the literal True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_a_journal_records_the_fold_needs_are_replayed_not_dropped"): (
+        1, "wipes through `Lane.rebuild()`, which threads the literal True"),
 }
 
 
