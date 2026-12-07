@@ -109,8 +109,19 @@ CASES = [
     {
         "tool": "tortoise_review_link_candidates",
         "args": {"kind": "connections"},
-        "expect": {"add.#": 1, "add.0.similarity": 1.0, "prune": []},
-        "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
+        # ⛔ There is deliberately NO `add.#` count here. The head of the queue is the
+        # seeded VERBATIM pair at 1.000 under BOTH scorers, and the arm orders
+        # most-similar-first, so `add.0.similarity` names that pair on every box. An
+        # exact count does not: it counts the EMBEDDING MODEL's neighbour graph, and
+        # the seed holds a near neighbour only bge-small lifts over the 0.72 band.
+        # MEASURED, same code, two boxes: `add.#=3` on one with the embeddings extra,
+        # `add.#=1` on a keyword-only one — `calibrated` scores 0.747119 against EACH
+        # `review_pair` member under the bge-small cosine (the TF-IDF fallback puts no
+        # such pair over the band). Both are the product answering correctly: 0.747
+        # clears `DEFAULT_THRESHOLD`, and this arm is a "nudge, don't enforce"
+        # suggestion surface. A count here therefore pins the model, not the arm.
+        "expect": {"add.0.similarity": 1.0, "prune": []},
+        "why": "the head of the queue is the engineered unconnected pair, at full similarity and ordered most-similar-first; `prune` is the empty list a crash would break. LIMIT — the skip itself (the seeder's `{claim, claim2}` pair is verbatim-identical but already IMPL-connected, so it must NOT be proposed) is NOT graded here: the only way to say it in this table is by counting rows, and the count is box-dependent (above). V2's `test_review_link_candidates_answers_both_directions` grades the skip BY ID, plus the `DEFAULT_THRESHOLD` floor over the whole queue.",
     },
     {
         "tool": "tortoise_update_knowledge",
