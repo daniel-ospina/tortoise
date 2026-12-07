@@ -13987,8 +13987,10 @@ def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
     assert found == [], (
         "the `fast_shards` header states a per-file shard letter outside the fenced history: "
         f"{found}. A letter is a measurement of the greedy packer, so it is false one fold "
-        "later and no test reads it; state the RULE and let the graded partition sentence "
-        "above carry the names, or cite the sha you measured the letter at inside the fence.")
+        "later and no test reads it; state the RULE and let the partition sentence above "
+        "carry the names (nothing compares that sentence to the emission any more — see "
+        "`test_the_fast_shards_header_block_states_no_span_twice`), or cite the sha you "
+        "measured the letter at inside the fence.")
 
 
 def test_the_per_file_shard_letter_guard_is_not_vacuous():
@@ -15881,7 +15883,9 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
 
     ⛔ It was not inert. `push_legs()` packs greedily, so the weight re-packed the
     `fast_shards` partition and moved the graded `est_seconds` name sets in the header
-    block — a graded claim resting on a number no run measured. At the flat default the
+    block — a graded claim THEN, resting on a number no run measured (the arm that
+    compared that partition to the emission is retired as an artifact pin; see
+    `test_the_fast_shards_header_block_states_no_span_twice`). At the flat default the
     row is equivalent to no row at all (which is the point: it packages nothing the
     default does not already supply), and only the documentation stays.
 
@@ -15918,7 +15922,7 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
         f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
         "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
         f"hand-picked shard-layout input, and the packer re-packs every bin around it "
-        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "(moving the `fast_shards` partition this map states). The two escapes "
         "are the flat default and an adopted-sweep BASIS in the refresher's own "
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
@@ -16026,7 +16030,7 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
         f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
         "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
         "hand-picked shard-layout input, and the packer re-packs every bin around it "
-        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "(moving the `fast_shards` partition this map states). The two escapes "
         "are the flat default and an adopted-sweep BASIS in the refresher's own "
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
