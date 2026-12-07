@@ -206,6 +206,16 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
         committed["population"]["declared"], (
         "every declared row must have exactly one `written` cell — an "
         "UNMEASURED cell in a --write-probe artifact is a probe that skipped a row")
+    # ⛔ …AND the aggregate must be the ROWS' own count, not a number beside them: without this
+    # the published `written_counts` could be transposed (`direct`/`mediated` swapped) while every
+    # per-row cell is right and the suite stays green (measured on the round-1 cut). Still derived:
+    # the expected Counter is built from the artifact's rows, so no figure is remembered here.
+    from collections import Counter
+
+    assert Counter(r["written"] for section in committed["packs"].values()
+                   for r in section["relations"] + section["hierarchies"]) == \
+        Counter({k: v for k, v in counts.items() if not k.startswith("UNMEASURED")}), \
+        f"`written_counts` disagrees with the rows it summarises: {counts}"
 
     # Both claims the docstring makes, read off the artifact's OWN per-row cells
     # and DERIVED from the rows' own `write_paths` — so a pack that adds or retires
