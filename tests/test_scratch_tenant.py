@@ -23,6 +23,7 @@ What this file proves is the destination half, in two behaviours:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
 import subprocess
@@ -342,11 +343,14 @@ def test_status_never_prints_key_material(clean_env, monkeypatch, capsys):
     both = captured.out + captured.err
     for secret in ("tt_ambient_secret_value", "tt_scratch_secret_value"):
         assert secret not in both, both
-    # ⛔ Assert the VALUE the key line RENDERS, not slices of the literal. Slice checks are
-    # exact-grain: `secret[:7]`, `secret[-4:]` and "no parenthesis" each pass an UNPARENTHESISED
-    # partial render (`present tt_a…`, a mid-string slice, a `present (23 characters)` length hint)
-    # while it leaks key characters — measured: two such variants passed the slice form. The verdict
-    # word is the whole behaviour: `present`, or `<none>`, and nothing between.
+        # ⛔ Material ANYWHERE, at the grain the leak occurs, not only in the verdict word. A
+        # value-only assertion passes a render that appends the key to the segment after it —
+        # `key    present  via tt_ambi… (TORTOISE_API_KEY)` still reads `present` (measured).
+        assert secret[:7] not in both, f"a 7-character prefix of the key leaked: {both}"
+        assert secret[-4:] not in both, f"a suffix of the key leaked: {both}"
+    # ⛔ AND the verdict word itself, because the slices above are exact-grain: an unrelated
+    # unparenthesised partial render (`present tt_a…`) or a length hint passes them. The two arms
+    # cover different leaks and neither subsumes the other — measured both ways.
     key_lines = [ln for ln in captured.out.splitlines() if ln.strip().startswith("key")]
     assert len(key_lines) == 2, captured.out
     values = [ln.strip()[len("key"):].strip().split(" via ")[0].strip() for ln in key_lines]
@@ -354,22 +358,27 @@ def test_status_never_prints_key_material(clean_env, monkeypatch, capsys):
     assert "present" in captured.out, captured.out  # it still ANSWERS the question
 
 
-def test_the_planted_store_is_private_and_leaves_no_key_beside_it(clean_env):
-    """The store that lands is `0600`, and no second copy of the key survives beside it.
+def test_the_planted_store_is_private_and_never_modified_in_place(clean_env):
+    """The store that lands is `0600`, and the plant REPLACES it — it never edits it in place.
 
-    ⛔ WHAT THIS DOES *NOT* PIN, deliberately. An earlier version of this arm patched `os.replace`
-    to fail and asserted the previous store survived. That was a SHAPE PIN on the implementation by
-    name: a behaviourally identical `mkstemp` + `os.rename` plant false-red it, and the
-    `write_text` + `chmod` variant it was aimed at red at the `pytest.raises` line, never at the
-    truncation assertion the docstring claimed. The `#1708` umask WINDOW cannot be observed from
-    post-state at all — only by naming the call that closes it — so per this repo's rule ("the code
-    IS the design"; a test that constrains *how* something is built is a second, worse copy of the
-    design) it is left unpinned here rather than pinned to one implementation. What IS observable is
-    the state that lands, and that is what is asserted.
+    ⛔ WHAT THIS DOES *NOT* PIN, deliberately. An earlier version patched `os.replace` by name to
+    fail and asserted the previous store survived. That was a SHAPE PIN: a behaviourally identical
+    `mkstemp` + `os.rename` plant false-red it, and the `write_text` + `chmod` variant it aimed at
+    red at the `pytest.raises` line rather than at the truncation assertion the docstring claimed.
+    The `#1708` umask WINDOW is likewise unobservable from post-state — only by naming the call that
+    closes it — so it is left unpinned rather than pinned to one implementation.
+
+    The DATA-LOSS half IS observable, and is pinned here without naming any call: a plant that
+    cannot create a file in the destination directory must FAIL and leave the existing store
+    byte-identical. An implementation that truncates the store in place instead needs no new file,
+    so it proceeds and the old credential is destroyed — which is the defect, and it reds here.
+    Any atomic plant (`os.replace` or `os.rename`, `mkstemp` in the target directory) passes.
     """
+    import os as _os
+
     target = clean_env / ".tortoise"
     assert scratch_tenant._plant(
-        {"api_key": "tt_new", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
+        {"api_key": "tt_first", "org_id": "org-throwaway", "org_name": "agent-throwaway"},
         ambient={}, root=clean_env) == 0
 
     assert target.is_file()
@@ -377,6 +386,29 @@ def test_the_planted_store_is_private_and_leaves_no_key_beside_it(clean_env):
     assert not list(clean_env.glob(".tortoise.*")), (
         "a second copy of the key was left beside the store — a plaintext credential at a "
         "committable path")
+
+    if _os.geteuid() == 0:
+        pytest.skip("root ignores the directory mode, so the failure cannot be injected")
+
+    # No NEW file can be created here; the existing store stays writable, so a truncating plant
+    # would happily proceed and destroy it.
+    before = target.read_bytes()
+    clean_env.chmod(0o500)
+    try:
+        # A failure is the EXPECTED outcome here (the directory cannot accept a replacement);
+        # what is under test is the post-state, not whether it raised.
+        with contextlib.suppress(scratch_tenant.PlantFailed):
+            scratch_tenant._plant(
+                {"api_key": "tt_second", "org_id": "org-other", "org_name": "agent-other"},
+                ambient={}, root=clean_env)
+        after = target.read_bytes()
+    finally:
+        clean_env.chmod(0o700)
+
+    assert after == before, (
+        "a plant that could not create its replacement DESTROYED the working store — it modified "
+        "the existing credential in place instead of replacing it")
+    assert not list(clean_env.glob(".tortoise.*")), "the failed plant's temp file survived"
 
 
 def test_down_removes_the_credential_or_refuses_without_a_traceback(clean_env, monkeypatch, capsys):
@@ -404,6 +436,29 @@ def test_down_removes_the_credential_or_refuses_without_a_traceback(clean_env, m
     captured = capsys.readouterr()
     assert "could not remove" in captured.err, captured.err
     assert "Traceback" not in captured.err, captured.err
+
+    # (c) a store that EXISTS but cannot be parsed is not "no credential": the operator must not be
+    #     told the local store is empty while key material sits on disk. `down` cannot tell whose a
+    #     store it cannot read is, so it REFUSES even under `--force` and the file is left alone —
+    #     the operator removes it deliberately. (The `--force` override exists for a store that is
+    #     readable and merely unmarked: there the marker answers whose it is.)
+    monkeypatch.undo()
+    # `undo()` also dropped the fixture's patches — re-establish them, or the tool resolves the REAL
+    # checkout (`_repo_root`) and the arm tests nothing while writing to a live lane's store.
+    for name in (*scratch_tenant.AMBIENT_KEY_NAMES, *scratch_tenant.AMBIENT_URL_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(scratch_tenant, "_repo_root", lambda: clean_env)
+    monkeypatch.setenv("HOME", str(clean_env / "home"))
+    monkeypatch.chdir(clean_env)
+    target.write_text('{"api_key": "tt_trunc')  # the truncate-in-place shape, mid-write
+    assert scratch_tenant.main(["down"]) == 1
+    captured = capsys.readouterr()
+    assert "no credential" not in captured.out, captured.out
+    assert "could not be read" in captured.err, captured.err
+    assert target.exists(), "an unparseable store must not be reported as already gone"
+
+    assert scratch_tenant.main(["down", "--force"]) == 1
+    assert target.exists(), "`--force` must not delete a store whose owner cannot be established"
 
 
 def test_a_tool_only_diff_selects_this_pin():

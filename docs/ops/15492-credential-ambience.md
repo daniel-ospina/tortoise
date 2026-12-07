@@ -151,7 +151,7 @@ tests/test_scratch_tenant.py::test_run_puts_the_disposable_credential_in_force P
 tests/test_scratch_tenant.py::test_a_stranded_mint_keeps_its_token_and_a_refusal_does_not PASSED
 tests/test_scratch_tenant.py::test_init_agrees_with_run_about_what_is_disposable PASSED
 tests/test_scratch_tenant.py::test_status_never_prints_key_material PASSED
-tests/test_scratch_tenant.py::test_the_planted_store_is_private_and_leaves_no_key_beside_it PASSED
+tests/test_scratch_tenant.py::test_the_planted_store_is_private_and_never_modified_in_place PASSED
 tests/test_scratch_tenant.py::test_down_removes_the_credential_or_refuses_without_a_traceback PASSED
 tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin PASSED
 tests/test_scratch_tenant.py::test_down_removes_only_a_store_this_tool_planted PASSED
@@ -205,17 +205,21 @@ what makes not-using-it the easier path. `#15138` owns the tenancy topology this
 - **Not test bloat.** One test per behaviour, at the coarsest grain: `run` refuses a non-disposable
   store; `run` puts the disposable credential and endpoint in force (for a child that `cd`s); `init`
   agrees with `run` about what is disposable (a ✔ from `init` cannot bless a store `run` refuses);
-  `status` never renders key material; `down` removes the credential or refuses without a traceback;
+  `status` never renders key material; `down` removes only a store this tool planted, refuses one it
+  did not, and refuses rather than tracebacking or reporting a live store as "no credential";
   **neither writer destroys a store it did not plant** (`down` refuses one it did not mint, `init`
-  refuses to overwrite one, and an unreadable store is never reported as absent);
-  the one failure that may discard a minted tenant's token is the deliberate refusal (a data-loss
-  invariant — a stranded, interrupted or non-zero-exit mint that wrote key material keeps the only
-  copy of its recovery token, including the producer's own pre-rename `credentials.json.tmp-*`; a
-  same-team refusal does not leave a production credential in `/tmp`); and a tool-only diff selects
-  this suite (`tools/` is dropped by `ci_selection`, so the registration alone does not run it). The
-  scope half is pinned by `test_tenancy_spine.py`, not re-proved. Not pinned, deliberately: the
-  `#1708` umask *window* is invisible to a post-state assertion — observing it means naming the call
-  that closes it, which is a test of the implementation rather than of the product.
+  refuses to overwrite one, and an unreadable store is never reported as absent); the plant is private
+  and never modifies an existing store in place; the one failure that may discard a minted tenant's
+  token is the deliberate refusal (a data-loss invariant — a stranded, interrupted or non-zero-exit
+  mint that wrote key material keeps the only copy of its recovery token, including the producer's own
+  pre-rename `credentials.json.tmp-*`; a same-team refusal does not leave a production credential in
+  `/tmp`); and a tool-only diff selects this suite (`tools/` is dropped by `ci_selection`, so the
+  registration alone does not run it). The scope half is pinned by `test_tenancy_spine.py`, not
+  re-proved. Not pinned, deliberately: the `#1708` umask *window* is invisible to a post-state
+  assertion — observing it means naming the call that closes it, which is a test of the implementation
+  rather than of the product. Its DATA-LOSS half is pinned, because the observable consequence
+  separates the shapes: a plant that cannot create its replacement must fail and leave the existing
+  store byte-identical, which an in-place truncating write does not.
 - **No MCP/SDK surface change.** No tool was added to `TOOL_REGISTRY`; no public `TortoiseSDK` method
   was added. `tools/` is lane machinery, the same shelf `tools/test_lane.py` lives on.
 - **No record data deleted.** `down` removes **only a credential this tool planted** (the
