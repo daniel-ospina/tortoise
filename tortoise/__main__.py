@@ -6745,8 +6745,11 @@ def _cmd_install_hooks(args) -> int:
     listing = getattr(args, "list", False) or not harness
     uninstall = getattr(args, "uninstall", False)
 
-    # `--uninstall` is scoped to the read-hook registration (its documented
-    # contract) and never removes the capture scripts out from under a project.
+    # `--uninstall` is scoped to the read-hook registration for every harness
+    # EXCEPT Hermes, whose single module is both halves: `install hermes
+    # --uninstall` removes the capture plugin AND the MCP entry (there is no
+    # separate Hermes capture switch — see its own arm below). For the rest it
+    # never removes the capture scripts out from under a project.
     # `pi` has NO read-hook registration, so it must not fall through to
     # `_install_read_hook`'s cline target (a non-codex/claude harness lands in
     # that `else` branch): `tortoise install pi --uninstall` would otherwise
@@ -19753,9 +19756,11 @@ def main(argv: list[str] | None = None) -> int:
     # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
-        help="Hermes only: write the MCP entry in bearer form, with this "
-             "`tt_…` key held in $HERMES_HOME/.env and referenced as "
-             "${MCP_TORTOISE_API_KEY} (default: OAuth, no credential)")
+        help="Hermes only: hold this `tt_…` key in $HERMES_HOME/.env and, "
+             "WHEN THE ENTRY IS CREATED, write it in bearer form referencing "
+             "${MCP_TORTOISE_API_KEY}. An entry that already exists keeps its "
+             "form (the run says so) and only gains the credential in .env "
+             "(default: OAuth, no credential at all)")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also

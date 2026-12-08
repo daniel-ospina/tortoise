@@ -678,6 +678,68 @@ def test_uninstall_removes_an_entry_that_is_not_the_first_child(tmp_path):
     assert "filesystem:" in text and "npx" in text, "the sibling server was lost"
 
 
+def test_a_comment_between_the_key_and_its_children_stays_with_the_entry():
+    """A comment at the KEY's indent that heads the key's CHILDREN is ours.
+
+    Two failure directions, both silent data loss in the user's file:
+    swallowing a SIBLING's comment into our block (the `>= indent` arm), and the
+    reverse — ending the block at the comment and leaving the children behind,
+    re-parented under `mcp_servers` as keys the user never wrote (`changed=True`,
+    no refusal, `mcp_servers.url` in the file afterwards).
+    """
+    from tortoise import hermes_config
+
+    head = ('mcp_servers:\n  tortoise:\n')
+    marker = "  # the hosted server\n"
+    for children in ('    url: "https://api.premiselabs.co/mcp"\n    auth: oauth\n',
+                     '    url: "https://api.premiselabs.co/mcp"\n'):
+        text = head + marker + children
+        out, result = hermes_config.remove_config_text(text)
+        assert result.changed, result.actions
+        assert result.refusal is None, result.refusal
+        assert "mcp_servers" not in out or out.strip() == "mcp_servers:", out
+        assert "url:" not in out and "auth:" not in out, (
+            "the entry's children were re-parented into the user's document:\n"
+            + out)
+
+    # A comment heading a SIBLING is still NOT ours, in both positions.
+    sibling = ('mcp_servers:\n  tortoise:\n    url: "https://api.premiselabs.co/mcp"\n'
+               "  # explains the server below, do not delete\n  filesystem:\n"
+               "    command: npx\n")
+    out, result = hermes_config.remove_config_text(sibling)
+    assert result.changed, result.actions
+    assert "# explains the server below" in out, out
+    assert "filesystem:" in out and "command: npx" in out, out
+
+
+def test_a_removal_that_would_reparent_children_is_refused_not_written():
+    """The semantic verify: everything else under mcp_servers must survive."""
+    from tortoise import hermes_config
+
+    # Our entry's block boundary is undetectable here (the child is at the KEY's
+    # indent), so the line edit cannot be trusted. Refuse, write nothing.
+    text = ('mcp_servers:\n  tortoise:\n  url: "https://api.premiselabs.co/mcp"\n')
+    out, result = hermes_config.remove_config_text(text)
+    assert out == text, "a refusing removal must write nothing"
+    assert result.changed is False
+    assert result.refusal, result.actions
+
+
+def test_the_mode_repair_sets_the_600_it_promises(tmp_path):
+    """`0755` -> `0600`; `~0o077` would have produced a printed lie (`0700`)."""
+    from tortoise.hermes_config import BEARER_ENV_VAR as BEARER
+    from tortoise import hermes_config
+
+    env_file = _hermes_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(f"{BEARER}=tt_same\n")
+    env_file.chmod(0o755)
+    result = hermes_config.install_mcp_entry(api_key="tt_same")
+    assert any("now 600" in a for a in result.actions), result.actions
+    assert env_file.stat().st_mode & 0o777 == 0o600, oct(
+        env_file.stat().st_mode & 0o777)
+
+
 def test_a_failed_config_write_reports_the_credential_that_did_land(tmp_path):
     """The config write is SECOND, so its failure is a PARTIAL install, not none.
 

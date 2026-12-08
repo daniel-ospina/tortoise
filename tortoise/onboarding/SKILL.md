@@ -446,8 +446,10 @@ The bearer form puts the token in `$HERMES_HOME/.env` as
 all), which is the right shape for a member who holds no key of their own.
 
 The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
-cannot prove it wrote is refused by name, with what it found, and nothing is
-touched. A project-local `.hermes/plugins/` loads only with
+cannot prove it wrote is refused by name, with what it found, and nothing in the
+CONFIG is touched — the plugin half is installed first and reported before any
+such refusal, so `install hermes --uninstall` is what puts that half back to
+nothing. A project-local `.hermes/plugins/` loads only with
 `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 that arms. `hermes plugins enable tortoise-volunteer` is required for the
 plugin to be loaded rather than merely discovered, then **restart Hermes from

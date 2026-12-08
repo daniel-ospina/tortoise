@@ -157,10 +157,14 @@ class MergeResult:
       :func:`remove_config_text`) touches nothing — the file is returned
       unchanged and untouched;
     * a refusal raised by a WRITE (:func:`install_mcp_entry`,
-      :func:`remove_mcp_entry`) is a PARTIAL result: the credential lives in a
+      :func:`remove_mcp_entry`) MAY be a PARTIAL result: the credential lives in a
       SECOND file that is written first (the entry's ``${VAR}`` header reads it),
-      so a later config failure leaves it behind with no rollback. Those arms put
-      what already landed in ``actions`` and the caller prints it.
+      so a later config failure leaves it behind with no rollback — that arm puts
+      what already landed in ``actions``. It is partial ONLY when the earlier
+      write landed: a failing FIRST write (the credential itself, or the config in
+      :func:`remove_mcp_entry`) lands nothing and carries ``actions=()``. So do not
+      infer either state from ``refusal`` — print ``actions`` on every arm, which
+      is empty exactly when nothing was written.
 
     ``actions`` names every write for the caller's report, so an install never
     prints a success over an edit it did not make — nor a refusal over one it did.
@@ -345,10 +349,23 @@ def _block_extent(lines: list[str], start: int, indent: int) -> int:
 
     A block owns every following line that is blank or MORE deeply indented, so
     the marker comment INSIDE the entry and a trailing comment inside it are both
-    part of it. ⛔ A comment at the block's OWN indentation belongs to a
-    SIBLING, not to us: the old `>= indent` arm swallowed ``  # explains the
-    server below, do not delete`` into our block and then deleted it, which is
-    the one thing this function's caller promises never to do.
+    part of it.
+
+    ⛔ A COMMENT AT THE BLOCK'S OWN INDENTATION IS DECIDED BY WHAT COMES NEXT, not
+    by its indent alone, and getting this wrong is silent DATA LOSS in the user's
+    file:
+
+    * if the next non-blank, non-comment line is MORE deeply indented, the comment
+      sits BETWEEN the key and its children and is part of the block —
+      ``tortoise:`` / ``  # the hosted server`` / ``    url: …`` is one entry;
+    * if it is at ``<= indent``, the comment heads a SIBLING and is NOT ours —
+      the old ``>= indent`` arm swallowed ``  # explains the server below, do not
+      delete`` into our block and then deleted it.
+
+    Stopping at the first own-indent line (the arm before this one) was the OTHER
+    failure: it ended the block at the comment and left the children behind,
+    re-parented under ``mcp_servers`` as if the user had written them there —
+    ``changed=True``, no refusal, and ``mcp_servers.url`` in the file afterwards.
     """
     end = start + 1
     for i in range(start + 1, len(lines)):
@@ -361,8 +378,47 @@ def _block_extent(lines: list[str], start: int, indent: int) -> int:
         if line_indent > indent:
             end = i + 1
             continue
+        if stripped.startswith("#") and line_indent == indent:
+            nxt = _next_significant_indent(lines, i, indent)
+            if nxt is not None and nxt > indent:
+                end = i + 1
+                continue
         break
     return end
+
+
+def _sans_our_entry(document) -> dict:
+    """The document's servers with OUR entry removed, for a semantic comparison.
+
+    Used to verify a removal: anything else that moves (a re-parented child, a
+    dropped sibling) makes the two sides differ, and the caller refuses rather
+    than writing the file. Normalises a missing/None ``mcp_servers`` to ``{}`` so
+    "our entry was the only child and the key went with it" compares equal.
+    """
+    if not isinstance(document, dict):
+        return {"__top_level__": document}
+    servers = document.get("mcp_servers")
+    rest = dict(document)
+    if isinstance(servers, dict):
+        rest["mcp_servers"] = {k: v for k, v in servers.items()
+                               if k != MCP_SERVER_NAME}
+        if not rest["mcp_servers"]:
+            rest["mcp_servers"] = None
+    elif servers is None:
+        rest["mcp_servers"] = None
+    return rest
+
+
+def _next_significant_indent(lines: list[str], start: int,
+                             indent: int) -> int | None:
+    """Indent of the next non-blank, non-comment line after ``start``."""
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return len(line) - len(line.lstrip())
+    return None
 
 
 def _load(text: str):
@@ -608,6 +664,17 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
         return text, MergeResult(refusal=(
             "the tortoise entry survived the removal (it is written in a form "
             "this verb cannot invert) — nothing was written; remove it by hand."))
+    # ⛔ THE LEXICAL CHECK ABOVE CANNOT SEE A RE-PARENTED CHILD. `_block_extent`
+    # cutting mid-entry leaves our key's children under `mcp_servers` itself, and
+    # `servers.get(MCP_SERVER_NAME) is None` is then TRUE while the user's document
+    # has gained keys they never wrote (`mcp_servers.url`). Compare the DOCUMENT:
+    # every other server, and the rest of the mapping, must come out identical.
+    before = _sans_our_entry(_load(text))
+    if _sans_our_entry(check) != before:
+        return text, MergeResult(refusal=(
+            "removing the tortoise entry would change other keys under "
+            "mcp_servers (the entry's block boundary is not detectable) — "
+            "nothing was written; remove it by hand."))
 
     tail = (" (with its tortoise-managed marker)" if has_marker else "")
     return new_text, MergeResult(changed=True, actions=(
@@ -894,13 +961,17 @@ def _loose_secret_mode(path: Path) -> int | None:
 def _tighten_secret_mode(path: Path) -> int | None:
     """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
 
-    Tightening only — a deliberate 0400 stays.
+    Tightening only — a deliberate 0400 stays. ⛔ The result is ``mode & 0o600``, not
+    ``mode & ~0o077``: both messages say the file is now ``600``, and `~0o077` on a
+    ``0755`` file yields ``0700`` — a printed promise that was false for every
+    owner-executable file. Only 0600 is ever claimed, so only 0600 is ever set
+    (a 0400 stays 0400, which is narrower than the claim).
     """
     mode = _loose_secret_mode(path)
     if mode is None:
         return None
     try:
-        os.chmod(path, mode & ~0o077)
+        os.chmod(path, mode & 0o600)
     except OSError:
         return None
     return mode
