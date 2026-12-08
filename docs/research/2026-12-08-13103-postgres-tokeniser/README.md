@@ -35,8 +35,9 @@ pinned 300 names.
 this corpus actually models — the capture-time noun-matching prior, which reads `:Object` by `name` at
 width 3 — no: −3.43 pts, p = 0.307, not distinguishable from zero. The index being dropped is not one
 index but FIVE fulltext labels, and the other four (`:Point`, `:Event`, `:Subject`, `:Source`) are
-unmodelled here; the width-5 gap **on the surface this run measures** (−4.57 pts, p = 0.021), at the
-width the subgraph seed resolver reads Points, is significant and stays an open residual.**
+unmodelled here; the same pair is significantly worse at pages **4–6** on the surface this run measures
+(−2.67 / −2.67 / −2.00 pts full population; −4.57 / −4.57 / −3.43 tokens-controlled; p = 0.039 / 0.021 /
+0.031) — the band the subgraph seed resolver reads at 5 — and that band stays an open residual.**
 
 **The one surface this run measures, and the one path it is a statement about:**
 
@@ -50,33 +51,63 @@ declares **FIVE** fulltext labels, and this run models **one**:
 
 | label | what it holds | modelled? | widths its call sites read (formula, not a closed list) |
 |---|---|---|---|
-| **`Object`** | `name` | ✅ **yes — this corpus** | the derived-entity `object` leg (3); `assembly.fts_objects` (**8**); `tortoise_search(entity_type='object')` (10); the anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (20); **plus whatever `limit` a caller passes** — `tortoise_search` forwards it verbatim |
-| `Point` | content ∪ search_keys ∪ quote | ❌ **no** | `_resolve_subgraph_seed` (5); the default `entity_type` (10); `_issue_insight`'s `max(limit*5, 20)`; `_recall_state`'s `max(limit*3, 30)`; the point prior leg `_POINT_PRIOR_WINDOW` (40); `_recall_gaps`' `min(max(limit*3, 50), 10000)` (60 at the default 20); the review pool (200); **plus whatever `limit` a caller passes** |
+| **`Object`** | `name` | ✅ **yes — this corpus** | the derived-entity `object` leg (3); `assembly.fts_objects` (**8** — its own window); `tortoise_search(entity_type='object')` (10); the anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (20); **plus whatever `limit` a caller passes** — `tortoise_search` forwards it verbatim. **Every page width is in the derived table above** |
+| `Point` | content ∪ search_keys ∪ quote | ❌ **no** | `_resolve_subgraph_seed` (5); the default `entity_type` (10); `_issue_insight`'s `max(limit*5, 20)`; `_recall_state`'s `max(limit*3, 30)`; the point prior leg `_POINT_PRIOR_WINDOW` (40); `_recall_gaps`' `min(max(limit*3, 50), 10000)` (60 at the default 20); the review pool (200); `subgraph.py`'s longmem seed fallback, `SEED_LIMIT` (**64**, a direct `run_fts_query`); **plus whatever `limit` a caller passes** |
 | `Event` | `subject` + `name` | ❌ **no** | the derived-entity `event` leg (3); `tortoise_search(entity_type='event')` (10); `_search_sessions` / `tortoise_search_sessions` — `max(limit*5, 50) + offset`, so **≥50** |
 | `Subject` | `name` | ❌ **no** | `tortoise_search(entity_type='subject')` (10) |
 | `Source` / `Document` | **`_searchText` — prose** | ❌ **no** | `tortoise_search(entity_type='source'\|'document')` (10) |
 
-⚠️ **What the Object result does and does not buy, stated precisely — an earlier cut of this paragraph got
-it wrong.** The arms are identical **only from k=15 up** (both `1.0000`, zero discordant pairs), so every
-Object width `≥15` — 20, and anything wider — is covered by monotonicity. Width **8 and 10 are *measured*
-and are *not* identical**: `pg/tokens_on` finds 298/300 where the graph finds 300/300, i.e. −0.67 pts,
-2 lost, p = 0.50 (`artifact.json` `comparisons[...]["k10"]`, and the same two rows at k=8 re-derived from
-`ranks`). An earlier cut claimed widths 10 and 20 were "identical by the same monotonicity argument as
-40/200" — false for 10, and it is corrected here rather than reworded.
+⚠️ **"Width" is the page the caller consumes — and under it the index window is much wider, which is why
+ONE derived table answers most of the question.** `recall@k` measures the top `k` of a returned order, and
+that is exactly what a caller at `limit=k` sees, so the k in this document always means the caller's page.
+⚠️ **But the FTS leg does not rank `limit` rows — it ranks a pool:** `_tortoise_fts_query` computes
+`str_limit = max(2*limit, DEFAULT_POOL_SIZE)` (`tortoise/sdk.py:49072`, `DEFAULT_POOL_SIZE = 120`,
+`tortoise/retrieval.py:128`, floor overridable by `TORTOISE_POOL_FLOOR`) and only then truncates to
+`limit`. So the object leg (3), the seed resolver (5), the default search surface (10) and the point prior
+(40) all rank **the same 120-row window** and differ only in how many of those rows they keep — and the
+review pool (200) ranks 400. **That is why the per-width table below is the complete answer for every
+shared-window path up to page 120, not a sample of it**: same window, same order, different truncation.
+Paths that dial `run_fts_query` directly with their own limit have their own window and are named as such
+(`assembly.fts_objects` at 8; `subgraph.py`'s `SEED_LIMIT = 64`).
 
-⚠️ **A caller-supplied limit is a width too, and on Object width 5 is the *worst* one.** `tortoise_search`
-forwards `limit` verbatim to the FTS leg, so `tortoise_search(entity_type='object', limit=5)` reads this
-index at 5 — where the same pair is **−2.67 pts (9 lost / 1 gained, p = 0.021)**, measured, not inferred.
-So the honest reading of this row is: **Object is cleared at 3, measured at 8 and 10 (−0.67, p = 0.50),
-identical from 15 up, and NOT covered at a caller-supplied 4–7 / 9 / 11–14 — of which 5 is the
-significant one.** The width-3 leg is the path this corpus was built to model; it is not the only Object
-width a caller can reach.
+**The Object pair, every page width, derived from `artifact.json`'s `ranks`** (the artifact holds all 300
+per-query ranks, so this is measured, not inferred — `_binom_two_sided`, the same function the run uses;
+the tokens-controlled column restricts to the 175 non-degenerate rows and reproduces the committed
+`tokens_controlled_subset` at k=5 exactly):
 
-⚠️ **And for a label this run does not measure, NOTHING is covered — monotonicity does not transfer across
-labels.** The non-monotone shape of the Object pair is exactly why: it is −1.33 (p=0.557) at k=3, −2.67
-(p=0.021) at k=5 and −0.67 (p=0.500) at k=10. An `:Event` measurement at 3 therefore bounds nothing at
-`≥50`, and the 40/200 Point widths are not "inferred from the k=15 identity" — that identity is an
-`:Object` fact.
+| page k | graph | Postgres | Δ pts (full, n=300) | lost / gained | p | Δ pts (tokens-ctrl, n=175) | p |
+|---|---|---|---|---|---|---|---|
+| 1 | 248/300 | 275/300 | **+9.00** | 17 / 44 | 0.0007 **sig** | +5.14 | 0.222 |
+| 2 | 283/300 | 280/300 | −1.00 | 19 / 16 | 0.736 | −4.57 | 0.200 |
+| 3 | 289/300 | 285/300 | −1.33 | 15 / 11 | 0.557 | **−3.43** | 0.307 |
+| 4 | 298/300 | 290/300 | **−2.67** | 10 / 2 | 0.039 **sig** | **−4.57** | 0.039 **sig** |
+| 5 | 299/300 | 291/300 | **−2.67** | 9 / 1 | 0.021 **sig** | **−4.57** | 0.021 **sig** |
+| 6 | 300/300 | 294/300 | **−2.00** | 6 / 0 | 0.031 **sig** | **−3.43** | 0.031 **sig** |
+| 7 | 300/300 | 296/300 | −1.33 | 4 / 0 | 0.125 | −2.29 | 0.125 |
+| 8 · 9 · 10 | 300/300 | 298/300 | −0.67 | 2 / 0 | 0.500 | −1.14 | 0.500 |
+| 11 · 12 | 300/300 | 299/300 | −0.33 | 1 / 0 | 1.000 | −0.57 | 1.000 |
+| **13 and wider** | 300/300 | 300/300 | **0** | 0 / 0 | 1.000 | **0** | 1.000 |
+
+⛔ **Two earlier cuts of this paragraph asserted the shape and were wrong twice — the table replaces the
+assertion.** They said the arms are identical "only from k=15 up", which is false: Postgres' worst rank is
+13 and the graph's is 6, so the two orders **converge at k=13** and are identical from there. And they said
+the residual was concentrated at width 5 ("the significant one", "the WORST width"), which understates it:
+**widths 4, 5 and 6 are each significant**, and 4 ties 5 on delta (−2.67 each) while losing one more row.
+The honest reading is the table's, and it is not monotone in either direction:
+
+- **At page 1 Postgres is significantly BETTER** (+9.00 pts, p = 0.0007) — its ranking simply puts the right
+  row first more often. (Why is not measured here; the observation is the fact, not a mechanism.)
+- **4–6 are the loss, in both populations** — full population −2.67 / −2.67 / −2.00 (p = 0.039, 0.021,
+  0.031), tokens-controlled −4.57 / −4.57 / −3.43 (same p's). Width 6 is the cleanest signal of the three:
+  **6 lost, 0 gained.**
+- **7–10 decay, and by 13 the two orders are identical.**
+- **The width-3 leg this corpus models is one of the non-significant widths** (−1.33, p = 0.557) — which is
+  what "no detectable cost" means here, and it is not the same claim as "Postgres is as good as the graph
+  at every width".
+
+⛔ **A caller-supplied `limit` is a width too, and `tortoise_search` forwards it verbatim**
+(`tortoise/mcp_server.py:5495`), so `entity_type='object', limit=4|5|6` reaches exactly the three
+significant widths above. They are measured, and they are the ones to weigh.
 
 ⛔ **How this list was built, so its boundary is inspectable:** `_FULLTEXT_INDEX_LABEL_FIELDS` for the
 labels, then the call sites of `_tortoise_fts_query` / `run_fts_query` / `_fts_rows` / `_search_sessions` /
@@ -111,12 +142,14 @@ surface, and it shows no detectable cost.
 
 ⇒ **What must still be measured before an index is dropped — as a RULE, because the width set is
 open-ended:** for each of the four unmodelled labels (`:Point`, `:Event`, `:Subject`, `:Source`), every
-width any of its call sites passes — **below and above 15** — read from §0's per-label table. `:Point`
-alone is 5 · 10 · `max(limit*5,20)` · `max(limit*3,30)` · 40 · `min(max(limit*3,50),10000)` · 200 · any
-caller-supplied `limit`; `:Event` is 3 · 10 · `max(limit*5,50)+offset`. ⛔ **Nothing on those labels is
-covered by the k=15 identity** — that identity is an `:Object` fact — so the wide widths (Point 40 and
-200, Event ≥50) must be measured, not inferred. The k=5 significance is the one sign the answer on Point
-may not be free.
+width any of its call sites passes, **narrow and wide** — read from §0's per-label table. `:Point`
+alone is 5 · 10 · `max(limit*5,20)` · `max(limit*3,30)` · 40 · `min(max(limit*3,50),10000)` · 200 ·
+64 (`SEED_LIMIT`) · any caller-supplied `limit`; `:Event` is 3 · 10 · `max(limit*5,50)+offset`. ⛔ **Nothing
+on those labels is covered by the Object result** — not page 3, not the ≥13 convergence, not the
+120-row shared window (which is a window both arms get; it does not say what either returns on a label
+this run never queried) — so every width above must be measured, not inferred. **The 4–6 band is the one
+sign the answer on Point may not be free**: those are the pages the seed resolver consumes, and on the
+surface this run does measure, they are where the loss concentrates.
 
 ⛔ Three earlier cuts of this section were each wrong, and all three are recorded rather than quietly
 reworded: the first called k=5 *"not a width the product reads"* (false — it is the seed resolver); the
@@ -243,7 +276,7 @@ to build an arm for is now the shipped path.*
   says so instead of pretending to a repeat it did not run.
 * **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
   pg_search BM25 both weight a term by its inverse document frequency, which is a function of the document
-  count — so the **k=15 identity** (and the k=3 non-significance) and the k=5 gap are figures **at N = 300**, while M4's motivating graph is
+  count — so the **k ≥ 13 identity** (and the k=3 non-significance) and the k=4–6 gaps are figures **at N = 300**, while M4's motivating graph is
   **20k → 90k nodes**. Low materiality for a name-identity lookup (the target is usually the only document
   holding every term), which is why it is declared here rather than treated as a blocker.
 * **Four of the five fulltext labels are not modelled at all, at ANY width** — §0/§0.1. The width-3
@@ -251,10 +284,13 @@ to build an arm for is now the shipped path.*
   `_FULLTEXT_INDEX_LABEL_FIELDS` = `Point`, `Event`, `Subject`, `Object`, `Source`. §0's per-label table gives
   each one's widths **as formulas**, because the set is open-ended (a caller-supplied `limit` exists) and a
   bare list of numbers was wrong twice. ⛔ **For those labels NOTHING is covered — not even widths ≥15:**
-  the k=15 identity that bounds wider Object widths is an `:Object` fact and does not transfer across
+  the k ≥ 13 convergence that bounds wider Object widths is an `:Object` fact and does not transfer across
   labels. **This list is not claimed exhaustive** either — a new FTS read path added later is not covered.
-* **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) even though no arm here models the
-  Point width it is read at, and it is carried as an **open residual**, not dismissed.
+* **The 4–6 band is significant on this surface** (full population −2.67 / −2.67 / −2.00, p = 0.039 /
+  0.021 / 0.031; tokens-controlled −4.57 / −4.57 / −3.43, same p's) — and those are the pages the seed
+  resolver consumes, even though no arm here models the `:Point` label it reads. Carried as an **open
+  residual**, not dismissed. ⛔ **Not "the width-5 gap":** pages 4 and 6 are significant too, and an earlier
+  cut that singled out 5 understated the residual it exists to flag.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
   passes (`native_switch_independence.identical_rank_maps_across_both_passes = true`), which is the
   self-check that it never calls `production_terms`.
