@@ -1715,10 +1715,10 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
-    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
-    # the same owner ruling approved and which is NOT served yet (27 served, 28
-    # approved — `docs/product/canonical-mcp-tools.md`); the browse arm below
-    # answers the landscape envelope through the org SDK.
+    # #15195 — a READ section only. The WRITE door is the SEPARATE, LIVE
+    # `tortoise_choices` (28 served since #15540, which is what raised
+    # `high_water_counts.tools` 27 → 28; see `docs/product/canonical-mcp-tools.md`);
+    # the browse arm below answers the landscape envelope through the org SDK.
     "choices": dict,
 }
 
