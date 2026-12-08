@@ -395,6 +395,13 @@ class _StockGraph:
     def query(self, cypher, **kwargs):
         label = re.search(r"MATCH \(n:(\w+)\)", cypher).group(1)
         self.queries.append((label, cypher))
+        # ⛔ THE CONTRACT IS ENFORCED BY THE FAKE, not by asserting the generated
+        # text: the tool must enumerate each label by ITS OWN contract key
+        # (`read_ledger.KEY_FIELDS`), and a tool that asked for the wrong
+        # property gets no rows here — so the count below is the assertion.
+        from tortoise import read_ledger
+        if f"n.{read_ledger.KEY_FIELDS[label]}" not in cypher:
+            return type("R", (), {"result_set": []})()
         if label == self.raises_for:
             raise RuntimeError("query refused")
         limit = (kwargs.get("params") or {}).get("limit")
@@ -435,10 +442,7 @@ def test_record_stock_writes_the_denominator_and_reports_a_partial_census(
 
     assert census.main(_stock_argv(ledger, "--stock-limit", "2", "--json")) == 0
     report = json.loads(capsys.readouterr().out)["stock"]
-    # The key comes from the ledger's own declaration, not from this tool.
     assert graph.queries, "the enumeration never ran"
-    for label, cypher in graph.queries:
-        assert f"n.{read_ledger.KEY_FIELDS[label]}" in cypher, (label, cypher)
     assert report["recorded"] == report["enumerated"] == 3, report
     assert report["shortfall"] == 0, report
     assert report["per_label"]["Point"] == 2, report
@@ -481,8 +485,9 @@ def test_a_ledger_that_REFUSES_stock_is_reported_not_rendered_as_a_small_census(
 
     assert census.main(_stock_argv(ledger)) == 0
     out = capsys.readouterr().out
-    assert "0 of 2 enumerated" in out, out
-    assert "stock shortfall" in out and "MAX_BYTES" in out, out
+    # ⛔ The operator must learn WHAT TO CHANGE, not that a sentence exists:
+    # the environment variable the remedy is "raise or rotate" is the datum.
+    assert "TORTOISE_READ_LEDGER_MAX_BYTES" in out, out
 
 
 def test_a_REFUSED_enumeration_is_reported_as_its_own_cause_not_as_the_cap(
@@ -505,13 +510,13 @@ def test_a_REFUSED_enumeration_is_reported_as_its_own_cause_not_as_the_cap(
         "E", (), {"graph_name": "g"})())
     monkeypatch.setattr(census, "_connection", lambda _ep: (client, graph))
 
-    assert census.main(_stock_argv(ledger, "--json")) == 0
-    report = json.loads(capsys.readouterr().out)["stock"]
+    assert census.main(_stock_argv(ledger, "--json")) == census.EXIT_UNMEASURABLE
+    out = capsys.readouterr().out
+    report = json.loads(out)["stock"]
     assert report["failed"] == {"Object": "RuntimeError"}, report
     assert report["truncated"] == [], report
-
-    # The human render names the failure and never the cap for it.
-    assert census.main(_stock_argv(ledger)) == 0
-    out = capsys.readouterr().out
-    assert "stock NOT enumerated: Object (RuntimeError)" in out, out
-    assert "stock truncated" not in out, out
+    # ⛔ UNMEASURABLE, not a measured empty stock: a query that did not run is
+    # not a graph with no keys, and the tool's own rule is that a census which
+    # measured nothing must never exit 0 (#13102 F5).
+    assert "Object" in report["error"], report["error"]
+    assert "RuntimeError" in report["error"], report["error"]

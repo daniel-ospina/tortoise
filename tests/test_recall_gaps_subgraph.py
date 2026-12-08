@@ -735,6 +735,7 @@ def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
     """
     from tortoise import read_ledger, record_serve, record_writer
     from tortoise.residency import (
+        COVERAGE_COMPLETE,
         COVERAGE_PARTIAL,
         ResidencyDeclaration,
         declare_residency,
@@ -750,15 +751,37 @@ def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
         monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
 
         # ── arm 1: the marker is OFF (the default) — nothing changes ────────
-        monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
-        monkeypatch.setattr(record_serve, "open_record", lambda *a, **k:
-                            pytest.fail("unarmed: the record must not be opened"))
-        unarmed = sdk._recall_subgraph(cold_key)
+        import tortoise.residency as _residency
+        with monkeypatch.context() as m:  # scoped: arm 3 must still read it
+            m.delenv("TORTOISE_RESIDENCY", raising=False)
+            m.setattr(record_serve, "open_record", lambda *a, **k: pytest.fail(
+                "unarmed: the record must not be opened"))
+            # …and the DECLARATION is not read either: "byte-identical" is a
+            # claim about the whole seam, and the record read is only half of
+            # it. `_fault_in_seed` imports it at call time, so the patch bites.
+            m.setattr(_residency, "read_declaration", lambda *a, **k: pytest.fail(
+                "unarmed: nothing is assessed"))
+            unarmed = sdk._recall_subgraph(cold_key)
         # The door keeps its pre-#15546 answer EXACTLY: the graph answers, the
         # record is never asked, and no node is labelled from it.
         assert unarmed["nodes"] == [] and unarmed["edges"] == []
 
-        # ── arm 2: a PARTIAL declaration — the router routes to the record ──
+        # ── arm 2: ARMED but the cache declares itself COMPLETE ─────────────
+        # The fault-in is licensed by the MARKER's verdict, and a complete
+        # declaration says "this cache is not a projection, so a miss here is a
+        # real absence" (§17.2). That is the boundary #13989's eviction has to
+        # keep truthful by re-declaring after a sweep — pinned here so the
+        # precondition is visible rather than assumed, and so no later change
+        # makes the record answer on a cache that never claimed partiality.
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(sdk._get_proj().g,
+                          ResidencyDeclaration(coverage=COVERAGE_COMPLETE))
+        complete = sdk._recall_subgraph(cold_key)
+        assert complete["nodes"] == [], (
+            "a COMPLETE declaration must keep the cache's answer: the router's "
+            "`serve` branch, not the record's")
+
+        # ── arm 3: a PARTIAL declaration — the router routes to the record ──
         monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
         declare_residency(sdk._get_proj().g,
                           ResidencyDeclaration(coverage=COVERAGE_PARTIAL))

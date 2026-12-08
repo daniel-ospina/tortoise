@@ -385,7 +385,7 @@ def _stock_section(args) -> dict:
     finally:
         with contextlib.suppress(Exception):
             _client.close()
-    return {
+    out = {
         "recorded": recorded,
         "enumerated": sum(per_label.values()),
         # ⛔ NOT a rounding detail: a shortfall means the LEDGER refused lines
@@ -399,6 +399,20 @@ def _stock_section(args) -> dict:
         "ledger": str(target or read_ledger.ledger_path()),
         "tenant": args.tenant,
     }
+    # ⛔ AN ENUMERATION THAT DID NOT RUN IS UNMEASURABLE, not an empty stock.
+    # `main`'s error branch already turns any section's `error` into
+    # `EXIT_UNMEASURABLE` (#13102 F5's rule, applied to this section too): without
+    # it a total failure printed "0 of 0 enumerated … reached the ledger" and
+    # exited 0, which a runbook checking the exit status reads as a measured,
+    # genuinely empty graph — the opposite of what happened.
+    if failed:
+        out["error"] = (
+            "stock enumeration FAILED for " + ", ".join(
+                f"{label} ({exc})" for label, exc in failed.items())
+            + " — the per-label query did not run, so the stock is UNMEASURED "
+              "for those labels (not empty), and a rate computed over it reads "
+              "low. Fix the query/permissions and re-run")
+    return out
 
 
 def _cold_section(args) -> dict:
@@ -426,7 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record-stock", action="store_true",
                     help="register the graph's keys as STOCK in the ledger — "
                          "the denominator the seed hit rate and f are divided "
-                         "by (operator step; nothing wrote it before #15546)")
+                         "by (operator step; nothing wrote it before #15546). "
+                         "Requires --ledger: it must be the file the doors "
+                         "record into")
     ap.add_argument("--stock-limit", type=int, default=1_000_000,
                     help="cap the stock enumeration PER LABEL (default %(default)s); "
                          "a label that hits it is reported truncated")
@@ -448,6 +464,21 @@ def main(argv: list[str] | None = None) -> int:
         print("--record-stock requires --graph-uri, --graph and --tenant: the "
               "stock is written PER TENANT (a stock line with no tenant is a "
               "key in nobody's denominator)", file=sys.stderr)
+        return EXIT_USAGE
+    if args.record_stock and not args.ledger:
+        # ⛔ THE DESTINATION IS NAMED, never inherited. Defaulted, it comes from
+        # `read_ledger.ledger_path()` — derived from `TORTOISE_DB_URI` — while
+        # the keys were enumerated from `--graph-uri`, so an operator pointing
+        # one flag at a lane instance and leaving the other unset writes the
+        # denominator into a DIFFERENT file than the doors record into, and the
+        # rate stays `n/a` with no hole count to explain it (measured: the stock
+        # landed in `$HOME/.tortoise/read_ledger-*.jsonl` for a
+        # `docker://…:16399/…` graph).
+        print("--record-stock requires --ledger: it must write the SAME file the "
+              "doors record into. Pass the read ledger's own path — do not let "
+              "it default, because the default is derived from TORTOISE_DB_URI "
+              "while the keys come from --graph-uri, and a stock in the wrong "
+              "file leaves the seed rate reading n/a", file=sys.stderr)
         return EXIT_USAGE
     if args.stock_limit < 1:
         print("--stock-limit must be positive (0 enumerates nothing and would "
@@ -541,18 +572,6 @@ def main(argv: list[str] | None = None) -> int:
                           f"{stock['limit_per_label']:,}-key per-label cap — "
                           f"this stock is PARTIAL, so the denominators below "
                           f"are short by that much (raise --stock-limit)")
-                if stock.get("failed"):
-                    # ⛔ NOT a truncation: nothing was enumerated for this label
-                    # at all, so its keys are missing from the DENOMINATOR while
-                    # the numerator keeps counting reads of them — a rate that
-                    # reads LOW, not clean. The exc type is the remedy's name.
-                    print("⚠️ stock NOT enumerated: " + ", ".join(
-                        f"{label} ({exc})"
-                        for label, exc in stock["failed"].items())
-                        + " — the per-label query failed, so those keys are "
-                          "absent from the stock denominator (a permissions or "
-                          "engine problem, not the cap); the seed rate and f "
-                          "read LOW until it is enumerated")
     # EVERY section that can fail is checked, not just the cold-restore probe
     # (#13102 F5: the ledger section's error was merged into `report` and
     # inspected by nothing, so `--ledger /nope.jsonl` exited OK and printed
