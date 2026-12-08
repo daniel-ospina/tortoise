@@ -25,8 +25,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[1]
 RUN = REPO / "evals" / "mcp-selection" / "run.py"
 CASES = REPO / "evals" / "mcp-selection" / "cases.py"
@@ -124,15 +122,37 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
     # lands in range), so a positive count proves this ran the misalignment path. Zero would
     # mean the fake saw no requests — the vacuity this assertion exists to catch.
-    counted = re.search(r"'long': \((\d+),", proc.stderr)
+    counted = re.search(r"'long': \{[^}]*'answered': (\d+)", proc.stderr)
     assert counted, f"the refusal named no per-condition count:\n{proc.stderr}"
     assert int(counted.group(1)) > 0, (
         f"the fake sent no usable answers, so this never tested the 0-based path:\n{proc.stderr}")
 
+    # THIRD shape, and the one a real model is likeliest to emit: a schema-drifted reply using
+    # the function-calling convention (`tool_name`/`arguments`) instead of the prompt's
+    # `tool`/`args`. Every entry carries a VALID `i`, so an `answered == expected` check alone
+    # would pass it straight through and score the whole table 0 — the same false measurement
+    # one key along.
+    drifted = tmp_path / "drifted" / "pi"
+    drifted.parent.mkdir()
+    drifted.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool_name': 'tortoise_search_knowledge',"
+        " 'arguments': {}} for i in range(1, n + 1)]}))\n"
+    )
+    drifted.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=drifted.parent)
+    assert proc.returncode != 0, (
+        f"a schema-drifted reply was scored as a table at exit 0:\n{proc.stdout}")
+    assert "INCOMPLETE" in proc.stderr, proc.stderr
 
-@pytest.mark.parametrize("args", [("--short-file", "/nonexistent.json")])
-def test_a_bad_short_file_is_refused_rather_than_ignored(args):
+
+def test_a_bad_short_file_is_refused_rather_than_ignored():
     """`--short-file` is where lane E1's authored descriptions enter. A path that does not
-    exist must fail loudly instead of silently falling back to the projection."""
-    proc = _run(*args)
-    assert proc.returncode != 0
+    exist must fail with the tool's OWN refusal (`exit 2` + a message), not merely crash — an
+    uncaught traceback also exits non-zero and would satisfy a bare "not 0" check."""
+    proc = _run("--short-file", "/nonexistent.json")
+    assert proc.returncode == 2, f"expected the tool's refusal, got {proc.returncode}:\n{proc.stderr}"
+    assert "--short-file unreadable" in proc.stderr
+    assert "Traceback" not in proc.stderr

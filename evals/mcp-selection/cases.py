@@ -41,8 +41,11 @@ META = {
         "arguable": "present-and-True only where two answers are defensible; excluded from counts",
     },
     "source_of_truth": (
-        "Each `why` cites the shipped description sentence in `tortoise/tool_registry.py` that "
-        "makes the answer correct, so a label moves only when that description moves."
+        "Each `why` names the sibling the item is designed to confuse with and the distinction "
+        "the shipped descriptions draw between them — paraphrased, not quoted, so a label does "
+        "NOT break on a copy edit. `check()` holds the hard edge instead: the label's tool must "
+        "be live and its `args` key must exist on that tool's handler, so a label moves when the "
+        "SURFACE moves."
     ),
     "bands": {
         "easy": "one tool plainly owns the intent; a miss means the description is not legible for its own job",

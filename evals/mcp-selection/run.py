@@ -167,7 +167,8 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
 
     Returns `(answers_by_global_index, malformed)`. A malformed answer is COUNTED, never
     dropped: an index that is out of range is how a 0-based reply (a plausible off-by-one)
-    disappears entirely and renders as 0% accuracy.
+    disappears entirely and renders as 0% accuracy, and an entry missing `tool` is how a
+    schema-drifted reply does the same.
     """
     got: dict[int, dict] = {}
     malformed = 0
@@ -175,7 +176,13 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
         chunk = queries[start:start + batch]
         for a in _one_call(chunk, catalogue, model):
             i = a.get("i") if isinstance(a, dict) else None
-            if isinstance(i, int) and 1 <= i <= len(chunk):
+            # BOTH halves are required. Validating `i` alone accepts a schema-drifted reply —
+            # `{"i": 3, "tool_name": ...}` from the function-calling convention every other
+            # model speaks — keyed into `got` with no `tool`, which then scores every trial a
+            # miss while `answered == expected` lets the completeness leg pass. That is the
+            # exact false measurement this guard exists to prevent, one key along.
+            tool = a.get("tool") if isinstance(a, dict) else None
+            if isinstance(i, int) and 1 <= i <= len(chunk) and isinstance(tool, str) and tool.strip():
                 got[start + i] = a
             else:
                 malformed += 1
@@ -207,7 +214,7 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
 def check() -> list[str]:
     """Self-checks, run on EVERY invocation — no model, no cost.
 
-    The last one is load-bearing: an instrument that cannot report a miss is not a
+    The scorer check is load-bearing: an instrument that cannot report a miss is not a
     measurement, so the scorer is driven with an answer that picks a sibling.
     """
     bad: list[str] = []
@@ -242,6 +249,13 @@ def check() -> list[str]:
     probe = "Lead sentence, stating what the tool is.\n\n\u26d4 DO NOT do the thing.\nReturns {\"ok\": true}"
     if shorten(probe) != "Lead sentence, stating what the tool is.":
         bad.append(f"shorten() did not reduce a synthetic manual to its lead paragraph: {shorten(probe)!r}")
+    # ⛔ The three probes below are separate ON PURPOSE: the one above puts `Returns` AFTER the
+    # ⛔ block, so `_MANUAL.split` removes it first and `_RETURN_SHAPE` is never exercised there.
+    # A guard that cannot fail on a property it claims is not a guard for that property.
+    if shorten('Lead. Returns {"ok": true}') != "Lead.":
+        bad.append("shorten() kept the declared response shape — the variant measures nothing")
+    if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
+        bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
     long_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
     short_chars = sum(len(d) for _, d in build_catalogue("short", False, {}))
     if not 0 < short_chars < long_chars * 0.95:
@@ -335,15 +349,20 @@ def render(report: dict) -> str:
            f"items: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable"
            f" ({report['bands']['easy_wordings']} + {report['bands']['confusable_wordings']} wordings)"
            f" · distractors: {report['distractors']} (fixed)", "",
-           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
+           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"
+           f" {'n ok':>9s}"]
     for key, b in report["conditions"].items():
         e, c = b["easy"], b["confusable"]
         # ⛔ The scripted transport measures no arguments at all, so a `0/62` there reads as
         # total argument failure instead of "not measured by this ranker".
         args = (f"{'—':^9s}" if not report["graded"]
                 else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
+        # `n ok` is the completeness of the TRIAL, not of the answer: any shortfall here means
+        # the row under-reports, so it sits beside the score rather than in a footnote.
+        ok = b["answered"] - b["malformed"]
+        n_ok = f"{ok:>4d}/{b['expected']:<4d}"
         out.append(f"{key:22s} {e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}"
-                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
+                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%} {n_ok}")
     out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
             "A `long` row minus its `short` twin is what the description tokens bought.", "",
             "confusable, per cluster (wordings — the band is one number; a cluster collapse is not):",
@@ -351,7 +370,8 @@ def render(report: dict) -> str:
     for key, b in report["conditions"].items():
         out.append(f"{key:22s} " + " ".join(
             f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}" for n in C.CLUSTERS))
-    short_ = [k for k, b in report["conditions"].items() if b["answered"] < b["expected"]]
+    short_ = [k for k, b in report["conditions"].items()
+              if b["answered"] < b["expected"] or b["malformed"]]
     if short_:
         # ⛔ NO SCORED TABLE, on either shape. Round 3 measured the misaligned case still
         # printing one (`long 0/24 … 2/38`, `args ok 0/62`) with only an exit code and a line
@@ -399,7 +419,14 @@ def main() -> int:
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss")
         return 0
-    short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
+    try:
+        short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
+    except (OSError, ValueError) as exc:
+        print(f"--short-file unreadable or not JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(short, dict):
+        print("--short-file must hold a {tool: description} object", file=sys.stderr)
+        return 2
     unknown = sorted(set(short) - set(live_descriptions()))
     if unknown:
         print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
@@ -410,12 +437,17 @@ def main() -> int:
         print(f"\u26d4 TRANSPORT FAILED — {exc}\n"
               f"No table was produced. This is not a 0% score: nothing was measured.", file=sys.stderr)
         return 1
+    gaps = {k: {"answered": b["answered"], "expected": b["expected"], "malformed": b["malformed"]}
+            for k, b in report["conditions"].items()
+            if b["answered"] < b["expected"] or b["malformed"]}
+    # Self-describing JSON: `--json > r.json` writes the report BEFORE the exit code is decided,
+    # so the file must say for itself whether it is a measurement.
+    report["complete"] = not gaps
+    report["gaps"] = gaps
     print(json.dumps(report, indent=2) if args.json else render(report))
-    gaps = {k: (b["answered"], b["expected"]) for k, b in report["conditions"].items()
-            if b["answered"] < b["expected"]}
     if gaps:
-        print(f"\u26d4 INCOMPLETE — unanswered trials in {gaps} (answered, expected). This is NOT a "
-              f"score: exit is non-zero so no caller can record it as a measurement.", file=sys.stderr)
+        print(f"\u26d4 INCOMPLETE — unanswered or unusable trials in {gaps}. This is NOT a score: "
+              f"exit is non-zero so no caller can record it as a measurement.", file=sys.stderr)
         return 1
     return 0
 

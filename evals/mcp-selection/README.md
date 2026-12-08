@@ -20,13 +20,19 @@ python3 evals/mcp-selection/run.py --transport pi   # the graded run (real model
 python3 evals/mcp-selection/run.py --json > r.json
 ```
 
-`uv run pytest tests/test_mcp_selection_eval.py -q` gates the table itself (labels
-name live tools, every item has ≥2 wordings, the distractor set is fixed, and the
-scorer **can** report a miss), and it holds the one guard an instrument must have: a
-transport that fails or misaligns its indices exits non-zero and prints **no scored
-table** — only the `⛔ INCOMPLETE` line and its `answered`/`expected` counts, because a
-table of near-zeros is indistinguishable from a surface that missed. No model call, so
-it is safe on every PR.
+```bash
+# the gate — runs in the `core` fast pool; this is the invocation that works on a cell:
+uv run python tools/test_lane.py run -- tests/test_mcp_selection_eval.py -q
+# (embedded carve-out, if you have no lane container: TORTOISE_TEST_CARVE_OUT=1 uv run pytest …)
+```
+
+It gates the table itself (labels name live tools, every item has ≥2 wordings, the
+distractor set is fixed, and the scorer **can** report a miss), and it holds the one guard
+an instrument must have: a transport that fails, misaligns its indices, or drifts its reply
+schema exits non-zero and prints **no scored table** — only the `⛔ INCOMPLETE` line and its
+`answered`/`expected` counts, because a table of near-zeros is indistinguishable from a
+surface that missed. No model call — the `pi` transport is faked on `PATH` — so it is safe
+on every PR.
 
 ## The four comparisons
 
