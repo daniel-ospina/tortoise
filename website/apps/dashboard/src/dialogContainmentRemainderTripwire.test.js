@@ -483,16 +483,16 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   ]) {
     assert.ok(mainJsx.includes(needle), `${name}: the opening gesture must capture the restore target`)
   }
-  // ⛔ #14907 (round 5): the cleanup releases inert, then restores — and the restore
-  // now has a FALLBACK for the one close that also changes step ("Continue anyway"
-  // unmounts the advance button in the same commit, so `restoreFocus` refuses the
-  // detached target and returns null). The property pinned is the ORDER (release
-  // first, restore second) plus the fallback's existence; the exact body shape is
-  // not the design.
+  // The advance-warning modal's restore: captured at the OPENING gesture and run
+  // from the containment effect's cleanup, with the inert release FIRST (focusing a
+  // node inside an inert subtree is a no-op — the defect the three inline dialogs
+  // had). "Continue anyway" needs nothing here: it advances a step, and the
+  // step-announcement effect declared earlier owns focus on every step change. A
+  // fallback written here was measured as dead code against a build of the pre-fix
+  // commit and removed rather than left looking load-bearing.
   assert.match(mainJsx,
-    /const release = applyBackgroundInert\(el, document\)[\s\S]{0,900}?return \(\) => \{\s*release\(\)[\s\S]{0,600}?restoreFocus\(wizardAdvanceRestoreRef\)[\s\S]{0,400}?querySelector\('\.welcome-title'\)/,
-    'advance warning (#14907 w3): the inert background must be released BEFORE the focus '
-    + 'restore, and the restore must fall back to the step heading when the trigger is gone')
+    /const release = applyBackgroundInert\(el, document\)[\s\S]{0,600}?return \(\) => \{ release\(\); restoreFocus\(wizardAdvanceRestoreRef\) \}/,
+    'advance warning (#14907 w3): the inert background must be released BEFORE the focus restore')
 })
 
 test('#8670: existing Escape / busy wiring is preserved on every wired dialog', () => {

@@ -4424,17 +4424,13 @@ function claimIntentInFlight() {
   // #2392 a11y: the trigger the dialog must return focus to. Declared beside the
   // refs above for the same TDZ reason the effect is.
   const wizardAdvanceRestoreRef = React.useRef(null)
-  // ⛔ The FALLBACK destination when the dialog's trigger no longer exists:
-  // "Continue anyway" advances a step AND closes the dialog in ONE commit, so the
-  // advance button the dialog would return to is unmounted by the same render —
-  // `restoreFocus` refuses a detached target (by design) and the user was left on
-  // `<body>` (measured: `activeElement` was `BODY` after that path). The step
-  // heading is where a step change should land anyway, so it takes focus only when
-  // the trigger cannot. It is found by CLASS rather than through a ref: the wizard
-  // renderer is rendered by source-extracting JSX probes that must stub every free
-  // variable, and one more ref there is a tax on tests for no gain. The h1 carries
-  // `tabIndex={-1}` in the markup so the programmatic focus is legal and it stays
-  // out of the Tab order either way.
+  // ⛔ The FALLBACK destination when the dialog's trigger no longer exists was
+  // REMOVED as dead code: "Continue anyway" also advances a step, and the
+  // step-announcement effect (declared earlier, so its setup runs after this
+  // cleanup) focuses `wizardCardRef` on every step change. Measured on a build of
+  // the PRE-fix commit: focus was already off `<body>` on that path, so the
+  // fallback and the h1's `tabIndex` never took effect there and the browser
+  // assertion written for them passed before and after.
   // #14907 wave 3: the advance warning is a real modal — the background goes
   // inert, focus moves into it, and on close it goes BACK to the trigger
   // (#2392's set: `applyBackgroundInert` + `containTabFocus` + Escape + restore).
@@ -4444,6 +4440,15 @@ function claimIntentInFlight() {
   // has already paid for once. The cleanup runs on every close because the effect
   // is keyed on a DERIVED boolean, so it fires even though the dialog's own node
   // is gone by then.
+  // ⛔ "Continue anyway" is NOT this cleanup's job: it advances a step too, and the
+  // step-announcement effect above (`if (wizardStep === 0 …) … wizardCardRef
+  // .current.focus()`) moves focus into the wizard region on every step change.
+  // That effect is declared ~1,850 lines earlier, so its SETUP runs after this
+  // cleanup and deterministically owns the landing — which is why a heading
+  // fallback written here would be dead code (an earlier draft had one, and a
+  // browser run of the pre-fix build showed focus was never on `<body>` on this
+  // path: the step effect already moved it). What this cleanup must do is the
+  // release-then-restore for the closes that STAY on the step.
   // ⛔ AND THE EFFECT LIVES HERE, beside the state, and NOT up with the poll effects
   // (where it was first written): `wizardAdvanceWarn` is a `const` declared at
   // this line, so a derivation up there reads it in its TDZ and the whole
@@ -4458,19 +4463,9 @@ function claimIntentInFlight() {
     const release = applyBackgroundInert(el, document)
     if (typeof el.focus === 'function'
       && !(el.contains && el.contains(document.activeElement))) el.focus()
-    return () => {
-      release()
-      // Restore to the opening trigger; if the close also CHANGED STEP ("Continue
-      // anyway") that trigger is gone and the guard returns null, so fall through to
-      // the new step's heading rather than leaving focus on `<body>`.
-      if (!restoreFocus(wizardAdvanceRestoreRef)) {
-        const heading = document.querySelector('.welcome-title')
-        if (heading) {
-          heading.setAttribute('tabindex', '-1')
-          heading.focus()
-        }
-      }
-    }
+    // Release BEFORE restoring: focusing a node inside an inert subtree is a
+    // no-op, which is how the three inline dialogs used to drop focus on <body>.
+    return () => { release(); restoreFocus(wizardAdvanceRestoreRef) }
   }, [wizardAdvanceWarnArmed])
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
@@ -10228,8 +10223,11 @@ function claimIntentInFlight() {
   // so it cannot click the other group's button. The duplicated ID and the
   // doubled form are the residual — the real fix is a decision about whether the
   // Organization-wide key is a per-group BLOCK at all (the same question block 4
-  // answers with `recordingBlockLeaf`), so it is recorded on #14907 rather than
-  // invented here.
+  // answers with `recordingBlockLeaf`), so it is recorded on #14907 (comment
+  // 7503103804, with the measurement) rather than invented here. The mechanical
+  // half is independent: `React.useId()` would make the ids distinct and fix both
+  // `aria-controls`; it is deferred only because the literal id is load-bearing for
+  // three e2e locators.
   const wizardPasteRow = (
     <>
       <div id="wizard-paste-row" style={{ marginTop: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -10579,7 +10577,7 @@ function claimIntentInFlight() {
                   {welcomeHasOrg && shownOrgName && (
                     <p className="welcome-eyebrow">{shownOrgName}</p>
                   )}
-                  <h1 className="welcome-title" tabIndex={-1}>
+                  <h1 className="welcome-title">
                     {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork })}
                   </h1>
                   {(() => {
