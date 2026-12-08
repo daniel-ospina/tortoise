@@ -169,6 +169,25 @@ mint (``api_keys``), a seat (``users``) or a graph create (``graphs``) moves no
 meter, so gating them would refuse an operation that cannot cross the cap — the
 cap that blocks a fix, which this module refuses to build.
 
+⛔ **``graph_storage`` IS ALSO ON ``sessions`` (#13134), AND THAT IS THE FOLD'S
+DOOR, NOT A REFUSAL.** The capture lane writes graph bytes — the ``:Session``
+MERGE, the episodic turn ``:Point``s, the redaction counters — so leaving it off
+this dimension's door set was a BYPASS: an over-cap tenant could keep growing
+the resident graph through capture while its ``points``/``documents`` doors
+refused (measured on the gate: the same over-cap reading raises on ``points``
+and returns untouched on ``sessions``). Widening the door set does NOT mean
+refusing the capture — the owner ruling of 2026-11-23 (relayed on #13134 from
+#13989) is that *"the product doesn't refuse on ram alone … the excess is moved
+off the projection"*. So the capture door declares ``truth_carried=True`` where
+the record holds the capture's turns (``record_writer.record_holds_turns`` —
+measured, not assumed: the ``SessionRecorded`` append precedes the ``:Session``
+MERGE and the turn carrier precedes the fold), and an over-cap reading becomes a
+:class:`CacheFoldDenial` the capture writer consumes: the record takes the
+capture and the CACHE declines it. Where the record cannot hold the turns — an
+unarmed DSN, a scratch journal, no tenant, an open breaker — the graph IS their
+only durable copy, ``truth_carried`` is not claimed, and the refusal is
+unchanged. That is the two-armed rule #13829 states, applied to this door.
+
 ⚠️ **BOUNDARY 3 — a failed meter WRITE looks like an empty window.**
 ``record_capture_usage`` swallows a write failure (the capture is served, #3981)
 and records ``drop_class="increment_write_unconfirmed"``; no ledger row is
@@ -1075,6 +1094,32 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # eviction path is licence-gated and out-of-band; this declaration only
         # decides WHICH layer's write the comparison may refuse.
         derived_layer=True,
+        # ⛔ THE DOOR SET INCLUDES THE CAPTURE LANE (#13134) — AND THAT IS NOT A
+        # NEW REFUSAL FOR CAPTURE. The capture lane writes graph bytes: the
+        # ``:Session`` MERGE, the episodic turn ``:Point``s (``_write_capture_turns``)
+        # and the redaction counters. Leaving ``sessions`` out of this set was a
+        # BYPASS of the armed cap — ``enforce_allowances`` returns at
+        # ``resource not in dim.resources`` BEFORE reading the meter, so an
+        # over-cap tenant's capture was never compared at all while the same
+        # tenant's ``points``/``documents`` writes refused (measured at the gate:
+        # one reading, two doors, opposite answers).
+        #
+        # ⚠️ The width is safe because the capture door is TRUTH-CARRIED where it
+        # can be proven (``record_writer.record_holds_turns``): the record takes
+        # the capture's turns first (the ``SessionRecorded`` append precedes the
+        # MERGE; the ``TurnsRecorded`` carrier precedes any fold), so the
+        # over-cap reading becomes a :class:`CacheFoldDenial` and the CACHE
+        # declines instead of the capture being refused. Where that proof is
+        # ABSENT — no durable journal, no tenant, no DSN, the connect breaker
+        # open — the graph is the turns' only durable home, the door does not
+        # claim ``truth_carried``, and this dimension's refusal is exactly the
+        # protection #13829 requires it to remain.
+        #
+        # ⛔ It is NOT a statement that capture writes are small: the turn Points
+        # are the highest-volume producer in the system (``live_write``'s own
+        # docs say so). It is the statement that they are PROVEN to reach the
+        # record before the cache on the arm that gets served.
+        resources=frozenset({"points", "documents", "sessions"}),
         # ⛔ THE MAKE-ROOM HOOK (#13989), and only because the paragraph above is
         # true: this dimension meters a DERIVED cache, so reducing its figure means
         # moving data the record already holds — never deleting truth. The hook is
@@ -1728,6 +1773,22 @@ def clear_cache_fold_denial() -> None:
     derived dimension (``resource="api_keys"``, an unlimited tier, a refused
     earlier dimension) cannot publish a denial, so without this reset a verdict
     from an earlier write in the same context could be consumed by a later one.
+
+    ⛔ THERE IS NO RE-PUBLISH COUNTERPART, ON PURPOSE (#13134 review round 2).
+    ``enforce_allowances`` SETS this ContextVar for a fold in its own context;
+    a door whose gate and fold run in DIFFERENT contexts (the hosted capture:
+    the gate rides ``_graph_offload``'s copy, the fold rides a capture-pool
+    submission) carries the verdict to that fold as an ARGUMENT instead
+    (``_write_session_and_turns(cache_fold_denial=…)``). An earlier revision of
+    this module exposed ``publish_cache_fold_denial`` for the door to put the
+    verdict back into the REQUEST context, and the door never cleared it: every
+    out-of-scope fold the request submitted afterwards — the extraction Event,
+    the session ``:Source``, extracted Points — consumed a verdict about a
+    write that had already happened, and ``_create_point`` REFUSES a point whose
+    verdict it cannot cover. That is the #13829 rule this docstring states: a
+    verdict must never outlive the write it describes. A door that genuinely
+    needs cross-context publication must add it together with its exit clear;
+    none does today.
     """
     _CACHE_FOLD_DENIED.set(None)
 
@@ -2080,7 +2141,7 @@ def enforce_allowances(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
         make_room: MakeRoom | None = None,
-) -> None:
+) -> CacheFoldDenial | None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
 
     Args:
@@ -2130,14 +2191,23 @@ def enforce_allowances(
             unreadable limit value (fail closed) — EXCEPT on a dimension that
             declares ``unmeasured_is_unarmed``, where an unmeasurable/stale
             reading serves the write and signals the operator instead (#13102).
+
+    Returns:
+        The :class:`CacheFoldDenial` this call published, or ``None``. The same
+        object also rides the ContextVar for a fold in THIS context; the return
+        value exists for a door whose fold runs somewhere else (#13134: the
+        hosted capture gate rides ``_graph_offload``, under a COPY of the request
+        context, and the write rides the capture pool — a copy more). On a raise
+        nothing is published, so a refused write can never leave a verdict
+        behind.
     """
     if limits is None:
-        return
+        return None
     org_id = org_id or limits.get("org_id")
     if not org_id:
-        return
+        return None
     if resource not in ALLOWANCE_GATED_RESOURCES:
-        return
+        return None
     # ⛔ "PUBLISHED ONLY FOR A SERVED WRITE" IS A PROPERTY, NOT A HOPE (#13829).
     # A derived-layer dimension can publish a cache-fold denial and a LATER
     # dimension in this same loop can then refuse the write — the denial would
@@ -2150,7 +2220,7 @@ def enforce_allowances(
     # a return value is never delivered on the one path this guarantee exists for.
     _published: list[bool] = []
     try:
-        _enforce_each_dimension(
+        return _enforce_each_dimension(
             limits, org_id=org_id, resource=resource, meters=meters,
             truth_carried=truth_carried, published=_published,
             make_room=make_room)
@@ -2240,14 +2310,23 @@ def _enforce_each_dimension(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
         make_room: MakeRoom | None = None,
-) -> None:
+) -> CacheFoldDenial | None:
     """The dimension loop of :func:`enforce_allowances`.
 
     Split out ONLY so the caller can make "a denial never outlives the write it
     describes" an ``except`` rather than a comment; it records that it published
     into ``published`` (see the caller for why that is an out-param). The loop
     body is otherwise exactly the one it has always been.
+
+    RETURNS the :class:`CacheFoldDenial` it published, if any (#13134). It is the
+    same object the ContextVar carries, handed back as DATA so a caller whose
+    FOLD runs in a different context from this gate can still carry the verdict
+    there — the hosted capture lane is exactly that shape (the gate rides
+    ``_graph_offload``, which runs the callable under a COPY of the caller's
+    context, so a ContextVar set in here never reaches the request, and the
+    capture write is a further off-loop submission of its own).
     """
+    denial: CacheFoldDenial | None = None
     for dim in DIMENSIONS:
         if resource not in dim.resources:
             continue  # this door cannot move THIS dimension's meter
@@ -2445,3 +2524,4 @@ def _enforce_each_dimension(
                 # documented payload shape holds: only an ESTIMATE is labelled.
                 estimated=True if reading.estimated else None,
             )
+    return denial

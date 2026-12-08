@@ -33,6 +33,71 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.41 (2026-12-06 — the v3.40 model's own text is applied: `decision` is lifecycle-bearing, and the extractor's output is an inventory of layers — #15147 S11):**
+>
+> **Owner approval of the exact changes:** the owner approved **all four hunks** of the exact diff **verbatim** on
+> **#15147** (Daniel, in session 2026-12-04, *"ok fine"*), recorded as comment `7402558083`, which approves the diff
+> posted in comment `7397315645`. That is the `CRITICAL RULE`'s required approval *of the exact text*; three of the
+> four hunks are applied here byte-identically, and the fourth is withheld (see below).
+>
+> **This is not a new model — it is v3.40 written down.** The reversal above is the model; the slices that carry it
+> are `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151` (S8), and v3.40's own text said so: *"The
+> reversal serves a decision model that is NOT in this document yet: options and ranking are #15147's later
+> slices."* This entry records those slices' declarations reaching `ONTOLOGY.md`.
+>
+> **What the model now says, where it did not before.**
+>
+> - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
+>   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
+>   full inventory, and as one it was **false**: the extractor also writes Subjects, Objects and Sources. It now
+>   names them: `statement` Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
+>   (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds), `:Subject` nodes
+>   (`extractor_v2.SUBJECTS`), `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on
+>   Objects.
+> - **§5 Object Kind Vocabulary — the four `product-strategy` option/state kinds are objectKinds, declared by the
+>   pack.** `useCase`, `userJourney`, `jobToBeDone`, `valueProposition` are states the business **has** and moves
+>   through a lifecycle, not beliefs: they carry an Object `status` and derived confidence, never an
+>   `ep_alpha`/`ep_beta` of their own. The block replaces *"pack-mapping item: promote to objectKinds (near-miss
+>   convention until the pack amendment)"* — the amendment landed in the pack (`packs/product-strategy/manifest.yaml`,
+>   `#15150`), and the declaration was owed here.
+> - **§5's legacy read rule.** A stored `pointKind: product-strategy:<k>` node keeps its old label and is **read as
+>   the state kind, never as a claim**; its `pointKind` is a historical spelling, not an assertion about the layer.
+>   New writes of the point spelling are refused — `known_kinds("pointKind")` subtracts the four
+>   (`domain_loader._POINT_KINDS_REMOVED`), and that set **is** the validator behind the hosted `CreatePointRequest`,
+>   so the refusal is real and not a promise. The precedent is `requirement`'s move from a `dev` pointKind to a
+>   `product-strategy` objectKind (`LEGACY_KIND_ALIASES`, `pack_registry.py`).
+> - **§5 Event Kind Vocabulary — `decision` is a LIFECYCLE-BEARING event: the process, not the instant of choosing.**
+>   It carries `startedAt`/`endedAt` and an `outcome` slot (the selected option's id, or the literal `none`), and its
+>   `status` word is one of the four lifecycle words. The **five-row table** of legal `(endedAt, outcome, word)`
+>   combinations is the authority (`lifecycle_vocabulary.decision_state_violation`, enforced at the write door by
+>   `live.refuse_event_lifecycle_state`), and the **reads key on the FIELDS, never the word**: not finished =
+>   `endedAt` absent; finished = `endedAt` set; concluded = set **and** an outcome recorded; ended without an
+>   outcome = set and no outcome. The word cannot tell a concluded decision from an open one — both read `live`.
+>   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
+>   per-decision, never a global flag on the entity.
+>
+> **What did NOT land, and why it is recorded here rather than in the document.** The fourth approved hunk — §4.5's
+> `decision` **pointer** — is **withheld**. It was authored on 2026-12-04 against a §4.5 that said *"the projection
+> declares no Event `status` field and no Event state fold"*, and it introduces *"One eventKind is declared an
+> exception, and only one: `decision`."* `#15179` (S2+S3) then landed and **reversed that premise**: the Event
+> `status` field is **generic** — `refuse_event_lifecycle_state`'s WORD arm admits the four lifecycle words on any
+> `:Event`, and `consistency._STATUS_COMPARED_LABELS` carries `Event` — while only the `(endedAt, outcome, word)`
+> **state table** is scoped to `eventKind: decision`. Applying the approved sentence verbatim would therefore have
+> asserted a falsehood about the shipped code, roughly sixty lines above §4.5's own refutation of it. The hunk also
+> no longer applies: its pre-image paragraph was deleted by `#15179`. Its *function* — warning a reader who opens
+> §4.5 first — is discharged by §4.5's post-reversal text, which states the model and carries the same five-row
+> table. The lane withheld it and reported it on **#15147** rather than rewording approved text, because rewording
+> is itself an unapproved change.
+>
+> **Consequences a reader should not be surprised by.** (1) §4.5 and §5 now each carry the five-row table; they are
+> the same model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
+> (2) This file's title on `ONTOLOGY.md` still reads **v3.40**: bumping the document header is a *fifth* edit that
+> the four-hunk approval does not cover, so it is requested separately on #15147 rather than assumed. (3) The
+> approved §5 text's cross-reference *"see §5's Object Kind Vocabulary note"* names a note that does not say the
+> thing it is cited for; that is approved text and is reported, not edited.
+
+---
+
 > **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
 >
 > **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`

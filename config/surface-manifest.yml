@@ -260,7 +260,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 74184192ecc03d46dec872af7a811ab7d63d5b12
+cut_at_commit: 6e41ce63d64eeb49813859a63cfe60494abcade0
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1289,12 +1289,12 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 27
+  tools: 28
   sdk_public_methods: 39
   retired: 82
   keyword_distribution:
     fetch: 5
-    create: 4
+    create: 5
     update: 4
     delete: 2
     list: 1
@@ -1303,8 +1303,14 @@ counts:
     check: 4
     link: 3
     operate: 1
+# ⛔ RAISED BY AN APPROVED GROWTH (2026-12-07, PR #15519). The refusal this pin
+# exists for says a re-cut "CANNOT raise this pin silently", so the raise is
+# recorded here and authorised by `docs/product/canonical-mcp-tools.md`'s
+# "Amended 2026-12-07": the owner approved ONE new door, `tortoise_choices`
+# (target 27 -> 28). The SDK count is unchanged — the door is served by the
+# private `_choice_set_write` seam, so no 40th public method was minted.
 high_water_counts:
-  tools: 27
+  tools: 28
   sdk_public_methods: 39
 retired:
 - name: tortoise_annotate_operator
@@ -1805,7 +1811,47 @@ rows:
     the distinction, the hosted route can.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
-  used_by: never called
+  used_by: never called, tooling, skill-docs, docs
+  recommendation: keep
+  basis: observed
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
+  cluster_canonical: null
+- name: tortoise_choices
+  served_from: tortoise/mcp_server.py:5c3f182a559b170e
+  served_attributes: 5fcba7a4c591b517
+  family: memory
+  family_rank: 1
+  served: http
+  sdk_method: ''
+  group_source: defaulted
+  keyword: create
+  keyword_rank: 2
+  cluster: null
+  canonical: null
+  job: 'Record and edit a SET of things that are alternatives, collaborators, or members of one arena. A set has
+    a SOURCE (the thing they are alternatives FOR) and a WORD that says what the relationship is; the word alone
+    decides how much belief the set carries, so there is no charge parameter. operation (default "add"): add | retire
+    | merge. add records members (re-adding one changes nothing); retire ends memberships and DELETES the couplings
+    and mitigation history that set recorded for them — the reply counts both; merge retires `retire` and adds `members`
+    in one call — use it when two things became one. word: competesWith (these are rivals, pick one), options (the
+    alternatives on a decision, pick one), hasPart (the source is made of these), participants (these take part
+    in the source arena — candidates, NOT rivals), partner (these collaborate with the source), chosen (the source
+    settled on these). The same pair may be rivals in one set and partners in another: that is co-opetition, not
+    a contradiction. members accepts ids or names. source may be omitted to mean "us" (the seeded organisation)
+    — except for options/chosen, whose source is the decision. `set` addresses one set by id (the id graph_overview(section="choices")
+    prints) and is only accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember`
+    edge carries no set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options
+    must be mutually EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To
+    READ a landscape — our competitors, which sets a member shares with us, a decision''s options and what it settled
+    — call graph_overview(section="choices").'
+  dependency: 'handler-served: no declared SDK link'
+  lifecycle: active
+  used_by: never called, docs
   recommendation: review
   basis: observed
   reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
@@ -1835,10 +1881,10 @@ rows:
     a separate verb. One arm per call: a keyword the chosen arm cannot record is refused, never dropped.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -1863,10 +1909,10 @@ rows:
     to delete. When the item is wrong rather than unwanted, supersede it or retract it instead.'
   dependency: declares TortoiseSDK._delete (resolves)
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -1895,10 +1941,10 @@ rows:
     says would-supersede and the write refuses (fail-closed; tortoise#13114).'
   dependency: declares TortoiseSDK.supersede_knowledge (resolves)
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -1925,11 +1971,10 @@ rows:
     profile (entity_id required); diary = an agent''s recent diary entries (agent required).'
   dependency: declares TortoiseSDK.list_knowledge (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -1959,11 +2004,10 @@ rows:
     rather than read.'
   dependency: declares TortoiseSDK.check_confidence (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, skill-docs, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -1991,10 +2035,10 @@ rows:
     list is a positive claim; filter on direction=="in" for owned entities only.'
   dependency: declares TortoiseSDK.get_entity (resolves)
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: agents, tooling, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: called by agents
   recommended_family: null
   proposed: false
   exemption: false
@@ -2023,10 +2067,10 @@ rows:
     pinned to kind ''diary'': `name` is the entry and props carries authoredBy (required), topic and wing.'
   dependency: declares TortoiseSDK.create_entity (resolves)
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: agents, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: called by agents
   recommended_family: null
   proposed: false
   exemption: false
@@ -2053,10 +2097,10 @@ rows:
     and returns its id — so a refused retry does NOT converge by repeating the call.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2083,10 +2127,10 @@ rows:
     A keyword the chosen arm cannot record is refused, never dropped.'
   dependency: declares TortoiseSDK.link_entities (resolves)
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2115,11 +2159,10 @@ rows:
     node rather than to the one you asked about.'
   dependency: declares TortoiseSDK.explore_connections (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, skill-docs, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2127,8 +2170,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_graph_overview
-  served_from: tortoise/mcp_server.py:6b67a2ffcd2ea45c
-  served_attributes: 03bd1202c5a73326
+  served_from: tortoise/mcp_server.py:cfa504bd715d16d5
+  served_attributes: bc7aea0e6f44f0bf
   family: reasoning
   family_rank: 3
   served: http
@@ -2144,10 +2187,10 @@ rows:
     topics requires entity_id; stale takes days (default 30) and limit (default 50).'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: agents, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: called by agents
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2172,10 +2215,10 @@ rows:
     as a parameter, never chosen silently.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: never called, tooling, skill-docs, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2200,11 +2243,10 @@ rows:
     here writes: accept a candidate by calling link_entities with its two endpoints.'
   dependency: declares TortoiseSDK.review_link_candidates (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2230,10 +2272,10 @@ rows:
     here; call this tool to turn recording back on, then retry the capture.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
-  used_by: never called, tooling, docs
+  used_by: agents, tooling, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
+  reason: called by agents
   recommended_family: null
   proposed: false
   exemption: false
@@ -2264,11 +2306,10 @@ rows:
     session_id is the idempotency key; a team that disabled capture gets 409, so do not retry.'
   dependency: declares TortoiseSDK.mine_knowledge_from_session (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2323,11 +2364,10 @@ rows:
     key ids.'
   dependency: declares TortoiseSDK.check_connection (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2445,11 +2485,10 @@ rows:
     tenant HTTP — walks the server filesystem with a caller-supplied path.'
   dependency: declares TortoiseSDK.index_sources_from_directory (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2474,11 +2513,10 @@ rows:
     a scored assessment) live here. Reads: tortoise_graph_overview(section=''sources'').'
   dependency: declares TortoiseSDK.manage_source_trust (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2502,11 +2540,10 @@ rows:
     clock. An existing Source (URL collision) is never re-kinded.'
   dependency: declares TortoiseSDK.register_source (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2557,11 +2594,10 @@ rows:
     conversations-mining door. EXCLUDED from tenant HTTP — walks the server filesystem.'
   dependency: declares TortoiseSDK.mine_knowledge_from_directory (resolves)
   lifecycle: active
-  used_by: never called
-  recommendation: review
+  used_by: never called, tooling, docs
+  recommendation: keep
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
-    that needs your judgement — I am not calling it fat on `never called` alone
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2606,7 +2642,7 @@ rows:
   job: Public SDK method TortoiseSDK.adjust_relationship.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2652,7 +2688,7 @@ rows:
   job: Public SDK method TortoiseSDK.check_confidence.
   dependency: 'reached by 1 registered tool(s): tortoise_check_confidence'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2699,7 +2735,7 @@ rows:
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, eval-harness, other-tooling,
     tenant-rest'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
@@ -2722,7 +2758,7 @@ rows:
   job: Public SDK method TortoiseSDK.create_entity.
   dependency: 'reached by 1 registered tool(s): tortoise_create_entity'
   lifecycle: active
-  used_by: eval-harness, tooling, docs
+  used_by: eval-harness, tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2791,7 +2827,7 @@ rows:
   job: Public SDK method TortoiseSDK.delete_knowledge.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -2837,7 +2873,7 @@ rows:
   job: Public SDK method TortoiseSDK.explore_connections.
   dependency: 'reached by 1 registered tool(s): tortoise_explore_connections'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -2929,7 +2965,7 @@ rows:
   job: Public SDK method TortoiseSDK.graph_overview.
   dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, mcp-handler, other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: cli, documentation, engine, mcp-handler, other-tooling'
   recommended_family: null
@@ -2975,7 +3011,7 @@ rows:
   job: Public SDK method TortoiseSDK.link_entities.
   dependency: 'reached by 1 registered tool(s): tortoise_link_entities'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3205,7 +3241,7 @@ rows:
   job: Public SDK method TortoiseSDK.refresh_confidence.
   dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: other-tooling'
   recommended_family: null
@@ -3343,7 +3379,7 @@ rows:
   job: Public SDK method TortoiseSDK.search_knowledge.
   dependency: 'reached by 1 registered tool(s): tortoise_search_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s)
   recommended_family: null
@@ -3366,7 +3402,7 @@ rows:
   job: Public SDK method TortoiseSDK.supersede_knowledge.
   dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_supersede (retired), tortoise_supersede_knowledge'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 1 registered tool(s) and 1 retired name(s)
   recommended_family: null
@@ -3390,7 +3426,7 @@ rows:
   dependency: 'reached by 0 registered tool(s) and 3 retired name(s): tortoise_update (retired), tortoise_update_entity
     (retired), tortoise_update_point (retired)'
   lifecycle: active
-  used_by: tooling, docs
+  used_by: tooling, skill-docs, docs
   recommendation: keep
   reason: reached by 0 registered tool(s) and 3 retired name(s)
   recommended_family: null

@@ -71,6 +71,7 @@ RELATIONSHIP against `_MINT_SITES` itself.
 from __future__ import annotations
 
 import ast
+import sys
 import textwrap
 from functools import cache
 from pathlib import Path
@@ -414,10 +415,16 @@ def _projection_openers() -> set[str]:
     return _openers_under(_REPO / "tortoise" / "projection" / "__init__.py")
 
 
-#: The primitives that can authorize a cache write, from two places: every opener
-#: `projection/__init__.py` derives, plus the two names `onboarding/state.py`
-#: uses (its opener lives in another file and declares through the raw ContextVar
-#: helper rather than a projection opener).
+#: The primitives that can authorize a cache write, as the escape-(3) instrument
+#: consumes them: EVERY §17.1 opener derived over all of `tortoise/` (see
+#: `_declaration_primitives` above), plus `_cache_write_authorized` itself — the
+#: raw ContextVar helper `onboarding/state.py` declares through, which the
+#: derivation cannot see because that file's opener declares through it rather
+#: than through a projection opener.
+#:
+#: ⛔ Narrowing this constant is NOT a cleanup: it is the #9150/#9157 hole itself.
+#: The derivation landed WIDE on purpose (`#9150`), and this constant is the
+#: object the instrument reads — not `_declaration_primitives()`.
 _DECLARATION_PRIMITIVES = (
     _declaration_primitives()
     | {"_cache_write_authorized", "_onboarding_write_scope"}
@@ -871,57 +878,113 @@ def test_the_opener_inventory_is_pinned_so_a_new_lane_moves_this_file():
     )
 
 
-def test_the_detector_population_is_pinned_by_content():
-    """The DETECTOR population needs a content anchor of its own.
+def test_the_detector_population_stays_wider_than_the_projection_inventory():
+    """The DETECTOR population must keep every opener declared outside the inventory.
 
-    The instrument check iterates `_DECLARATION_PRIMITIVES`, which is DERIVED, so
-    it shrinks with the derivation — circular (#9150 review, P2). Measured:
-    narrowing `_declaration_primitives()` back to
-    `projection/__init__.py` (a plausible cleanup — "only projection defines
-    openers") and wrapping a site in
+    The instrument check reads `_DECLARATION_PRIMITIVES` — the module constant,
+    built from the DERIVED `_declaration_primitives()` — so it shrinks with the
+    derivation: circular (#9150 review, P2). Measured: narrowing the derivation
+    back to `projection/__init__.py` (a plausible cleanup — "only projection
+    defines openers") and wrapping a site in
     `tortoise/projection/edges.py::_structural_edge_write_scope` left 13/13
-    green, restoring exactly the hole round 3 closed. The members defined OUTSIDE
-    `projection/__init__.py` are the point of the wide population, so they are
-    named here.
+    green, restoring exactly the hole round 3 closed.
+
+    ⛔ This test therefore measures `_DECLARATION_PRIMITIVES`, NOT
+    `_declaration_primitives()`. An earlier revision guarded the FUNCTION, and a
+    review round showed the difference is the whole hole: narrowing the CONSTANT
+    — the object `_declaring_functions` actually tests membership against — left
+    every assertion here green while eight of the nine outside openers left the
+    instrument, and a real `with _structural_edge_write_scope(...)` added to
+    `sdk.py` then went undetected. Guard the object the instrument CONSUMES.
+
+    What this replaces is a remembered *EQUALITY* — `derived == expected` over a
+    member list — which fired on every WIDENING (a new opener joining, the safe
+    direction this population exists to grow in; `choice_sets.py`'s five did),
+    making it a re-cut obligation instead of a safety pin.
+
+    The instrument that replaces it is a SUBSET floor, and a subset check has the
+    property the equality lacked by construction: when a new opener JOINS, the
+    population only grows, so `floor <= detector` stays true and **no edit here
+    is required**. It fires only when a name the floor holds LEAVES.
+
+    The floor is the NINE openers declared OUTSIDE `projection/__init__.py` at
+    this head (`choice_sets.py`'s five — `_add`, `_merge`, `_retire`,
+    `delete_cascade`, `rederive_for_currency` — plus `_onboarding_write_scope`,
+    `_run`, `_structural_edge_write_scope` and `reestablish_watermark`).
+
+    ⚠️ Membership is by NAME, for EVERY entry — not just `_run`. Measured: `_run`
+    has 14 definitions in `tortoise/` of which 2 declare, `_add` has 8 of which
+    1 declares, `_retire` has 2 of which 1 declares. So this floor reds when a
+    NAME leaves the population; it cannot see `choice_sets.py::_add` losing its
+    declaration while any other `_add` keeps the name alive. Site precision would
+    need a `(file, function)` key; this pin deliberately does not carry one.
+
+    There is deliberately NO count arm. The nine floor names plus the nine
+    `projection/__init__.py` names are disjoint and sum to the whole population,
+    and the sibling inventory pin above holds those nine by EXACT equality — so
+    any `len(...) >= N` here is arithmetically entailed by the two assertions
+    that already exist and could never be the failing arm. It was carried for one
+    round and deleted for that reason: an assertion that cannot fail is not
+    evidence.
     """
-    expected = {
-        "_graph_metadata_write_scope",
-        # #9391: both halves of the replay declaration are recorded — the opener
-        # that holds the permit and the one it delegates to (`_DELEGATED_OPENERS`).
-        "_handle_only_write_scope",
-        "_live_write_scope",
+    detector = _DECLARATION_PRIMITIVES
+    # THE narrowing guard, and the arm to extend when a new opener lands outside
+    # `projection/__init__.py`: add its NAME here, because a subset check is the
+    # only instrument that is widening-free AND replacement-proof at once.
+    outside_floor = {
+        "_add",
+        "_merge",
+        "_retire",
+        "delete_cascade",
+        "rederive_for_currency",
         "_onboarding_write_scope",
-        "_replay_write_scope",
-        "_prewipe_restore_write_scope",
-        # #9347 landed the second pre-wipe lane (the synthetic fold), so it joins
-        # the content anchor for the same reason its restore sibling is here.
-        "_prewipe_synthetic_write_scope",
-        # the three #9206 write lanes (#9349) are openers in the same projection
-        # inventory, so they belong to the population the detector iterates.
-        "_apply_first_write_scope",
-        "_derived_recompute_write_scope",
-        "_test_fixture_write_scope",
-        # those defined OUTSIDE `projection/__init__.py`:
-        # `_run` is `tortoise/webhook_delivery.py`'s opener (a name, not the
-        # onboarding funnel — `onboarding/state.py::_run` delegates through
-        # `_onboarding_write_scope`, one hop away, and is covered by that name
-        # above). Recorded because the population is what the detector iterates.
         "_run",
-        "_structural_edge_write_scope",  # projection/edges.py
-        # #9210/#9218 added the watermark re-establish path, which declares its
-        # own cache write from `tortoise/event_store.py` — outside projection
-        # entirely, and therefore exactly the class this wide population exists
-        # to see.
+        "_structural_edge_write_scope",
         "reestablish_watermark",
     }
-    derived = _declaration_primitives()
-    assert derived == expected, (
-        "the detector population changed: derived "
-        f"{sorted(derived)} vs recorded {sorted(expected)}. This population is "
-        "what makes `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
-        "able to see a "
-        "site declared through ANY opener — narrowing it re-opens the hole "
-        "(#9157)"
+    assert outside_floor <= detector, (
+        "`_DECLARATION_PRIMITIVES` LOST an opener declared outside "
+        f"`projection/__init__.py`: {sorted(outside_floor - detector)} — those "
+        "members are what the wide population exists to see (#9150 review, P2); "
+        "a site declared through one would be invisible to the escape-(3) "
+        "instrument that `test_no_escape3_function_opens_a_declaration_anywhere_yet` "
+        "runs, because `_declaring_functions` tests membership in this constant "
+        "(#9157). Two causes look alike here and this pin cannot tell them "
+        "apart: an opener was NARROWED away (the hole), or two openers were "
+        "CONSOLIDATED into one shared declarer (benign — update this floor "
+        "deliberately). Check which before re-recording it"
+    )
+
+
+def test_the_opener_derivation_derives_rather_than_reading_a_list(tmp_path,
+                                                                 monkeypatch):
+    """The derivation must be a WALK, not a list wearing a walk's shape.
+
+    Every assertion above proves today's NAMES are present. None of them proves
+    the derivation is still a derivation: gating `_openers_under` on a known-name
+    set turns it back into the hardcoded literal this file exists to delete,
+    green — measured, a brand-new declaring opener added afterwards stayed
+    invisible with every pin passing.
+
+    So the control uses a name that appears in NO list anywhere: it can only be
+    found by parsing. This survives any future edit to the real population, which
+    is why it is keyed on a throwaway tree rather than on `tortoise/`.
+    """
+    (tmp_path / "tortoise").mkdir()
+    (tmp_path / "tortoise" / "probe_lane.py").write_text(
+        "def _brand_new_lane_write_scope():\n"
+        "    from tortoise.projection import _cache_write_authorized\n"
+        "    _cache_write_authorized()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
+    assert _openers_under(tmp_path / "tortoise") == {
+        "_brand_new_lane_write_scope"
+    }, (
+        "the opener derivation did not DISCOVER a function that declares through "
+        "`_cache_write_authorized` from a tree it had never seen — it is reading "
+        "a name list instead of walking the AST, which is the hardcoded "
+        "population this file replaced (#9150/#9157)"
     )
 
 
