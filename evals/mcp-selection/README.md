@@ -57,8 +57,9 @@ gate asserts both shapes.
    number hides exactly the failure the evidence predicts, so the bands are never
    averaged: an easy miss means a door is invisible, a confusable miss means a
    cluster is undifferentiated, and the fixes differ. The table renders the confusable
-   band **per cluster** for the same reason — one cluster collapsing is a −5 move at
-   n=38, inside the run-to-run spread, and was invisible until that row existed.
+   band **per cluster** for the same reason — one cluster collapsing is a 6-wording (`source`)
+   to 12-wording (`write`) move at n=38, LARGER than the up-to-4-wording run-to-run spread,
+   which is why the band alone could not attribute it to a cluster.
 3. **Description variant** — the same wordings against the shipped description and
    against a projection that keeps only selection material. If accuracy holds, the
    tokens were free to go; if it drops, they were load-bearing.
@@ -85,7 +86,7 @@ that comparison is the one this paragraph forbids. Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 42% (scripted, across conditions: 26–29 of 62) against
+does **not** transfer to this eval: 42–47% (scripted, across conditions: 26–29 of 62) against
 89–97% (graded) shows the deterministic number is not a proxy for the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
@@ -153,8 +154,10 @@ below) — it is not a reason to delete argument documentation.
 What the table does **not** cover, stated because each is a limit of the reading:
 
 - **The distractor tax did not reproduce**: 31.3 (`long`) against 33.7 (`long + distractors`)
-  — and the 2.3 difference is in the direction OPPOSITE to a tax, inside the 1–2 wording
-  noise band this eval declares, so no cost is claimed from it either way. Consistent with
+  — and the 2.3 difference neither reproduces sign-consistently (`35, 35, 31` against
+  `31, 31, 32` is `+4, +4, −1`) nor sits inside the 1–2 wording threshold this eval uses (it
+  is inside the up-to-4-wording run-to-run movement), so no cost is claimed from it either
+  way. Consistent with
   the mixed field evidence (22 → 110 *distinct* tools < 1 point; overlap is what hurts).
 - **`args ok` does not separate the variants and is NOT argument correctness**: `--transport pi`
   pastes `name :: description` into the prompt and passes `-nt`, so the model gets **no

@@ -217,6 +217,16 @@ def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     assert refused and any("entirely inside one model call" in b for b in refused), (
         f"--batch 62 puts all four clusters in one call and was not refused: {refused}")
     assert run.check(0), "--batch 0 divides the call plan by zero and was not refused"
+    # ⛔ The FUNCTION honouring its parameter is not the fix: the defect was the CALL SITE
+    # (`check(args.batch)` vs `check()`), one level up, and mutation measured that reverting
+    # it left this whole file green while `--batch 62` printed "self-checks OK". So the flag
+    # is driven through the CLI, which is where a reader meets it.
+    cli_batch = _run("--batch", "62", "--check")
+    assert cli_batch.returncode == 1, f"--batch 62 passed the CLI self-check:\n{cli_batch.stdout}"
+    assert "sits entirely inside one model call" in cli_batch.stdout, cli_batch.stdout
+    cli_zero = _run("--batch", "0", "--check")
+    assert cli_zero.returncode == 1, "--batch 0 passed the CLI self-check"
+    assert "--batch must be >= 1" in cli_zero.stdout, cli_zero.stdout
 
     # An argument echo that is not an OBJECT is not an argument hit; the same call as an
     # object is. Both directions, so a `{}`-always scorer cannot pass this.

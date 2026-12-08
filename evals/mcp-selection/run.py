@@ -37,8 +37,9 @@ import cases as C  # noqa: E402
 from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
-#: The default `--batch`. Named because `check()` reasons about the CALL PLAN at this size,
-#: and an unnamed literal there would drift from the CLI default silently.
+#: The default `--batch`. Named because it is the CLI default AND the size the residual in
+#: `_plan()` is stated at; `check()` takes the batch it is given, so do not re-derive the plan
+#: from this constant.
 DEFAULT_BATCH = 24
 
 
@@ -290,8 +291,9 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
     for name, total in totals.items():
         widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
         if total and widest == total:
-            bad.append(f"cluster {name!r} sits entirely inside one model call — a per-call effect "
-                       f"would be reported as a cluster effect; round-robin ACROSS clusters too")
+            bad.append(f"cluster {name!r} sits entirely inside one model call at --batch {batch} "
+                       f"— lower --batch so the round-robin spans calls, or round-robin ACROSS "
+                       f"clusters too")
     return bad
 
 
