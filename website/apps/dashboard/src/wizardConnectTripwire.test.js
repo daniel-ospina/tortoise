@@ -1909,8 +1909,21 @@ test('#3218: the prompt-card labels describe the prompt, never a rival step numb
     'the group renderer passes the harness display name into the connect card')
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.verifyLabel\} region=\{displayName\}/,
     'the group renderer passes the harness display name into the verify card')
-  assert.match(owner, /label=\{WIZARD_CAPTIONS\.workflowsLabel\}/,
-    'the Claude Web/Desktop block-3 card names the workflows prompt')
+  // ⛔ AND EVERY PER-GROUP CARD MUST CARRY IT — one assertion per LABEL BRANCH, not
+  // one per rendered pair: the first version pinned only `connectLabel` and
+  // `verifyLabel`, so dropping the discriminator from the three other per-group
+  // cards (the `codexDesktop` config card, and the `workflowsLabel` card rendered
+  // by BOTH the keyless-Claude and ChatGPT branches) left the whole suite green
+  // (measured by mutation in review). Those are not decorative: ticking
+  // `claude-desktop` + `claude-web` renders two `workflowsLabel` cards, which is
+  // the duplicate `role="region"` name this discriminator exists to prevent.
+  assert.match(owner, /label=\{WIZARD_CAPTIONS\.workflowsLabel\} region=\{displayName\}/,
+    'the Claude Web/Desktop block-3 card names the workflows prompt AND carries the per-group region')
+  assert.equal((owner.match(/label=\{WIZARD_CAPTIONS\.workflowsLabel\} region=\{displayName\}/g) || []).length, 2,
+    'BOTH branches that render the workflows card (keyless Claude and ChatGPT) carry the region — '
+    + 'one is not enough, and the card is the one a two-Claude-leaves tick renders twice')
+  assert.match(owner, /label=\{HARNESS_COPY_LABEL\.codexDesktop\} region=\{displayName\}/,
+    'the codexDesktop config card carries the region too — it renders per group like the others')
   assert.equal(WIZARD_CAPTIONS.connectLabel, 'Copy the connect prompt')
   assert.equal(WIZARD_CAPTIONS.verifyLabel, 'Copy the verify prompt')
   assert.equal(WIZARD_CAPTIONS.workflowsLabel, 'Copy the workflows prompt')
