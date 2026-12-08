@@ -87,10 +87,10 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
 >
-> **Update, 2026-12-06 — that text is IN the document now.**
-> The slices that carry the reversal — `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
-> (S8) — reached `ONTOLOGY.md`, approved verbatim on **#15147** (Daniel, in session 2026-12-04, *"ok fine"*;
-> comment `7402558083`, of the diff in comment `7397315645`):
+> **Update, 2026-12-06 — the reversal's text is IN the document now.** It was applied by **#15515** (S11),
+> three of the four hunks approved verbatim on **#15147** (Daniel, 2026-12-04, *"ok fine"*; comment `7402558083`,
+> of the diff in comment `7397315645`). Slices `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
+> (S8) carry it in code; ranking (S8) is a read-only scenario, not model text here:
 >
 > - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
 >   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
