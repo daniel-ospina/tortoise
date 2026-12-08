@@ -81,9 +81,9 @@ must show elevation over its own baseline or refuse.
 
 A missing reading on the cell a row's verdict rests on — the overlapping QUERY sample,
 and on an index arm its elevation over that arm's own idle — is a REFUSAL, never a
-proceed. That includes a MISSING BASELINE: the per-arm `idle_baseline()` runs its own
-bystander and refuses nothing, so an empty baseline refuses at the comparison rather than
-comparing against nothing. The PING column is reported OPPORTUNISTICALLY in the sense that no row's verdict
+proceed. The baseline is part of that set because it is a DENOMINATOR: `idle_baseline()`
+refuses a PARTIALLY-lost query set and this comparison refuses a baseline that carries no
+reading at all. The PING column is reported OPPORTUNISTICALLY in the sense that no row's verdict
 rests on it: it prints "—" whenever no ping overlapped a phase. ⚠️ That is NOT licence to
 run without it — an EMPTY PING sample set is its own exit-2 refusal (see the exit codes
 above), because a column of "—" from a probe that collected nothing is a missing reading,
@@ -271,7 +271,8 @@ def idle_baseline() -> dict:
     # lost probe makes a gate EASIER to pass instead of harder: `worst` is a MAX over the SURVIVORS,
     # so a lost probe can only UNDERSTATE it, and an understated baseline is exactly what lets an arm
     # that measured nothing clear `_blocked <= _idle_worst` and print a `RESTORE blk`. An arm-level
-    # partial loss gets the opposite refusal (:401) for the same MAX reason. So this refuses too —
+    # partial loss gets the opposite refusal (the arm's own `query_failures` branch above) for the
+    # same MAX reason. So this refuses too —
     # the whole reason `idle_baseline()` used to check nothing is that a `None` worst is handled
     # downstream, and `None` is not the only degraded shape. PING is opportunistic here as
     # everywhere else, so its partial loss is a stderr note.
@@ -456,17 +457,19 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
         _idle_worst = (baseline or {}).get("bystander_query_worst_ms")
         _blocked = result["during_restore"]["query_worst_ms"]
         # ⛔ A MISSING BASELINE IS NOT A DISABLED GATE, and it is not "the probe missed the block"
-        # either. `idle_baseline()` runs its OWN bystander for `IDLE_SECONDS` and — unlike an arm,
-        # which refuses on an empty sample set — refuses nothing, so a transient probe failure there
-        # yields `worst: None`. The comparison below would then print "did not span the block"
-        # against "— ms": a cause that is simply FALSE, because there is nothing to compare to. It
-        # gets its own wording, so the reader is told which reading is missing.
+        # either: the comparison below would otherwise print "did not span the block" against
+        # "— ms", a cause that is simply FALSE because there is nothing to compare to. ⚠️ This is a
+        # DEFENCE, not the live path for a transient probe failure — `idle_baseline()` itself
+        # refuses a partially-lost query set, so what reaches here is a baseline payload that
+        # carries no reading at all (an absent or incompatible summary). It stays because the
+        # alternative is comparing against nothing, and it is never justified by a run that
+        # `idle_baseline()` would now have refused.
         if _idle_worst is None:
             h._invalid_harness(
                 f"arm {arm!r} has NO idle-baseline other-tenant query reading "
-                f"({_fmt(_idle_worst)} ms) — the baseline bystander collected no sample in "
-                f"{IDLE_SECONDS}s, so there is nothing to compare this arm's block against; a "
-                f"missing baseline is not a disabled gate"
+                f"({_fmt(_idle_worst)} ms) — the baseline payload carries no sample, so there is "
+                f"nothing to compare this arm's block against; a missing baseline is not a "
+                f"disabled gate"
             )
         if _blocked is None or _blocked <= _idle_worst:
             h._invalid_harness(

@@ -274,10 +274,14 @@ columns would render `—` and so would the PING one, while the arm exited 0 wit
 ⚠️ it is NOT that an empty set reads as `0.0`, which is `#12766`'s `Bystander.worst_ms` mechanism,
 not this harness's); or — **index
 arms only** — no bystander sample overlapped
-the restore window, which is the cell the verdict rests on. ⚠️ That last one is **fail-closed for two
+the restore window, which is the cell the verdict rests on; **or a baseline that carries no reading** —
+the per-arm `idle_baseline()` ran and its query probe collected nothing (or lost a sample: see below).
+⚠️ The window refusal is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
-No committed arm hits it (the smallest index-arm restore is 77 ms).
+No committed arm hits it (the smallest index-arm restore is 77 ms). **The baseline clause is in this
+list because the baseline is a DENOMINATOR** — without one the elevation test has nothing to divide
+by, and §9 records the same two baseline refusals.
 
 ⚠️ **Its sibling closes the PARTIAL case, which every other refusal above misses because they are
 all EMPTY-SET tests.** A probe that *raises* is never appended to the sample list (the `except` branch
