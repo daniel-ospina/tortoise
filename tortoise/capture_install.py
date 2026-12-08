@@ -3781,6 +3781,19 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                 for residue in sorted(plugin_dir.glob(f"{name}.bak*")):
                     if not (residue.is_file() and not residue.is_symlink()):
                         continue
+                    # ⛔ PROVE ITEM BY ITEM, NEVER FROM A BLOCK-LEVEL FLAG. The
+                    # directory may be FOREIGN (both artifacts just refused as
+                    # "not a Tortoise artifact"), and in that state the sweep used
+                    # to delete a user's own `<name>.bak` with no backup while
+                    # printing a provenance claim the same run had just denied —
+                    # and the deletion bought nothing, because the artifacts were
+                    # left and the `rmdir` could not succeed. A `.bak` is ours only
+                    # if its BYTES say so.
+                    if not _hermes_residue_is_ours(residue, shipped.get(name)):
+                        actions.append(
+                            f"left {residue} in place — its contents are not "
+                            "provably a copy of ours")
+                        continue
                     if dry_run:
                         actions.append(
                             f"[dry-run] would remove {residue} (backup "
@@ -3813,8 +3826,11 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
             # already applies to the two artifacts. Leaving it produced an honest
             # sentence and the same un-clearable directory: `record on` refuses a
             # directory with no `__init__.py`, `install hermes` refuses to adopt
-            # it, and `--uninstall` refuses to delete it.
-            if plugin_dir.is_dir():
+            # it, and `--uninstall` refuses to delete it. ⛔ But a link is unlinked
+            # only while the directory is still ours: inside a FOREIGN directory it
+            # is somebody else's link, and deleting it is the same unrecoverable
+            # write the sweep above was just fixed for.
+            if plugin_dir.is_dir() and dir_is_ours:
                 if dry_run:
                     actions.append(
                         f"[dry-run] would unlink {cache} (the file it points at "
@@ -3829,7 +3845,7 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                         actions.append(
                             f"could not unlink {cache} — {plugin_dir} will stay "
                             "in place")
-        elif plugin_dir.is_dir() and cache.is_dir():
+        elif plugin_dir.is_dir() and cache.is_dir() and _hermes_cache_is_ours(cache):
             if dry_run:
                 actions.append(
                     f"[dry-run] would remove {cache} (byte-code written by a "
@@ -4249,6 +4265,60 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
         actions.append(f"backed up {dst} → {backup}")
     dst.unlink()
     actions.append(f"deleted {dst}")
+    return True
+
+
+def _hermes_residue_is_ours(path: Path, shipped: bytes | None) -> bool:
+    """Whether a leftover ``<name>.bak`` is provably a copy of OUR artifact.
+
+    ⛔ PROVENANCE FROM BYTES, NOT FROM THE DIRECTORY'S STATE. The sweep that clears
+    old in-directory backups runs over a directory that may be FOREIGN (both
+    artifacts having just been refused as "not a Tortoise artifact"); a
+    block-level "the directory is ours" flag is the wrong gate in both directions
+    — it deletes a user's own backup in the foreign case, and it refuses to clear
+    the residue that STRANDS the directory in the case this cleanup exists for (a
+    directory holding only `__init__.py.bak`, where no entry module is left to
+    prove anything). Reads land either as the shipped bytes or as something that
+    looks like our code; a YAML manifest is matched by its own name marker, since
+    the code-signature sniff cannot see one.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if shipped is not None and data == shipped:
+        return True
+    # A YAML manifest carries no code signature, so it is matched by its own name
+    # marker. Names are `plugin.yaml.bak`, `.bak.1`, … — match the PREFIX, not
+    # `Path.stem` (which is `plugin.yaml.bak` for the second one).
+    if path.name.startswith(HERMES_MANIFEST_NAME + ".bak"):
+        return b"tortoise-volunteer" in data
+    try:
+        return hook_install._looks_like_our_script(path)
+    except OSError:
+        return False
+
+
+def _hermes_cache_is_ours(cache: Path) -> bool:
+    """Whether a ``__pycache__`` holds ONLY byte-code compiled from OUR entry module.
+
+    The interpreter writes ``__init__.cpython-*.pyc`` when the harness imports the
+    shipped plugin; anything else in there (a user's own module's byte-code) means
+    the directory is not purely ours, so the recursive delete is not ours to make.
+    """
+    try:
+        entries = sorted(cache.iterdir())
+    except OSError:
+        return False
+    if not entries:
+        return True
+    prefix = HERMES_ENTRY_NAME.rsplit(".", 1)[0] + "."
+    for entry in entries:
+        name = entry.name
+        if entry.is_symlink() or not entry.is_file():
+            return False
+        if not (name.startswith(prefix) and name.endswith(".pyc")):
+            return False
     return True
 
 

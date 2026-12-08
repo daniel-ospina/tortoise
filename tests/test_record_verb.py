@@ -837,7 +837,11 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     import shutil as _shutil
 
     run("record", "on", "--harness", "hermes")
-    (plugin_dir / "plugin.yaml.bak").write_text("stale\n")
+    # A REAL legacy backup: the older installer's copy of the shipped manifest.
+    # (The sweep proves provenance from BYTES, so a file that is not a copy of ours
+    # is left alone — see the foreign-directory case below.)
+    (plugin_dir / "plugin.yaml.bak").write_text(
+        'name: tortoise-volunteer\nversion: "0.1.0"\n')
     cache = plugin_dir / "__pycache__"
     cache.mkdir()
     (cache / "__init__.cpython-312.pyc").write_bytes(b"\x00")
@@ -901,17 +905,44 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
         + old_off.stdout)
     assert run("record", "on", "--harness", "hermes").returncode == 0
 
-    # A genuinely FOREIGN directory still keeps its manifest: its entry module
-    # proves nothing, so nothing in it may be deleted.
+    # A genuinely FOREIGN directory must be left COMPLETELY alone — including a
+    # user's own `<name>.bak` next to it. ⛔ The residue sweep used to run
+    # unconditionally over a directory the same run had just refused as foreign, so
+    # it unlinked the user's backup with no copy kept while printing a provenance
+    # claim the run had just denied — and the deletion bought nothing, because the
+    # artifacts were left and the `rmdir` could not succeed.
     assert run("record", "off", "--harness", "hermes").returncode == 0
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "__init__.py").write_text("# not tortoise at all\n")
     (plugin_dir / "plugin.yaml").write_text("name: theirs\n")
+    (plugin_dir / "__init__.py.bak").write_text("USER_BACKUP_15581\n")
+    (plugin_dir / "__pycache__").mkdir()
+    (plugin_dir / "__pycache__").joinpath("their_module.cpython-312.pyc").write_bytes(b"x")
     foreign = run("record", "off", "--harness", "hermes")
     assert foreign.returncode == 0, foreign.stderr
     assert (plugin_dir / "plugin.yaml").exists(), (
         "a foreign directory's manifest must never be deleted")
+    assert (plugin_dir / "__init__.py.bak").read_text() == "USER_BACKUP_15581\n", (
+        "a user's own backup inside a foreign directory must never be deleted")
+    assert (plugin_dir / "__pycache__" / "their_module.cpython-312.pyc").exists(), (
+        "a foreign __pycache__ must never be recursed into")
+    assert "not provably a copy of ours" in foreign.stdout, foreign.stdout
     _shutil.rmtree(plugin_dir)
+
+    # …while OUR residue in a directory whose entry module is gone is still
+    # cleared (that is the stranded state the cleanup exists for).
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.yaml.bak").write_text(
+        'name: tortoise-volunteer\nversion: "0.1.0"\n')
+    (plugin_dir / "__pycache__").mkdir()
+    (plugin_dir / "__pycache__").joinpath("__init__.cpython-312.pyc").write_bytes(b"x")
+    rescued = run("record", "off", "--harness", "hermes")
+    assert rescued.returncode == 0, rescued.stderr
+    assert not plugin_dir.exists(), (
+        "our own residue must still be cleared so the directory can come down:\n"
+        + rescued.stdout)
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+    assert run("record", "off", "--harness", "hermes").returncode == 0
 
     # And a SYMLINKED `__pycache__` is unlinked (never followed) so the directory
     # can still come down — leaving it was an honest sentence over a dead end.
