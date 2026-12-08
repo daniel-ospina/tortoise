@@ -208,12 +208,15 @@ does` enumeration of two or more values (`hybrid (default) = meaning-ranked …;
 …`). Recognising only the first spelling was a measured ruin (#15563 review, P2): it cut
 `tortoise_search_knowledge` to its identity sentence and dropped the whole `mode` enumeration,
 i.e. the one dispatch axis that decides whether to call that door at all. It is deliberately
-blunt elsewhere: a door already reduced to one such sentence is unchanged, and the self-check
-REFUSES to build the table if the projection stops shrinking the corpus by 5%, because then
-`long` would be measured against itself. **Lane E1 owns the authored short descriptions** —
-`--short-file` takes its `{tool: description}` output and REPLACES the projection (refused with
-exit 2 if the file is unreadable or names a tool that is not live), so this experiment re-runs
-unchanged when E1 lands.
+blunt elsewhere: a door already reduced to one such sentence is unchanged. The self-check
+measures non-vacuity on the doors the projection **treats**, not on the whole corpus (#15595): it
+REFUSES to produce the table if the projection moves nothing, if a door still carrying a `⛔`
+manual is left in place, or if the doors it moves barely shrink — the corpus share is reported,
+never gated, because it falls as the surface gets leaner. **Lane E1 owns the authored short
+descriptions** — `--short-file` takes its `{tool: description}` output and REPLACES the
+projection **for the doors it names** (the rest keep the projection's cut, and `--check` prints
+how many that is), refused with exit 2 if the file is unreadable or names a tool that is not live,
+so this experiment re-runs unchanged when E1 lands.
 
 ⛔ The projection moved with the product (#15563). It used to be "keep the lead paragraph,
 drop the `⛔` block", which worked only while the shipped surface **carried** manuals: after the
