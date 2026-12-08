@@ -499,18 +499,6 @@ def seeded(tmp_path, monkeypatch):
     monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db = str(tmp_path / "capstone.db")
     monkeypatch.setenv("TORTOISE_DB_PATH", db)
-    # ── the journal the `choices` write requires (#15571) ───────────────────
-    # `tortoise_choices` REFUSES to write a set on a journal-less store, by
-    # design: `choice_sets.set_write` returns "journal unavailable … so nothing
-    # could survive a rebuild" rather than mint a set whose membership cannot be
-    # replayed. The MCP door's org SDK resolves its journal from this variable
-    # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), so
-    # arming it here is what makes the door drivable for a PAYLOAD at all.
-    # MEASURED inert for the rest of this file: with it set and this PR's case
-    # absent, the module ran with only the ONE accounting red — no other case's
-    # ANSWER changes when a journal exists (only the `choices` reads fold it;
-    # `poll_events` reads `:GraphEvent` rows, not the journal).
-    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
 
     reg = TortoiseSDK(db_path=db, namespace="registry")
     team = reg._org_create("capstone-v2-team")
@@ -925,8 +913,8 @@ _DRIVEN_BY_TEST = (
     "tortoise_mine_knowledge_from_session",
     # #15195's 28th door (#15540). Driven for a PAYLOAD, not a status:
     # `TestWritesAreReadableBack::test_the_choices_door_writes_a_set_the_choices_read_lists_back`
-    # is driven on the journal the `seeded` fixture arms and reads the set back
-    # through `graph_overview(section='choices')` (#15571).
+    # arms a journal for itself, drives the write, and reads the set back through
+    # `graph_overview(section='choices')` (#15571).
     "tortoise_choices",
 )
 
@@ -1310,7 +1298,8 @@ class TestWritesAreReadableBack:
         assert status == 200
         assert got.get("id") == new_id, got
 
-    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(self, seeded):
+    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(
+            self, seeded, tmp_path, monkeypatch):
         """#15195's 28th door: the receipt AND the browse read carry the set.
 
         #15571 — the surface grew by this door (#15540, owner-approved) and the
@@ -1326,10 +1315,30 @@ class TestWritesAreReadableBack:
             ROW for that set id naming the source and the same member count —
             i.e. the row is readable back through the door a caller actually uses.
 
-        ⛔ The journal the write requires is armed by the `seeded` fixture (#15571);
-        without it the door's correct answer is the `journal unavailable` refusal,
-        which asserts nothing about a payload.
+        ⛔ This CASE arms the journal the write requires; without one the door's
+        correct answer is the `journal unavailable` refusal, which asserts nothing
+        about a payload. It is armed here and not in `seeded` on purpose: see the
+        comment on the `setenv` below.
         """
+        # ── arm the journal FOR THIS CASE ONLY ──────────────────────────────
+        # `tortoise_choices` REFUSES to write a set on a journal-less store by
+        # design (`choice_sets.set_write`: "journal unavailable … so nothing could
+        # survive a rebuild"), so a payload case needs one. It is armed HERE rather
+        # than in `seeded` because that fixture is SHARED — and sharing it cost
+        # exactly this: `tests/test_mcp_surface_eval.py` imports `seeded` and its
+        # `tortoise_choices` row asserts the journal-less REFUSAL
+        # (`evals/mcp-surface/cases.py`). A fixture-wide journal makes that refusal
+        # UNREACHABLE, so the row reds `anchor absent` instead — MEASURED on a
+        # pristine `main` + this PR's previous head, on
+        # `tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states`
+        # (the 28-row table): `1 failed, 27 passed`; and the whole 29-test file
+        # `29 passed` once the arming moved here.
+        #
+        # The MCP door's org SDK resolves its journal PER REQUEST from this variable
+        # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), and the
+        # fixture makes no request of its own (it seeds through the SDK directly), so
+        # setting it here still reaches the SDK this case drives.
+        monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
         door, s, _ = seeded
         status, out = door.call("tortoise_choices", {
             "operation": "add",
@@ -1890,7 +1899,7 @@ class TestGraphOverviewSections:
 
         #15195 approved the section (#15519); the row above is a SHAPE gate, and this
         file's own bind says every member has a content test below it. No set is
-        seeded — and the journal `seeded` now arms holds no `SetCreated` record —
+        seeded — the write path needs an armed event log this fixture does not have —
         so the correct answer here is the EMPTY landscape plus the arm's own guidance,
         asserted by VALUE the same way `tags`' empty list is. A wrong dict door cannot
         produce either. The non-empty landscape is covered at the SDK level by
