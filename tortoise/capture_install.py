@@ -671,6 +671,24 @@ def _refuse_non_regular(dst: Path) -> str:
             "aside and re-run")
 
 
+def hermes_backup_path(plugin_dir: Path, name: str) -> Path:
+    """Where a differing Hermes plugin file is preserved: NEXT TO the directory.
+
+    ``plugin_dir.parent / "<dir>-<name>.bak[.N]"``. ⛔ Deliberately not inside:
+    Hermes discovers everything under ``plugins/<dir>/`` and this installer's own
+    ownership test wants ``__init__.py`` there, so an in-directory backup leaves a
+    directory that no verb recognises and none will clear (see
+    :func:`_install_hermes`).
+    """
+    base = plugin_dir.parent / f"{plugin_dir.name}-{name}"
+    candidate = base.with_suffix(base.suffix + ".bak")
+    n = 1
+    while candidate.exists() or candidate.is_symlink():
+        candidate = base.with_suffix(base.suffix + f".bak.{n}")
+        n += 1
+    return candidate
+
+
 def _backup_path(dst: Path) -> Path:
     """The ``<name>.bak`` path a differing install target is preserved to.
 
@@ -3676,7 +3694,18 @@ def _install_hermes(home: Path, *, dry_run: bool) -> InstallResult:
             # A differing copy that passed the guard is a stale or locally
             # edited Tortoise file — preserve it before the shipped bytes
             # replace it (mirrors `_install_pi`/`_install_openclaw`).
-            backup = _backup_path(dst)
+            #
+            # ⛔ THE BACKUP GOES OUTSIDE THE DISCOVERED DIRECTORY. Hermes loads
+            # `plugins/<dir>/`, and the plugin's OWNERSHIP test is "this directory
+            # holds `__init__.py`" — so a `<name>.bak` written inside it leaves a
+            # directory that is neither ours (no entry module) nor empty, after
+            # `record off` deletes only the two shipped names. Measured on the
+            # 0.1.0 → 0.2.0 bump every existing install gets: `record on` (backs
+            # up) → `record off` (leaves the residue) → `record on` REFUSED "not
+            # provably the Tortoise plugin", and neither `install hermes` nor
+            # `--uninstall` would clear it. Siblings live next to the directory,
+            # where nothing discovers them.
+            backup = hermes_backup_path(plugin_dir, name)
             if dry_run:
                 actions.append(f"[dry-run] would back up {dst} → {backup}")
             else:
@@ -3729,8 +3758,30 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
             changed = did or changed
             if did and not dry_run:
                 removed.append(name)
-        # The directory is ours to leave behind, but an EMPTY one is litter; a
-        # non-empty one may hold a local file we did not write, so it stays.
+        # ⛔ OUR OWN BACKUP RESIDUE IS NOT "FILES WE DID NOT WRITE". An earlier
+        # version of this installer backed differing copies up INSIDE the plugin
+        # directory, and the sentence below then claimed the leftover `.bak`s were
+        # foreign while refusing to clear them — a directory no verb could restore
+        # (the ownership test wants `__init__.py`, and the `.bak` of it is the only
+        # file carrying the marker). Unlink exactly the shapes `_backup_path` can
+        # produce for our two shipped names, then let the `rmdir` decide.
+        if plugin_dir.is_dir():
+            for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
+                for residue in sorted(plugin_dir.glob(f"{name}.bak*")):
+                    if not (residue.is_file() and not residue.is_symlink()):
+                        continue
+                    if dry_run:
+                        actions.append(
+                            f"[dry-run] would remove {residue} (backup "
+                            "residue from an older installer)")
+                        continue
+                    try:
+                        residue.unlink()
+                        actions.append(
+                            f"removed {residue} (backup residue from an "
+                            "older installer)")
+                    except OSError:
+                        pass
         if plugin_dir.is_dir() and not dry_run:
             try:
                 plugin_dir.rmdir()

@@ -782,6 +782,61 @@ def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
             f"{harness}: a no-op run did not remove the injection")
 
 
+def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
+    """`on` -> `off` -> `on` must work over an install from an OLDER version.
+
+    That upgrade path is not hypothetical: this branch bumps `plugin.yaml`
+    0.1.0 → 0.2.0, so EVERY existing install takes the backup branch on its next
+    `record on`. The backup used to be written INSIDE the discovered plugin
+    directory, and the ownership test is "the directory holds `__init__.py`" — so
+    `record off`, which deletes only the two shipped names, left a directory
+    holding just `__init__.py.bak` / `plugin.yaml.bak` that NO verb recognises:
+    re-enabling was refused, `install hermes` refused to adopt it, and
+    `--uninstall` refused to delete it (while still stripping the MCP entry).
+    Recovery was a manual `rm -rf`.
+    """
+    run, env = cli
+
+    # Seed the 0.1.0 copy: a differing `__init__.py` and manifest at our path.
+    # (The fixture owns HOME, so resolve it from the CLI's env — not the test
+    # process's, which would seed a directory the CLI never reads.)
+    plugin_dir = capture_install.hermes_plugin_dir(Path(env["HOME"]))
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    # A real 0.1.0 module carries a Tortoise signature (the ownership guard
+    # refuses an unsigned file rather than overwrite it); the inert import is
+    # never executed here, and the differing BYTES are what triggers the backup.
+    (plugin_dir / "__init__.py").write_text(
+        "from tortoise import Tortoise  # 0.1.0\n")
+    (plugin_dir / "plugin.yaml").write_text("name: tortoise-volunteer\n")
+    entry = plugin_dir / "__init__.py"
+
+    on = run("record", "on", "--harness", "hermes")
+    assert on.returncode == 0, on.stderr
+    assert "backed up" in on.stdout, on.stdout
+    # The backup is OUTSIDE the discovered directory: nothing an install of ours
+    # leaves inside it may be a file the ownership test cannot see through.
+    inside = sorted(p.name for p in plugin_dir.iterdir())
+    assert not [n for n in inside if ".bak" in n], (
+        f"a backup inside the plugin directory strands it: {inside}")
+    assert entry.exists(), "the entry module must still be installed"
+
+    off = run("record", "off", "--harness", "hermes")
+    assert off.returncode == 0, off.stderr
+    assert not plugin_dir.exists(), (
+        "the plugin directory must be gone, not left as un-adoptable residue")
+
+    again = run("record", "on", "--harness", "hermes")
+    assert again.returncode == 0, again.stderr
+
+    # And legacy residue from the in-directory backup shape is cleared rather
+    # than described as "files this verb did not write".
+    (plugin_dir / "plugin.yaml.bak").write_text("stale\n")
+    final = run("record", "off", "--harness", "hermes")
+    assert final.returncode == 0, final.stderr
+    assert "backup residue" in final.stdout, final.stdout
+    assert not plugin_dir.exists(), "our own residue must not block the removal"
+
+
 def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):
     """`record` acts on the HOME root; `install hermes --dir` writes a SECOND, and
     the verb must not answer for the machine over it.
