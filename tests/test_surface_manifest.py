@@ -5733,17 +5733,21 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     #     amendment), and `test_the_compliance_check_is_GREEN_at_the_reached_target` grades
     #     that instrument.
     #
-    # Nor does a re-cut emit a stale copy of the figure silently: the copies in the marker's
-    # three graded homes — including `MANIFEST_HEADER`, the constant `cut` re-emits — are
-    # graded EQUAL to the doc's parsed target by
-    # `test_the_overrides_marker_names_the_same_target_in_every_copy`, and the counting copies
-    # must agree with EACH OTHER, so moving the doc REDS that test until the marker text is
-    # edited in all FIVE GRADED counting copies (`tools/surface_manifest.py` ×3 including the
-    # header, `tools/surface-guard.py` ×2) and the manifest is re-cut from that header. "Three
-    # graded homes" is the honest scope, not "every copy": the census is `_MARKER_FILES`, and
-    # the figure has a FOURTH HOME outside it — `tools/mcp_surface_approval.py` — whose marker
-    # states the same target and is graded by nothing. Named here so the next reader is not
-    # reassured by a claim this file cannot make.
+    # Nor does a re-cut emit a stale copy of the figure silently: the COUNTING copies in the
+    # marker's three graded homes — including `MANIFEST_HEADER`, the constant `cut` re-emits —
+    # are graded EQUAL to the doc's parsed target by
+    # `test_the_overrides_marker_names_the_same_target_in_every_copy` (the third home,
+    # `tools/surface-target-check.py`, states no count by design and is graded for that
+    # absence), and the counting copies must agree with EACH OTHER, so moving the doc REDS that
+    # test until the marker text is edited in all FIVE GRADED counting copies
+    # (`tools/surface_manifest.py` ×3 including the header, `tools/surface-guard.py` ×2) and
+    # the manifest is re-cut from that header. "Three graded homes" is the honest scope, not
+    # "every copy": the census is `_MARKER_FILES`, and the figure has a FOURTH HOME outside it —
+    # `tools/mcp_surface_approval.py` — whose marker states the same target and is graded by
+    # nothing. The committed `config/surface-manifest.yml` is not a fifth home: it is
+    # `MANIFEST_HEADER`'s emission, graded byte-equal to it by
+    # `test_the_committed_manifest_header_is_exactly_what_cut_re_emits`. Named here so the
+    # next reader is not reassured by a claim this file cannot make.
     assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
