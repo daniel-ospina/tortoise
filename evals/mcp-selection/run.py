@@ -291,14 +291,14 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
     for name, total in totals.items():
         widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
         if total and widest == total:
-            # ⛔ Name the remedy that CAN work. At a batch this large there is only one call,
-            # so no ordering splits it and advising a re-round-robin sends the reader to edit a
-            # correct `_plan()` and re-hit the same refusal.
-            remedy = (f"no ordering can split a single call of {len(plan)} — lower --batch"
-                      if batch >= len(plan) else
-                      "round-robin ACROSS clusters so no cluster lands wholly in one call")
+            # ⛔ Name a remedy that CAN work for what the guard actually observed. "Round-robin
+            # ACROSS clusters" is a NO-OP wherever this fires on the shipped plan: `_plan()`
+            # already deals clusters round-robin, and a batch of 48 still swallows `source`
+            # whole (its trials sit at indices 1, 9, 17, 25, 33, 41 — every one below 48).
+            # Lowering the batch below the cluster's total is the knob that always works.
             bad.append(f"cluster {name!r} sits entirely inside one model call at --batch {batch}"
-                       f" — {remedy}")
+                       f" — lower --batch below {total} so the round-robin must span calls (and if"
+                       f" `_plan()` has concatenated the clusters, re-round-robin it)")
     return bad
 
 

@@ -138,8 +138,10 @@ below) — it is not a reason to delete argument documentation.
 1. **"`short` and `long` score identically run for run (36, 38, 38)"** — a concatenated-batch
    artifact. The easy band is exactly `--batch` (24), so `easy + confusable` made batch 1
    all-easy and every later batch all-confusable. Interleaved, `long` scored 34, 33, 34. The
-   batch order moved the number by 2–5 wordings (2, 5, 4; mean 3.7) — more than the effect it
-   was used to measure.
+   batch order moved the number by 2–5 wordings (2, 5, 4; mean 3.7) — **as large as** the
+   effect it was used to measure (mean 3.67, `+5, +3, +3`), and larger in two of the three
+   runs (`5 > 3`, `4 > 3`), which is why the confound had to be removed rather than argued
+   about.
 2. **"the write cluster is where the misses are" was, until this cut, inseparable from a
    CALL-ORDER effect** — the confusable band concatenated its clusters too, putting the whole
    write cluster in call 1 and the whole source cluster in the last call. The plan now
@@ -184,8 +186,9 @@ What the table does **not** cover, stated because each is a limit of the reading
 | short | 10, 10, 10 | 10, 8, 9 | 10, 10, 10 | 6, 6, 6 |
 | short + distractors | 9, 11, 10 | 9, 8, 8 | 10, 10, 10 | 6, 6, 6 |
 
-**`relate` is 40/40 and `source` is 24/24 — neither loses a wording in any run of any
-condition.** `write` loses 1–5 of 12 every time; `find` loses 0–4 of 10. Within the write
+**`relate` is 120/120 and `source` is 72/72 across the twelve cells — 40/40 and 24/24 in
+every run of every condition, so neither loses a wording anywhere.** `write` loses 1–5 of 12
+every time; `find` loses 0–4 of 10. Within the write
 cluster, **`tortoise_choices` takes 26 of the 31 misses** across the twelve cells —
 `write_question` → `choices` 16 times, `create_entity` → `choices` 10 — and the remaining 5
 are `write_question` → `graph_overview`.

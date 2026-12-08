@@ -15,8 +15,11 @@ both are the failures an instrument must not have:
 
 Deliberately a handful of tests, nearly all driving the CLI as a user does, so the assertions
 are about outputs and behaviours rather than about the scorer's internals. The one exception
-(`test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim`) drives two pure
-functions whose inputs a CLI-level fake cannot vary independently. The scripted run is the cheap
+(`test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim`) drives two functions
+directly for GRAIN, not reachability: the CLI exposes both inputs (`--batch`, and a fake that
+writes the reply's `args`), but it reports `arg_hits` SUMMED over every trial, so one
+synthetic case's credit cannot be isolated there — and `check(batch)` is driven both ways
+(below, and through `--batch`) so the call site is covered too. The scripted run is the cheap
 one (`--transport pi` costs money and is never invoked here).
 """
 from __future__ import annotations
