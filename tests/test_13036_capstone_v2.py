@@ -2955,7 +2955,9 @@ def test_delete_knowledge_verifies_the_read_back_its_note_claims():
 
     def _door(readback):
         return _ScriptedDoor({
-            "tortoise_delete": [preview, preview, confirmed],
+            # the row drives the APPROVED name's own door; the `tortoise_delete` alias is
+            # the retired kept-name, and scripting it measured nothing on this row.
+            "tortoise_delete_knowledge": [preview, preview, confirmed],
             "tortoise_create_entity": [made],
             "tortoise_get_entity": [readback],
         }, default={})
@@ -3047,3 +3049,42 @@ def test_an_undeclared_error_is_a_FAIL_never_a_documented_refusal():
     assert "no declaration" in rows[0].note, rows[0].note
     assert rows[1].status == probe.REFUSED, (
         "a DECLARED refusal was demoted — the declaration IS the row's answer")
+
+
+def test_every_approved_name_has_its_own_live_door():
+    """`NO_LIVE_DOOR` is the ONE hand-typed input that can publish a MISSING row.
+
+    Every other instrument input is bound at run time: `APPROVED_TOOLS` against the two
+    approval documents (`main()` refuses a disagreement), the SDK names against
+    `tortoise/__all__.py`. `NO_LIVE_DOOR` was not — and EVERY entry it ever held went
+    stale in the same direction: `get_historical_knowledge` claimed "no MCP tool binds it
+    at this head", `poll_events` drove the RETIRED `tortoise_events_poll` shim, and
+    `link_entities` / `delete_knowledge` drove other doors — while `TOOL_REGISTRY` bound
+    all four under their approved names. Four rows of a 28-name instrument publishing
+    something other than the door the approval names is the hand-typed-count defect
+    (#4185) one level down, so this binds the table AND the names to the registry.
+
+    The table is EMPTY at this head, so the assertion that matters is the second one:
+    every approved name must have `tortoise_<name>` live, unless the table declares
+    otherwise (and then it must declare a substitute that IS live).
+    """
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    probe = _probe_module()
+    live = {t.name for t in TOOL_REGISTRY}
+    for approved, (alt_door, why) in probe.NO_LIVE_DOOR.items():
+        assert why, f"{approved}: a MISSING row with no reason is a finding without an owner"
+        assert f"tortoise_{approved}" not in live, (
+            f"{approved} is declared ABSENT, but `tortoise_{approved}` IS in TOOL_REGISTRY — "
+            "the row would publish MISSING for a live door (the defect this table already "
+            "shipped four times). Drive the row instead of declaring it absent.")
+        if alt_door:
+            assert alt_door in live, (
+                f"{approved}: the named substitute door `{alt_door}` is not in TOOL_REGISTRY — "
+                "the row would point a reader at a door that does not exist")
+
+    undeclared = [n for n in probe.APPROVED_TOOLS
+                  if f"tortoise_{n}" not in live and n not in probe.NO_LIVE_DOOR]
+    assert not undeclared, (
+        f"{undeclared}: approved, but no `tortoise_<name>` door exists and NO_LIVE_DOOR "
+        "does not declare the substitute — the row would read MISSING with no owner.")

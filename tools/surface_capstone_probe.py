@@ -151,27 +151,23 @@ APPROVED_TOOLS: tuple[str, ...] = (
 #: capability instead. Each reason cites the record that settled it — a bare "missing"
 #: would be a finding without an owner, which this issue's step 3 forbids.
 NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
-    "poll_events": (
-        "tortoise_events_poll",
-        "NAME MISMATCH — the capability IS live, under `tortoise_events_poll` (registry "
-        "row: sdk_method=poll_events). The approved name differs, so a caller who reads "
-        "the approval record and calls `poll_events` over MCP gets not-found. Owner: "
-        "#13036 (rename), not a capability loss.",
-    ),
-    "link_entities": (
-        "tortoise_create_edge",
-        "SPLIT — the capability IS live, as two doors (`tortoise_create_edge` + "
-        "`tortoise_create_operator`) where the approval says one (`link_entities` "
-        "decides operator-vs-edge by the relation). Owner: #13036 (consolidate).",
-    ),
-    "delete_knowledge": (
-        "tortoise_delete",
-        "EXECUTED UNDER A KEPT NAME — owner ruling 2026-10-25 (#9660): *\"the absorbed "
-        "names stay retired-forward entries, not new siblings\"*, and the canonical row "
-        "18 is executed by keeping `tortoise_delete` and WIDENING what it deletes. So "
-        "the name difference is the RULING, not a gap: `delete_knowledge` is the target "
-        "name in the approval doc, `tortoise_delete` is the served door.",
-    ),
+    # ⛔ EMPTY ON PURPOSE, AND IT MUST STAY THAT WAY UNLESS THE REGISTRY SAYS OTHERWISE.
+    # Every entry this table ever held was a hand-typed ABSENCE that went stale — and each
+    # one made the probe publish MISSING, or drive a retired shim, for a door that was live
+    # the whole time:
+    #   * `get_historical_knowledge` — "no MCP tool binds it at this head" (it did; PASS now)
+    #   * `poll_events`             — drove the RETIRED `tortoise_events_poll` shim, whose own
+    #                                 registry row says it "retires FORWARD into
+    #                                 `tortoise_poll_events`" (live, PASS now)
+    #   * `link_entities`           — "SPLIT … the approval says one"; `tortoise_link_entities`
+    #                                 is live AND `bridge_table.DESTINATION` maps it to this
+    #                                 very target (PASS now)
+    #   * `delete_knowledge`        — "EXECUTED UNDER A KEPT NAME"; `tortoise_delete_knowledge`
+    #                                 is live too (driven now)
+    # The mechanism stays (a future name may genuinely have no same-named door), but the
+    # MECHANISM IS NOT THE EVIDENCE: `tests/test_13036_capstone_v2.py::
+    # test_the_no_live_door_table_is_bound_to_the_registry` now binds every entry to
+    # TOOL_REGISTRY, so a stale absence reds instead of publishing a false MISSING.
 }
 
 #: Live doors whose registry row says `http_policy=False`: the tenant transport refuses
@@ -562,9 +558,16 @@ def _tool_request(approved: str, door: str, s: dict):
             # had been sitting next to. A hand-typed absence is the same defect class as
             # the hand-typed "22/27 answered" above: nothing read the registry.
             {"point_id": s["claim"], "at_date": time.strftime("%Y-%m-%d", time.gmtime())},
-            lambda p: (isinstance(p, dict)
-                       and p.get("status") in {"found", "ambiguous", "absent"}
-                       and isinstance(p.get("found"), bool),
+            # ⛔ `found`, not `in {found, ambiguous, absent}`. The seed's claim IS live, so
+            # `absent` is the SDK's own "missing point / empty chain" answer (sdk.py:52077) —
+            # it reads NOTHING back, and the probe's own definition of PASS is "answered,
+            # seeded content readable back". Accepting it would let a range/date regression
+            # that returned `absent` for everything keep `answered: 24/28`, 0 MISSING and an
+            # empty `problems` — the same false-PASS class as the `journal unavailable`
+            # arm this file already fixed one row below.
+            lambda p: (isinstance(p, dict) and p.get("status") == "found"
+                       and p.get("found") is True
+                       and isinstance(p.get("valid_point"), dict),
                        f"status={((p or {}).get('status'))!r}"),
         ),
         "explore_connections": (
@@ -680,19 +683,24 @@ def _tool_request(approved: str, door: str, s: dict):
                        and bool(p.get("confirmation")),
                        f"no preview+token: {_shape_of(p)}"),
         ),
-        # ── the two approved names served under a DIFFERENT live door ────────
-        # Their rows are the evidence for the NAME MISMATCH / SPLIT notes in
-        # `NO_LIVE_DOOR`: the capability is measured, the approved spelling is not.
+        # ── the approved names served under a DIFFERENT live door ────────────
+        # Their rows are the evidence for the SPLIT/RULING notes in `NO_LIVE_DOOR`:
+        # the capability is measured, the approved spelling is not. `poll_events` used
+        # to sit here driving the RETIRED shim `tortoise_events_poll`; `tortoise_poll_events`
+        # is live and its registry row says the shim "retires FORWARD into this name", so
+        # that row is its own door now and no longer belongs in this group.
         "poll_events": (
             {},
             lambda p: (isinstance(p, dict) and bool(p.get("events")),
                        f"no events list: {_shape_of(p)}"),
         ),
         "link_entities": (
-            {"source_id": s["claim"], "target_id": s["object"],
-             "predicate": "produces"},
-            lambda p: (isinstance(p, dict) and (p.get("edge") or {}).get("relation") == "produces",
-                       f"no typed edge receipt: {_shape_of(p)}"),
+            # The LIVE door's own signature — `tortoise_link_entities(relation, from_id,
+            # to_id)`. The retired shim took `source_id/target_id/predicate`, and passing
+            # that shape here produced 5 pydantic validation errors and a FAIL row.
+            {"relation": "produces", "from_id": s["claim"], "to_id": s["object"]},
+            lambda p: (isinstance(p, dict) and bool(p.get("direct_edge") or p.get("created")),
+                       f"no typed-edge receipt: {_shape_of(p)}"),
         ),
     }
     return R[approved]
@@ -787,9 +795,15 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
         rows.append(Row(approved=approved, door=live, status=status_word,
                         latency_ms=ms, shape=_shape_of(payload), note=note,
                         payload=payload))
-        if approved == "delete_knowledge":
+        if approved == "delete_knowledge" and rows[-1].status == PASS:
             # the #9660 kept entry needs the preview-then-confirm pair; the row above is
             # the PREVIEW, so the confirmed half is driven explicitly.
+            #
+            # ⛔ `status == PASS` on purpose: corroborating a row that ALREADY failed
+            # overwrites its note, and did — an erroring door's row read "preview arm
+            # answered, but the follow-up create_entity issued no node id" instead of
+            # naming the error, which is a note about the WRONG call. A preview that did
+            # not pass has nothing to corroborate.
             made = door.call("tortoise_create_entity",
                              {"type": "point", "name": "Doomed probe claim."})[1]
             doomed = (made.get("node") or made).get("id") if isinstance(made, dict) else None
@@ -798,7 +812,9 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
                 rows[-1].note = ("preview arm answered, but the follow-up create_entity "
                                  f"issued no node id: {str(made)[:200]}")
                 continue
-            _st, preview, _ms = door.call("tortoise_delete",
+            # ⛔ `live`, not `tortoise_delete`: the approved name is driven on ITS door,
+            # and a preview on one door confirmed on another measures neither.
+            _st, preview, _ms = door.call(live,
                                           {"id": doomed, "dry_run": True})
             token = preview.get("confirmation") if isinstance(preview, dict) else None
             if token:
@@ -806,7 +822,7 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
                 # only corroborate it. An unconditional assignment let a PASS here mask a
                 # FAIL the preview alias had recorded (#14045 review, finding 2b).
                 prior = rows[-1].status
-                _st2, confirmed, ms2 = door.call("tortoise_delete",
+                _st2, confirmed, ms2 = door.call(live,
                                                 {"id": doomed, "confirmation": token})
                 deleted = (confirmed or {}).get("deleted") is True
                 # ⛔ THE READ-BACK IS THE CLAIM (#14045 review F5). This note used to say
