@@ -1541,7 +1541,13 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
             "allowance gate unavailable (fail-closed): team=%s error=%r",
             org_id, e)
         raise QuotaCheckError(
-            f"the allowance gate is unavailable ({type(e).__name__}: {e})") from e
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above.
+            "the allowance gate is unavailable - refusing rather than "
+            "checking a limit whose guard cannot be imported") from e
     # #13134: the gate RETURNS the cache-fold verdict it published (and still
     # sets the ContextVar for a fold in this context). Carrying it back is what
     # lets a door whose fold runs in ANOTHER context honour the verdict — see

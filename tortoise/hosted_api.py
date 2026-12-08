@@ -12213,9 +12213,15 @@ def _carry_allowances(org: dict, resource: str) -> dict:
             "allowance gate unavailable (fail-closed): team=%s "
             "resource=%s error=%r", org.get("org_id"), resource, e)
         raise QuotaCheckError(
-            f"the allowance gate could not be loaded "
-            f"({type(e).__name__}: {e}) — refusing rather than checking a "
-            f"limit whose guard cannot be imported") from e
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above,
+            # which is the same repair `allowance_gate.py`'s resolver arm carries.
+            "the allowance gate could not be loaded "
+            "— refusing rather than checking a "
+            "limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         return org
     return carry_resolved_allowances(org)
