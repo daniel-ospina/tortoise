@@ -60,34 +60,48 @@ catalogue — the same condition an agent is in when the tool list is loaded and
 nothing else. Queries go in batches (`--batch`, default 24) so one long list cannot
 degrade the tail by attention alone.
 
-## Measured (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions, 12 calls, 3m14s)
+## Measured — 3 graded runs (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions)
 
-| condition | easy | confusable | args ok | our tokens | our share |
+A single model run is **not** a point estimate: two runs of the SAME condition differed
+by up to 4 of 38 wordings. So the table below is three full runs of every condition
+(12 calls each, ~3.5 min per run), and it is read as a range, not a score.
+
+| condition | easy (of 24) | confusable (of 38) | args ok (of 62) | our tokens | share |
 |---|---|---|---|---|---|
-| long | 24/24 | 36/38 | 44/62 | 5,256 | 100% |
-| long + distractors | 24/24 | 37/38 | 47/62 | 5,256 | 93% |
-| short | 24/24 | 36/38 | 42/62 | 4,310 | 100% |
-| short + distractors | 24/24 | 36/38 | 44/62 | 4,310 | 92% |
+| long | 24, 24, 24 | 36, 38, 38 | 47, 47, 47 | 5,256 | 100% |
+| long + distractors | 24, 22, 24 | 37, 38, 35 | 45, 45, 44 | 5,256 | 93% |
+| short | 24, 24, 24 | 36, 38, 38 | 49, 44, 44 | 4,310 | 100% |
+| short + distractors | 24, 24, 24 | 36, 34, 36 | 44, 47, 44 | 4,310 | 92% |
 
-**The one sentence the numbers support:** trimming the how-to text costs nothing on
-tool choice — 36/38 both ways for 945 fewer tokens (5,256 → 4,310, −18%) — and the
-only tool-choice failures on the whole surface are one pair, `write_question` losing
-to `tortoise_choices`, the 28th tool that landed the day before this ran.
+**The one sentence the numbers support:** the how-to text is free to remove for tool
+CHOICE — `short` and `long` produce the *same* confusable scores run for run (36, 38,
+38 in both) for 945 fewer tokens (5,256 → 4,310, −18%) — while the surface's one
+reproducible selection defect is `tortoise_choices` absorbing intents that belong to
+`write_question` and `create_entity`.
 
-Three things worth stating plainly, because each one is a limit of the reading:
+What that sentence does **not** cover, stated because each is a limit of the reading:
 
-- **The distractor tax did not reproduce.** 37/38 with the 30 foreign tools against
-  36/38 without is **one wording** at n=38 — noise. This is an honest counter-result,
-  and it is consistent with the mixed evidence in the field (22 → 110 *distinct*
-  tools < 1 point). What the evidence says hurts is **overlap**, and the measured
-  failures are exactly that.
+- **Run-to-run variance is the size of most effects here.** The same condition moved
+  36 → 38 with nothing changed, so a "gain" of 1–2 wordings is not a finding. Only a
+  difference that holds across all three runs is read as one, and the only such
+  difference is `write_question` → `tortoise_choices`, which appears in **every** run
+  and on **every** one of its four wordings at least once.
+- **The distractor tax is small and near the floor.** 36.7 with the 30 foreign tools
+  against 37.3 without is one wording at n=38, and the no-distractor cell is itself
+  unstable (36–38). Honest reading: no tax reproduced at this n — consistent with the
+  mixed field evidence (22 → 110 *distinct* tools < 1 point; **overlap** is what hurts).
 - **The distractor set is a COUNT tax, not a MASS tax.** 58 tools offered, but only
   390 tokens of foreign context; three real servers would add ~14.5K. So the 93%/92%
-  "our share" here is an **upper bound** on our share in a real setup, where it would
-  be nearer 27%. The accuracy gap measures count, which is the axis the code changes.
-- **`args ok` moves 44 → 42 under the short variant** — two wordings. The argument
-  documentation *may* still be earning its place, and this n cannot say. Do not read
-  the short variant as licensed to delete it.
+  "our share" is an **upper bound** on our share in a real setup, where it is nearer
+  27%. This eval measures count because count is what we can change.
+- **`args ok` is noisy and does not separate the variants** (long 47/47/47 vs short
+  49/44/44). It is a key-presence proxy, not argument correctness. Do not read the
+  short variant as licensed to delete the argument documentation, and do not read it
+  as proven safe either.
+- **One failure is not a selection failure at all:** a run answered
+  `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the
+  model completed our verb-only name into a plausible noun. Recorded, not counted as
+  a cluster miss.
 
 ## The short variant is a projection, not the final wording
 
