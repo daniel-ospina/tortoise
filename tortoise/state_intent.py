@@ -1157,7 +1157,10 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #:
 #: ⛔ KEPT SHORT ON PURPOSE (#14203): the pairing of a phrasing with its status
 #: carries the whole argument, and the reasoning lives in this module's prose,
-#: which costs a caller nothing. The length is pinned by a test.
+#: which costs a caller nothing. ⚠️ Its LENGTH is no longer pinned — it left the
+#: description (#15521), so what a test pins now is that :data:`ROUTING_DOC` publishes
+#: it verbatim and that the DESCRIPTION stays inside its 250-token budget. Adding rows
+#: here costs a reader of the page, not every caller of the tool.
 ROUTING_NOTE = """\
 \u26d4 WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An ENDING question
 is answered from the ended records only when the ending word IS the question's own
@@ -1226,7 +1229,11 @@ ROUTING_DOC = "docs/ax/state-question-routing.md"
 #:
 #: ⛔ It ships the DOC PATH rather than pointing at "the skill" by name because a
 #: path is checkable: the test resolves it and reads the file, and the skill's own
-#: link is pinned against the same value.
+#: link is pinned against the same value. ⚠️ STATED RESIDUAL: the path is
+#: REPO-relative, and `docs/` is not shipped in the wheel (`pyproject.toml`'s
+#: package-data carries one `docs/` file), so an SDK consumer with no checkout
+#: reaches the page through the skill's absolute GitHub URL rather than by resolving
+#: this constant — which is why the pointer names the skill too.
 ROUTING_POINTER = (
     "\u26d4 ENDING/state questions (\"what ended\") answer from the ended "
     "population only in mode='hybrid', and only for the wordings in "

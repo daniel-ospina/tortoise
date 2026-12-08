@@ -2068,9 +2068,10 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
     * the pointer names a page that does not carry the note, or a skill that does not
       link the page — a dangling pointer, which is worse than the verbose version.
 
-    ⛔ The BUDGET is now the #15521 target (≤250 tokens ≈ 1,000 chars), not the 4,096
-    client cutoff: the cost is paid per call, so the number is a product number, not a
-    formatting preference.
+    ⛔ The BUDGET is now the #15521 target (≤250 tokens = ≤1,000 chars at chars/4), not
+    the 4,096 client cutoff: the cost is paid per call, so the number is a product
+    number, not a formatting preference — and the pin is the number the issue states,
+    not a looser round figure around it, so it cannot drift 6 tokens upward unnoticed.
     """
     from pathlib import Path
 
@@ -2098,9 +2099,10 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
     assert ROUTING_DOC in served, (
         f"the description does not name {ROUTING_DOC!r} — the pointer has to say "
         "where the wordings live or it is an unexplained warning")
-    assert len(served) <= 1024, (
-        f"the served description is {len(served)} chars (~{len(served) // 4} tokens) "
-        "and the #15521 target is ≤250 tokens; selection fits, how-to does not")
+    assert len(served) <= 1000, (
+        f"the served description is {len(served)} chars (~{len(served) / 4:.1f} tokens) "
+        "and the #15521 target is ≤250 tokens, which at chars/4 is ≤1,000 chars — the "
+        "pin is the claim, not a looser round number around it")
 
     # ⛔ The MOVE, not a deletion: the page the description names must carry the note,
     # whitespace-normalised (the page is markdown; the constant is a python string).

@@ -1615,16 +1615,16 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_search_knowledge",
         id="surface.search_knowledge",
         description="Find things by text — ONE search door (#4282 row 3). mode selects "
-                    "the question: hybrid (default) = meaning-ranked RRF of full-text + "
-                    "vector + structural, EP-annotated (omit query, set kind to enumerate "
-                    "a kind); full_text = exact pointKind/property match, NO ranking, "
+                    "the question: hybrid (default) = meaning-ranked RRF fusion, EP-annotated "
+                    "(omit query + set kind to enumerate); full_text = exact "
+                    "pointKind/property match, NO ranking, "
                     "paged over a total order, returns {results,total,hasMore} "
-                    "(`query` refused here); "
-                    "tag = Points reachable through one Tag (full scan, sliced); "
-                    "sessions = indexed agent sessions "
+                    "(`query` refused); "
+                    "tag = Points reachable through one Tag, sliced from a full scan — a "
+                    "walked page is APPROXIMATE; sessions = indexed agent sessions "
                     "(agent/topics/after/before); entry_points = query → matching "
                     "entities; issue_insight = 'more in the graph' for a would-be issue "
-                    "(title/body/repo) — call BEFORE filing. One known id → "
+                    "(title/body/repo); call before filing. One known id → "
                     "tortoise_get_entity.\n\n"
                     # ⛔ #15521: the how-to left this description. The state-question routing
                     # note (#14033) is ~832 of the ~1,019 tokens this row used to spend, and a
