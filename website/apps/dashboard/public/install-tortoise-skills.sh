@@ -94,7 +94,7 @@ SKILLS=(how-to-use-tortoise tortoise-decide tortoise-file-finding)
 
 usage() {
   cat <<'HELP'
-Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi
+Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes
 
 Installs the official Tortoise skills into the harness's skills directory:
   claude -> .claude/skills    (project)
@@ -103,6 +103,9 @@ Installs the official Tortoise skills into the harness's skills directory:
                                        installer writes the project root only)
   cursor -> .cursor/skills   (project)
   pi     -> ~/.pi/agent/skills (personal)
+  hermes -> $HERMES_HOME/skills (personal; default ~/.hermes/skills — the
+            agent's "primary directory and source of truth", docs
+            user-guide/features/skills)
 
 Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <harness>
 HELP
@@ -120,7 +123,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HARNESS" ]; then
-  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi" >&2
+  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes" >&2
   exit 2
 fi
 
@@ -129,7 +132,13 @@ case "$HARNESS" in
   codex)  DEST=".agents/skills" ;;
   cursor) DEST=".cursor/skills" ;;
   pi)     DEST="$HOME/.pi/agent/skills" ;;
-  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi)" >&2; exit 2 ;;
+  # #15545: Hermes keeps its whole state tree under $HERMES_HOME (default
+  # ~/.hermes) and reads skills from <that>/skills — "the primary directory and
+  # source of truth" (docs user-guide/features/skills). Resolved the same way the
+  # rest of our Hermes surface resolves it (HERMES_HOME, else ~/.hermes), so a
+  # relocated home does not get a silent second copy under $HOME.
+  hermes) DEST="${HERMES_HOME:-$HOME/.hermes}/skills" ;;
+  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes)" >&2; exit 2 ;;
 esac
 
 echo "Installing Tortoise skills (${SKILLS_VERSION}) into: $DEST"

@@ -273,6 +273,21 @@ test('DE2E-5: the RENDERED self-install prompts carry the MCP URL and the skill 
     assert.match(text, /https:\/\/api\.premiselabs\.co\/mcp\/?/, `${h}: rendered prompt names the MCP URL`)
     assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
   }
+  // ⛔ AND THE INSTALLER MUST ACCEPT EVERY HARNESS THE PROMPT SENDS IT (#15545
+  // review): the assertion above only proved the prompt NAMES the installer. A
+  // harness can be added to the tables — hermes was — and the script still exits
+  // 2 with "Unknown harness" for it, so the one step the prompt just handed the
+  // agent fails, installs nothing, and the agent moves on to verify. The script's
+  // accepted set is READ from its `case "$HARNESS"` arms, so a harness added to
+  // the tables cannot silently fall out of it again.
+  const installer = readFileSync(
+    new URL('../public/install-tortoise-skills.sh', import.meta.url), 'utf8')
+  const arms = new Set([...installer.matchAll(/^\s{2}([a-z|]+)\)\s+DEST=/gm)]
+    .flatMap((m) => m[1].split('|')))
+  assert.ok(arms.size >= 4, `the installer's harness arms were not parsed: ${[...arms]}`)
+  assert.deepEqual([...arms].sort(), [...HARNESS_SELF_INSTALL].sort(),
+    'every leaf whose prompt says "install the Tortoise skills" must be an arm of the '
+    + 'installer that does it — otherwise the copied step exits 2 and installs nothing')
 })
 
 test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause is 7 harnesses, not 4', () => {

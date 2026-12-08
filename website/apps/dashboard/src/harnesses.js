@@ -707,7 +707,9 @@ cp <path-to-tortoise>/tortoise/openclaw-plugin/package.json ~/.openclaw/extensio
 // source of truth is THIS repo (github.com/daniel-ospina/tortoise): the file
 // website/apps/dashboard/public/install-tortoise-skills.sh, emitted to dist/
 // by the vite build. Installs the 3 core skills into the harness's project-
-// scoped skills dir (personal for Pi). Appended to each harness's copy.
+// scoped skills dir (personal for Pi and Hermes, whose skills live in
+// $HERMES_HOME/skills — the agent's own source of truth). Appended to each
+// harness's copy.
 // #9660: it is a literal (a guard reads it as one) but it must still be on
 // SERVED_SKILLS_ORIGIN — pinned by harnesses.test.js, so the origin cannot
 // fork into two hosts here.

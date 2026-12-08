@@ -19,7 +19,7 @@ allowed-tools: read write bash
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
 > connect command — and is never copied into a harness's skills namespace. The skill
 > installer ships the three reusable capabilities only (`how-to-use-tortoise`,
-> `tortoise-decide`, `tortoise-file-finding`); reach across all six harnesses comes
+> `tortoise-decide`, `tortoise-file-finding`); reach across all seven harnesses comes
 > from reading this document, not from a local install.
 
 # Tortoise Onboarding — install and connect your agent
@@ -424,10 +424,15 @@ Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
 are written by the product's own installer, so prefer it over hand-editing:
 
 ```bash
-# Writes mcp_servers.tortoise (auth: oauth by default), the plugin at
-# $HERMES_HOME/plugins/tortoise-volunteer/, and the skills:
+# Writes mcp_servers.tortoise (auth: oauth by default) and the plugin at
+# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
+# It does NOT install the reusable skills; that is the step below.
 export TORTOISE_API_KEY=tt_YOUR_KEY
 tortoise install hermes --api-key "$TORTOISE_API_KEY"
+# The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
+# "primary directory and source of truth" for skills, docs
+# user-guide/features/skills):
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
 # Capture alone (the MCP entry stays exactly as it is):
 tortoise record on --harness hermes
 ```
@@ -790,7 +795,7 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 
 ## 4. Verify, then checkpoint harness-connected
 
-1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 6 harnesses
+1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 7 harnesses
    once connected). It must report the graph reachable — `status: "ok"` with a
    `graph_size`. ⛔ It does **not** name the organization (the payload has no org
    key at all), so "it must report your org" is a criterion this call can never
@@ -1097,7 +1102,7 @@ connect** — turning issues off never disconnects GitHub for documents (the
   step's turn.
 - **Decide** — when the user makes a real decision, run the generic
   MCP-tool decide protocol below. It requires NO local skill file (works on
-  all 6 harnesses); the local `tortoise-decide` skill is a convenience, not
+  all 7 harnesses); the local `tortoise-decide` skill is a convenience, not
   a prerequisite.
 - **Capture disclosure** — see the copy contract in section 8 (fired at the
   user's first capture, not during install).

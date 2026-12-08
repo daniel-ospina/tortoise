@@ -15,7 +15,7 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
@@ -9814,11 +9814,23 @@ function claimIntentInFlight() {
                       // session that wrote the MCP config — before any restart
                       // could load the server. `codexDesktop` stays single-block:
                       // it is a human TOML paste with no agent-facing verify.
-                      const agentDriven2Step = ['pi', 'cursor', 'claude', 'codex']
+                      // ⛔ THE LIST IS DERIVED, NOT RETYPED (#15545 review). It
+                      // used to be a literal here, so Hermes — added to every
+                      // table in harnesses.js — was in none of the three
+                      // `procedure` branches and reached the final keyed arm with
+                      // `procedure === null`: a numbered "Set on Hermes" heading
+                      // with NOTHING under it, and no way to reach the prompt this
+                      // same change wrote. `HARNESS_SELF_INSTALL` is exactly "the
+                      // leaves the agent installs for you", which is the set that
+                      // takes the two-block handshake; `codexDesktop` and the
+                      // teach-human leaves are absent from both, by construction.
+                      // A harness added to the tables can no longer fall out of
+                      // this page.
+                      const agentDriven2Step = HARNESS_SELF_INSTALL
                       // #2710: pills are pure display-mode toggles — they must
                       // never queue the shared create modal (it renders only in
                       // the dashboard tree, so it would pop after exit).
-                      const keyModeToggleable = ['pi', 'cursor', 'claude', 'codex'].includes(leaf)
+                      const keyModeToggleable = agentDriven2Step.includes(leaf)
                       /* #2756 (code-review P1): the Codex DESKTOP surface embeds
                          the key in the config block by construction, so there is
                          no separate key row there. Manual harnesses (no mode
