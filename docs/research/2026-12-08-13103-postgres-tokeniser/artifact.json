@@ -1,8 +1,8 @@
 {
  "arms": {
   "falkordb/tokens_off": {
-   "arm": "falkordb_tfidf",
-   "elapsed_s": 1.9,
+   "arm": "falkordb_tfidf[off]",
+   "elapsed_s": 2.3,
    "engine": "FalkorDB db.idx.fulltext.queryNodes (RediSearch TF-IDF scorer; index created with no OPTIONS)",
    "identifier_fixture": {
     "PASS": false,
@@ -63,7 +63,7 @@
    },
    "index_numDocuments": 300,
    "index_wait_s": 0.0,
-   "ms_per_query": 1.6,
+   "ms_per_query": 1.88,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -431,8 +431,8 @@
    }
   },
   "falkordb/tokens_on": {
-   "arm": "falkordb_tfidf",
-   "elapsed_s": 2.0,
+   "arm": "falkordb_tfidf[on]",
+   "elapsed_s": 2.4,
    "engine": "FalkorDB db.idx.fulltext.queryNodes (RediSearch TF-IDF scorer; index created with no OPTIONS)",
    "identifier_fixture": {
     "PASS": true,
@@ -493,7 +493,7 @@
    },
    "index_numDocuments": 300,
    "index_wait_s": 0.0,
-   "ms_per_query": 1.64,
+   "ms_per_query": 1.97,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -862,7 +862,7 @@
   },
   "pg/native": {
    "arm": "postgres_bm25/native",
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.4,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": true,
@@ -921,7 +921,7 @@
      }
     ]
    },
-   "ms_per_query": 1.08,
+   "ms_per_query": 1.17,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -1289,7 +1289,7 @@
    }
   },
   "pg/tokens_off": {
-   "arm": "postgres_bm25/tokens",
+   "arm": "postgres_bm25/tokens[off]",
    "degenerate_ids": [
     "m3-000000",
     "m3-000003",
@@ -1419,7 +1419,7 @@
     "m3-000296"
    ],
    "degenerate_n": 126,
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.4,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": false,
@@ -1478,7 +1478,7 @@
      }
     ]
    },
-   "ms_per_query": 1.1,
+   "ms_per_query": 1.17,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -1846,7 +1846,7 @@
    }
   },
   "pg/tokens_on": {
-   "arm": "postgres_bm25/tokens",
+   "arm": "postgres_bm25/tokens[on]",
    "degenerate_ids": [
     "m3-000000",
     "m3-000003",
@@ -1975,7 +1975,7 @@
     "m3-000296"
    ],
    "degenerate_n": 125,
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.5,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": true,
@@ -2034,7 +2034,7 @@
      }
     ]
    },
-   "ms_per_query": 1.11,
+   "ms_per_query": 1.21,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -2403,9 +2403,156 @@
   }
  },
  "comparisons": {
+  "TOKENS-CONTROLLED__falkordb/tokens_off__vs__pg/tokens_off": {
+   "a": "falkordb_tfidf[off]",
+   "b": "postgres_bm25/tokens[off]",
+   "excluded_degenerate": 125,
+   "k10": {
+    "a_recall": 0.5829,
+    "b_recall": 0.5829,
+    "both": 102,
+    "delta_pts": 0.0,
+    "discordant": 0,
+    "mcnemar_p_two_sided": 1.0,
+    "only_a": 0,
+    "only_b": 0
+   },
+   "k15": {
+    "a_recall": 0.5886,
+    "b_recall": 0.5886,
+    "both": 103,
+    "delta_pts": 0.0,
+    "discordant": 0,
+    "mcnemar_p_two_sided": 1.0,
+    "only_a": 0,
+    "only_b": 0
+   },
+   "k3": {
+    "a_recall": 0.52,
+    "b_recall": 0.5314,
+    "both": 88,
+    "delta_pts": 1.14,
+    "discordant": 8,
+    "mcnemar_p_two_sided": 0.72656,
+    "only_a": 3,
+    "only_b": 5
+   },
+   "k5": {
+    "a_recall": 0.56,
+    "b_recall": 0.5486,
+    "both": 96,
+    "delta_pts": -1.14,
+    "discordant": 2,
+    "mcnemar_p_two_sided": 0.5,
+    "only_a": 2,
+    "only_b": 0
+   },
+   "n": 175,
+   "note": "restricted to the rows where OUR term builder ran; on a degenerate query both Postgres arms send the raw query, so the full-population delta is diluted by rows on which the two arms are one arm",
+   "paired": true,
+   "population_ids_identical": true
+  },
+  "TOKENS-CONTROLLED__falkordb/tokens_on__vs__pg/native": {
+   "a": "falkordb_tfidf[on]",
+   "b": "postgres_bm25/native",
+   "excluded_degenerate": 125,
+   "k10": {
+    "a_recall": 1.0,
+    "b_recall": 1.0,
+    "both": 175,
+    "delta_pts": 0.0,
+    "discordant": 0,
+    "mcnemar_p_two_sided": 1.0,
+    "only_a": 0,
+    "only_b": 0
+   },
+   "k15": {
+    "a_recall": 1.0,
+    "b_recall": 1.0,
+    "both": 175,
+    "delta_pts": 0.0,
+    "discordant": 0,
+    "mcnemar_p_two_sided": 1.0,
+    "only_a": 0,
+    "only_b": 0
+   },
+   "k3": {
+    "a_recall": 0.9486,
+    "b_recall": 0.9371,
+    "both": 155,
+    "delta_pts": -1.14,
+    "discordant": 20,
+    "mcnemar_p_two_sided": 0.8238,
+    "only_a": 11,
+    "only_b": 9
+   },
+   "k5": {
+    "a_recall": 0.9943,
+    "b_recall": 0.9714,
+    "both": 169,
+    "delta_pts": -2.29,
+    "discordant": 6,
+    "mcnemar_p_two_sided": 0.21875,
+    "only_a": 5,
+    "only_b": 1
+   },
+   "n": 175,
+   "note": "restricted to the rows where OUR term builder ran; on a degenerate query both Postgres arms send the raw query, so the full-population delta is diluted by rows on which the two arms are one arm",
+   "paired": true,
+   "population_ids_identical": true
+  },
+  "TOKENS-CONTROLLED__falkordb/tokens_on__vs__pg/tokens_on": {
+   "a": "falkordb_tfidf[on]",
+   "b": "postgres_bm25/tokens[on]",
+   "excluded_degenerate": 125,
+   "k10": {
+    "a_recall": 1.0,
+    "b_recall": 0.9886,
+    "both": 173,
+    "delta_pts": -1.14,
+    "discordant": 2,
+    "mcnemar_p_two_sided": 0.5,
+    "only_a": 2,
+    "only_b": 0
+   },
+   "k15": {
+    "a_recall": 1.0,
+    "b_recall": 1.0,
+    "both": 175,
+    "delta_pts": 0.0,
+    "discordant": 0,
+    "mcnemar_p_two_sided": 1.0,
+    "only_a": 0,
+    "only_b": 0
+   },
+   "k3": {
+    "a_recall": 0.9486,
+    "b_recall": 0.9143,
+    "both": 151,
+    "delta_pts": -3.43,
+    "discordant": 24,
+    "mcnemar_p_two_sided": 0.30746,
+    "only_a": 15,
+    "only_b": 9
+   },
+   "k5": {
+    "a_recall": 0.9943,
+    "b_recall": 0.9486,
+    "both": 165,
+    "delta_pts": -4.57,
+    "discordant": 10,
+    "mcnemar_p_two_sided": 0.02148,
+    "only_a": 9,
+    "only_b": 1
+   },
+   "n": 175,
+   "note": "restricted to the rows where OUR term builder ran; on a degenerate query both Postgres arms send the raw query, so the full-population delta is diluted by rows on which the two arms are one arm",
+   "paired": true,
+   "population_ids_identical": true
+  },
   "falkordb/tokens_off__vs__falkordb/tokens_on": {
-   "a": "falkordb_tfidf",
-   "b": "falkordb_tfidf",
+   "a": "falkordb_tfidf[off]",
+   "b": "falkordb_tfidf[on]",
    "k10": {
     "a_recall": 0.7567,
     "b_recall": 1.0,
@@ -2450,8 +2597,8 @@
    "population_ids_identical": true
   },
   "falkordb/tokens_off__vs__pg/tokens_off": {
-   "a": "falkordb_tfidf",
-   "b": "postgres_bm25/tokens",
+   "a": "falkordb_tfidf[off]",
+   "b": "postgres_bm25/tokens[off]",
    "k10": {
     "a_recall": 0.7567,
     "b_recall": 0.7567,
@@ -2496,8 +2643,8 @@
    "population_ids_identical": true
   },
   "falkordb/tokens_on__vs__pg/tokens_on": {
-   "a": "falkordb_tfidf",
-   "b": "postgres_bm25/tokens",
+   "a": "falkordb_tfidf[on]",
+   "b": "postgres_bm25/tokens[on]",
    "k10": {
     "a_recall": 1.0,
     "b_recall": 0.9933,
@@ -2542,7 +2689,7 @@
    "population_ids_identical": true
   },
   "pg/tokens_off__vs__pg/native": {
-   "a": "postgres_bm25/tokens",
+   "a": "postgres_bm25/tokens[off]",
    "b": "postgres_bm25/native",
    "k10": {
     "a_recall": 0.7567,
@@ -2588,8 +2735,8 @@
    "population_ids_identical": true
   },
   "pg/tokens_off__vs__pg/tokens_on": {
-   "a": "postgres_bm25/tokens",
-   "b": "postgres_bm25/tokens",
+   "a": "postgres_bm25/tokens[off]",
+   "b": "postgres_bm25/tokens[on]",
    "k10": {
     "a_recall": 0.7567,
     "b_recall": 0.9933,
@@ -2634,7 +2781,7 @@
    "population_ids_identical": true
   },
   "pg/tokens_on__vs__pg/native": {
-   "a": "postgres_bm25/tokens",
+   "a": "postgres_bm25/tokens[on]",
    "b": "postgres_bm25/native",
    "k10": {
     "a_recall": 0.9933,
@@ -2680,6 +2827,14 @@
    "population_ids_identical": true
   }
  },
+ "degenerate_control_break": {
+  "meaning": "on these rows `arm_terms` sends the RAW sanitised query (no term list of ours exists), which is verbatim the `native` arm \u2014 so they are ONE arm and the full-population delta is diluted by them",
+  "of": 300,
+  "rank_identical_between_pg_tokens_and_pg_native": 125,
+  "rows": 125,
+  "verified": true,
+  "why_it_matters": "M3 declared this same break and published the restricted figure beside the full one; this lane does too, and the restricted number is the honest one"
+ },
  "instrument": "tools/m3_fts_leg_recall.py \u2014 arm_falkordb and arm_postgres imported verbatim; no arm is re-implemented",
  "issue": "#13103",
  "ks": [
@@ -2689,7 +2844,7 @@
   15
  ],
  "measure": "does Postgres text search hold the shipped recall when fed OUR tokeniser? (the quality half of the M4 fulltext-index trade-off)",
- "measured_at": "2026-12-08T11:27:53Z",
+ "measured_at": "2026-12-08T11:43:26Z",
  "metric": "recall@k of the FTS leg in isolation, paired by population id",
  "native_switch_independence": {
   "identical_rank_maps_across_both_passes": true,

@@ -85,6 +85,12 @@ HOW TO RUN
     uv run python docs/research/2026-12-08-13103-postgres-tokeniser/probe.py \\
         run --pg-dsn 'host=127.0.0.1 port=16550 dbname=m3 user=postgres password=pg'
 
+⛔ ``uv sync --all-extras`` FIRST: ``arm_postgres`` does a bare ``import
+psycopg2``, which is the ``postgres`` extra (``pyproject.toml``) and is NOT in
+the default env — the recipe above raises ``ModuleNotFoundError`` without it.
+Do NOT write ``uv sync --extra postgres``: an explicit ``--extra`` is EXACT and
+silently removes ``embeddings``/``parity`` (``AGENTS.md``).
+
 Writes ``artifact.json`` beside this file and prints the table.
 """
 from __future__ import annotations
@@ -264,6 +270,13 @@ def run(args: argparse.Namespace) -> int:
             art["arms"][name] = m3.arm_falkordb(
                 rows, graph, args.namespace, ks)
             art["arms"][name]["switch"] = "on" if on else "off"
+            # ⛔ `_summarise` labels the arm `falkordb_tfidf` for BOTH switch
+            # states, so `compare()` — which copies `a["arm"]` — would write a
+            # comparison that self-describes as "falkordb_tfidf vs
+            # falkordb_tfidf" and leave the switch recoverable only from the
+            # dict key. Relabel so the artifact says which arm is which.
+            art["arms"][name]["arm"] = (
+                f"falkordb_tfidf[{art['arms'][name]['switch']}]")
 
     # ── Postgres: our term list, both switch states, plus its own analyser ───
     if args.arm in ("both", "postgres"):
@@ -275,6 +288,11 @@ def run(args: argparse.Namespace) -> int:
             pg = m3.arm_postgres(rows, args.pg_dsn, ks)
             art["arms"][f"pg/tokens_{label}"] = pg["tokens"]
             art["arms"][f"pg/tokens_{label}"]["switch"] = label
+            # Same relabel as the graph arms: two switch states share the
+            # `postgres_bm25/tokens` label, which would make the comparison
+            # read "… vs …" with no way to tell the states apart but the key.
+            art["arms"][f"pg/tokens_{label}"]["arm"] = (
+                f"postgres_bm25/tokens[{label}]")
             # native is switch-INDEPENDENT by construction (it sends the raw
             # query, never `production_terms`). Recording it from both passes
             # and comparing the rank maps is the self-check that says so — a
@@ -309,6 +327,71 @@ def run(args: argparse.Namespace) -> int:
     cmp("pg/tokens_off", "pg/tokens_on")                  # what the `_` repair buys IN PG
     cmp("falkordb/tokens_on", "pg/tokens_on")             # ⭐ the question
     cmp("pg/tokens_on", "pg/native")                      # what our tokeniser still costs
+
+    # ── the TOKENS-CONTROLLED subset ─────────────────────────────────────────
+    # ⛔ THE DECLARED BREAK IN THE CONTROL, and it must be reported rather than
+    # buried: on a DEGENERATE query `arm_terms` sends the RAW sanitised text
+    # because there is no term list of ours to hand over — which is verbatim the
+    # `native` arm. Measured on this population: 125 of `pg/tokens_on`'s 300 rows
+    # are degenerate, and their rank maps are IDENTICAL to `pg/native`'s. So the
+    # full-population delta is diluted by 125 rows on which the two arms are one
+    # arm, and the number that answers the question is the one restricted to the
+    # rows where our tokeniser actually ran. M3 declared this same break and
+    # published its restricted figure beside the full one; so does this lane.
+    def restricted(a: str, b: str) -> None:
+        if a not in art["arms"] or b not in art["arms"]:
+            return
+        deg = {row["id"] for row in rows
+               if m3.arm_terms(m3._sanitise(row["name"]))[1]}
+        keep = {row["id"] for row in rows} - deg
+        ra = dict(art["arms"][a], ranks={
+            i: v for i, v in art["arms"][a]["ranks"].items() if i in keep})
+        rb = dict(art["arms"][b], ranks={
+            i: v for i, v in art["arms"][b]["ranks"].items() if i in keep})
+        out = m3.compare(ra, rb, ks)
+        out["n"] = len(keep)
+        out["excluded_degenerate"] = len(deg)
+        out["note"] = ("restricted to the rows where OUR term builder ran; on a "
+                       "degenerate query both Postgres arms send the raw "
+                       "query, so the full-population delta is diluted by "
+                       "rows on which the two arms are one arm")
+        art["comparisons"][f"TOKENS-CONTROLLED__{a}__vs__{b}"] = out
+
+    # The break is ASSERTED rather than merely described: if a degenerate row's
+    # rank ever differed between the two Postgres arms, then those rows would
+    # NOT be one arm and the restricted figure below would be discarding real
+    # signal. Refuse instead of publishing a dilution that is not there.
+    if "pg/tokens_on" in art["arms"] and "pg/native" in art["arms"]:
+        _deg = {r["id"] for r in rows
+                if m3.arm_terms(m3._sanitise(r["name"]))[1]}
+        _t = art["arms"]["pg/tokens_on"]["ranks"]
+        _n = art["arms"]["pg/native"]["ranks"]
+        _same = sum(1 for i in _deg if _t.get(i) == _n.get(i))
+        art["degenerate_control_break"] = {
+            "rows": len(_deg),
+            "of": len(rows),
+            "rank_identical_between_pg_tokens_and_pg_native": _same,
+            "verified": _same == len(_deg),
+            "meaning": ("on these rows `arm_terms` sends the RAW sanitised "
+                        "query (no term list of ours exists), which is "
+                        "verbatim the `native` arm — so they are ONE arm and "
+                        "the full-population delta is diluted by them"),
+            "why_it_matters": ("M3 declared this same break and published the "
+                               "restricted figure beside the full one; this "
+                               "lane does too, and the restricted number is "
+                               "the honest one"),
+        }
+        if _same != len(_deg):
+            raise SystemExit(
+                f"REFUSED: {len(_deg) - _same} of {len(_deg)} degenerate rows "
+                f"differ in rank between pg/tokens_on and pg/native — those "
+                f"rows are then NOT the same arm and restricting them out "
+                f"would discard real signal. Re-derive the split before "
+                f"publishing a restricted comparison.")
+
+    restricted("falkordb/tokens_on", "pg/tokens_on")     # ⭐ the honest headline
+    restricted("falkordb/tokens_on", "pg/native")        # the same, vs the ceiling
+    restricted("falkordb/tokens_off", "pg/tokens_off")   # cross-store, both broken
 
     # ── the verdict, in the brief's own terms ────────────────────────────────
     def recall(arm: str) -> float | None:
