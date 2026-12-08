@@ -118,6 +118,9 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     proc = _run("--transport", "pi", path_prefix=off_by_one.parent)
     assert proc.returncode != 0, f"dropped answers exited 0:\n{proc.stdout}"
     assert "INCOMPLETE" in proc.stderr
+    # ⛔ No scored table on THIS shape either: round 3 measured it printing one
+    # (`long 0/24 … 2/38`), and a caller capturing stdout quotes the table, not the code.
+    assert "/24" not in proc.stdout, f"a misaligned transport still printed a scored table:\n{proc.stdout}"
     # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
     # lands in range), so a positive count proves this ran the misalignment path. Zero would
     # mean the fake saw no requests — the vacuity this assertion exists to catch.

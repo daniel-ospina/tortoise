@@ -353,10 +353,20 @@ def render(report: dict) -> str:
             f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}" for n in C.CLUSTERS))
     short_ = [k for k, b in report["conditions"].items() if b["answered"] < b["expected"]]
     if short_:
-        out += ["", f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked "
-                    f"(see `answered`/`malformed` per condition). A cell short of trials under-reports "
-                    f"because the model did not answer, NOT because the surface missed: re-run before "
-                    f"quoting anything above."]
+        # ⛔ NO SCORED TABLE, on either shape. Round 3 measured the misaligned case still
+        # printing one (`long 0/24 … 2/38`, `args ok 0/62`) with only an exit code and a line
+        # at the foot distinguishing it from a measurement — and a caller that captures
+        # stdout quotes the table, not the exit code. A cell short of trials under-reports
+        # because the model did not answer, NOT because the surface missed.
+        gaps = {k: (b["answered"], b["expected"]) for k, b in report["conditions"].items()}
+        bad = {k: b["malformed"] for k, b in report["conditions"].items() if b["malformed"]}
+        return "\n".join([
+            f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked, so no "
+            "scored table is printed:",
+            f"   answered/expected: {gaps}",
+            (f"   malformed answers: {bad}" if bad else "   malformed answers: none"),
+            "A cell short of trials under-reports because the model did not answer, NOT "
+            "because the surface missed. Re-run before quoting anything."])
     seen, misses = set(), []
     for b in report["conditions"].values():
         for band in ("easy", "confusable"):

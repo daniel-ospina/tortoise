@@ -23,8 +23,10 @@ python3 evals/mcp-selection/run.py --json > r.json
 `uv run pytest tests/test_mcp_selection_eval.py -q` gates the table itself (labels
 name live tools, every item has ≥2 wordings, the distractor set is fixed, and the
 scorer **can** report a miss), and it holds the one guard an instrument must have: a
-transport that fails or misaligns its indices exits non-zero instead of printing a
-table of zeros. No model call, so it is safe on every PR.
+transport that fails or misaligns its indices exits non-zero and prints **no scored
+table** — only the `⛔ INCOMPLETE` line and its `answered`/`expected` counts, because a
+table of near-zeros is indistinguishable from a surface that missed. No model call, so
+it is safe on every PR.
 
 ## The four comparisons
 
