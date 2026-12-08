@@ -859,13 +859,20 @@ def _write(path: Path, text: str, *, mode: int | None = None) -> None:
         file_mode = target.stat().st_mode & 0o777
     except OSError:
         file_mode = mode if mode is not None else 0o644
-    if mode is not None and file_mode:
+    if mode is not None:
         # ⛔ A NUMERIC `min` IS NOT A BIT INTERSECTION. `min(0o444, 0o600)` is `0o444`
         # — so a stale 0444 `.env` kept its group/world READ bits WHILE a live `tt_`
         # key was written into it, at rc 0 with no warning, against this function's
         # own "a secret is never left wider than ``mode``". Intersecting can only
         # narrow: 0644/0660/0755 → 0600, a deliberate 0400 stays 0400, 0444 → 0400.
-        file_mode &= mode
+        # ⛔ AND AN EMPTY INTERSECTION IS NOT "NO MODE": `0o000 & 0o600` is 0, and the
+        # `file_mode or 0o644` below then wrote a live `tt_` key WORLD-READABLE — the
+        # one outcome this promise forbids. Reachable whenever the READ succeeded on
+        # a file whose owner bits are clear (root, or CAP_DAC_OVERRIDE, on a 0o000 or
+        # execute-only `.env`) — i.e. exactly when the file is somebody's credential.
+        # The empty case falls back to the CALLER's ``mode``: that is the ceiling, and
+        # the file's own mode is the floor, so this can still only narrow.
+        file_mode = (file_mode & mode) or mode
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".",
                                suffix=".tmp")
     try:

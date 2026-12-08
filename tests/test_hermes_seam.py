@@ -918,6 +918,33 @@ def test_the_mode_repair_sets_the_600_it_promises(tmp_path):
     assert "tt_rotated" in body and "OTHER=1" in body, body
 
 
+def test_an_empty_mode_intersection_uses_the_callers_mode_not_0644(tmp_path):
+    """`0o000 & 0o600` is 0 — and `0` used to select the 0o644 fallback.
+
+    ⛔ The old guard was `if mode is not None and file_mode:`, so a stale file at
+    `0o000` (or execute-only `0o100`) SKIPPED the intersection and reached
+    `os.chmod(tmp, file_mode or 0o644)` — writing a live `tt_` key WORLD-READABLE,
+    the one outcome this function promises against ("a secret is never left wider
+    than ``mode``"). Such a file is unreadable by its owner, so this arm is
+    reachable only when the read succeeded anyway (root, or CAP_DAC_OVERRIDE) —
+    which is exactly when the file is somebody's credential.
+
+    `_write` is driven directly, because `install_mcp_entry` must READ the file
+    first and cannot get past a 0o000 mode as an ordinary user.
+    """
+    from tortoise import hermes_config
+
+    target = tmp_path / "env"
+    target.write_text("OTHER=1\n")
+    target.chmod(0o000)
+    hermes_config._write(target, "OTHER=1\nMCP_TORTOISE_API_KEY=tt_live\n",
+                         mode=0o600)
+    got = target.stat().st_mode & 0o777
+    assert got == 0o600, oct(got)
+    assert not got & 0o077, f"a secret was left at {got:o} — group/world readable"
+    assert "tt_live" in target.read_text()
+
+
 def test_a_failed_config_write_reports_the_credential_that_did_land(tmp_path):
     """The config write is SECOND, so its failure is a PARTIAL install, not none.
 
