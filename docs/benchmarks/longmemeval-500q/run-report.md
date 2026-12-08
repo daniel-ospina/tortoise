@@ -53,7 +53,8 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > questions, `deterministic` ingest (**no belief layer**), judge
 > `deepseek-v4-pro` (not the official `gpt-4o-2024-08-06`), measured
 > 2026-10-25 at base `4c63488`. It is cited with date, base commit, judge,
-> staleness and its own §8.1 bias in
+> staleness and its own §8.1 **unexcluded empty-answer risk, direction
+> unknown** (#15550) in
 > `docs/benchmarks/comparison-systems.md` §0.1; every `PENDING` cell in
 > **this** report is unaffected by it.
 
