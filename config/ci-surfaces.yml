@@ -216,10 +216,13 @@ version: 1
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
-# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
-# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
-# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
-# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
+# `test_15147_surface.py` — this lane's own suite, and the ONE member this delta adds to the pool —
+# and the reverse is `[]`, so NOTHING retires. ⚠️ `test_15456_structural_prior_leg.py`, which an
+# earlier cut of this clause named here, is in BOTH pools (it arrived with `main`) and was never a
+# delta member — measured, not inferred. On `durations` this delta adds ONE key
+# (`test_15147_surface.py`, at the flat `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS has no
+# junit reading yet — a default is not a reading), so the keys-only-head and keys-only-main sets
+# are no longer both `[]`.
 # `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
 # `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
 # before this base — so none of them is this delta's, and none is quoted as a figure here.
@@ -17553,6 +17556,7 @@ durations:
   test_14924_nand_constraint.py: 11.0
   test_14984_certified_census.py: 0.1
   test_15147_decision_state_table.py: 0.1
+  test_15147_surface.py: 2.0  # new in #15147 (this PR); ⛔ THE ROW OPENED AT THE FLAT `DEFAULT_FAST_WEIGHT`, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on the `core` surface above puts it in `fast_pool()`, and the map's ENTRY RULE requires the row to EXIST (#3400/#4348) — a fast-surface file with no row packs at the default invisibly. What the weight covers: the module's `sdk` fixture builds a throwaway embedded FalkorDB per test, which a lane with `TORTOISE_DB_URI` redirects to that server; it collects URI-less, so it is NOT `uri_requiring`. No network, no model, no `gh`. ⛔ The CASE COUNT is deliberately not quoted as an input — this file gained cases across this PR's rounds, which is how a hand-written count re-stales (`tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it.
   test_15147_event_lifecycle.py: 5.0
   test_15251_security_baseline.py: 17.2
   test_3713_one_capture_producer.py: 0.5
