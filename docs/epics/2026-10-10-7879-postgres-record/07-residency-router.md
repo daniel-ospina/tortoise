@@ -134,7 +134,10 @@ router.
 **✅ The router's first node-naming production caller landed with `#15546`** — and
 it is NOT that point read: it is the TRAVERSAL door. `TortoiseSDK._recall_subgraph`'s
 seed resolution routes the seed through `residency_router.route_residency`
-(marker coalesced over `record_serve.ENTITY_UNION_LABELS`, `sufficient` unset) and
+(marker coalesced over `record_serve.ENTITY_UNION_LABELS` by
+`residency.combine_alternative_residency` — the labels are ALTERNATIVE addresses of
+ONE node, so the seed is hot when ANY of them is covered, where the composite rule
+would read `not-hot` on any partial declaration; `sufficient` unset) and
 repairs a `fetch-record` route with `record_serve.read_node`, so a seed the cache
 cannot see comes back as a NODE with its content, labelled `residency: "faulted-in"`,
 instead of an empty subgraph. ⛔ It does not consult `TORTOISE_RECORD_SERVE`: the
