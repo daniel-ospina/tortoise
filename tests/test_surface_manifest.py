@@ -3379,7 +3379,7 @@ def test_no_per_row_comment_quotes_a_stale_surface_count():
     )
 
     # Everything AFTER the header: the header is exempt BY DESIGN, because it quotes the
-    # owner's approved TARGET (27 MCP tools / 40 methods, read from
+    # owner's approved TARGET (28 MCP tools / 40 methods, read from
     # `docs/product/canonical-mcp-tools.md`), which is deliberately not this tree's count.
     body = MANIFEST.read_text(encoding="utf-8").split("manifest_version:", 1)[1]
     stale = _stale_surface_count_claims(body, live)
@@ -5704,9 +5704,15 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # ⛔ #14919: 28 -> 27, the approved target reached. `tortoise_ingest` was the LAST door
     # off the target and it left by the same ARCHIVE mechanism as the two above — but only
     # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
-    # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. Then
-    # #15540 registered the 28th door the owner approved on 2026-12-07 (`tortoise_choices`),
-    # so the approved target is 28 — and this assertion is not where that is decided.
+    # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
+    # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
+    # 28 − 1 = the approved 27.
+    # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
+    # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
+    # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so
+    # this is a target ADDITION: +1 with no retirement and no SDK movement, because it is
+    # served by the SDK's private `_choice_set_write` seam and the public count stays 39.
+    # The approved target is 28 — and this assertion is not where that is decided.
     #
     # ⛔ The `== 27` this assertion used to end with is GONE. It was a second copy of the
     # approved target, so every approved door demanded a hand edit HERE as well as where the
@@ -5723,9 +5729,9 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     #     `test_the_overrides_marker_names_the_same_target_in_every_copy`, so a re-cut moves
     #     the copies WITH the doc rather than after it;
     #   * compliance with the target is `tools/surface-target-check.py`, which reads the
-    #     canonical doc. That check is RED at this head (`live 28 != approved target 27`)
-    #     because the doc's PARSED target has not been re-cut yet — fixed by the open #15554,
-    #     not by a re-pin here.
+    #     canonical doc's PARSED target (`the MCP target count is 28` after the 2026-12-07
+    #     amendment), and `test_the_compliance_check_is_GREEN_at_the_reached_target` grades
+    #     that instrument.
     assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
@@ -5792,7 +5798,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". the target is DERIVED (never re-typed): if the surface drifts in EITHER direction,
+    "not red". The target is DERIVED (never re-typed): if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:

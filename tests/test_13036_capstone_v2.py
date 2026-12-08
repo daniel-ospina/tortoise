@@ -911,6 +911,11 @@ _DRIVEN_BY_TEST = (
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
     "tortoise_mine_knowledge_from_session",
+    # #15195's 28th door (#15540). Driven for a PAYLOAD, not a status:
+    # `TestWritesAreReadableBack::test_the_choices_door_writes_a_set_the_choices_read_lists_back`
+    # arms a journal for itself, drives the write, and reads the set back through
+    # `graph_overview(section='choices')` (#15571).
+    "tortoise_choices",
 )
 
 
@@ -1817,11 +1822,15 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
-    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which the
-    # same owner ruling approved and which IS served (28 live, `http_policy=True`) —
-    # `TestWritesAreReadableBack::test_choices_REFUSES_a_set_whose_membership_could_
-    # not_survive_a_rebuild` drives it over this transport. The browse arm below answers
-    # the landscape envelope through the org SDK; the door is the write half.
+    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
+    # the same owner ruling approved and which #15540 has since LANDED — the
+    # frozen surface says so: `config/surface-manifest.yml` carries its
+    # `tortoise_choices` row with `served: http` and `high_water_counts.tools: 28`
+    # (`docs/product/canonical-mcp-tools.md`'s amendment records the state BEFORE
+    # that change, so it is not the pointer for this). The browse arm below
+    # answers the landscape envelope through the org SDK; the door is the write
+    # half — `TestWritesAreReadableBack::test_choices_REFUSES_a_set_whose_
+    # membership_could_not_survive_a_rebuild` drives it over this transport.
     "choices": dict,
 }
 
@@ -2777,6 +2786,7 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         CANONICAL_DOC,
         ApprovalUnreadable,
         load_approved_tools,
+        mcp_target_count,
     )
 
     beta_text = BETA_DOC.read_text(encoding="utf-8")
@@ -2796,17 +2806,17 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         load_approved_tools(beta=b, canonical=c)
     assert "yield" in str(exc.value), exc.value
 
-    # (b) the two documents disagree about the count. ⛔ The bump is DERIVED from the
-    #     current sentence and asserted to have changed something: this fixture used to
-    #     hardcode `27 -> 28`, so when the target actually moved to 28 the replace became
-    #     a no-op, the two docs then agreed, and this test passed by not raising — the
-    #     exact silent-vacuity it exists to catch (measured red on the #15554 carry).
-    _count = re.search(r"\*\*MCP: (\d+) tools\*\*", beta_text)
-    assert _count, "the beta doc no longer states `**MCP: N tools**` — the reader's pattern and this fixture disagree"
-    bumped = f"**MCP: {int(_count.group(1)) + 1} tools**"
-    moved_beta = beta_text.replace(_count.group(0), bumped)
-    assert moved_beta != beta_text, "this fixture mutated nothing — it could not prove a refusal"
-    b, c = _docs("count-moved", beta=moved_beta)
+    # (b) the two documents disagree about the count. ⛔ DERIVED, never a literal: this arm
+    # used to `replace("**MCP: 27 tools**", …)`, which silently became a NO-OP when the
+    # approved target moved to 28 — a red-arm that cannot manufacture the disagreement it
+    # asserts is worse than no arm, because it reads as coverage. The count is read from the
+    # same reader under test, and the mutation asserts it CHANGED the document.
+    stated = mcp_target_count()
+    moved = beta_text.replace(f"**MCP: {stated} tools**", f"**MCP: {stated + 1} tools**")
+    assert moved != beta_text, (
+        "the beta doc no longer states its MCP target in the `**MCP: N tools**` form this "
+        f"arm mutates (it states {stated})")
+    b, c = _docs("count-moved", beta=moved)
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value

@@ -844,6 +844,43 @@ class TestMembersRbac:
         assert self._ghost_rows(client, "team-full") == [], \
             "ghost invite row survives a successful re-accept"
 
+    def test_accept_capacity_backstop_relays_the_remedy(self, client, reg,
+                                                        monkeypatch):
+        """#15356 review round 10 P2: the accept-side `_membership_create`
+        backstop relays a CURATED `ControlPlaneError` (the max-users remedy +
+        the #5425 contact path) at 402, and does NOT genericise it.
+
+        The #1965 pre-check above is authoritative for the normal path; this is
+        its backstop — the tier-change / downgrade window — so the remedy must
+        survive there too, and the fake-invite placeholder row must still be
+        deleted (#1880). Deleting the `except ControlPlaneError` arm, or moving
+        the generic arm above it, reds HERE.
+        """
+        from tortoise.exceptions import ControlPlaneError
+        from tortoise.quota import with_limit_contact
+        from tortoise.sdk import TortoiseSDK
+
+        _seed_team_with_owner(reg, "team-backstop", tier="pro")
+        r = client.post("/v1/invites",
+                        json={"org_id": "team-backstop", "email": "bob@example.com"})
+        assert r.status_code == 200, r.text
+        token = r.json()["token"]
+
+        def _capacity_backstop(_self, *_a, **_k):
+            raise ControlPlaneError(with_limit_contact(
+                "Team at max users (2). Upgrade to add more."))
+
+        monkeypatch.setattr(TortoiseSDK, "_membership_create", _capacity_backstop)
+        _as_user(_U_BOB, "bob@example.com")
+        r = client.post("/v1/invites/accept", json={"token": token})
+        assert r.status_code == 402, r.text
+        detail = r.json()["detail"]
+        assert "max users" in detail.lower(), detail
+        assert "err_" not in detail, detail
+        _as_user(_U1, "owner@example.com")
+        assert self._ghost_rows(client, "team-backstop") == [], \
+            "the backstop arm must delete the fake invite row (#1880)"
+
     def test_by_id_accept_max_users_402_non_consuming(self, client, reg):
         """#1965: the by-id accept branch has the SAME non-consuming
         capacity semantics as the token branch — an accept past the seat
