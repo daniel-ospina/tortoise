@@ -326,12 +326,17 @@ the same class reached by a variable-name mismatch).
    (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` governs a tool CALL (`tools/*` except
    `tools/list`) and `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs everything
    that is not one — `initialize`, `tools/list`, `notifications/*`, `ping`,
-   `resources/*`, `prompts/*` (defaults 120 s and 40 s, both declared in
-   `.env.example`). The call budget is generous on purpose because a
-   `tortoise_search` carries the server's own wait budget, and it is the wall time
-   the bridge will spend on a call, so a hung call is answered with a named error
-   instead of silencing the rest of the session; a legitimately slow call is
-   answered by raising it, not by reading the resulting timeout as an outage. The
+   `resources/*`, `prompts/*` (defaults 3580 s and 40 s, both declared in
+   `.env.example`). Each default is DERIVED from the client's own number for that
+   kind rather than chosen: the harness passes 3 600 000 ms for `callTool` and
+   60 000 ms for `initialize`/`tools/list`, and each leg subtracts the same 20 s
+   diagnostic margin. The call budget therefore covers what the client is still
+   waiting for — a `tortoise_search` carries the server's own wait budget — and it
+   is the wall time the bridge will spend on a call, so a hung call is answered
+   with a named error instead of silencing the rest of the session. ⛔ It was 120 s
+   before #15535, which was NOT a wall clock but httpx's per-read bound (reset
+   forever by the endpoint's 15 s keepalive), so the old bridge did not truncate
+   long calls; making the leg a clock at 120 s would have created that truncation. The
    handshake budget is deliberately BELOW the harness's own per-request budget
    (60 000 ms for `initialize` and for `tools/list`, which takes the MCP SDK's
    `DEFAULT_REQUEST_TIMEOUT_MSEC` rather than the entry's `timeoutMs`), so the

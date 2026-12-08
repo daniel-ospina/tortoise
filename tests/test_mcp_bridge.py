@@ -1657,6 +1657,31 @@ def test_a_stalled_tools_list_is_reported_BEFORE_the_client_would_give_up(
         stub.release.set()
 
 
+def test_the_DEFAULT_call_budget_covers_the_calls_the_client_waits_for(monkeypatch):
+    """With no knob set, a legitimate long call is not truncated by the bridge.
+
+    #15535's Direction 2 is a call the harness is still waiting for while the
+    bridge has already given up: the client passes 3 600 000 ms for `callTool`.
+    The pre-#15535 120 s was NOT a cap in practice — it was httpx's per-READ bound,
+    which the endpoint's 15 s keepalive reset forever — so the old bridge truncated
+    nothing. Once the leg became a WALL CLOCK, keeping 120 s would have started
+    truncating exactly the calls the issue names. Asserted as the DELIVERED default
+    (what an operator gets with the knob unset), not as a constant: the point is the
+    behaviour of the shipped configuration.
+    """
+    monkeypatch.delenv("TORTOISE_MCP_BRIDGE_TIMEOUT", raising=False)
+    from tortoise.mcp_bridge import resolve_budgets
+
+    budgets = resolve_budgets()
+    assert budgets["call"] >= 3500.0, (
+        f"the default call budget is {budgets['call']}s; the client waits 3600s for "
+        f"a call, so this truncates one the harness has not given up on (#15535)")
+    assert budgets["call"] < 3600.0, (
+        f"the default call budget is {budgets['call']}s — at or above the client's own "
+        f"3600s, so the bridge's named timeout could never reach the agent")
+    assert budgets["handshake"] < budgets["call"]
+
+
 def test_a_LIVE_but_silent_stream_does_not_reset_the_handshake_budget(
     upstream, home, bridge_factory,
 ):
@@ -1757,18 +1782,20 @@ def test_a_batch_is_short_only_when_NO_member_is_a_tool_call(
     stub.stall_method = "*"
     try:
         # Enumerations only: the SHORT leg, so the error lands fast and names the
-        # handshake knob. (Only the FIRST of the two per-id frames is read: the
-        # helper's `read` selects on the pipe's fd, so a second frame already in
-        # Python's buffer would be invisible to `select` — a helper limitation this
-        # case would otherwise measure instead of the bridge.)
+        # handshake knob. BOTH frames are read: a batch's contract is that every
+        # member gets an answer, and `read` drains stdout through a queue, so the
+        # second frame already written is no longer invisible (#15535 review).
         short = _budgeted_bridge(bridge_factory)
         short.send([
             {"jsonrpc": "2.0", "id": 21, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 22, "method": "tools/list"},
         ])
-        frame = short.read(timeout=3.0)
-        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in frame["error"]["message"], (
-            f"an enumerations-only batch took the CALL leg: {frame}")
+        short_frames = [short.read(timeout=3.0), short.read(timeout=3.0)]
+        assert {frame["id"] for frame in short_frames} == {21, 22}, (
+            f"an enumerations-only batch answered only {short_frames}")
+        for frame in short_frames:
+            assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in frame["error"]["message"], (
+                f"an enumerations-only batch took the CALL leg: {frame}")
 
         # One `tools/call` in the batch: the LONG leg, so nothing arrives at the
         # handshake budget and the error names the call knob instead.
@@ -1779,12 +1806,15 @@ def test_a_batch_is_short_only_when_NO_member_is_a_tool_call(
             {"jsonrpc": "2.0", "id": 24, "method": "tools/call"},
         ])
         mixed.read_nothing(timeout=1.0)
-        late = mixed.read(timeout=10.0)
-        detail = late["error"]["message"]
-        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in detail, detail
-        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" not in detail, (
-            f"a batch containing a tool call was truncated at the handshake "
-            f"budget: {detail}")
+        mixed_frames = [mixed.read(timeout=10.0), mixed.read(timeout=10.0)]
+        assert {frame["id"] for frame in mixed_frames} == {23, 24}, (
+            f"a mixed batch answered only {mixed_frames}")
+        for frame in mixed_frames:
+            detail = frame["error"]["message"]
+            assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in detail, detail
+            assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" not in detail, (
+                f"a batch containing a tool call was truncated at the handshake "
+                f"budget: {detail}")
     finally:
         stub.release.set()
 

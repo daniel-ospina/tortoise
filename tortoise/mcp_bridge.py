@@ -114,18 +114,21 @@ is this a tool CALL?
 * SHORT (`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`, default 40 s) for everything
   else: `initialize`, `tools/list`, `notifications/*`, `ping`, `resources/*`,
   `prompts/*`, a relayed client response.
-* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s) for `tools/*` except
-  `tools/list` — a call the client waits an hour for.
+* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 3580 s) for `tools/*` except
+  `tools/list` — a call the client waits an hour for, so the default is the
+  client's own hour less the same margin.
 
-Both legs are WALL CLOCKS, and that is load-bearing rather than pedantic: httpx's
-per-request `timeout` is a per-READ bound, while the endpoint's Streamable-HTTP
-response carries an SSE keepalive comment every 15 s (sse_starlette's
-`DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream that is open but
-not answering, an idle bound never fires. Measured: an 18 s bridge budget and a
-25 s tool call returned the result after 28 s. A keepalive is not progress, so each
-leg also carries a clock, and because this module reads stdin SEQUENTIALLY, a
-request with no clock would silence every later frame of the session, not just its
-own.
+Both legs are WALL CLOCKS on the SSE body, and that is load-bearing rather than
+pedantic: httpx's per-request `timeout` is a per-READ bound, while the endpoint's
+Streamable-HTTP response carries an SSE keepalive comment every 15 s
+(sse_starlette's `DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream
+that is open but not answering, an idle bound never fires. Measured: an 18 s bridge
+budget and a 25 s tool call returned the result after 28 s. A keepalive is not
+progress, so each leg also carries a clock, and because this module reads stdin
+SEQUENTIALLY, a request with no clock would silence every later frame of the
+session, not just its own. (A NON-SSE `application/json` body is the one shape the
+clock does not cover: it is read whole under httpx's per-read bound, and FastMCP
+only takes that path when JSON responses are enabled.)
 
 The clock is evaluated on byte arrival, so a live-but-silent stream is detected up
 to one keepalive interval late: the short leg therefore reserves
@@ -133,9 +136,17 @@ to one keepalive interval late: the short leg therefore reserves
 read, which is why its default is 60 − 20 = 40 s — worst case 55 s, inside the
 client's 60 s. It also clears the one measured slow handshake (15.55 s cold, a
 35.4 s stall after ~100 s idle), so a legitimately slow enumeration is not cut.
-For the LONG leg the budget has always meant "the wall time this bridge will spend
-on a call": a call that legitimately needs longer raises `TORTOISE_MCP_BRIDGE_TIMEOUT`,
-which is what that knob has always documented.
+
+The LONG leg is derived from the client's own budget the same way — `callTool`
+allows 3 600 000 ms, so its default is 3600 − 20 = 3580 s: a call that
+legitimately outlasts the short leg is delivered, and a HUNG call is answered by
+this module instead of silencing the sequential loop. It is a real behaviour
+change, stated rather than implied: before #15535 the long leg's number was only
+httpx's per-READ bound, which the 15 s keepalive reset forever, so the old bridge
+did NOT truncate long calls (measured: an 18 s budget returned a 25 s call).
+Keeping 120 s while turning the leg into a clock would have produced exactly the
+truncation the issue calls its more serious half, so the default moved to the
+client's hour.
 
 A budget at or above the client's means the client gives up first, and the named
 error this module writes for a timeout — naming the leg, the budget and the knob
@@ -179,14 +190,6 @@ from tortoise.mcp_client import (
 #: the named code for "a credential resolved but this request carried none".
 NOT_CARRIED_CODE = "MCP-CREDENTIAL-NOT-CARRIED"
 
-#: Seconds per forwarded `tools/call` — the LONG leg, and an IDLE budget: it is
-#: handed to httpx, so every byte (including a keepalive comment) resets it. A
-#: `tortoise_search` carries the server's wait budget, so this is deliberately
-#: generous; raise it with `TORTOISE_MCP_BRIDGE_TIMEOUT` when a call is
-#: legitimately slow. Handshake and enumeration do NOT use this value
-#: (`_DEFAULT_HANDSHAKE_TIMEOUT`, #15535).
-_DEFAULT_TIMEOUT = 120.0
-
 #: The smallest per-request budget any KNOWN client gives this server, in seconds
 #: — the number the handshake leg must stay BELOW. Derived, not chosen:
 #:
@@ -199,6 +202,14 @@ _DEFAULT_TIMEOUT = 120.0
 #: Both are 60 s. A bridge budget at or above this is a diagnosis the client has
 #: already stopped waiting for (#15535).
 _CLIENT_REQUEST_BUDGET = 60.0
+
+#: The budget the client gives a TOOL CALL, in seconds — `callTool`, 3 600 000 ms,
+#: passed explicitly by the harness (`agent-infra/extensions/mcp-client/index.ts`).
+#: The LONG leg is derived from THIS rather than from a number of our own, for the
+#: same reason the handshake leg is: the whole point of the split is to use the
+#: client's arithmetic, and a leg that is generous-by-feeling is the defect #15535
+#: filed (a 120 s cap on a call the client waits an hour for).
+_CLIENT_CALL_BUDGET = 3600.0
 
 #: How much of the client's budget the bridge keeps for ITSELF, plus the ONE
 #: keepalive interval that can elapse between the deadline and the next line
@@ -224,11 +235,36 @@ _DIAGNOSIS_MARGIN = _KEEPALIVE_CADENCE + _WRITE_AND_READ_MARGIN
 #: above, or the diagnosis becomes unreachable again.
 _DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN
 
+#: Seconds per forwarded `tools/call` — the LONG leg, and `_CLIENT_CALL_BUDGET`
+#: minus the same margin the short leg reserves. This value is BOTH the wall clock
+#: (see `_response_messages`) AND the number handed to httpx, so a keepalive no
+#: longer resets it: a hung call is answered at this budget instead of running
+#: unbounded, and a call that legitimately needs longer than the client's own hour
+#: is not a case this bridge has to invent — it raises
+#: `TORTOISE_MCP_BRIDGE_TIMEOUT` to go past it.
+#:
+#: ⛔ It was 120 s before #15535, and that number was never a wall clock: the only
+#: bound was httpx's per-READ one, which the endpoint's 15 s SSE keepalive reset
+#: forever, so the OLD bridge did not truncate a long call (measured: an 18 s
+#: budget returned a 25 s call's result). Making the leg a clock at 120 s would
+#: have converted the issue's Direction 2 into a deterministic truncation, which is
+#: why the default follows the client's hour rather than staying where it was.
+_DEFAULT_TIMEOUT = _CLIENT_CALL_BUDGET - _DIAGNOSIS_MARGIN
+
 #: The default text carried by `_BudgetExpired` when the deadline is reached by a
 #: line that carries no payload (an empty line, or an SSE keepalive comment).
 _KEEPALIVES_ONLY = (
     "the stream stayed open without answering: what arrived inside the budget was "
     "keepalives, not a JSON-RPC reply"
+)
+
+#: The sibling of `_KEEPALIVES_ONLY` for the other traffic shape: the stream DID
+#: carry events, none of them a reply to this request (progress notifications, or a
+#: server that never sends a keepalive line). Distinguished so the message does not
+#: claim "keepalives" for a stream that sent something else.
+_EVENTS_WITHOUT_A_REPLY = (
+    "the stream kept sending events inside the budget, none of them a JSON-RPC "
+    "reply to this request"
 )
 
 #: The namespace of a tool CALL — the ONLY thing the harness allows an hour for
@@ -265,6 +301,15 @@ _MAX_REDIRECT_HOPS = 3
 #: already run out of clock must still produce the bridge's OWN named error rather
 #: than an `httpx` ValueError that no arm of `forward()` expects.
 _MIN_TIMEOUT_S = 0.001
+
+#: Ceiling for the CONNECT / WRITE / POOL phase bounds, in seconds. httpx treats a
+#: bare float as four INDEPENDENT per-phase bounds (connect, read, write, pool),
+#: each set to that value — they do NOT add up to it — so handing it the whole
+#: `remaining` to all four lets one request spend a multiple of the budget and puts
+#: the bridge's own error back outside the client's window, which is the defect
+#: #15535 filed. connect/write/pool are short by nature; bounding them is what
+#: makes `remaining` mean what the comment below says it means.
+_MAX_PHASE_TIMEOUT_S = 10.0
 
 
 def _is_tool_call(method: Any) -> bool:
@@ -577,6 +622,13 @@ def _response_messages(
     """
     content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type != "text/event-stream":
+        # ⛔ RESIDUAL, stated rather than claimed away: the wall clock bounds the SSE
+        # body, not this one. `read()` is bounded only by httpx's per-read timeout,
+        # which every chunk resets — the same "a keepalive is not progress" argument
+        # applies to a body trickled faster than the bound. FastMCP only takes this
+        # path when JSON responses are enabled (`is_json_response_enabled` defaults
+        # off), so it is narrow; bounding it means iterating bytes here, which is a
+        # change of its own rather than a silent extra.
         raw = response.read()
         # REDACT FIRST, then truncate: a cut that lands INSIDE the credential
         # leaves a fragment `str.replace` can no longer match, so redacting after
@@ -646,6 +698,15 @@ def _response_messages(
                     pending.discard(_id_key(item["id"]))
             if not pending:
                 break
+            # ⛔ A stream that sends ONLY `data:` events — progress notifications, or
+            # a server that never writes a keepalive line — reaches none of the
+            # checks above (they are on lines that carry NO payload), so without
+            # this the clock would never be evaluated and the claim "both legs are
+            # wall clocks" would be false for exactly the long call it protects.
+            # Evaluated AFTER ingestion, so a reply in hand still travels out on
+            # `_BudgetExpired` instead of being replaced by a timeout.
+            if deadline is not None and time.monotonic() > deadline:
+                raise _BudgetExpired(messages, _EVENTS_WITHOUT_A_REPLY)
     except httpx.TimeoutException as exc:
         # The idle bound firing MID-STREAM: the events already collected are carried
         # out on the exception, because a timeout must never fabricate an error for
@@ -893,9 +954,11 @@ def forward(
     shape (an open SSE stream with a keepalive every 15 s), so without the clock a
     hung request is never answered — and because this function is called from a
     SEQUENTIAL stdin loop, one hung request silences every later frame of the
-    session. For the LONG leg that means a call needing more wall time than
-    `TORTOISE_MCP_BRIDGE_TIMEOUT` must have that knob raised, which is what it has
-    always meant; the short leg is the one this module now protects.
+    session. The LONG leg's default is derived from the client's own `callTool`
+    budget (3600 s less the diagnostic margin), so a call the client is still
+    waiting for is not cut here. ⛔ That is a real change from the old 120 s value,
+    which was never a wall clock: it was httpx's per-READ bound, which the 15 s
+    keepalive reset forever, so the pre-#15535 bridge did not truncate long calls.
     """
     if budgets is None:
         budgets = resolve_budgets()
@@ -909,13 +972,23 @@ def forward(
     hops = 0
     try:
         while True:
-            # The per-request bound is what REMAINS of the wall clock, so a
-            # connect that eats the budget cannot be followed by a fresh read
-            # budget (connect + response headers are each bounded by the value
-            # handed here, and a redirect hop must not restart the clock).
+            # The per-request bound is CUT FROM what REMAINS of the wall clock, so a
+            # slow connect cannot leave a fresh full read budget behind it, and a
+            # redirect hop cannot restart the clock. ⛔ httpx sets each PHASE to the
+            # value handed in — connect, read, write and pool do not share it — so
+            # the three short phases get `_MAX_PHASE_TIMEOUT_S` while `read` gets the
+            # remainder. Handing the remainder to all four was measured-wrong: a
+            # connect that consumed the leg, followed by a read of the same size,
+            # put the bridge's named error outside the client's own window.
             remaining = max(deadline - time.monotonic(), _MIN_TIMEOUT_S)
+            phase_timeout = httpx.Timeout(
+                connect=min(remaining, _MAX_PHASE_TIMEOUT_S),
+                read=remaining,
+                write=min(remaining, _MAX_PHASE_TIMEOUT_S),
+                pool=min(remaining, _MAX_PHASE_TIMEOUT_S),
+            )
             with client.stream(
-                "POST", url, content=body, timeout=remaining,
+                "POST", url, content=body, timeout=phase_timeout,
                 headers=_headers(connection, state, payload),
             ) as response:
                 session_id = response.headers.get("mcp-session-id")
