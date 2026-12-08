@@ -15521,38 +15521,57 @@ class TestBoundedEventCursorBoundaries:
         assert again["next_cursor"] == drained["next_cursor"]
 
 
-def test_onboarding_registry_lane_keeps_the_duplicate_name_reason(monkeypatch):
-    """A duplicate sub-team name must not be buried behind an ``err_`` ref.
+def test_onboarding_registry_lane_classifies_control_plane_faults(monkeypatch):
+    """The registry lane's broad ``except`` must CLASSIFY, not blanket-genericise.
 
-    #15356 genericised the registry lane's arm because the *other*
-    ``ControlPlaneError``s there carry transport/table text. But the
-    duplicate-name one is CURATED and is the user's only actionable reason —
-    the Supabase lane of the same function answers it as a dedicated 409
-    ("HTTP 409" arm), and the sibling registry route keeps the same dedicated
-    arm. Without this the onboarding wizard shows "Team create failed
-    (err_…)" for a name collision it could name outright.
+    #15356 genericised this whole arm, and the population there is not one
+    thing. A DUPLICATE NAME is a reason the user can act on: the Supabase lane
+    of the same function answers it with a dedicated 409 ("HTTP 409" arm), and
+    the sibling registry route keeps the same dedicated arm — without this the
+    onboarding wizard shows "Team create failed (err_…)" for a collision it
+    could name outright. Every OTHER ``ControlPlaneError`` from ``_org_create``
+    reports a registry fault the user cannot act on, so it must stay on the
+    genericising path: a 400 whose only handle is the ``err_`` reference, with
+    the fault's own text kept server-side.
+
+    Both halves are asserted here because both are live: with only the
+    duplicate half pinned, dropping the ``"already exists"`` clause (promoting
+    every control-plane fault to a confidently-wrong 409) reds nothing.
     """
     import asyncio
 
     import tortoise.hosted_api as ha_mod
+    from tortoise.exceptions import ControlPlaneError
 
-    class _DupSdk:
-        def _org_create(self, *_a, **_kw):
-            from tortoise.exceptions import ControlPlaneError
+    def _lane_raises(exc):
+        class _Sdk:
+            def _org_create(self, *_a, **_kw):
+                raise exc
 
-            raise ControlPlaneError("Team 'Duplicado' already exists")
+        # `_get_onboarding_state` reads through the SAME `_make_sdk`, so it must
+        # be stubbed too or the fake SDK is what the state query gets.
+        monkeypatch.setattr(ha_mod, "_get_onboarding_state", lambda _oid: {})
+        monkeypatch.setattr(ha_mod, "_make_sdk", lambda **_kw: _Sdk())
+        org = {"org_id": "org-1", "created_by": "user-1",
+               "session_user_id": "user-1"}
+        with pytest.raises(ha_mod.HTTPException) as excinfo:
+            asyncio.run(
+                ha_mod._create_onboarding_org_lane(org, "Duplicado", "user-1"))
+        return excinfo.value
 
     monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
                         lambda: False)
-    # `_get_onboarding_state` reads through the SAME `_make_sdk`, so it must be
-    # stubbed too or the fake SDK is what the state query gets.
-    monkeypatch.setattr(ha_mod, "_get_onboarding_state", lambda _oid: {})
-    monkeypatch.setattr(ha_mod, "_make_sdk", lambda **_kw: _DupSdk())
 
-    org = {"org_id": "org-1", "created_by": "user-1", "session_user_id": "user-1"}
-    with pytest.raises(ha_mod.HTTPException) as excinfo:
-        asyncio.run(
-            ha_mod._create_onboarding_org_lane(org, "Duplicado", "user-1"))
+    duplicate = _lane_raises(
+        ControlPlaneError("Team 'Duplicado' already exists"))
+    assert duplicate.status_code == 409, duplicate
+    assert "already exists" in str(duplicate.detail).lower(), duplicate.detail
 
-    assert excinfo.value.status_code == 409, excinfo.value
-    assert "already exists" in str(excinfo.value.detail).lower(), excinfo.value.detail
+    # The other half: a control-plane fault that is NOT a name collision must
+    # not be answered with a confidently-wrong 409, and its text must not ride
+    # the body (this one is transport-shaped, the exact class #15356 removes).
+    fault = _lane_raises(ControlPlaneError(
+        "postgresql://cp-db:5432/control_plane relation \"teams\" does not exist"))
+    assert fault.status_code == 400, fault
+    assert "err_" in str(fault.detail), fault.detail
+    assert "cp-db" not in str(fault.detail), fault.detail

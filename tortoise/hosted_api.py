@@ -47470,13 +47470,18 @@ async def _create_onboarding_org_lane(org: dict, name: str,
                                  owner_user_id=owner_user_id)
     except Exception as e:
         # The SAME duplicate-name contract as the Supabase lane above (409 is
-        # the closer status — the sibling registry route at 33103 keeps a
-        # dedicated arm for exactly this). `_org_create`'s other
-        # `ControlPlaneError`s carry transport/table text and stay genericised;
-        # this one is CURATED and is the user's only actionable reason, so
-        # burying it behind an `err_` ref is the same
-        # curated-remedy-genericised failure the rest of this diff removes.
-        # (`name` is validated at 47309-47313, so no foreign text rides it.)
+        # the closer status — the sibling registry route keeps a dedicated arm
+        # for exactly this). `ControlPlaneError` is OUR OWN type: every message
+        # it carries is built from our own strings (the duplicate name, the
+        # name-shape rules, `_membership_create`'s role / not-found / capacity
+        # text), never from a foreign exception's — which is exactly why the
+        # invite-accept arms elsewhere relay it. Here only the duplicate name is
+        # a reason the USER can act on; the rest report a registry fault they
+        # cannot, so those stay on the genericising path below with the `err_`
+        # reference rather than being promoted to a confidently-wrong 409.
+        # (`name` is validated against the same pattern before this lane is
+        # called, and the detail below is a constant string anyway, so nothing
+        # user- or server-supplied rides it.)
         from tortoise.exceptions import ControlPlaneError
 
         if isinstance(e, ControlPlaneError) and "already exists" in str(e):
