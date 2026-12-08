@@ -828,13 +828,40 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     again = run("record", "on", "--harness", "hermes")
     assert again.returncode == 0, again.stderr
 
-    # And legacy residue from the in-directory backup shape is cleared rather
-    # than described as "files this verb did not write".
+    # …and residue this installer's OWN artifacts produce is cleared too, not
+    # described as "files this verb did not write":
+    #  * a legacy in-directory `.bak` (an older head of this branch wrote them);
+    #  * `__pycache__`, which HERMES writes by IMPORTING the plugin — the one
+    #    residue that appears on a normal `on → (use) → off` cycle, and the exact
+    #    dead end again when left (one import reproduces it).
+    import shutil as _shutil
+
+    run("record", "on", "--harness", "hermes")
     (plugin_dir / "plugin.yaml.bak").write_text("stale\n")
+    cache = plugin_dir / "__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"\x00")
+    dry = run("record", "off", "--harness", "hermes", "--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert "would remove" in dry.stdout and "__pycache__" in dry.stdout, dry.stdout
+    assert cache.is_dir(), "a dry run must not delete anything"
     final = run("record", "off", "--harness", "hermes")
     assert final.returncode == 0, final.stderr
     assert "backup residue" in final.stdout, final.stdout
-    assert not plugin_dir.exists(), "our own residue must not block the removal"
+    assert "previous import" in final.stdout, final.stdout
+    assert not plugin_dir.exists(), (
+        "a directory holding only OUR byte-code must not survive the removal")
+    # The recovery the round-12 report had to do by hand is now the tool's job:
+    # re-enabling works, and a directory that genuinely holds a foreign file is
+    # still left alone and said so.
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+    (plugin_dir / "their_module.py").write_text("# not ours\n")
+    last = run("record", "off", "--harness", "hermes")
+    assert last.returncode == 0, last.stderr
+    assert plugin_dir.is_dir() and (plugin_dir / "their_module.py").exists(), (
+        "a foreign file must keep the directory alive — and be named")
+    assert "did not write" in last.stdout, last.stdout
+    _shutil.rmtree(plugin_dir)
 
 
 def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):

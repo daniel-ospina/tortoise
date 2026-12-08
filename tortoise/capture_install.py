@@ -187,6 +187,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -3782,6 +3783,32 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                             "older installer)")
                     except OSError:
                         pass
+        # ⛔ `__pycache__` IS OURS TOO, AND IT IS THE ONE HERMES ITSELF CREATES.
+        # The plugin is IMPORTED by the harness, so the interpreter writes
+        # `__pycache__/__init__.cpython-*.pyc` into the discovered directory —
+        # ours by this file's own account ("byte-code written by a previous import
+        # of the shipped copy"), and the sibling verb deletes it unconditionally
+        # (`tortoise install hermes --uninstall`). Leaving it meant the SAME
+        # three-verb dead end as the in-directory `.bak`: `record on` refuses a
+        # directory with no `__init__.py`, `install hermes` refuses to adopt it,
+        # and `--uninstall` refuses to delete it — while still stripping the MCP
+        # entry. Measured: one import of the shipped plugin reproduces it.
+        cache = plugin_dir / "__pycache__"
+        if plugin_dir.is_dir() and cache.is_dir():
+            if dry_run:
+                actions.append(
+                    f"[dry-run] would remove {cache} (byte-code written by a "
+                    "previous import of the shipped copy)")
+            else:
+                shutil.rmtree(cache, ignore_errors=True)
+                if cache.exists():
+                    actions.append(
+                        f"could not remove {cache} — {plugin_dir} will stay in "
+                        "place")
+                else:
+                    actions.append(
+                        f"removed {cache} (byte-code written by a previous "
+                        "import of the shipped copy)")
         if plugin_dir.is_dir() and not dry_run:
             try:
                 plugin_dir.rmdir()
