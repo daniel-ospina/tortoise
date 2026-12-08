@@ -5561,6 +5561,21 @@ def test_the_render_does_not_claim_a_client_cap_binds_a_smaller_surface(tmp_path
 # CI-surfaces manifest does not need a second registration for the same surface.
 
 
+def load_approved_tools():
+    """The owner-approved MCP names, from `tools/mcp_surface_approval.py`.
+
+    The docs state a COUNT; this is the list it must agree with, so a test can assert the
+    identity instead of re-typing the number (the rot that #15540's 28th door exposed).
+    """
+    import importlib.util
+
+    path = ROOT / "tools" / "mcp_surface_approval.py"
+    spec = importlib.util.spec_from_file_location("mcp_surface_approval_for_counts", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.load_approved_tools()
+
+
 def _load_target_check():
     """Import `tools/surface-target-check.py` (hyphenated filename) as a module."""
     import importlib.util
@@ -5788,16 +5803,23 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     tc = _load_target_check()
     live = tc.live_surface()
     targets = tc.read_targets()
-    assert (targets["mcp"], targets["sdk"]) == (27, 40), (
-        "#3540 ruling B added the consolidated source-management tool: 26 -> 27")
+    # ⛔ The target is DERIVED, never re-typed: this used to pin `(27, 40)`, so every
+    # owner-approved door demanded a hand edit HERE (#15540's 28th door reddened it as
+    # `assert (28, 40) == (27, 40)`). The identity that actually matters is that the docs'
+    # target IS the number of owner-approved tools.
+    assert targets["mcp"] == len(load_approved_tools()), (
+        f"the docs state an MCP target of {targets['mcp']} but "
+        f"{len(load_approved_tools())} tools are owner-approved")
+    assert targets["sdk"] == 40, "the SDK target moved away from the #14919-reached 40"
     # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
     # equality on the REAL instrument rather than an inequality pinning a RED. It still
     # reds on drift in either direction, which is what keeps the migration from silently
     # reopening.
-    assert (live["mcp"], live["sdk_declared"]) == (27, 40), (
+    assert (live["mcp"], live["sdk_declared"]) == (targets["mcp"], targets["sdk"]), (
         f"the live surface is {live['mcp']} MCP / {live['sdk_declared']} SDK, not the "
-        "approved 27 / 40 — the target was reached in #14919, so a move away from it is "
-        "either a surface change that needs Daniel's approval, or a drift this pins")
+        f"approved {targets['mcp']} / {targets['sdk']} — the target was reached in #14919, "
+        "so a move away from it is either a surface change that needs Daniel's approval, or "
+        "a drift this pins")
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -5823,10 +5845,14 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     the registry.
     """
     tc = _load_target_check()
+    target = tc.read_targets()
+    # One past the CURRENT target: the literal `28` here was one past the 27 it replaced,
+    # so an approved door would have turned this arm's OVER into an EQUAL — the label would
+    # stop being graded while the test stayed green.
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=target["mcp"] + 1, sdk=target["sdk"]),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5884,10 +5910,11 @@ def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     the green path (which the task explicitly forbids anyway).
     """
     tc = _load_target_check()
+    target = tc.read_targets()
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=27, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=target["mcp"], sdk=target["sdk"]),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
