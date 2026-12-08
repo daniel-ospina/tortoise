@@ -47463,6 +47463,19 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         result = sdk._org_create(name, mint_key=False,
                                  owner_user_id=owner_user_id)
     except Exception as e:
+        # The SAME duplicate-name contract as the Supabase lane above (409 is
+        # the closer status — the sibling registry route at 33103 keeps a
+        # dedicated arm for exactly this). `_org_create`'s other
+        # `ControlPlaneError`s carry transport/table text and stay genericised;
+        # this one is CURATED and is the user's only actionable reason, so
+        # burying it behind an `err_` ref is the same
+        # curated-remedy-genericised failure the rest of this diff removes.
+        # (`name` is validated at 47309-47313, so no foreign text rides it.)
+        from tortoise.exceptions import ControlPlaneError
+
+        if isinstance(e, ControlPlaneError) and "already exists" in str(e):
+            raise HTTPException(status_code=409,
+                                detail="Organization name already exists") from e
         ref = _error_ref()
         _logger.error(
             "onboarding team create failed (registry lane): org=%s ref=%s "

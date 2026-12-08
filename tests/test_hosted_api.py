@@ -15519,3 +15519,40 @@ class TestBoundedEventCursorBoundaries:
             "/v1/events", params={"limit": 2, "types": "PointAdded", "after": drained["next_cursor"]}).json()
         assert again["events"] == []
         assert again["next_cursor"] == drained["next_cursor"]
+
+
+def test_onboarding_registry_lane_keeps_the_duplicate_name_reason(monkeypatch):
+    """A duplicate sub-team name must not be buried behind an ``err_`` ref.
+
+    #15356 genericised the registry lane's arm because the *other*
+    ``ControlPlaneError``s there carry transport/table text. But the
+    duplicate-name one is CURATED and is the user's only actionable reason —
+    the Supabase lane of the same function answers it as a dedicated 409
+    ("HTTP 409" arm), and the sibling registry route keeps the same dedicated
+    arm. Without this the onboarding wizard shows "Team create failed
+    (err_…)" for a name collision it could name outright.
+    """
+    import asyncio
+
+    import tortoise.hosted_api as ha_mod
+
+    class _DupSdk:
+        def _org_create(self, *_a, **_kw):
+            from tortoise.exceptions import ControlPlaneError
+
+            raise ControlPlaneError("Team 'Duplicado' already exists")
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: False)
+    # `_get_onboarding_state` reads through the SAME `_make_sdk`, so it must be
+    # stubbed too or the fake SDK is what the state query gets.
+    monkeypatch.setattr(ha_mod, "_get_onboarding_state", lambda _oid: {})
+    monkeypatch.setattr(ha_mod, "_make_sdk", lambda **_kw: _DupSdk())
+
+    org = {"org_id": "org-1", "created_by": "user-1", "session_user_id": "user-1"}
+    with pytest.raises(ha_mod.HTTPException) as excinfo:
+        asyncio.run(
+            ha_mod._create_onboarding_org_lane(org, "Duplicado", "user-1"))
+
+    assert excinfo.value.status_code == 409, excinfo.value
+    assert "already exists" in str(excinfo.value.detail).lower(), excinfo.value.detail
