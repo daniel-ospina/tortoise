@@ -543,9 +543,10 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
 **An event's lifecycle word is never changed by editing it.** A later event corrects an earlier one: the payload
-and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The one
-carve-out is supersession, which writes the word (and `endedAt`, if it had not ended) on the earlier decision so a
-replaced decision is findable AS replaced.
+and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The word moves
+only two ways: a replacement writes it (and `endedAt`, if it had not ended) on the earlier decision so a replaced
+decision is findable AS replaced — supersession's carve-out — or the word is written through its own door, which is
+a state write and not an edit.
 
 **The decision state table (#15147 S3, `eventKind: decision`).** The three
 fields decide the state, and any combination outside this table is **refused at
