@@ -279,6 +279,26 @@ different situations and the message names them**: an instrument that missed the
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
 No committed arm hits it (the smallest index-arm restore is 77 ms).
 
+⚠️ **Its sibling closes the PARTIAL case, which every other refusal above misses because they are
+all EMPTY-SET tests.** A probe that *raises* is never appended to the sample list (the `except` branch
+counts it and moves on), so `_stats` only ever sees the survivors — an arm
+that kept one query sample and lost one still passed all of them and printed a `RESTORE blk` built
+from the survivors. The block is the **MAX** of the samples, so a lost probe can only **understate**
+it — and the probe in flight across the rebuild is the one a client gives up on first, i.e. the most
+likely to have been the long one. So a non-zero **QUERY** failure count refuses too: a partial
+reading on the cell the verdict rests on is the same false pass as `—` over it. A partial **PING**
+loss is *reported* on **stderr** instead of refusing, because the module docstring's own tiering
+says no row's verdict rests on that column (empty PING already refuses, above) — and stderr keeps
+the committed **stdout** artifacts byte-reproducible. No committed arm loses a sample of either
+kind: `bystander_failed_samples` is `0` in all twelve JSON lines.
+
+⚠️ **The partial-set refusal was proved to fire, not asserted.** Driven against a disposable lane
+(`tools/test_lane.py`, 20 000 nodes), with the REAL harness and only the query probe's loop patched
+to lose **one** sample inside the arm: it printed
+`INVALID HARNESS: the other-tenant QUERY probe lost 1 sample(s) in arm 'fulltext-kept' and kept 11 …`
+on **stderr**, printed **no table**, and exited **2**. The same build with no lost sample completed
+the arm normally (`0.316 s` restore / `254.7 ms` block, exit 0), so the gate is not permanently red.
+
 ⛔ **A COUNT IS NOT ELEVATION, so an index arm refuses on a second test too.** Attribution is by
 **overlap**, so a probe that finished *before* the block began still counts as an overlapping
 sample; against a sub-100 ms restore, every overlapping probe can land in the calm before the block,
@@ -368,11 +388,13 @@ refuses rather than printing `—` or a non-elevated block.
 - **The during-restore block is 0–2 samples, deliberately.** See the ⚠️ in §3: one probe spans the
   block by construction, so the figure is the outage's **duration**, not a latency distribution, and
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
-  now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples **or** whose
-  worst overlapping query is not above that arm's own idle baseline — the first is exactly the cell
+  now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples, on an arm
+  whose worst overlapping query is not above that arm's own idle baseline, **or** on an arm that
+  **lost** a QUERY sample to an exception (a partial set is not a reading either — §7: the block is
+  a MAX, so a lost probe can only understate it) — the first is exactly the cell
   the verdict rests on and would otherwise print `—` and exit 0; the second catches the overlap
   filter counting a probe that finished before the block began, which would print a *calm* number
-  and exit 0. Neither fires on any committed arm.
+  and exit 0. None of them fires on any committed arm.
 - **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
   charges a probe in flight across the boundary to **both** windows, and the `DEL` between them is
   sub-millisecond (0.4–0.8 ms across the committed logs), so the boundary is effectively a point:

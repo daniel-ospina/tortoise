@@ -60,7 +60,9 @@ Exit codes: **2** INVALID HARNESS, on any of these — a count word kept against
 just drifts, so there is none: the server reports no graph module; an index was not
 populated before the restore; it did not come back populated after it; the payload did
 not come back whole; either bystander probe (QUERY or PING — two INDEPENDENT refusals,
-not one) took no successful samples at all; or, on an INDEX arm, either no bystander
+not one) took no successful samples at all; a QUERY probe that LOST samples to an exception
+(a partially-failed probe set is not a reading either: the block is the MAX of the survivors,
+so a lost probe can only understate it); or, on an INDEX arm, either no bystander
 query overlapped the restore window **or** that arm's worst overlapping query was not
 above its OWN idle baseline — which is fail-closed for BOTH
 "the instrument missed the block" and "the restore was shorter than the 50 ms poll",
@@ -413,6 +415,30 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
             f"the bystander PING probe took no successful samples in arm {arm!r} "
             f"({bystander.ping_failures} failed) — the PING column would render `—` while the arm "
             f"exited 0"
+        )
+    # ⛔ THE REFUSALS ABOVE ARE ALL EMPTY-SET TESTS, and a PARTIAL set is not
+    # a reading either. An arm that kept one query sample and lost one to an exception passes every
+    # one of them and prints a `RESTORE blk` computed from the survivors — the probe that raised is
+    # never appended to `query_samples` at all, so `_stats` does not see it and the survivor set
+    # looks complete. That understates the block by construction, because the block is the
+    # MAX: the probe in flight across the rebuild is the one a client gives up on first, so the lost
+    # sample is the most likely one to have been the long one. Same false-pass class as `—` over the
+    # cell the verdict rests on (a printed number, an exit 0, no measurement). The QUERY probe is the
+    # one the DUMP/RESTORE block columns rest on, so it refuses. PING is opportunistic, so a partial
+    # PING loss is REPORTED (stderr, so the committed stdout artifacts stay byte-reproducible)
+    # rather than refusing a run whose verdict it cannot move.
+    if bystander.query_failures:
+        h._invalid_harness(
+            f"the other-tenant QUERY probe lost {bystander.query_failures} sample(s) in arm "
+            f"{arm!r} and kept {len(bystander.query_samples)} — the block column is the MAX of the "
+            f"survivors, so a lost probe can only UNDERSTATE it, and the arm would exit 0 with a "
+            f"partial reading on the cell the verdict rests on"
+        )
+    if bystander.ping_failures:
+        print(
+            f"⚠️ arm {arm!r}: the bystander PING probe lost {bystander.ping_failures} sample(s); "
+            f"its 'PING blk' rests on the survivors only (no row's verdict rests on this column)",
+            file=sys.stderr,
         )
 
     result["nodes_after"] = h.node_count(client, graph)

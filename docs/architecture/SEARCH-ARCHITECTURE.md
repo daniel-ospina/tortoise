@@ -560,9 +560,10 @@ on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander
 against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks
 **1 870.3 ms** — **5.9×** more on the same engine and payload by block (its RESTORE is **0.346 s** against
 **1.887 s**, **5.5×**; at 90 000 the pair is **7.6×** by block, **7.4×** by restore, where fulltext blocks
-**1 566.5 ms**) — and the two costs **add**
-(**2 308.0 ms** with both, against **2 164 ms** for the sum of the parts less the 69 ms floor — mildly
-super-additive, +6.7 %, never multiplicative). So the pause the window keeps is a **tail-latency
+**1 566.5 ms**) — and the two costs **add by RESTORE**
+(**2.308 s** with both, against **2.164 s** predicted from the parts — mildly super-additive, +6.7 %,
+never multiplicative; by **block** the same four cells read **2 300.0 ms** against **2 126.5 ms**,
+**+8.2 %**, so the measure matters and neither reading is multiplicative). So the pause the window keeps is a **tail-latency
 event, not an outage**, and it is a scheduling rule (§7's admission-control row, and `12766`'s §7 point 4: it
 matters if first touches *cluster*) rather than a reason to revisit the index decision. ⛔ **A cheap lever exists
 but is NOT recorded here as a property:** dropping the fulltext index *before* the dump moved the rebuild to a
@@ -575,7 +576,7 @@ already reserves: re-materialising a window still peaks at **4.9–5.9×** its r
 and that peak is a graph-memory peak, not an index one.
 
 ⚠️ **The ✅ above covers the FULLTEXT half of that leg and NOT the range half.** The matrix carries no
-`RANGE` arm (§9 residual of the record), so *"the index that stays is exactly the one that record did
+`RANGE` arm (that record's §9, `docs/evidence/13103-m4-index-block-matrix/README.md`), so *"the index that stays is exactly the one that record did
 not measure"* is now fully answered for `db.idx.fulltext` and only partially for a range index. The
 range answer stays where it was actually measured, and it is partial: #12766 §10 (a 90 000-node range
 block, 329 ms window / 217.6 ms caught, and *consistent* with — not measured as — a block at 20 000
