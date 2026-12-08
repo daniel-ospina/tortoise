@@ -2060,14 +2060,15 @@ class TestTheGuardDoesNotOverBlock:
     legal row, and `tortoise/sdk.py::_assert_supersession_names_a_successor`
     carries no Event arm.
 
-    The witness is in this class, and it is the bare word:
+    The witness is in `TestTheUpdateDoor`, and it is the bare word:
     `test_a_lifecycle_word_is_ACCEPTED_on_an_event[superseded]` writes
     `superseded` on a deployment `:Event` with no partner, and it LANDS. ⛔ NOT a
     witness for this rule: `test_a_legacy_terminal_event_can_still_be_repaired`
-    writes `deprecated`, and the guard returns early for every word but
-    `superseded` (`sdk.py`, `if status_word is not None and status_word !=
-    _SUPERSEDED_STATUS: return`), so that case would pass byte-identically if the
-    guard grew an Event arm.
+    writes `deprecated`, and the guard's body returns immediately for every word
+    but `superseded` (`sdk.py`,
+    `if status_word is not None and status_word != _SUPERSEDED_STATUS:` …
+    `return`), so that case would pass byte-identically if the guard grew an
+    Event arm.
 
     The #11825 question is unchanged: the label still takes a terminal status, it
     is only the partnerless spelling that stopped landing.
