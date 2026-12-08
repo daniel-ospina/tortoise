@@ -130,6 +130,14 @@ it, not wait for a container.
 
 ## V2 — every one of the 27 tools answers? **22 answered, 4 measured refusals, 1 absent**
 
+> ⚠️ **TABLE REGENERATED — the figures above are this capstone's own, at its head; the linked
+> table is CURRENT.** Two doors changed since: `tortoise_get_historical_knowledge` landed (it was
+> the "1 absent", and the instrument's `NO_LIVE_DOOR` entry was stale — a claim no test could
+> red), and `#15195`'s approved 28th door `tortoise_choices` joined the surface. The probe now
+> reads **24/28 answered, 4 refused-by-design, 0 absent** (the 12 SDK control-plane rows stay
+> `UNMEASURED` on a box with no hosted credential). The table's own header names the SHA it was
+> measured from — never this sentence.
+
 Full table: [`probe-tables.md`](probe-tables.md) (generated, one row per approved name).
 
 ```text
