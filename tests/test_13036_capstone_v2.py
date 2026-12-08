@@ -3,8 +3,8 @@
 WHAT THIS FILE OWNS, AND WHAT IT DELIBERATELY DOES NOT
 ======================================================
 
-``#13036`` is the capstone over the 27/40 surface (owner ruling 2026-09-18,
-``pr=4120``). It is split into separate rows so that a green row cannot stand in for
+``#13036`` is the capstone over the 27/40 surface of its ruling (owner ruling 2026-09-18,
+``pr=4120``; the approved target is 28/40 since #15195's door). It is split into separate rows so that a green row cannot stand in for
 a row nobody ran:
 
 * **V1** — every target's *inputs* are reachable from the owning tool.
@@ -313,15 +313,6 @@ ARM_GAPS: dict[str, str] = {
         "ARM GAP — the `enable` arm requires a connected GitHub account and refuses "
         "by naming that (`GitHub not connected`). The `list` and `disable` arms are "
         "driven, and `disable` is read back through `list`.",
-    "tortoise_choices(add)":
-        "ARM GAP — the RECEIPT arm needs an ARMED event log: the `seeded` fixture builds "
-        "the tenant SDK from `TORTOISE_EVENT_LOG_BASE_DIR`, which this suite does not "
-        "set, so the door refuses rather than recording a set that could not survive a "
-        "rebuild (#15195). The refusal arm IS driven (and it is a real property: the "
-        "door must not write unjournaled membership edges); the receipt arm is measured "
-        "where a journal IS armed — `tools/surface_capstone_probe.py` arms one and gets "
-        "`dict{ok, receipt, set_id}`, and `tests/test_15195_choice_sets.py` drives the "
-        "seam below the door.",
 }
 
 #: Live tools whose DECLARED `http_policy` and OBSERVED tenant-HTTP behaviour
@@ -2575,35 +2566,56 @@ class TestRelationshipsAndRemainingReads:
         assert isinstance(out, dict) and "error" in out, out
         assert "no-such-candidate" in str(out["error"]), out
 
-    def test_choices_answers_a_receipt_or_the_documented_journal_refusal(self, seeded):
-        """#15195's 28th door, on the tenant transport: TWO answer arms, both contract.
+    def test_choices_returns_a_receipt_when_the_target_journals(self, seeded,
+                                                               monkeypatch, tmp_path):
+        """#15195's 28th door, on the tenant transport: the RECEIPT arm.
 
-        A receipt (`ok` + text) where the target records events, and the DOCUMENTED
-        fail-closed refusal where it does not — a set that cannot be journaled could not
-        survive a rebuild, so the door refuses instead of writing edges with no record.
-        Asserting only the receipt arm would pin this suite to a host that arms an event
-        log; accepting any refusal would measure nothing, so the reason is pinned by text.
+        ⛔ Arm the journal, or this test measures only the refusal. `mcp_auth._get_org_sdk`
+        is REQUEST-scoped and reads `TORTOISE_EVENT_LOG_BASE_DIR` per call, so setting the
+        seam here reaches the SDK the door actually uses — a `seeded`-fixture-level env
+        would not be needed, and asserting `ok is True` against an unarmed environment is
+        the vacuous pass a reviewer caught: the door refuses every call and `else:` runs.
 
         `partner` is one of the three NONE-charge words (the WORD decides the charge and
         the caller cannot supply one), and mint-or-find keys the set on `(source, word)`,
         so the call is idempotent rather than minting a second set.
         """
+        monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "journal"))
+        (tmp_path / "journal").mkdir()
         door, s, _ = seeded
         status, out = door.call("tortoise_choices",
                                 {"operation": "add", "word": "partner",
                                  "source": s["claim"], "members": [s["object"]]})
         assert status == 200, out
         assert isinstance(out, dict), out
-        assert {"ok", "receipt"} <= set(out), out
-        if out["ok"]:
-            assert isinstance(out["receipt"], str) and out["receipt"], out
-        else:
-            assert "journal unavailable" in out["receipt"], out
+        assert out.get("ok") is True, out
+        assert isinstance(out.get("receipt"), str) and out["receipt"], out
+        assert out.get("set_id"), out
+
+    def test_choices_refuses_to_write_a_set_it_cannot_journal(self, seeded,
+                                                              monkeypatch):
+        """The fail-closed arm, asserted ON ITS OWN: no event log, no write.
+
+        A set whose membership edge could not survive a rebuild is worse than a refusal,
+        so the door answers `journal unavailable` and records nothing. Pinned by text, so
+        a door that started failing for some OTHER reason reds here instead of reading as
+        this documented refusal.
+        """
+        monkeypatch.delenv("TORTOISE_EVENT_LOG_BASE_DIR", raising=False)
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices",
+                                {"operation": "add", "word": "partner",
+                                 "source": s["claim"], "members": [s["object"]]})
+        assert status == 200, out
+        assert isinstance(out, dict), out
+        assert out.get("ok") is False, out
+        assert "journal unavailable" in str(out.get("receipt")), out
 
 
 # ── the instrument's own denominator and refusals are MEASURED ──────────────
 # #13036 review F1/F2/F4. `tools/surface_capstone_probe.py` is what produces the two
-# headline numbers ("22/27 tools answered", "27/40 SDK methods answered"), so three
+# headline numbers (the run's own line is now 24/28 tools answered and 27/40 SDK methods, so
+# the "22/27" quoted below is the figure at the #13036 capstone, not a live claim), so three
 # things about it cannot be assertions in its own prose:
 #   F1 — the 27-name DENOMINATOR (it was a hand-typed tuple, and the docstring claimed a
 #        test bound it that did not exist — `git grep` found the name in the docstring

@@ -5759,7 +5759,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(27, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
+    "not red". `(28, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:

@@ -2,7 +2,7 @@
 """The owner-approved MCP tool NAMES, READ from the two documents that own them.
 
 WHY THIS EXISTS (#13036 review F1)
-    `tools/surface-target-check.py` reads the approved target COUNT (27) out of the two
+    `tools/surface-target-check.py` reads the approved target COUNT (28) out of the two
     product docs and refuses when it cannot. Nothing read the approved NAMES:
     `tools/surface_capstone_probe.py` carried a hand-typed 27-tuple whose docstring
     claimed a test bound it to the document — and `git grep` found that test name in

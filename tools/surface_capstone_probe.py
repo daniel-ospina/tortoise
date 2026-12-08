@@ -356,17 +356,22 @@ def _seed(db: str):
     key = reg._apikey_create(team["id"], "capstone-probe")["api_key"]
     org = team["id"]
 
-    # ⛔ ARM THE JOURNAL, through the seam the DOOR reads. `tortoise_choices` refuses to
-    # record a set when no event log is armed (nothing could survive a rebuild), and the
-    # door builds its org SDK from `TORTOISE_EVENT_LOG_BASE_DIR` — NOT from the seed's
-    # `event_log_path`, which is a different object. A journal-less seed therefore made
-    # the 28th door answer a documented REFUSAL on every call, and counting that as
-    # "answered" reports a door that WROTE NOTHING as measured. `setdefault`, so an
-    # operator who already named a base dir keeps it. The dir lives in the probe's own
-    # temp tree, so no data dir is touched.
+    # ⛔ ARM THE JOURNAL, through the seam the DOOR reads, and OVERRIDE any ambient value.
+    # `tortoise_choices` refuses to record a set when no event log is armed (nothing could
+    # survive a rebuild), and the door builds its org SDK from
+    # `TORTOISE_EVENT_LOG_BASE_DIR` — NOT from the seed's `event_log_path`, which is a
+    # different object. A journal-less seed therefore made the 28th door answer a documented
+    # REFUSAL on every call, and counting that as "answered" reports a door that WROTE NOTHING
+    # as measured. The dir lives in the probe's own temp tree, so no data dir is touched.
+    #
+    # ⛔ NOT `setdefault`. On a capture-armed deployment the shell already exports a REAL base
+    # dir, and an instrument that inherits it writes a throwaway graph's journal into
+    # production storage (#15446's class) — `tools/journal_growth.py` would then read that
+    # child as a real graph journal. The probe is journal-isolated for the same reason it pops
+    # `TORTOISE_DB_URI` above: its throwaway store is its own.
     journal_base = os.path.join(os.path.dirname(os.path.abspath(db)), "journal")
     os.makedirs(journal_base, exist_ok=True)
-    os.environ.setdefault("TORTOISE_EVENT_LOG_BASE_DIR", journal_base)
+    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = journal_base
 
     sdk = TortoiseSDK(db_path=db, namespace=org)
     s: dict = {"org": org, "api_key": key}
