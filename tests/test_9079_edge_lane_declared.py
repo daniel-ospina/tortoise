@@ -100,10 +100,12 @@ DECLARED_VERBS = (
 
 #: ⛔ NO literal carrier tables here. The snapshot half IS
 #: `DERIVABLE_STRUCTURAL_RELS` (the one set the replay fold reads) intersected
-#: with the lane's write set, and the record half is asked of the product's own
-#: `structural_edge_record_carrier` — so this file cannot drift from replay, and
-#: a predicate added to either mint needs no bookkeeping edit here (#15195
-#: `selectedIn` red the literals that used to live at this spot).
+#: with the lane's write set, and the RECORD half is enforced by the product's own
+#: import-time `assert STRUCTURAL_EDGE_LANE_PREDICATES ==
+#: RECORD_CARRIED_STRUCTURAL_RELS` (`tortoise/projection/edges.py`) — so this file
+#: cannot drift from replay, and a predicate added to either mint needs no
+#: bookkeeping edit here (#15195 `selectedIn` red the literals that used to live at
+#: this spot).
 
 DOC_URL = "https://docs9195.test/page"
 

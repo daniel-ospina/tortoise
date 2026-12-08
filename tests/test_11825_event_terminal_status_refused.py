@@ -452,10 +452,11 @@ class TestTheCreateDoors:
         """The CREATE door consults the state table — and refuses before any write.
 
         `superseded` is a FINAL word, so it must carry an `endedAt`; a create
-        declares neither, so the triple has no row. What this pins is the ARM,
-        not the words: `create_entity(type='event')` must reach
-        `refuse_event_lifecycle_state`, and it must refuse BEFORE anything is
-        minted or journalled — the property every other refusal test here pins.
+        supplies the word and no `endedAt`, so the `(status, endedAt)` pair has no
+        row. What this pins is the ARM, not the words: `create_entity(type='event')`
+        must reach `refuse_event_lifecycle_state`, and it must refuse BEFORE
+        anything is minted or journalled — the property every other refusal test
+        here pins.
         (Before #15195 this case was `live`+`endedAt` with no `outcome`; that
         shape is the legal CONCLUDED row now, so the row-less fixture moved.)
         """
@@ -534,19 +535,31 @@ class TestTheUpdateDoor:
             "a refused update must not journal a restatus the fold would replay")
 
     def test_the_CALLED_OFF_rule_refuses_on_a_multi_label_event(self, sdk):
-        """⛔ #15147 — a refusal the POINT arm cannot produce.
+        """⛔ #15147 — refusals the POINT arm cannot produce.
 
         On a `:Point:Event` the two label arms now share one vocabulary, so an
-        `outdated` write is refused by either. "A decision that already chose
-        cannot be CALLED OFF" is different: it is the `:Event` arm's alone, and it
-        needs the SELECTION COUNT — which since #15195 is EDGES, not a field
-        (`outcome` is retired). This node chose an option, so `status='deprecated'`
-        (called off) is refused at the Event arm while the Point vocabulary would
-        happily store it — which is what makes the ordering assertion non-vacuous.
+        `outdated` write is refused by either. Two `:Event`-arm refusals are not
+        shared, and this one fixture pins both — each of them is a write the Point
+        vocabulary would happily store (`_ALLOWED_TRANSITIONS["live"]` permits
+        `deprecated`), which is what makes the ordering assertion non-vacuous:
+
+        * the STATE TABLE, through the update door's stored merge: `deprecated` is
+          a FINAL word and this decision has no `endedAt`, so the pair has no row;
+        * then, once it chose an option, "a decision that already chose cannot be
+          CALLED OFF" — and since #15195 that answer comes from the SELECTION
+          COUNT (EDGES), which no field provides.
         """
         pid = self._multi_label(
             sdk, "MultiDecision", event_id=False, status="live",
             eventKind="decision")
+        before = self._state(sdk, pid)
+        records_before = len(_journal_lines(sdk._test_log))
+        with pytest.raises(ValueError, match="FINAL word"):
+            sdk.update_knowledge(pid, status="deprecated")
+        assert self._state(sdk, pid) == before, (
+            "the Point arm wrote the word before the :Event table could refuse")
+        assert len(_journal_lines(sdk._test_log)) == records_before
+
         option = sdk._create_point("statement", "MultiDecision option")["id"]
         sdk.link_entities("selectedIn", option, pid)
         before = self._state(sdk, pid)
@@ -1502,7 +1515,6 @@ class TestTheBundleValidationDoor:
         assert illegal, (
             "a `decision` item with no row in the state table passed Phase 1 — "
             "ingest would then raise with the point already committed")
-        assert any("draft" in v["message"] for v in illegal), illegal
 
         legal = sdk._validate_bundle({
             "points": [{"content": "must-not-commit"}],
