@@ -5688,8 +5688,10 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # off the target and it left by the same ARCHIVE mechanism as the two above — but only
     # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
-    # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
-    # 28 − 1 = the approved 27.
+    # term is again exactly −1 with no `+ n`, and it took the chain 28 − 1 = 27. (It was
+    # NOT "the last term this chain will have", as an earlier cut of this comment claimed —
+    # the next block is the +1 that falsified it, which is why that clause is gone: a
+    # prediction about a live population is the same rot as a re-stated count.)
     # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
     # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
     # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so

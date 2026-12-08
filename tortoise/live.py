@@ -869,10 +869,9 @@ _EVENT_LIFECYCLE_STATE_REFUSAL = (
     "(`endedAt` set, no outcome required, `superseded`). Every other "
     "combination is REFUSED, not classified: a finished `live` decision must "
     "carry an outcome, and a `deprecated` record never does. "
-    "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: a "
-    "lifecycle word is never changed by editing an earlier event — write a new "
-    "event to revise the record, or write the word through its own door, "
-    "because the payload and `startedAt` of a past event are never edited and a "
+    "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: a dated "
+    "fact is corrected by a LATER fact, never by a status flip on an earlier "
+    "one — the payload and `startedAt` of a past event are never edited, and a "
     "revised decision is a NEW decision event. The ONE carve-out is "
     "supersession, which writes the word (and `endedAt`, if it had not ended) on "
     "the earlier event so a replaced decision is findable AS replaced — the "
@@ -903,9 +902,8 @@ def _status_is_discarded_by_every_writer(value: object) -> bool:
     The question :func:`refuse_event_lifecycle_state` asks before typing a
     non-boolean ``outdated``: a value no writer keeps leaves the node with no
     flag, so it cannot make the Event terminal and refusing it would be #7925
-    round 4's over-rejection class. (It is no longer asked of ``status``: #13100
-    refused any ``status`` declaration on an ``:Event``, and #15147 reversed that
-    — the word arm now delegates to :func:`lifecycle_vocabulary.read_caller_status`.) ⛔ But THREE paths can carry a
+    round 4's over-rejection class. (It is no longer asked of ``status`` — since
+    #13100 the declaration itself is refused, whatever its value.) ⛔ But THREE paths can carry a
     ``status`` to the store and each has its OWN predicate, so asking one of
     them is not enough — measured at review cycle 3, after the first revision
     asked only the fold's:
@@ -1179,9 +1177,9 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
     (#15147 §1.1) because a deliberation is ONE record whose pre-open, open,
     concluded and called-off states must read through the same id — the shipped
     plan+event pair split it at exactly the state that matters. What #13100 got
-    RIGHT survives as a RULE rather than as a refusal: **a lifecycle word is
-    never changed by editing an earlier event.** The payload and ``startedAt``
-    of a past event are never edited, and a revised
+    RIGHT survives as a RULE rather than as a refusal: **a dated fact is
+    corrected by a later fact, never by a status flip on an earlier one.** The
+    payload and ``startedAt`` of a past event are never edited, and a revised
     decision is a NEW decision event. The one carve-out is **supersession**,
     which writes the word (and ``endedAt`` if it had not ended) on the earlier
     event so a replaced decision is findable AS replaced — the second OVERRIDES

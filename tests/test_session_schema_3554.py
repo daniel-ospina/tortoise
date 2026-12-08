@@ -1962,6 +1962,14 @@ def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     _refuse_a_bare_or_disclaimed_citation(block)
 
 
+# ⛔ THE CORPUS-HYGIENE TRIPWIRE'S OWN PATTERN, named so it can be DRIVEN. It was an
+# inline literal inside the arm that reads the landed changelog, and the arm's comment
+# claimed three mutants (`<B>` RED, `<strong class=x>` RED, `a < b and c > d` GREEN) that
+# nothing exercised — the landed corpus contains no markup at all, so reverting the
+# pattern to the old `"<b>" not in text` would have kept the suite green. A claim about
+# behaviour needs a test that would red if the behaviour were gone.
+_MARKUP_LABEL_RE = re.compile(r"</?(?:b|strong)(?:\s|>|/)", re.I)
+
 # ⛔ THE TWO SHAPES THE v3.38 RELEASE SHIPPED AND A REVIEW CAUGHT, kept verbatim as the
 # NON-VACUITY direction below. Both are PROSE, and the §4.3 pin above is scoped away
 # from every release that does not quote that clause — which is why these shipped
@@ -3260,7 +3268,7 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     # follow it directly, so ``a < b and c > d`` is prose, not markup — with the
     # permissive form this tripwire redded on a sentence about a comparison.
     landed_corpus = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
-    markup_label = re.search(r"</?(?:b|strong)(?:\s|>|/)", landed_corpus, re.I)
+    markup_label = _MARKUP_LABEL_RE.search(landed_corpus)
     assert markup_label is None, (
         f"the corpus now writes an HTML label ({markup_label.group(0)!r} at "
         f"offset {markup_label.start()}), which this arm reads as NO record — so an "
@@ -3536,6 +3544,32 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     with pytest.raises(AssertionError) as next_item_pointer:
         _refuse_an_unresolvable_pointer(_POINTER_RESOLVED_IN_THE_NEXT_LIST_ITEM)
     _assert_refused_by(next_item_pointer, "_refuse_an_unresolvable_pointer")
+
+
+@pytest.mark.parametrize(
+    ("text", "label", "what_it_is"),
+    [
+        ("<b>Owner approval of the exact changes:</b> the artifact is the text. ",
+         True, "a lowercase tag with `>` after it — the ONE shape the old literal caught"),
+        ("<B>Owner approval of the exact changes:</B> the artifact is the text. ",
+         True, "the same tag UPPERCASED, which HTML reads identically and the old literal missed"),
+        ("<strong class=x>Owner approval of the exact changes:</strong> the text. ",
+         True, "an attribute run, which the old literal missed"),
+        ("a < b and c > d is a comparison sentence, not markup ",
+         False, "prose: no tag name follows the `<`, so a `\\s*` form false-reds here"),
+    ],
+)
+def test_the_markup_label_tripwire_fires_on_the_tags_it_claims_and_not_on_prose(
+        text: str, label: bool, what_it_is: str) -> None:
+    """The tripwire's comment claims three mutants; this drives them.
+
+    Without this arm the claim was unverified: the corpus the arm reads spells every
+    label in markdown emphasis, so the pattern could be reverted to the old
+    ``"<b>" not in text`` literal and the suite stayed green. Each case here is one of
+    the shapes the comment names, and :data:`_MARKUP_LABEL_RE` is the single pattern
+    both this arm and the corpus-hygiene arm use.
+    """
+    assert (_MARKUP_LABEL_RE.search(text) is not None) is label, what_it_is
 
 
 def test_the_block_kind_residuals_are_fail_open_by_a_commonmark_reading() -> None:

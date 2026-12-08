@@ -1,4 +1,4 @@
-"""#2788 — `eventStatus` is an ingest marker, never a lifecycle word.
+"""#2788 — the Event layer carries dated facts, not current state.
 
 `_EVENT_HANDLED` (`tortoise/projection/entities.py`) omits `name` /
 `eventStatus` / `createdAt`, so `_persist_extra_props` carries them onto the
@@ -9,17 +9,16 @@ issue asks for:
   * the typed commit path cannot populate the lane at all — `CommitEvent` is
     `extra="forbid"`, so none of the three is a supported commit field; and
   * the lane is not a projection-owned state surface — the three keys sit
-    outside the consistency gate's comparison, and `eventStatus` is never a
-    lifecycle word. Since #15147 `Event` **is** a `_STATUS_COMPARED_LABELS`
-    member (`tortoise/consistency.py`): §4.5 declares the lifecycle `status`
-    field, and `eventStatus` stays a different field no comparison reads. A
-    writer-supplied `status` prop is **not inert**: `_promote_incident_operators`
-    (`tortoise/sdk.py`, #7853) reads an Event endpoint's `status` as a live/draft
-    gate (pinned by `tests/test_7853_confidence_label_propagation.py`).
+    outside the consistency gate's comparison, and the projection declares no
+    Event `status` column (the gate compares `status` only for the
+    Object/Subject families). A writer-supplied `status` prop is **not inert**:
+    `_promote_incident_operators` (`tortoise/sdk.py`, #7853) reads an Event
+    endpoint's `status` as a live/draft gate, so the declared absence is not a
+    claim that an Event's `status` is unread (pinned by
+    `tests/test_7853_confidence_label_propagation.py`).
 
-ONTOLOGY §4.5 states the rule in prose — an `:Event` carries the lifecycle word
-like every knowledge kind, and `eventStatus` is the ingest marker, never that
-word. This file is its executable half.
+ONTOLOGY §4.5 states the invariant in prose ("an Event is a dated fact — it
+carries no projection-owned state"); this file is its executable half.
 
 Runnable (URI-less embedded):
   TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \

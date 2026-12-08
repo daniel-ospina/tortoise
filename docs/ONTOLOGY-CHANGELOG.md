@@ -87,61 +87,19 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
 >
-> **Update, 2026-12-07 — the reversal's text is IN the document now.** It was applied by **#15515** (S11),
-> three of the four hunks approved verbatim on **#15147** (Daniel, 2026-12-04, *"ok fine"*; comment `7402558083`,
-> of the diff in comment `7397315645`). Slices `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
-> (S8) carry it in code; ranking (S8) is a read-only scenario, not model text here:
+> **Withdrawn, 2026-12-07 — the `v3.41` block did not land, and nothing here describes text that is absent.**
+> A `v3.41` entry stood above this one and is **deleted**, not folded: it recorded a release that applied a trim to
+> `ONTOLOGY.md` — §4.5's history block replaced by the model stated plainly, §5's rationale block and the
+> old-`pointKind`-spelling paragraph deleted. That trim is **not in the document**, because
+> `ONTOLOGY.md`'s `CRITICAL RULE` requires the owner's approval of the exact changes and none exists: the request is
+> open on **#15147**, comment `7504071576` (which supersedes `7500304936`), and it is **unanswered**. The proposed
+> text is preserved on PR **#15527** and in this file's own git history; it is not reproduced here, because a
+> changelog that quotes unlanded text is how a proposal comes to read as a decision.
 >
-> - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
->   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
->   full inventory, and as one it was **false**: the extractor also writes Subjects, Objects and Sources. It now
->   names them: `statement` Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
->   (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds), `:Subject` nodes
->   (`extractor_v2.SUBJECTS`), `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on
->   Objects.
-> - **§5 Object Kind Vocabulary — the four `product-strategy` option/state kinds are objectKinds, declared by the
->   pack.** `useCase`, `userJourney`, `jobToBeDone`, `valueProposition` are states the business **has** and moves
->   through a lifecycle, not beliefs: they carry an Object `status` and derived confidence, never an
->   `ep_alpha`/`ep_beta` of their own. The block replaces *"pack-mapping item: promote to objectKinds (near-miss
->   convention until the pack amendment)"* — the amendment landed in the pack (`packs/product-strategy/manifest.yaml`,
->   `#15150`), and the declaration was owed here.
-> - **§5 Event Kind Vocabulary — `decision` is a LIFECYCLE-BEARING event: the process, not the instant of choosing.**
->   It carries `startedAt`/`endedAt` and an `outcome` slot (the selected option's id, or the literal `none`), and its
->   `status` word is one of the four lifecycle words. The **five-row table** of legal `(endedAt, outcome, word)`
->   combinations is the authority (`lifecycle_vocabulary.decision_state_violation`, enforced at the write door by
->   `live.refuse_event_lifecycle_state`), and the **reads key on the FIELDS, never the word**: not finished =
->   `endedAt` absent; finished = `endedAt` set; concluded = set **and** an outcome recorded; ended without an
->   outcome = set and no outcome. The word cannot tell a concluded decision from an open one — both read `live`.
->   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
->   per-decision, never a global flag on the entity.
->
-> **What was deleted, and what replaced it.** §4.5's history block was replaced by the text stated plainly below; the §5
-> rationale block and the §5 old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal
-> narration and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word
-> like every knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a
-> `decision` additionally carries an `outcome` whose legal states are §5's table, plus the all-absent record a
-> legacy write may still carry. Two bullets the deleted list also carried have no replacement in the model: that a
-> status write is journalled and replays through the generic `SET n += $state` arm
-> (`tortoise/projection/__init__.py`) and so survives `rebuild_all` — stated in `tortoise/live.py` — and that a
-> read surface renders an unworded Event as `live` while `""` stays reserved for a layer with no `status` family
-> (`status_as_reported`, `STATUS_CARRYING_EPISTEMIC_LABELS`, both in `tortoise/live.py`). §5's second rationale block
-> (`The decision lifecycle is a departure from An Event is a dated fact`) restated the table above it; its two
-> clauses the table does not state — a correction never rewrites the payload or `startedAt`, and a replacement
-> writes the lifecycle word (and `endedAt` if unset) on the earlier decision — are restated in §4.5 and survive
-> in `tortoise/live.py`, the second as the `OVERRIDES` line in the v3.40 entry above. The
-> old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal dogfooding, so the
-> write-side refusal lives in the code's own comment (`domain_loader._POINT_KINDS_REMOVED`); a stored legacy
-> `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object **relocation is not
-> implemented** — `migrate_kinds.py`'s notes defer it by name, and the issue they name (**#15336**) is closed. The
-> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
-> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
-> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
-> the §4.5 text above is **#15527**'s text, not that approval's, and its exact text awaits the owner's
-> word on **#15147**, comment `7504071576` (which supersedes `7500304936`, whose quoted text this head has moved past). Until an **approving** comment exists this entry records a
-> **proposed** change: the text is in this document, but it is not owner-approved text.
->
-> **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
-> model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
+> **What DID land, and it is why this entry exists at all.** Nothing in `ONTOLOGY.md`; the document is unchanged
+> from the `v3.40` release. What changed is only this file's newest-block relation: with the unlanded `v3.41` block
+> removed, the newest recorded release is **v3.40**, which is what `ONTOLOGY.md` declares. That relation is graded
+> by three arms in `tests/test_session_schema_3554.py`.
 
 ---
 
