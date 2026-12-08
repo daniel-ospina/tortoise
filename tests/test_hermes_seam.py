@@ -2387,9 +2387,12 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
 
     # ⛔ THE PRECEDENCE, with both names present and DIFFERING: the
     # installer-managed name must win. The generic one can be a stale hand-written
-    # line, and preferring it meant the documented rotate path (`install --api-key`
-    # writes MCP_TORTOISE_API_KEY) kept posting with the REVOKED key — a 401
-    # visible only in a log warning (re-review P2).
+    # line, and preferring it left capture posting with a key the operator had
+    # since REPLACED — a 401 visible only in a log warning (re-review P2).
+    # ⛔ NOT a rotation the installer performs: `merge_env_text` refuses to change
+    # an existing value ("silently rotating a token is not this installer's call"),
+    # so the stale line got there BY HAND, or the installer added the managed name
+    # beside an older hand-written one.
     current = hermes_config.env_path().read_text()
     rest = "\n".join(
         line for line in current.splitlines()
@@ -2405,7 +2408,7 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
     assert posted[0][1] == "tt_rotated", (
         "with both names in .env, capture must use MCP_TORTOISE_API_KEY (the name "
         "`install --api-key` writes); preferring the hand-written one silently "
-        "keeps a ROTATED key out of capture")
+        "keeps the current key out of capture")
 
     # The hand-written generic name works too (a user exporting it into `.env`
     # by hand is not an installer path, but it is a credential the seam must
@@ -2420,11 +2423,13 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
     assert posted[-1][1] == "tt_env_wins"
 
     # ⛔ AN AMBIENT KEY STILL WINS — AND THE DIVERGENCE IS LOUD. It was silent:
-    # `install hermes --api-key` ROTATES `MCP_TORTOISE_API_KEY` in `.env`, and a
-    # `TORTOISE_API_KEY` left exported in the launching shell kept posting with
-    # the REVOKED key — a 401 visible only in a log warning, on the product's own
-    # documented rotate path. Env precedence is the operator's override and stays
-    # (the assertion above pins it); what must not stay is the silence.
+    # a `TORTOISE_API_KEY` left exported in the launching shell (or a `.env` line
+    # the operator edited by hand) kept posting with a key that had since been
+    # REPLACED — a 401 visible only in a log warning. Env precedence is the
+    # operator's override and stays (the assertion above pins it); what must not
+    # stay is the silence. ⛔ The installer does not rotate: `merge_env_text`
+    # refuses to replace an existing value, so it writes the managed name only
+    # when ABSENT.
     hermes_config.env_path().write_text("MCP_TORTOISE_API_KEY=tt_rotated\n")
     caplog.set_level(logging.WARNING)
     caplog.clear()
@@ -2442,9 +2447,9 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
     # leaves the user unsetting the wrong one.
     assert any("using TORTOISE_API_KEY, which differs from" in m
                for m in warnings), (
-        "an ambient key that beats the installer-rotated `.env` key must SAY so, "
-        "and say WHICH key is in force: the rotate path otherwise posts with a "
-        f"revoked key in silence. warnings={warnings}")
+        "an ambient key that beats the key in `.env` must SAY so, and say WHICH "
+        "key is in force: otherwise capture posts with a replaced key in "
+        f"silence. warnings={warnings}")
     # ⛔ AND THE REMEDY MUST NAME BOTH SOURCES, because the VALUE cannot tell them
     # apart: `TORTOISE_API_KEY` reaches `os.environ` from the launching shell OR
     # from the `.env` Hermes re-exports — and this generator sets it in the shell
