@@ -52131,6 +52131,15 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
         # names ENV VAR NAMES (never values) and is the operator's only remedy.
         # Genericising it was the regression the `StorageUnavailable` split
         # exists to prevent, so it is RELAYED here.
+        #
+        # ⚠️ RECORDED RESIDUAL — this population is NOT pure (review round 4,
+        # #15569): the control-plane graph-name resolution this handler also
+        # performs (`org_graph_name`) re-wraps a transport cause verbatim
+        # (`backup_sweep.py` `"team graph-name lookup failed for {org_id}:
+        # {e}"`), so a Supabase/httpx blip answers with our table/function
+        # names plus the transport text. That is a PRE-EXISTING echo of a
+        # DIFFERENT sub-class (no bucket, object key, credential or path) and
+        # is tracked in #15569, not claimed away here.
         _logger.error("backup list unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
@@ -52525,6 +52534,11 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
         # fault's text. The ledger's coverage text (which DOES name object keys)
         # is carved out above; a new `RuntimeError` subclass that describes our
         # storage layout belongs in its own arm, not here.
+        # ⚠️ `never a foreign fault's text` holds for `hosted_backup` and the
+        # ledger, but NOT for the control-plane lookup this `try` also performs:
+        # `org_graph_name` re-wraps a transport cause verbatim, so a
+        # Supabase/httpx blip can reach this body with our table names plus the
+        # transport text. PRE-EXISTING, a DIFFERENT sub-class — #15569.
         _logger.error("backup unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
@@ -52680,6 +52694,11 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
             # fault to correlate server-side, so a ref would point at nothing.
             # That asymmetry with the arms above is intentional — do not
             # "fix" it by genericising the operator's only remedy.
+            # ⚠️ RECORDED RESIDUAL — the control-plane lookup this `try` also
+            # performs (`resolve_active_graph` → `_sweep_graph_list` →
+            # `org_graph_name`) re-wraps a transport cause verbatim, so a
+            # Supabase/httpx blip can reach this body with our table names plus
+            # the transport text. PRE-EXISTING, a DIFFERENT sub-class — #15569.
             _logger.error("restore unavailable (state): team=%s error=%s",
                           org_id, e, exc_info=True)
             raise HTTPException(
