@@ -168,6 +168,10 @@ Convention: IMPL = support (evidence→decision; decision→entailed consequence
 | S15a-g | Code/measurement artifacts: spike/session_extraction_demo.py; EP-engine measurement run; reviewer measurement; property tests; measured residual (#807); quota.py; hosted_api.py audit | code / analysis / measurement | internal primary |
 | S16 | product/pricing.json | evidenceLog | internal primary |
 
+> ⚠️ **S4 and S5 moved to the private company repo with `tortoise#15536`** (2026-12-07), because
+> they are business economics rather than product material. This table records what was indexed at
+> the time; those two paths no longer resolve in this repo.
+
 ---
 
 ## 7. nothing[] — explicitly rejected, with logged reasons

@@ -162,19 +162,29 @@ bytes below.
 | the indexes, all — of the MEASURED SHAPE (`idx_point_embedding_vec_hnsw` + its `id`-only `point_pkey`) | **70.8 MB** |
 | of which the HNSW index's own bytes (derived split, see above) | **69.0 MB** |
 | of which `point_pkey` (derived split, see above) | **1.9 MB** |
-| monthly, at `postgres_storage.cost_basis_usd_per_gb_month` (**$0.125/GB-month**) | **$0.029/month** |
 | monthly, at the customer-facing `overage_price_usd_per_gb_month` (**$0.30/GB-month**) | **$0.070/month** |
-| the indexes, all, cost basis | **$0.0089/month** |
+
+> ⛔ **The COST-BASIS half of this pricing is not shown here** (`#15536`). What the storage costs
+> US per GB-month is internal business material: it moved out of `product/pricing.json` and into
+> the private company repo (`finance-accounting/model/pricing-cost-basis.md`), and restating it in
+> a public evidence bundle is the same disclosure with an extra step. This bundle prices the
+> measurement at the **published** rate; `measurement.json` still records the basis the run was
+> taken with (`pricing.cost_basis_usd_per_gb_month`, a snapshot of a real run, which is what the
+> pin re-derives against and what makes `--recompute` possible without re-measuring).
 
 **The FLOW**, at the write volumes `pricing.json` itself publishes per tier
-(`included_write_ops_per_month`), priced the same two ways:
+(`included_write_ops_per_month`), priced at the **published** overage rate:
 
-| tier | writes/month | $/month (cost basis, $0.125/GB-mo) | $/month (overage, $0.30/GB-mo) |
-|---|---|---|---|
-| anon | 1,000 | $0.0005 | $0.0012 |
-| free / solo | 10,000 | $0.0051 | $0.0122 |
-| pro | 50,000 | $0.0255 | $0.0611 |
-| team | 200,000 | $0.1019 | $0.2445 |
+| tier | writes/month | $/month (overage, $0.30/GB-mo) |
+|---|---|---|
+| anon | 1,000 | $0.0012 |
+| free / solo | 10,000 | $0.0122 |
+| pro | 50,000 | $0.0611 |
+| team | 200,000 | $0.2445 |
+
+> The per-tier **cost-basis** column that used to sit beside that one is gone with `#15536`: it is
+> per-tier COGS, which `CONTRIBUTING.md` classifies as private. It, and the per-tier cost-basis
+> figures it was computed from, are in the private company repo.
 
 **The TIME**, in the unit `pricing.json` bills on — `overage_unit: write_ops`,
 $5.00 per 10,000 operations. The index does **not** change the number of write ops
@@ -206,13 +216,24 @@ capacity. At the measured **+3.987 ms p50 per write**:
 
 ## 5. Re-run it
 
+⛔ **A fresh measurement now NEEDS the cost basis supplied, and refuses without it** (`#15536`).
+The basis is internal business material and no longer lives in `product/pricing.json`, so the
+harness will not read a default: pass `--cost-basis-usd-per-gb-month <rate>` or export
+`TORTOISE_COST_BASIS_USD_PER_GB_MONTH`. Without one it exits with `SystemExit` **before** it
+starts the container, naming where the figure lives — that refusal is deliberate, not a bug: a
+default here is how the number gets re-typed into the repo it was removed from.
+
 ```bash
+# a fresh measurement (~35 min) — the basis must be supplied:
 uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \
+    --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \
     --json-out docs/evidence/11691-vector-leg-budget/measurement.json
 
 # a RATE in product/pricing.json moved and the measurement did not? The derived
 # half (deltas, production scale, dollars) re-derives from the committed artifact
-# WITHOUT re-taking the 35-minute measurement:
+# WITHOUT re-taking the 35-minute measurement. --recompute sources the SALE rate
+# live from product/pricing.json and the COST BASIS from the rate that artifact
+# recorded (a snapshot of the run that used it), so it needs no flag:
 uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \
     --recompute docs/evidence/11691-vector-leg-budget/measurement.json
 ```

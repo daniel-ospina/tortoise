@@ -156,25 +156,33 @@ class TestTheTwoDimensionsExist:
             pytest.approx(1.75)
 
 
-# ── the unit trap: cost basis is per GB of DATA, not per provisioned GB ──────
+# ── the two meters' units, and the factor that carries real money ──────────
 
 class TestTheUnitTrap:
-    def test_hot_cost_basis_is_per_gb_of_data_not_per_provisioned_gb(self):
-        """The market quotes PROVISIONED RAM ($43.75/GB at the 8 GB tier,
-        Neo4j Aura $65.70/GB); a graph may occupy 75% of it, so our cost is
-        $43.75 / 0.75 = $58.33 per GB of DATA HELD HOT. Pricing hot capacity
-        against the provisioned figure would look market-consistent and lose
-        money (#11758 comment 6807281064).
+    """⛔ THE COST-BASIS CASES THAT USED TO LIVE HERE ARE GONE BY DECISION.
 
-        Mutation this REDs: replacing 58.33 with 43.75 (the provisioned rate)
-        or 73.0 (the deprecated FalkorDB figure already in billing.cost_basis).
-        """
-        basis = pricing.storage_dimensions()["graph_storage"][
-            "cost_basis_usd_per_gb_month"]
-        assert basis == pytest.approx(58.33, abs=0.01)
-        assert basis == pytest.approx(43.75 / 0.75, abs=0.01)
-        assert basis != pytest.approx(43.75)
-        assert basis != pytest.approx(73.0)
+    This class used to carry three assertions about our own economics on the hot
+    dimension: our per-GB cost of DATA versus the per-PROVISIONED-GB figure it is
+    derived from, the relation between the published rate and that basis, and the
+    comparison against the market's effective per-GB-of-hot-data rate.
+
+    ⛔ ALL THREE ARE REMOVED, AND NO FIGURE FROM THEM IS RESTATED HERE. The owner
+    moved the cost basis, the margin multiple and the comparables anchor out of
+    the public repo on `#15536` (they are internal business material), so
+    `product/pricing.json` no longer carries the inputs those cases measured. A
+    test cannot assert a number the artifact is forbidden to publish — and
+    ⚠️ **writing the number into the paragraph that explains its removal is the
+    SAME disclosure, in a place nothing later would think to check.** That is why
+    this docstring names the *question* the removed cases asked and not the
+    values they answered it with.
+
+    ⚠️ The invariant they protected is NOT dropped, it MOVED: the rate-versus-
+    basis relation and the comparison against the market's effective rate are
+    recorded WITH the figures they constrain, in the private repo's
+    `finance-accounting/model/pricing-cost-basis.md` — which is where to re-check
+    them when either moves. What stays here is what a published artifact can
+    still be wrong about: the unit conversion in the case below.
+    """
 
     def test_hot_capacity_overage_is_priced_through_the_MB_factor(self):
         """⛔ THE DIMENSION WHOSE UNIT FACTOR CARRIES REAL MONEY.
@@ -207,17 +215,6 @@ class TestTheUnitTrap:
         under = storage_overage_cost_usd("solo", "graph_storage", 10)
         assert under["overage_quantity"] == 0.0
         assert under["overage_cost_usd"] == 0.0
-
-    def test_the_rate_sits_above_our_cost_and_below_the_market_effective_rate(self):
-        """1.46x margin, and deliberately a DISCOUNT to the market's ~$87.6
-        per GB of hot data (Neo4j Aura provisioned x 1.33)."""
-        hot = pricing.storage_overage_rate("graph_storage")
-        basis = pricing.storage_dimensions()["graph_storage"][
-            "cost_basis_usd_per_gb_month"]
-        assert hot > basis, "selling hot capacity below cost"
-        assert hot < 65.70 * (4 / 3), (
-            "hot capacity must stay below the market effective rate "
-            "(~$87.6/GB of data) or the discount that justifies the ratio is gone")
 
     def test_gb_is_decimal_and_pinned_once(self):
         """Two meters, two units (bytes, decimal MB) — one GB definition.
@@ -460,25 +457,26 @@ class TestIncludedAmounts:
         # And it names the derivation, so a reader can re-check the figure.
         assert "SEARCH-ARCHITECTURE" in status
 
-    def test_storage_allowances_scale_with_the_price_under_the_30_percent_rule(self):
-        """The record allowance is ~2.2% of the tier price's 30% budget at our
-        $0.125/GB cost ($0.13 of $5.70 at solo, §8) — 467x cheaper per byte than
-        hot, which is why it is *"a rounding choice"* rather than the thing that
-        binds. ⚠️ Do NOT quote the SALE rate here (0.30/5.70 = 5.26%): that is a
-        price share, not a cost share, and mixing the two bases is the error §8
-        spends a paragraph correcting.
+    def test_storage_allowances_scale_with_the_price(self):
+        """The SHAPE of the included record allowances: strictly increasing with
+        the tier price, and distinct per paid tier.
 
-        This pins the SHAPE — increasing with price without being what binds;
-        the exact bytes are pinned above.
+        §8 of `docs/architecture/SEARCH-ARCHITECTURE.md` derives them from a
+        30%-of-price budget, and the reason they are *"a rounding choice"*
+        rather than what binds a tenant is a ratio between that budget and our
+        per-GB COST — a figure the owner moved out of this repo (`#15536`,
+        internal business material; it now lives in the private repo's
+        `finance-accounting/model/pricing-cost-basis.md`). ⛔ So the cost ratio
+        is NOT asserted here any more: a test cannot measure a number the
+        published artifact is forbidden to carry.
+
+        ⚠️ What this case asserts is exactly, and only, what its body checks —
+        monotonicity and distinctness. It does NOT assert that the allowance is
+        "not what binds"; that is a money judgement against the cost basis above
+        and it lives with the figures, in the private repo. Naming it here would
+        be worse than dropping it, because a reader would take the name as cover
+        for an invariant nothing pins. The exact bytes are pinned above.
         """
-        from tortoise.pricing import storage_dimensions
-
-        basis = storage_dimensions()["postgres_storage"][
-            "cost_basis_usd_per_gb_month"]
-        solo_budget = 0.30 * pricing.tier_price("solo")
-        assert basis / solo_budget == pytest.approx(0.022, abs=0.001), (
-            "the 1 GB record allowance should cost ~2.2% of solo's 30% budget")
-
         paid = [t for t in pricing.all_tiers() if pricing.tier_price(t) > 0]
         by_price = sorted(paid, key=pricing.tier_price)
         allowances = [pricing.storage_limits(t)["max_postgres_storage_bytes"]
