@@ -8320,7 +8320,10 @@ def _with_scope_note(payload: Any, note: str) -> Any:
     if isinstance(payload, dict):
         return payload
     structured = getattr(payload, "structured_content", None)
-    if isinstance(structured, dict) and "error" not in structured:
+    # ⛔ NO `"error"` TEST HERE (#15583 review, P2): a refusal is a `_SafeError`, which IS
+    # a dict and returns above, and `_row_section_envelope` builds this dict as
+    # `{"result": rows}` — so an error key can never be on this path.
+    if isinstance(structured, dict):
         return payload.model_copy(
             update={"structured_content": {**structured, "scopeNote": note}})
     return payload
@@ -8592,7 +8595,12 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # one table (`tortoise/ended.FAMILIES`), read here so a sentence cannot prescribe a
     # value the read refuses on this `entity_type` (#15583 review, P2 — measured).
     from tortoise.ended import FAMILIES as _ENDED_FAMILIES
-    _history_served = entity_type in _ENDED_FAMILIES
+    # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `entity_type in <dict>`
+    # raises `TypeError: unhashable type: 'list'` for a list/dict, OUTSIDE `_safe` — the
+    # same escape round 2 closed for `mode`. A non-str `entity_type` is served by no arm,
+    # so no `scope` guard fires and the SDK's own `entity_type` sentence answers from
+    # inside `_safe`, which is where `main` put it.
+    _history_served = isinstance(entity_type, str) and entity_type in _ENDED_FAMILIES
     if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
             and query is not None):
         return _SafeError({"error": history_with_query_refusal()})

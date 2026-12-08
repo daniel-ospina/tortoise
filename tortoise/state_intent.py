@@ -176,7 +176,8 @@ SCOPES: tuple[str, ...] = (SCOPE_CURRENT, SCOPE_HISTORY, SCOPE_ALL)
 SCOPE_OMITTED_LINE = (
     f"`scope` was not given and this looks like a history question: "
     f"`scope='{SCOPE_ALL}'` searches both populations, and "
-    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` for it).")
+    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` and any "
+    f"ranking knob for it).")
 
 #: The one line a reply carries when a history-shaped question was answered with an
 #: EXPLICIT ``scope='current'`` — the same silence, closed for the other spelling.
@@ -200,7 +201,8 @@ SCOPE_CURRENT_LINE = (
     f"`scope='{SCOPE_CURRENT}'` names the LIVE graph, so this history-shaped question "
     f"was NOT routed to the ended records: "
     f"`scope='{SCOPE_ALL}'` searches both populations, and "
-    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` for it).")
+    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` and any "
+    f"ranking knob for it).")
 
 #: `include_retracted` is this door's OLD spelling of ``scope='all'``. It stays
 #: served for a deprecation window so an existing call keeps its read, and the
@@ -210,9 +212,15 @@ SCOPE_CURRENT_LINE = (
 #:
 #: ⛔ This constant IS the served label (`tool_registry` reads it) — one home, so
 #: the deprecation note and the value it names cannot drift.
+#:
+#: ⛔ IT IS SCOPED TO THE ARM WHERE THE REPLACEMENT EXISTS (#15583 review, P2 —
+#: measured). "prefer `scope=`" was FALSE on the two enumeration arms: `full_text` and
+#: `tag` APPLY `include_retracted` and REFUSE `scope=`, so the label sent a caller to a
+#: call the same tool rejects. A label has to say where the synonym is a synonym.
 INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
-    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` — same read, kept for a "
-    f"deprecation window; prefer `scope=`.")
+    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` in `mode='hybrid'` — same read "
+    f"there; on the enumeration arms (`full_text`/`tag`) it is the ONLY ended-rows "
+    f"switch, because those arms refuse `scope=`. Kept for a deprecation window.")
 
 
 def history_with_query_refusal() -> str:
@@ -236,8 +244,9 @@ def history_with_query_refusal() -> str:
         f"ended records, so it cannot apply a text `query` — there is no "
         f"relevance leg over that population. To search text across both "
         f"populations pass `scope='{SCOPE_ALL}'`; to page the ended records "
-        f"themselves, keep `scope='{SCOPE_HISTORY}'` and OMIT `query` (narrow "
-        f"with `entity_type=`/`kind=`, bound with `limit=`).")
+        f"themselves, keep `scope='{SCOPE_HISTORY}'` and OMIT `query` (and any "
+        f"ranking knob — that read is not ranked; narrow with "
+        f"`entity_type=`/`kind=`, bound with `limit=`).")
 
 
 def history_with_family_refusal(entity_type: object,
@@ -259,8 +268,9 @@ def history_with_family_refusal(entity_type: object,
         f"the knowledge kinds that have a lifecycle "
         f"({', '.join(sorted(families))}) — not {entity_type!r}. An Event's ending is "
         f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator or a Source has "
-        f"no ending here at all. Pass one of those `entity_type=` values, or ask a "
-        f"relevance question with `scope='{SCOPE_ALL}'`.")
+        f"no ending here at all. Pass one of those `entity_type=` values "
+        f"(with `query` omitted — that population is enumerated, not searched), or "
+        f"ask a relevance question with `scope='{SCOPE_ALL}'`.")
 
 
 def history_with_knobs_refusal(applied: list[str]) -> str:
@@ -1391,7 +1401,10 @@ knob at a value other than its default (`min_confidence`, `threshold`, `order_by
 `relationship_filter`, `traversal_path`) keeps the read it
 asked for \u2014 un-routed and un-reported, and so does `include_retracted=True`
 \u2014 a DEPRECATED spelling of `scope='all'` that still forwards as `include_terminal`.
-A `scope=` other than the default likewise keeps the read you asked for. The read's
+A `scope=` other than the default likewise keeps the read you asked for, and
+NAMING the default (`scope='current'`) stops the ended route \u2014 the word is a
+CHOICE, not a no-op, and the schema advertises it as the `default`, so a client that
+materialises that default holds a live-only read. The read's
 other knobs (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is
 REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the
 SDK's own read.

@@ -48996,13 +48996,10 @@ class TortoiseSDK:
             # door says nothing either (its note is gated on the same family table),
             # which left the caller with silence where the unsuppressed read gives an
             # actionable decline. (The suppression itself lives on the ENDED branch
-            # below — an `and not _ended_suppressed` here could never fire, because
-            # reaching this branch means `population` is neither ENDED nor COMMITMENTS.)
+            # below: the generic "no shape applied" decline is never reached for a
+            # suppressed question, because the ENDED branch has already handled it.)
             from .ended import FAMILIES as _ENDED_FAMILIES
 
-            _ended_suppressed = (_state_q.population == ENDED
-                                 and suppress_ended_route
-                                 and entity_type in _ENDED_FAMILIES)
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
                 # (an Event has none — design §8). For any other family the
@@ -49019,7 +49016,10 @@ class TortoiseSDK:
                         # suppressed, because no `scope` word gives an Event an arm.
                         _state_question_out["state_question"] = missed_route_payload(
                             _state_q.cue or "", "family")
-                elif not _ended_suppressed:
+                # ⛔ `suppress_ended_route` IS THE WHOLE TEST here: this branch has already
+                # established `population == ENDED` and a served family, so naming the
+                # variable `_ended_suppressed` would only restate the flag.
+                elif not suppress_ended_route:
                     ended_scope = True
                     _scope_from_question = query
                     # #14033: a ROUTED read says so. The population is served, and a

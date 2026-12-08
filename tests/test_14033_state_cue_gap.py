@@ -873,10 +873,15 @@ def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_rep
         "the note no longer states, in the sentence about `include_retracted`, the "
         "AXIS it acts on (that it forwards as `include_terminal`); a caller reading "
         "a bare `switch` cannot tell which one the sentence means")
-    assert "DEPRECATED" in served and "scope='all'" in served, (
-        "the note names `include_retracted` without saying it is the DEPRECATED "
-        "spelling of `scope='all'` — the overlap the owner's decision requires to "
-        "be labelled (2026-12-07, condition 2)")
+    # ⛔ BOTH FACTS IN THE SAME CLAUSE (#15583 review, P2 — measured): `scope='all'`
+    # also appears in the unrelated "A PARAMETER DOES FORCE IT" sentence, so a
+    # whole-string check stayed green while the `include_retracted` clause lost its own
+    # reference to the value it is a synonym of.
+    assert any("DEPRECATED" in c and "scope='all'" in c for c in retracted_clauses), (
+        f"the note names `include_retracted` without saying, in THAT sentence, that it "
+        f"is the DEPRECATED spelling of `scope='all'` — the overlap the owner's "
+        f"decision requires to be labelled (2026-12-07, condition 2): "
+        f"{retracted_clauses!r}")
 
     # finding 6 — the self-host twin, measured, and the note's claim about it.
     selfhost = (pathlib.Path(__file__).resolve().parents[1]
@@ -2906,6 +2911,14 @@ def test_the_omitted_scope_translates_to_the_live_population():
         f"a padded `' CURRENT '` reached the arm with "
         f"suppress_ended_route={padded.get('suppress_ended_route')!r} — the word was "
         f"NAMED, so the ended route must be suppressed; an omission keeps it (#15583)")
+    # ⛔ AND NOTHING ELSE MOVED (#15583 review, P2): the three assertions above name the
+    # keys this PR intends to differ on; this one keeps the whole-kwarg granularity the
+    # not-set spellings still get, so a regression in ANY other forwarded kwarg for the
+    # padded spelling still reds here.
+    assert padded == {**seen, "suppress_ended_route": True}, (
+        f"a padded `' CURRENT '` differs from an OMITTED word in more than "
+        f"`suppress_ended_route`: "
+        f"{ {k: v for k, v in padded.items() if seen.get(k) != v} !r}")
 
 
 def test_history_reaches_the_ended_population():
@@ -3174,14 +3187,25 @@ def test_the_uncertainty_line_reaches_the_arm_that_routes(monkeypatch):
         f"the notice offers `history` without saying it cannot carry a query, so it "
         f"prescribes a call the door refuses: {note!r}")
 
-    for named in ("history", "all"):
-        assert _note_of(ms.tortoise_search_knowledge(
-            query=history_question, scope=named)) is None, (
-            f"the notice fired for an explicit scope={named!r}")
+    assert _note_of(ms.tortoise_search_knowledge(
+        query=history_question, scope="all")) is None, (
+        "the notice fired for an explicit scope='all'")
+    # ⛔ `history` + a query never reaches the note at all — the shared refusal
+    # returns first — so asserting "no note" for it was VACUOUS (#15583 review, P2,
+    # measured: it passed whatever the note gate did). Assert the thing that actually
+    # happens instead.
+    history_refusal = ms.tortoise_search_knowledge(query=history_question,
+                                                   scope="history")
+    assert "ENUMERATION of the ended records" in str(history_refusal), (
+        f"`scope='history'` beside a query no longer gets the shared sentence, so this "
+        f"row no longer describes what a caller sees: {history_refusal!r}")
+    assert _note_of(history_refusal) is None, (
+        "a refusal carried the history notice")
     # ⛔ `current` IS THE THIRD SPELLING AND IT IS NOT SILENT (#15563 review, P1 —
     # measured): it is the schema's advertised `default`, and naming it SUPPRESSES the
-    # router, so the client that materialises the advertised default holds a different
-    # read from an omission's. It gets its own line — asserted in
+    # ENDED route (the LIVE commitments population still routes, #15583 review P1), so
+    # the client that materialises the advertised default holds a different read from an
+    # omission's. It gets its own line — asserted in
     # `test_an_explicit_current_says_which_read_it_forced`, which is where the reason
     # for the second sentence lives.
 
@@ -3773,6 +3797,80 @@ def test_suppression_does_not_hide_a_family_decline(monkeypatch):
     assert _report("point", suppress=True) is None, (
         "a SERVED family still reported a decline under suppression — the caller named "
         "the live graph, so there is nothing to report")
+
+
+def test_a_non_string_entity_type_does_not_escape_the_door(monkeypatch):
+    """A value the schema types as a string must not crash the tool body.
+
+    ⛔ `#15583` review, P2, measured: the `history`-family gate is
+    `entity_type in ended.FAMILIES`, evaluated OUTSIDE `_safe` — and `in` on a DICT
+    hashes its operand, so `entity_type=['point']` raised
+    `TypeError: unhashable type: 'list'` out of the door. `main` funnelled the same call
+    through `_safe`, and this is the escape round 2 closed for `mode`. A non-str family
+    is served by no arm, so no `scope` guard may fire for it.
+    """
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+
+    for sent in (["point"], {"point": 1}, 5):
+        ms.tortoise_search_knowledge(query="launch event", entity_type=sent)
+        assert calls, (
+            f"entity_type={sent!r} never reached the SDK — the door died in its own "
+            f"family lookup, which is the crash this test pins")
+
+    # …and a history-shaped question with an unqueryable family carries no note: there
+    # is no population to report, and the SDK's own sentence is the answer.
+    ms.tortoise_search_knowledge(query="has anything we relied on been withdrawn",
+                                 entity_type=["point"])
+
+
+def test_the_history_remedies_name_every_constraint_they_need(monkeypatch):
+    """A remedy that lands in ANOTHER refusal is a two-hop repair.
+
+    ⛔ `#15583` review, P2, measured: both notes say "`scope='history'` ENUMERATES the
+    ended records (omit `query` for it)", but the note also fires on a call carrying a
+    RANKING KNOB (`threshold=0.3`, say), and `scope='history'` + that knob is refused
+    — so the note's minimal edit landed in the knob sentence. The same shape appears in
+    the `query` refusal (whose remedy kept a knob alive) and in the family refusal
+    (whose remedy kept a `query` alive). Every remedy now names what else must go.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import (
+        SCOPE_CURRENT_LINE,
+        SCOPE_HISTORY,
+        SCOPE_OMITTED_LINE,
+        history_with_family_refusal,
+        history_with_query_refusal,
+    )
+
+    for line in (SCOPE_OMITTED_LINE, SCOPE_CURRENT_LINE):
+        assert "ranking knob" in line, (
+            f"the notice prescribes `scope='history'` without saying the ranking knobs "
+            f"must go too, and that call is refused WITH them: {line!r}")
+    assert "ranking knob" in history_with_query_refusal(), (
+        f"the `query` refusal keeps a ranking knob alive in its remedy: "
+        f"{history_with_query_refusal()!r}")
+    assert "`query` omitted" in history_with_family_refusal("event", ["point"]), (
+        f"the family refusal sends the caller back with their `query` still set, into "
+        f"the query refusal: {history_with_family_refusal('event', ['point'])!r}")
+
+    # The KEYSTONE: the note a knob-carrying call receives, and what its own edit does.
+    ms, _calls = _door_with_a_recording_sdk(monkeypatch)
+    question = "has anything we relied on been withdrawn"
+    payload = ms.tortoise_search_knowledge(query=question, threshold=0.3)
+    note = _note_of(payload)
+    assert note, "the knob-carrying history question carried no notice"
+    assert "ranking knob" in note, (
+        f"the notice this caller received does not name the knob they must also drop, so "
+        f"following it lands in the knob refusal: {note!r}")
+
+    # …and the refusal that a knob-carrying retry meets names THAT knob (no `query` on
+    # this call, so the knob sentence is the one a caller sees).
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    with pytest.raises(ValueError) as refused:
+        sdk.search_knowledge(None, mode="hybrid", scope=SCOPE_HISTORY, threshold=0.3)
+    assert "`threshold=`" in str(refused.value), (
+        f"the premise of this test is gone — `scope='history'` now accepts a ranking "
+        f"knob, so the note's remedy is fine as it was: {refused.value}")
 
 
 def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):

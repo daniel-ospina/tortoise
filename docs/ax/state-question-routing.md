@@ -36,7 +36,10 @@ knob at a value other than its default (`min_confidence`, `threshold`, `order_by
 `relationship_filter`, `traversal_path`) keeps the read it
 asked for — un-routed and un-reported, and so does `include_retracted=True`
 — a DEPRECATED spelling of `scope='all'` that still forwards as `include_terminal`.
-A `scope=` other than the default likewise keeps the read you asked for. The read's
+A `scope=` other than the default likewise keeps the read you asked for, and
+NAMING the default (`scope='current'`) stops the ended route — the word is a
+CHOICE, not a no-op, and the schema advertises it as the `default`, so a client that
+materialises that default holds a live-only read. The read's
 other knobs (`fusion_*`, `time_aware`, …) are SDK-only: naming one here is
 REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the
 SDK's own read.
