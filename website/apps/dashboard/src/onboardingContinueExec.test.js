@@ -580,9 +580,13 @@ test('#14907 review: the completion latch reads the sentinel STRICTLY — "unava
   // truthiness read latches completion for the SESSION: `showReentryCard` requires
   // `!onboardingComplete`, so a not-yet-onboarded user loses the re-entry door and
   // never gets it back without a reload — after an outage that may have lasted one
-  // request. The server's own consumer type-checks the same field
-  // (`bool(complete) if isinstance(complete, bool) else False`), as do
-  // `overview.js` and `setupGuide.js`; this drives the REAL `refreshOnboarding`.
+  // request. The strict read is this codebase's convention for the sentinel:
+  // `setupGuide.js` (`=== true`), `wizardFlow.js` (`!== true`, whose comment names
+  // the string), and the server's own consumer (`mcp_server.py`:
+  // `bool(complete) if isinstance(complete, bool) else False`). ⛔ NOT `overview.js`
+  // — it stopped reading the field, and its comment records that it "used to OR in
+  // `status === 'complete' || onboarding_complete === true`", so a pointer there
+  // leads to the opposite claim. This drives the REAL `refreshOnboarding`.
   const sentinel = environment({
     api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: 'unavailable' } }),
   })
