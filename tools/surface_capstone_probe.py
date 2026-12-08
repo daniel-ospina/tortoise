@@ -362,8 +362,15 @@ def _seed(db: str):
     # `event_log_path`, which is a different object. A journal-less seed therefore made
     # the 28th door answer a documented REFUSAL on every call, and counting that as
     # "answered" reports a door that WROTE NOTHING as measured. `setdefault`, so an
-    # operator who already named a base dir keeps it. The dir lives in the probe's own
-    # temp tree, so no data dir is touched.
+    # operator who already named a base dir keeps it.
+    #
+    # ⛔ AND WHEN ONE IS INHERITED, THE TEMP TREE IS NOT THE DIR IN FORCE — do not read
+    # the line above as "nothing outside this temp tree is written". `setdefault` leaves
+    # an exported value alone, and `_resolve_event_log_path` (`tortoise/config.py:126`)
+    # keys the journal to `<inherited base>/<graph>/events.jsonl`, so on such a box this
+    # probe writes journal records into THAT base (e.g. a hosted `/data/events`) — the
+    # ambient-path write #15446's rule exists to prevent. The temp tree is used only
+    # when the variable is UNSET. `run` it with the variable cleared if that matters.
     journal_base = os.path.join(os.path.dirname(os.path.abspath(db)), "journal")
     os.makedirs(journal_base, exist_ok=True)
     os.environ.setdefault("TORTOISE_EVENT_LOG_BASE_DIR", journal_base)

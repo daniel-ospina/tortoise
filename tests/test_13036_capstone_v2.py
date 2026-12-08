@@ -315,11 +315,13 @@ ARM_GAPS: dict[str, str] = {
         "driven, and `disable` is read back through `list`.",
     "tortoise_choices(add)":
         "ARM GAP — the RECEIPT arm needs an ARMED event log: the `seeded` fixture builds "
-        "the tenant SDK from `TORTOISE_EVENT_LOG_BASE_DIR`, which this suite does not "
-        "set, so the door refuses rather than recording a set that could not survive a "
-        "rebuild (#15195). The refusal arm IS driven (and it is a real property: the "
-        "door must not write unjournaled membership edges); the receipt arm is measured "
-        "where a journal IS armed — `tools/surface_capstone_probe.py` arms one and gets "
+        "the tenant SDK from `TORTOISE_EVENT_LOG_BASE_DIR`, and this suite neither SETS "
+        "nor CLEARS it, so the door refuses on a box where it is unset (rather than "
+        "recording a set that could not survive a rebuild, #15195) and answers on a box "
+        "that already exports one. The refusal arm IS driven on the default box (and it "
+        "is a real property: the door must not write unjournaled membership edges); the "
+        "receipt arm is measured unconditionally where a journal is armed explicitly — "
+        "`tools/surface_capstone_probe.py` arms one and gets "
         "`dict{ok, receipt, set_id}`, and `tests/test_15195_choice_sets.py` drives the "
         "seam below the door.",
 }
