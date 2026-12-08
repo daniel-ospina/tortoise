@@ -75,11 +75,14 @@ def test_target_mcp_matches_the_beta_doc() -> None:
         "header text or table shape change? This test is the only thing binding the two target sets."
     )
     # The beta doc's method table is one row per SDK METHOD, so a target that has NO
-    # SDK twin cannot appear in it. Ruling B (2026-10-12, on #3540) re-admitted
-    # exactly one such tool, `manage_sources`, and the doc declares it in its own
-    # table — so it is read from the DOC, not from a literal here. (A literal is the
-    # hand-maintained constant this test exists to eliminate; it is what broke when
-    # the owner's ruling took the target from 25 to 26.)
+    # SDK twin cannot appear in it. Ruling B (2026-10-12, on #3540) admitted
+    # `manage_sources`, and the owner's 2026-12-07 amendment admitted `choices`; the
+    # doc declares each in its own `MCP-only addition` table — so they are read from
+    # the DOC, not from a literal here. (A literal is the hand-maintained constant
+    # this test exists to eliminate; it is what broke when the owner's ruling took the
+    # target from 25 to 26.) ⛔ Do not restate the COUNT of such tools here: it moved
+    # 1 -> 2 with `choices`, and a number in this comment is a second, unread copy of
+    # a fact the parse already gets right.
     mcp_only: set[str] = set()
     in_mcp_only = False
     for line in beta.splitlines():
@@ -320,10 +323,24 @@ def test_c1_blockers_are_exactly_the_targets_without_a_method() -> None:
     # suite stayed green. The independent oracle is the two docs that state the
     # same design fact.
     from tools.bridge_table import MCP_BACKING as _backing
-    assert _backing == {"graph_set_recording": "update_memory_graph"}, (
+    assert _backing == {
+        "graph_set_recording": "update_memory_graph",
+        "choices": "_choice_set_write",
+    }, (
         f"MCP_BACKING is {_backing!r}; docs/product/beta-sdk-surface.md row 30 and "
-        "docs/product/canonical-mcp-tools.md:137 both state the override folds into "
-        "`update_memory_graph`"
+        "docs/product/canonical-mcp-tools.md:137 both state the `graph_set_recording` override "
+        "folds into `update_memory_graph`, and canonical-mcp-tools.md's \"Amended "
+        "2026-12-07\" states the choice-set door is served by the private "
+        "`_choice_set_write` seam (no 40th public method) — so neither entry may be "
+        "dropped or renamed here"
+    )
+    # The second entry's evidence is READ, not restated: the approval record must keep
+    # naming the private seam the mapping folds into, or the authored data below has
+    # become its own oracle again.
+    canonical = (ROOT / "docs" / "product" / "canonical-mcp-tools.md").read_text(encoding="utf-8")
+    assert "`_choice_set_write`" in canonical, (
+        "docs/product/canonical-mcp-tools.md no longer names `_choice_set_write`, so "
+        "MCP_BACKING['choices'] cites a design fact no document states"
     )
 
     expected = {t for t in targets if t not in defs}
