@@ -1276,13 +1276,28 @@ remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool
 report the distinction, the hosted route can.
 """
 
-#: Where the guidance :data:`ROUTING_NOTE` holds is PUBLISHED — repo-relative, so a
-#: caller can build the URL from the repo it is already reading. The shipped
+#: Where the guidance :data:`ROUTING_NOTE` holds is PUBLISHED — repo-relative, because
+#: that is what a test can resolve inside the tree. The shipped
 #: ``how-to-use-tortoise`` skill links to this path, and the live door's
-#: description names it in :data:`ROUTING_POINTER`; ``tests/test_14033_state_cue_gap.py``
-#: asserts all three still agree, so a moved page cannot leave a dangling pointer
-#: on the surface a caller reads.
+#: description names its absolute form (:data:`ROUTING_URL`) in
+#: :data:`ROUTING_POINTER`; ``tests/test_14033_state_cue_gap.py`` asserts all four
+#: still agree, so a moved page cannot leave a dangling pointer on the surface a
+#: caller reads.
 ROUTING_DOC = "docs/ax/state-question-routing.md"
+
+#: The ABSOLUTE address of :data:`ROUTING_DOC` — the same URL the shipped
+#: ``how-to-use-tortoise`` skill links in its search section (the one headed "The
+#: full rule"), so the surface a caller reads and the skill an agent loads name ONE
+#: address, not two spellings of it.
+#:
+#: ⛔ ABSOLUTE, NOT REPO-RELATIVE (#15563 review P2). The reader of a tool description
+#: is an MCP caller: they have no checkout to resolve a repo-relative path against, they
+#: may not have the skill installed, and `docs/` does not ship in the wheel
+#: (`pyproject.toml`'s package-data carries one `docs/` file). A pointer only the
+#: already-informed can resolve turns the deleted how-to into a dead end rather than a
+#: shorter description. The pin below asserts this URL is IN the description, so losing
+#: resolvability reds instead of quietly reverting to a bare path.
+ROUTING_URL = f"https://github.com/daniel-ospina/tortoise/blob/main/{ROUTING_DOC}"
 
 #: The served half (#15521). TWO FACTS, both of which change what a caller does,
 #: and nothing else: which wordings are answered from the ended population, and
@@ -1291,19 +1306,15 @@ ROUTING_DOC = "docs/ax/state-question-routing.md"
 #: determiners, the report keys) is prose a caller reads once and pays for on
 #: every call, so it lives in :data:`ROUTING_DOC`.
 #:
-#: ⛔ It ships the DOC PATH rather than pointing at "the skill" by name because a
-#: path is checkable: the test resolves it and reads the file, and the skill's own
-#: link is pinned against the same value. ⚠️ STATED RESIDUAL: the path is
-#: REPO-relative, and `docs/` is not shipped in the wheel (`pyproject.toml`'s
-#: package-data carries one `docs/` file), so an SDK consumer with no checkout
-#: reaches the page through the skill's absolute GitHub URL rather than by resolving
-#: this constant — which is why the pointer names the skill too.
+#: ⛔ It ships the URL for the reason above, and it is a URL rather than "the skill" by
+#: name because an address is checkable end to end: the test reads the file the URL
+#: names and asserts the served skill carries the identical URL, so a moved or renamed
+#: page reds here instead of leaving a caller with an unexplained warning.
 ROUTING_POINTER = (
-    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` (default) = the live "
+    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` (default) = live "
     f"graph, `{SCOPE_HISTORY}` = ended records, `{SCOPE_ALL}` = both. Ending "
-    "questions (\"what ended\") also answer from the ended population when you omit "
-    "it \u2014 wordings in "
-    f"{ROUTING_DOC} (linked from the how-to-use-tortoise skill); any other phrasing "
+    "questions (\"what ended\") also answer from the ended population by default "
+    f"\u2014 wordings at {ROUTING_URL}; any other phrasing "
     "gets relevance rows, so an EMPTY reply is NOT evidence nothing ended."
 )
 
@@ -1706,6 +1717,7 @@ __all__ = [
     "ROUTING_DOC",
     "ROUTING_NOTE",
     "ROUTING_POINTER",
+    "ROUTING_URL",
     "SCOPES",
     "SCOPE_ALL",
     "SCOPE_CURRENT",

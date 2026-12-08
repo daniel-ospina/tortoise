@@ -1785,10 +1785,10 @@ rows:
     paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
     one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
     entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
-    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` (default) = the
-    live graph, `history` = ended records, `all` = both. Ending questions ("what ended") also answer from the ended
-    population when you omit it — wordings in docs/ax/state-question-routing.md (linked from the how-to-use-tortoise
-    skill); any other phrasing gets relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
+    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` (default) = live
+    graph, `history` = ended records, `all` = both. Ending questions ("what ended") also answer from the ended population
+    by default — wordings at https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    any other phrasing gets relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs

@@ -2072,7 +2072,10 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
     * the note is served NOWHERE — a move that deleted the guidance rather than
       relocating it;
     * the pointer names a page that does not carry the note, or a skill that does not
-      link the page — a dangling pointer, which is worse than the verbose version.
+      link the page — a dangling pointer, which is worse than the verbose version;
+    * the pointer names the page in a form its reader cannot RESOLVE — a repo-relative
+      path handed to an MCP caller with no checkout (#15563 review P2), which leaves the
+      text technically present and practically unreachable.
 
     ⛔ The BUDGET is now the #15521 target (≤250 tokens = ≤1,000 chars at chars/4), not
     the 4,096 client cutoff: the cost is paid per call, so the number is a product
@@ -2081,7 +2084,12 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
     """
     from pathlib import Path
 
-    from tortoise.state_intent import ROUTING_DOC, ROUTING_NOTE, ROUTING_POINTER
+    from tortoise.state_intent import (
+        ROUTING_DOC,
+        ROUTING_NOTE,
+        ROUTING_POINTER,
+        ROUTING_URL,
+    )
     from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 
     live = {t.name: t for t in TOOL_REGISTRY}
@@ -2105,6 +2113,17 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
     assert ROUTING_DOC in served, (
         f"the description does not name {ROUTING_DOC!r} — the pointer has to say "
         "where the wordings live or it is an unexplained warning")
+    # ⛔ AND IT HAS TO BE THE RESOLVABLE FORM (#15563 review P2). A repo-relative path
+    # tells an MCP caller — who has no checkout to resolve it against, and may not have
+    # the skill installed — nothing they can act on; the absolute address does. The
+    # description is where they meet the guidance, so the address belongs here.
+    assert ROUTING_URL in served, (
+        f"the description does not carry the absolute address {ROUTING_URL!r} — a "
+        "repo-relative path is unresolvable for the MCP caller who reads this "
+        "description, which is exactly the caller the pointer exists for")
+    assert ROUTING_URL.startswith("https://") and ROUTING_DOC in ROUTING_URL, (
+        f"`ROUTING_URL` ({ROUTING_URL!r}) is not an absolute URL for "
+        f"{ROUTING_DOC!r} — the pointer is back to a spelling only an insider resolves")
     assert len(served) <= 1000, (
         f"the served description is {len(served)} chars (~{len(served) / 4:.1f} tokens) "
         "and the #15521 target is ≤250 tokens, which at chars/4 is ≤1,000 chars — the "
@@ -2135,6 +2154,12 @@ def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_
         f"the shipped how-to-use-tortoise skill does not link {ROUTING_DOC!r}, so the "
         "guidance #15521 moved off the description is reachable from nothing an "
         "agent loads")
+    # ⛔ The SAME ADDRESS, not merely the same path (#15563 review P2): the pointer on the
+    # surface and the link in the skill are one destination spelled once, so a moved page
+    # cannot leave the surface sending callers somewhere the skill no longer points.
+    assert ROUTING_URL in skill.read_text(encoding="utf-8"), (
+        f"the served skill does not link {ROUTING_URL!r} — the address the description "
+        "names and the address the skill links have drifted apart")
 
 
     # The live door's default mode reaches the state router. Without this the note
