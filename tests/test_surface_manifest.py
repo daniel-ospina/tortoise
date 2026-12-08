@@ -5735,11 +5735,15 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     #
     # Nor does a re-cut emit a stale copy of the figure silently: the COUNTING copies in the
     # marker's three graded homes — including `MANIFEST_HEADER`, the constant `cut` re-emits —
-    # are graded EQUAL to the doc's parsed target by
+    # are graded EQUAL to the owner's target, read from its sources by
+    # `tools/surface-target-check.py::read_targets` (the MCP target from the canonical doc, the
+    # SDK target from `tortoise/__all__.py`), by
     # `test_the_overrides_marker_names_the_same_target_in_every_copy` (the third home,
-    # `tools/surface-target-check.py`, states no count by design and is graded for that
-    # absence), and the counting copies must agree with EACH OTHER, so moving the doc REDS that
-    # test until the marker text is edited in all FIVE GRADED counting copies
+    # `tools/surface-target-check.py`, states no count by design — that test pins its
+    # PRESENCE and rejects any superseded figure in it, but its equality arm only fires on a
+    # copy that DOES state a count, so the count-free property itself is not asserted), and
+    # the counting copies must agree with EACH OTHER, so moving the target REDS that test
+    # until the marker text is edited in all FIVE GRADED counting copies
     # (`tools/surface_manifest.py` ×3 including the header, `tools/surface-guard.py` ×2) and
     # the manifest is re-cut from that header. "Three graded homes" is the honest scope, not
     # "every copy": the census is `_MARKER_FILES`, and the figure has a FOURTH HOME outside it —
