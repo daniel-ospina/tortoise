@@ -13,10 +13,10 @@ aboutObjects: "docs/research/2026-11-13-12298-m3-fts-leg (the corpus + metric re
 
 # Postgres text search with our tokeniser, on M3's corpus
 
-**Issue:** [#13103](https://github.com/daniel-ospina/tortoise/issues/13103) · **PR:** #15577 ·
+**Issue:** [#13103](https://github.com/daniel-ospina/tortoise/issues/13103) · **PR:** #15577 (the original run) + #15598 (the §1.1 repeat, `artifact-repeat.json`, `verify_repeat.py`) ·
 **Instrument:** `probe.py` (this directory) · **Artifact:** `artifact.json` (every arm, every paired
 test, both switch states) · **Corpus:** `docs/research/2026-11-13-12298-m3-fts-leg/population.json`,
-read and **not rebuilt** · **Measured:** 2026-12-08, one box, one process, all five arms over the same
+read and **not rebuilt** · **Measured:** 2026-12-08, one box, all five arms over the same
 pinned 300 names.
 
 ---
@@ -186,6 +186,58 @@ figure**, including the zero-loss column. `arm_falkordb` and `arm_postgres` are 
 from `tools/m3_fts_leg_recall.py`, so a match means the world has not moved; a mismatch would have
 meant it had.
 
+### 1.1 A second run, 7 h later — `artifact-repeat.json`
+
+This record originally carried a declared gap: *one box, one run* (§3's declared residuals). A repeat now exists here too —
+`artifact-repeat.json`, produced by re-running `probe.py` **7 h after** the primary (19:15Z vs 12:06Z,
+same box), from a **different private lane container** (`fdb-lane-6bcdbd19fb`, port 16390, worktree
+`fts-q2`, against the primary's `fdb-lane-643b66df89`, port 16391, worktree `fts-q`) and a
+**re-created** `paradedb/paradedb:0.26.6-pg16` on the same local endpoint
+(`--name m3-paradedb-2`, 127.0.0.1:16550; `arm_postgres` drops and rebuilds its table and `bm25` index
+per run, so the table state is not carried over) and the identical DSN.
+
+**Every measured *data* value — `ranks`, `comparisons`, `verdict` — is identical, not merely every
+score.** All five arms' `ranks` maps are equal (300 per-query ranks × 5 arms = **1,500 rank values, zero
+differences**):
+
+| arm | committed 12:06Z | repeat 19:15Z | ranks identical |
+|---|---|---|---|
+| `falkordb/tokens_off` | 0.7133 | **0.7133** | ✅ |
+| `falkordb/tokens_on` | 0.9633 | **0.9633** | ✅ |
+| `pg/tokens_off` | 0.7267 | **0.7267** | ✅ |
+| `pg/tokens_on` | 0.9500 | **0.9500** | ✅ |
+| `pg/native` | 0.9633 | **0.9633** | ✅ |
+
+⛔ **The one measured field that changed is the timing block** — `elapsed_s` on all five arms (2.3→1.9,
+2.3→2.1, 1.3→1.2, 1.4→1.3, 1.4→1.3), `ms_per_query` on all five, and `index_wait_s` on
+`falkordb/tokens_on` (0.0→0.01). That is the box-load figure §4.5 already says must not be quoted as a
+result (repeat 1.59 / 1.75 / 1.04 / 1.09 / 1.09 ms/q against 1.90 / 1.89 / 1.12 / 1.13 / 1.19). Neither
+artifact records a graph name, host or port — the `m4q_191540_{on,off}` stamp is *recomputable* from
+`measured_at` via `probe.py`'s `strftime("%H%M%S")`, not a recorded field.
+
+⇒ **The rank order is reproducible across two runs and two independent lane containers**, so the k=3
+non-significance, the k=4–6 band and the k ≥ 13 identity are properties of the two retrievers on this
+corpus, not of one run's index build.
+
+⚠️ **Provenance is not provable from the artifact alone, and this record does not claim it is.** Nothing
+in either file names its container, host or port. What the pair *does* show is that the run-specific
+fields diverge while every measured **data** value agrees — and that each run's `ms_per_query` is coherent
+with its own `elapsed_s`. ⚠️ **Do not recompute one from the other directly:** the code rounds them
+separately and from different precisions — `elapsed_s = round(elapsed, 1)` but
+`ms_per_query = round(1000·elapsed/1200, 2)` from the **un**rounded duration
+(`tools/m3_fts_leg_recall.py`), so the identity agrees only to about ±0.05 ms/q (e.g. 1000·1.3/1200 =
+1.0833 against a committed 1.12). What is measured is that the timings are internally consistent and
+coherent, not that one field is a function of the other. The container/worktree attribution above comes from
+`tools/test_lane.py`'s naming (`fdb-lane-<sha1(worktree)[:10]>`) and the lane's own chronology, i.e. from
+the environment, not from the artifact.
+
+`verify_repeat.py` (this directory) is the standing check for the pair — it reports
+`rank values compared: 1500`, `checks: 26, failed: 0`. ⛔ **It is an instrument, not a gate** (nothing in
+CI runs it), and it is deliberately built to refuse the obvious cheat: in addition to the identity checks
+it requires `measured_at`, `elapsed_s` and `ms_per_query` to **differ**, so a bare copy of `artifact.json`
+fails it. It still cannot *prove* independent execution — see its docstring, which says so rather than
+letting a green run imply more than it measures.
+
 ---
 
 ## 2. The mechanism: `_` is a word character in BOTH stores
@@ -270,10 +322,11 @@ to build an arm for is now the shipped path.*
   the product builds. It is the ceiling.
 - **The corpus is a sample of strings captures contain, not a census of `:Object` rows** — same declared
   limit as `#11901`. Pinned and reproducible, not representative.
-- **One box, one run.** M3 committed a second independent run (`artifact-repeat.json`) because a
-  re-index window can book a present name as a miss; this lane reproduces four independently-committed
-  numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
-  says so instead of pretending to a repeat it did not run.
+- **One box** — now **two runs on it** (§1.1). M3 also committed a repeat (`artifact-repeat.json`); the
+two there are 29 s apart (`05:43:29Z` → `05:43:58Z`), so M3's pair does *not* cover a re-index window
+drifting over hours. This record's pair is the stronger one on that axis: **7 h apart, on two different
+lane containers**, and **rank-identical on all 1,500 rank values**. The residual that remains is
+*one box* — nothing here asserts a cross-box result, and none is measured.
 - **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
   pg_search BM25 both weight a term by its inverse document frequency, which is a function of the document
   count — so the **k ≥ 13 identity** (and the k=3 non-significance) and the k=4–6 gaps are figures **at N = 300**, while M4's motivating graph is
@@ -368,16 +421,17 @@ is the **store/scorer**, not our term builder.
 
 ### 4.5 Cost
 
-Both stores land within about **1 ms/query of each other at 300 documents** (Postgres consistently the
-faster of the two on this box).
+Both stores land within about **1 ms/query of each other at 300 documents**, and in **both** committed
+runs Postgres was the faster of the two on every arm (primary 1.12–1.19 vs 1.89–1.90 ms/q; the §1.1
+repeat 1.04–1.09 vs 1.59–1.75).
 
-⛔ **That ordering is the only stable statement, and ms/query is NOT a result of this PR.** Across **five**
-runs the SAME five arms measured **1.08–1.64**, **1.17–1.97**, **1.08–1.71**, **1.20–1.88** and
-**1.12–1.90** — the spread tracks **box load**, not the stores. Two earlier cuts of this section quoted a
-single run's exact range and then went stale the moment the artifact was regenerated (one while a commit
-message still claimed every README number re-derived from the artifact). Rather than chase the artifact
-with a static number, the figure is stated as the invariant: sub-millisecond-to-about-1-ms apart, at 300
-documents, on a shared box.
+⛔ **That ordering is the only durable statement, and ms/query is NOT a result of this PR.** The envelope
+tracks **box load**, not the stores: the primary run's is **1.12–1.90** and the §1.1 repeat's
+**1.04–1.75**, both derivable from the two committed artifacts. Earlier cuts of this section cited a
+single run's exact range, then a list of five envelopes, then seven — every one went stale as soon as
+another run landed, and the last list carried figures from runs whose artifacts are not committed. **So
+no run-count and no envelope but those two is quoted here**: the rest live in run logs that are not part
+of the record, and quoting them would repeat the mistake this paragraph exists to correct.
 
 The speed argument that actually matters belongs to M4 (`docs/evidence/12766-fulltext-restore/`) and is
 about the **instance block** on restore, not query latency.
@@ -393,7 +447,9 @@ about the **instance block** on restore, not query latency.
   **one live path whose surface it models — the width-3 `object` leg, the capture-time noun prior — shows
   no detectable cost**; the four other fulltext labels that same drop removes do not.
 - **A production graph.** Nothing here touched one: the FalkorDB target is this worktree's own private
-  lane container (`tools/test_lane.py`, `fdb-lane-643b66df89`, port 16391, throwaway `m4q_*` graphs);
+  lane container (`tools/test_lane.py`; the primary run on `fdb-lane-643b66df89`, port 16391, the §1.1
+  repeat on `fdb-lane-6bcdbd19fb`, port 16390 — each run gets its own `fdb-lane-<slug>`; throwaway `m4q_*`
+  graphs);
   Postgres is a local `paradedb/paradedb:0.26.6-pg16` on 127.0.0.1:16550. ⛔ The `arm_falkordb` count
   assertion is **stale/contaminated-graph detection that runs AFTER the population write** — all 300
   `_upsert_object` rows land first, then the names are read back and `count(:Object)` is compared — so it
