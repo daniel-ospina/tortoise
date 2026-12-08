@@ -408,11 +408,15 @@ model) can re-open it silently. Not fixed here because the fix is a new census c
 (`reader:empty_answer`) and therefore a change to the integrity contract, its rate-limit semantics and
 a set of pinned report tests — a scope of its own, not a rider on a measurement lane.
 
-**Tracked as its own defect: #15550.** Consequence for this directory, stated where the number is:
-because the class is undetected, the QA 0.6600 in this README is a **contaminated lower bound** in
-that direction, not a clean score — which is how it is cited in
-`docs/benchmarks/comparison-systems.md` §0.1/§0.2 (date, base commit, substituted judge, `inert`
-belief posture, staleness and this bias, all named in the same block). ⛔ It is cited as a **historical
+**Tracked as its own defect: #15550.** Consequence for this directory, stated where the number is and
+**without over-claiming the direction**: §4.2 fixed the *cause* on this provider **before** the scored
+50-question run, and the one measured instance above is labelled *pre-fix* — so **no empty answer is
+known to sit inside the 0.6600**. But because the class is undetected, one **cannot be excluded**
+either. The QA 0.6600 therefore carries an **unexcluded risk of unknown direction**, not a measured
+bias and not a "contaminated lower bound": nothing here supports saying the true score is higher.
+That is how it is cited in `docs/benchmarks/comparison-systems.md` §0.1/§0.2 (date, base commit,
+substituted judge, `inert` belief posture, staleness and this risk, all named in the same block).
+⛔ It is cited as a **historical
 instrument reading and explicitly NOT as belief-layer evidence**, and it does **not** fill the 500-Q
 row: the issue behind that row, #2105, is **re-opened as POSTPONED**, not completed.
 
