@@ -391,3 +391,16 @@ def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tm
     # is editing a constant. The surface grew to 28 in #15540, so that is a live treadmill.
     doors = len(_module().live_descriptions())
     assert f"resolves {doors - 1}/{doors} doors" in ok.stdout, ok.stdout
+
+    # And the ENDPOINT of that numerator: a file that authors EVERY door leaves the projection
+    # nothing to resolve, so `not projected` fires and there is no ratio to divide by. That arm
+    # was in `main()` with no assertion behind it (measured: `grep -rn "no reach to report"
+    # tests/` empty), so a regression there would have printed `0.0% — the ratio the 95% bound
+    # compares` — the plausible-looking wrong number this whole clause exists to stop — with the
+    # suite green. Also pins that the run still PASSES: authoring everything is a legitimate use.
+    every = tmp_path / "short-all.json"
+    every.write_text(json.dumps({n: "authored" for n in _module().live_descriptions()}))
+    all_auth = _run("--check", "--short-file", str(every))
+    assert all_auth.returncode == 0, all_auth.stderr
+    assert "resolves NO door" in all_auth.stdout, all_auth.stdout
+    assert "95% bound compares" not in all_auth.stdout, all_auth.stdout
