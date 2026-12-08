@@ -85,8 +85,6 @@ from tortoise.projection import (
 from tortoise.projection.edges import (
     _VALID_ABOUT_EDGE_PREDICATES,
     _VALID_EDGE_PREDICATES,
-    DERIVABLE_STRUCTURAL_RELS,
-    SOURCE_ENDPOINT_CANONICAL_RELS,
     STRUCTURAL_EDGE_LANE_PREDICATES,
     STRUCTURAL_EDGE_WRITE_LANE,
     structural_edge_carrier,
@@ -100,35 +98,12 @@ DECLARED_VERBS = (
     "create_owned_by", "create_managed_by", "create_authored_by",
 )
 
-#: The predicates this lane can write — the union of BOTH declared mints'
-#: allow-lists (`create_edge` + `create_about_edge`), not just the generic
-#: verb's. Pinned as a LITERAL partition of `STRUCTURAL_EDGE_LANE_PREDICATES`
-#: so a predicate added to (or moved between) the two halves is a visible diff
-#: in this file rather than a silent widening.
-#: ⚠️ `aboutPoint` is accepted by `create_about_edge` ONLY, so pinning against
-#: `_VALID_EDGE_PREDICATES` alone left its carrier answer unpinned (#9195
-#: review P2-1).
-SNAPSHOT_CARRIED = frozenset({
-    "aboutSubject", "aboutObject", "aboutEvent", "aboutPoint",
-    "aboutDocument",
-})
-#: These predicates have no SNAPSHOT carrier — the endpoint Point's immutable
-#: record (`DERIVABLE_STRUCTURAL_RELS`) does not hold the link, so
-#: `entities._upsert_point_edges` cannot resurrect it. ⛔ NOT "no carrier at
-#: all" any more (#9553 class 4): the lane journals a `DirectEdgeCreated` for
-#: every edge it writes, so the RECORD half is `structural_edge_record_carrier`
-#: below — the two halves answer different questions and both must be read.
-NO_SNAPSHOT_CARRIER = frozenset({
-    "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
-    "hasMember", "holdsRole", "memberOf", "reportsTo",
-    "participatesIn", "hasPart", "related", "dependsOn", "references",
-    "wasDerivedFrom", "aboutSource", "aboutAction",
-    # #15147 S4: the decision menu. No SNAPSHOT carrier (an option's record holds
-    # no `aboutEntities` entry for a decision it was weighed in) and a RECORD
-    # carrier — the mint journals `DirectEdgeCreated`, which is what makes the
-    # menu survive `rebuild_all`.
-    "consideredIn",
-})
+#: ⛔ NO literal carrier tables here. The snapshot half IS
+#: `DERIVABLE_STRUCTURAL_RELS` (the one set the replay fold reads) intersected
+#: with the lane's write set, and the record half is asked of the product's own
+#: `structural_edge_record_carrier` — so this file cannot drift from replay, and
+#: a predicate added to either mint needs no bookkeeping edit here (#15195
+#: `selectedIn` red the literals that used to live at this spot).
 
 DOC_URL = "https://docs9195.test/page"
 
@@ -849,73 +824,46 @@ def test_the_lane_states_its_carrier_per_relation():
     anchor and no carrier emitted from here (`#5213` option 3, §9.6), while the
     `about*` family is snapshot-derivable (`DERIVABLE_STRUCTURAL_RELS` ←
     `entities._upsert_point_edges`). `structural_edge_carrier` must answer from
-    that ONE set, and the two halves must partition the predicates this lane can
-    write — `STRUCTURAL_EDGE_LANE_PREDICATES`, the union of BOTH declared
-    mints' allow-lists, NOT `_VALID_EDGE_PREDICATES` alone (that set is
-    `create_edge`'s and misses `aboutPoint`, which `create_about_edge` accepts —
-    a partition over it left that predicate's answer unpinned) — so a new
-    predicate, or a change to what replay resurrects, is a visible diff here.
+    that ONE set, and it must do so over `STRUCTURAL_EDGE_LANE_PREDICATES` — the
+    union of BOTH declared mints' allow-lists, NOT `_VALID_EDGE_PREDICATES` alone
+    (that set is `create_edge`'s and misses `aboutPoint`, which
+    `create_about_edge` accepts — a partition over it left that predicate's
+    answer unpinned).
+
+    ⛔ THE HALVES ARE DERIVED, so this test asks what REPLAY does rather than
+    whether this file was edited. It previously carried literal frozensets, and
+    `selectedIn` (#15195) — correctly registered in the product's record set and
+    correctly absent from the snapshot set — red it for want of a bookkeeping
+    line. Two of the three facts it used to state are now asserted by the product
+    itself, at import, and are NOT restated here: the RECORD half is
+    `assert STRUCTURAL_EDGE_LANE_PREDICATES == RECORD_CARRIED_STRUCTURAL_RELS`
+    (`tortoise/projection/edges.py`), so a predicate minted without a record
+    classification raises before this module can even collect; and the
+    `:Source`-canonical pair's membership follows from that same equality.
+    What is left is the claim those asserts cannot make: WHICH half carries what.
 
     ⚠️ A `None` here means "no carrier is EMITTED from this verb", NOT "no
     replay carrier can exist": the engine's `DirectEdgeCreated` fold restores
     these very edges when a record describes them (measured), so the gap is the
     emission.
     """
-    assert STRUCTURAL_EDGE_LANE_PREDICATES == (
-        _VALID_EDGE_PREDICATES | _VALID_ABOUT_EDGE_PREDICATES
-    ), (
-        "the lane's write set is no longer the union of its two mints' "
-        "allow-lists — whoever widened one of the verbs must say so here"
-    )
     assert _VALID_EDGE_PREDICATES | {"aboutPoint"} == STRUCTURAL_EDGE_LANE_PREDICATES, (
         "`aboutPoint` is the ONLY predicate the about mint adds to the generic "
-        "verb's set; a new one must be classified into a carrier half below"
-    )
-    assert set(STRUCTURAL_EDGE_LANE_PREDICATES) == SNAPSHOT_CARRIED | NO_SNAPSHOT_CARRIER, (
-        "the pinned partition no longer covers the predicates this lane can "
-        f"write: uncovered={sorted(set(STRUCTURAL_EDGE_LANE_PREDICATES) - SNAPSHOT_CARRIED - NO_SNAPSHOT_CARRIER)} "
-        f"stale={sorted((SNAPSHOT_CARRIED | NO_SNAPSHOT_CARRIER) - set(STRUCTURAL_EDGE_LANE_PREDICATES))}"
-    )
-    assert not (SNAPSHOT_CARRIED & NO_SNAPSHOT_CARRIER)
-
-    assert (set(STRUCTURAL_EDGE_LANE_PREDICATES) & DERIVABLE_STRUCTURAL_RELS
-            == SNAPSHOT_CARRIED), (
-        "the snapshot-carried half must be exactly the intersection with the "
-        "set the replay engines read — a hand-written second table would drift "
-        "from what replay actually resurrects"
+        "verb's set; a new one changes what this lane can write and must be "
+        "classified in the product's carrier sets before it is minted"
     )
 
-    for rel in SNAPSHOT_CARRIED:
-        assert structural_edge_carrier(rel) == "endpoint-snapshot", rel
-    assert structural_edge_carrier("aboutPoint") == "endpoint-snapshot", (
-        "`aboutPoint` is snapshot-carried (`aboutEntities`) AND writable by "
-        "this lane (`create_about_edge`); its answer must never fall through "
-        "the partition because the generic verb does not accept it"
+    carried = {rel for rel in STRUCTURAL_EDGE_LANE_PREDICATES
+               if structural_edge_carrier(rel)}
+    assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
+                       & _VALID_ABOUT_EDGE_PREDICATES), (
+        "only the about* family among this lane's write set is snapshot-carried "
+        "(`aboutEntities` / the `extractedFrom` prop, which "
+        "`entities._upsert_point_edges` resurrects). A non-about predicate "
+        "claiming `endpoint-snapshot` means `DERIVABLE_STRUCTURAL_RELS` was "
+        f"widened and replay's own claim moved with it: {sorted(carried)}"
     )
-    for rel in NO_SNAPSHOT_CARRIER:
-        assert structural_edge_carrier(rel) is None, (
-            f"`{rel}` is classified as needing no snapshot carrier, but the lane "
-            "claims a snapshot carrier for it"
-        )
-    assert structural_edge_carrier("references") is None, (
-        "`references` is the relation the issue names as the counter-example to "
-        "a global answer; it must keep its no-SNAPSHOT-carrier classification"
-    )
-    # ── the RECORD half (#9553 class 4) ──────────────────────────────────────
-    # Same per-relation discipline, the other carrier: every predicate this lane
-    # can write is journaled as `DirectEdgeCreated` at the mint, so the record
-    # half is TOTAL where the snapshot half is partial. A predicate added to
-    # either mint must appear here too, because this reads the lane's own set.
-    for rel in STRUCTURAL_EDGE_LANE_PREDICATES:
-        assert structural_edge_record_carrier(rel) == "record", (
-            f"`{rel}` is writable by this lane but the record half does not "
-            "claim it — the producer and the declaration have drifted"
-        )
-    # The two whose CANONICAL target is a `:Source` are carried TOO (the
-    # producer journals them between epistemic endpoints — measured); what is
-    # declined is the per-WRITE `:Source` endpoint, which `RECORD_ADDRESSABLE_EDGE_LABELS`
-    # owns and the class-4 suite pins.
-    assert SOURCE_ENDPOINT_CANONICAL_RELS <= STRUCTURAL_EDGE_LANE_PREDICATES
+
     assert structural_edge_record_carrier("IMPL") is None, (
         "IMPL is `create_direct_edge`'s family, not this lane's — claiming it "
         "here would make the declaration wider than the code"
