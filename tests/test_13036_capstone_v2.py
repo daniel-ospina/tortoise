@@ -1123,9 +1123,27 @@ class TestSearchReturnsSeededClaim:
         An earlier draft only proved `hybrid` and let the other five pass on
         `out is not None` — which any error dict satisfies. Each arm returns a
         DIFFERENT shape, so each is asserted against its own.
+
+        Each arm also takes a DIFFERENT argument set, and this row used to send
+        `query=` to all six. Since #15432 that is REFUSED on the two ENUMERATION
+        arms (`full_text`, `tag`), and correctly so: `query` was silently ignored
+        there, so the row rested on a call whose question the arm discarded. The
+        argument set is read off the product's own :data:`SEARCH_ARM_ARGUMENTS`
+        table rather than re-typed here, so a future arm moves this row with it.
         """
         door, s, _ = seeded
-        args = {"query": "capstone", "mode": mode}
+        allowed = TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+        args: dict = {"mode": mode}
+        if "query" in allowed:
+            args["query"] = "capstone"
+        if mode == "full_text":
+            # Enumeration, not search. `kind=` is the argument this arm DOES
+            # forward, so passing it keeps this a POPULATION read of the seeded
+            # kind rather than a whole-graph page. It is NOT load-bearing for the
+            # assertion below (measured: the row passes without it, the seeded
+            # claim being on page 1) — stated so a later reader does not defend a
+            # broken row with it.
+            args["kind"] = "statement"
         if mode == "tag":
             # No tag is seeded, so this arm's correct answer is the empty
             # ENVELOPE — asserted by its keys and total, not by non-emptiness.
@@ -1693,6 +1711,11 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
+    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
+    # the same owner ruling approved and which is NOT served yet (27 served, 28
+    # approved — `docs/product/canonical-mcp-tools.md`); the browse arm below
+    # answers the landscape envelope through the org SDK.
+    "choices": dict,
 }
 
 #: Sections the container SERVES that this row cannot drive through the tenant
@@ -1721,7 +1744,7 @@ class TestGraphOverviewSections:
     ``test_the_section_table_covers_every_source_the_container_serves`` binds it,
     so a section source added to the SDK reds this file until it gets a case or a
     recorded gap — the same anti-silence shape as ``_DRIVEN_BY_TEST``. Without
-    that bind the table is 14 of the 15 sections the container serves, and the
+    that bind the table is 15 of the 16 sections the container serves, and the
     missing one is invisible.
     """
 
@@ -1732,7 +1755,7 @@ class TestGraphOverviewSections:
         `tests/test_11609_read_containers.py` already pins in both directions.
 
         A section source added to the product with no case and no gap fails this,
-        which is what stops the table from being a 14-of-15 hand-typed list.
+        which is what stops the table from being a 15-of-16 hand-typed list.
         """
         from tortoise import mcp_server as ms
         served = set(TortoiseSDK.GRAPH_OVERVIEW_SECTIONS) | set(
@@ -1782,6 +1805,25 @@ class TestGraphOverviewSections:
         assert isinstance(out, expected), (
             f"section={section!r} answered {type(out).__name__}, expected "
             f"{expected.__name__}: {out!r}")
+
+    def test_choices_section_answers_the_empty_landscape_and_its_guidance(self, seeded):
+        """`choices` is a TABLE member, so the type check is not its assertion.
+
+        #15195 approved the section (#15519); the row above is a SHAPE gate, and this
+        file's own bind says every member has a content test below it. No set is
+        seeded — the write path needs an armed event log this fixture does not have —
+        so the correct answer here is the EMPTY landscape plus the arm's own guidance,
+        asserted by VALUE the same way `tags`' empty list is. A wrong dict door cannot
+        produce either. The non-empty landscape is covered at the SDK level by
+        `tests/test_15195_choice_sets.py` (`test_the_choices_read_defaults_to_browse`).
+        """
+        door, _s, _ = seeded
+        _status, out = door.call("tortoise_graph_overview",
+                                 {"section": "choices"})
+        assert out.get("ok") is True, out
+        assert out.get("lines") == [], out
+        assert "no sets recorded" in out["receipt"], out
+        assert "start one with" in out["receipt"], out
 
     def test_taxonomy_section_counts_every_seeded_kind(self, seeded):
         door, _s, _ = seeded
