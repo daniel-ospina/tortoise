@@ -191,7 +191,7 @@ KNOWN_STALE_TOOL_NAMES = {
         # pin lands: `36a06bc` (2026-12-04T01:22Z) is upstream's `main` HEAD as measured
         # 2026-12-04, so a pin taken now would take the identical bytes and still name both.
         # Measured at this head: `tortoise_ingest` is in NEITHER
-        # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
+        # `TOOL_REGISTRY` (28 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
         # `tortoise_query` rows above — the reference is BROKEN rather than redirected
         # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
         # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none).

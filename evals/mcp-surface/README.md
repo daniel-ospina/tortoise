@@ -1,8 +1,9 @@
 # `mcp-surface/` — does every tool answer what its contract states?
 
-The surface is settled at 27 tools — 23 proposed at the owner's 2026-09-18 approval
+The surface is settled at 28 tools — 23 proposed at the owner's 2026-09-18 approval
 (`pr=4120`), a target of 26 at the 2026-09-22 amendment, 27 since the 2026-10-17
-`#3540` amendment (`docs/product/canonical-mcp-tools.md:22` states the 27/26 pair and
+`#3540` amendment, and 28 since the 2026-12-07 amendment that registered
+`tortoise_choices` (#15195, landed in #15540) (`docs/product/canonical-mcp-tools.md:22` states the 27/26 pair and
 owns the change; its `:32` records that "the **23** is this list's own proposal count;
 the **MCP target was 26 at that ruling**", i.e. at the 09-22 amendment, not at the
 09-18 approval). `cases.py`

@@ -5626,7 +5626,8 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # #4282: 81 -> 77 — the `graph_overview` container absorbs FIVE advertised names
     # and adds itself (`check_structure` is absorbed as a section while its door stays
     # live, since it carries the #8482 wrap-envelope repair). The pin moves with every
-    # landed container batch until the approved 27 is reached. #4282 Phase 3.2 (main) then
+    # landed container batch toward the then-approved 27 — reached in #14919, and 28
+    # since #15540 registered the choice-set door (see the chain's last term below). #4282 Phase 3.2 (main) then
     # removes the five `run_onboarding` tools — a disjoint name set — so the merged
 
     # surface is 72, not either side's own figure.

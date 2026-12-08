@@ -4,7 +4,7 @@
 WHAT THIS ANSWERS, AND WHY IT IS NOT `surface-target-check.py`
 =============================================================
 
-``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 27 of them?"*
+``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 28 of them?"*
 This tool answers the other half of the owner's criterion — *"so customers get the
 proper tools WORKING"* — by making **one real invocation per approved name** and
 recording what came back.
@@ -13,7 +13,7 @@ Three numbers, deliberately kept apart, because a single number has hidden a gap
 three times in this programme:
 
 * **declared** — `tortoise/__all__.py` (the owner's 40 SDK names) and
-  `docs/product/canonical-mcp-tools.md` (the owner's 27 MCP names);
+  `docs/product/canonical-mcp-tools.md` (the owner's 28 MCP names);
 * **shipped** — `TOOL_REGISTRY` names, and the public members of `TortoiseSDK`;
 * **answered** — *(this file)* the subset of the above that, CALLED, returned the
   documented shape with the seeded content readable out of it.
@@ -120,12 +120,13 @@ os.environ.pop("TORTOISE_DB_URI", None)
 # The approved surface — READ from the two documents that own it
 # ══════════════════════════════════════════════════════════════════════════
 
-#: The 27 approved MCP tools, transcribed from the two documents that own them —
+#: The 28 approved MCP tools, transcribed from the two documents that own them —
 #: `docs/product/beta-sdk-surface.md`'s **MCP twin** column (rows 3-27, row 30's
 #: `graph_set_recording`, row 40's `check_connection`) plus the #3540 amendment's
-#: `manage_sources`, which `docs/product/canonical-mcp-tools.md` records at 27
-#: (amended 2026-10-17). Rows are presented here in probe order; the BINDING is the
-#: set, and it is enforced at run time below.
+#: `manage_sources` (`docs/product/canonical-mcp-tools.md`, amended 2026-10-17) and
+#: #15195's `choices` (the same doc's 2026-12-07 amendment, landed in #15540). Rows are
+#: presented here in probe order; the BINDING is the set, and it is enforced at run
+#: time below.
 #:
 #: ⛔ THIS TRANSCRIPTION IS GUARDED AT RUN TIME, NOT BY A TEST NAME THAT SOUNDS RIGHT.
 #: `main()` re-reads the approval documents through `tools.mcp_surface_approval.py`
@@ -143,7 +144,7 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
-    "check_connection", "graph_set_recording", "manage_sources",
+    "check_connection", "graph_set_recording", "manage_sources", "choices",
 )
 
 #: Why an approved name has no same-named live door, and the live door that carries the
@@ -305,7 +306,7 @@ def _refusal_verdict(approved: str, message: str) -> tuple[str, str]:
 
     ⛔ A REFUSAL IS A DECLARED ANSWER, NEVER A DEDUCTION FROM AN ERROR PAYLOAD (#14045
     review, finding 3). The tools leg read `elif _error_of(payload): status_word = REFUSED`
-    for any of the 27 approved names, and a `REFUSED` row is `partial` rather than
+    for any of the 28 approved names, and a `REFUSED` row is `partial` rather than
     `problems` — so an approved tool that started ERRORING was filed as "a documented
     refusal", kept its stale note, left the failure list, and the probe exited **0**. A
     regression then reads as a design decision, on the one figure this file exists to
@@ -630,6 +631,25 @@ def _tool_request(approved: str, door: str, s: dict):
             {"action": "list"},
             lambda p: (isinstance(p, dict) and isinstance(p.get("sources"), dict),
                        f"no sources map: {_shape_of(p)}"),
+        ),
+        # #15195's door (#15540) — the 28th approved name, and the only one this probe
+        # could not answer until now because the transcription above still held 27.
+        # `partner` is the NONE-charge word (ENTRY bucket: competesWith/IMPL-hasPart/
+        # NONE-partner), so probing it mints NO operator and cannot perturb another
+        # row's confidence reading; the source is omitted, which the design resolves
+        # to the seeded organisation. The reply is §6.3's receipt (`{ok, receipt}`),
+        # and a refusal is a VALUE there, so `ok is True` is the answer being asserted
+        # rather than a status word.
+        "choices": (
+            # `source` is passed EXPLICITLY: with it omitted the door resolves the
+            # seeded organisation anchor, which this harness does not onboard, and
+            # refuses `anchor absent` (§7.6). Naming a seeded entity as the source
+            # is the ENTITY bucket, where `partner` is permitted with no charge.
+            {"operation": "add", "word": "partner",
+             "source": s["claim"], "members": [s["object"]]},
+            lambda p: (isinstance(p, dict) and p.get("ok") is True
+                       and bool(p.get("receipt")),
+                       f"ok={(p or {}).get('ok')!r} receipt={(p or {}).get('receipt')!r}"),
         ),
         "delete_knowledge": (
             {"id": s["claim"], "dry_run": True},
@@ -982,6 +1002,13 @@ def main(argv: list[str] | None = None) -> int:
     # this, every MCP WRITE is refused `team limits missing max_points` because the lookup
     # opens a different store than the seed. Same seam the capstone fixture sets.
     os.environ["TORTOISE_DB_PATH"] = db
+    # #15195's choice-set door is FAIL-CLOSED on an unarmed journal: with no event log
+    # it refuses the write rather than minting a set that cannot survive a rebuild
+    # (§6.4, `journal unavailable`). That is the door behaving correctly — the probe
+    # was the thing missing the seam, which is why `choices` could only ever report a
+    # refusal here. Armed into the probe's own tmpdir, so the run still writes nothing
+    # outside it.
+    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = str(Path(tmpdir) / "event-log")
 
     reg, sdk, s = _seed(db)
 
