@@ -44,6 +44,18 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > table below states PENDING explicitly. Filling it is an annotated update
 > (errata discipline), never a silent edit.
 >
+> ⛔ **Correction, 2026-12-08 (#15537):** the **Anti-gaming note** above is written for the
+> *executed* run — it describes how the numbers WILL be derived once step 5+ has run. Read in the
+> present tense it asserts a **committed** runner report, which this same file says does not exist:
+> §4's receipt table records that `w7a-500q.receipt.json` / `w7a-500q.report.json` /
+> `w7a-500q.seal.json` **are NOT committed in this machinery PR**, and
+> `ls docs/benchmarks/longmemeval-500q/` returns only `gate-evidence.json` and this file. So
+> **nothing below can be derived from a committed report today**, and `PENDING` is the only truthful
+> value in these tables. Recorded as a dated correction rather than reworded in place, because the
+> identical claim was corrected in `docs/benchmarks/w7a-comparison-rows-for-2106.md` by this same PR:
+> leaving one of the two documents asserting it would put them back in disagreement, which is the
+> defect class this annotation exists to close.
+>
 > **Issue state, reconciled (#15537, 2026-12-08):** #2105 is **re-opened as
 > POSTPONED** — not completed and not in progress. The owner postponed the
 > 500-Q run behind product work (contradiction detection, MCP evals), so
@@ -53,8 +65,8 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > questions, `deterministic` ingest (**no belief layer**), judge
 > `deepseek-v4-pro` (not the official `gpt-4o-2024-08-06`), measured
 > 2026-10-25 at base `4c63488`. It is cited with date, base commit, judge,
-> staleness and its own §8.1 **unexcluded empty-answer risk, direction
-> unknown** (#15550) in
+> staleness and its own §8.1 **unexcluded empty-answer risk — presence unknown,
+> effect deflationary if present** (#15550) in
 > `docs/benchmarks/comparison-systems.md` §0.1; every `PENDING` cell in
 > **this** report is unaffected by it.
 

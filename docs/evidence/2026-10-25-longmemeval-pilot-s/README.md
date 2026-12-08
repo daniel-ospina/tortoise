@@ -48,7 +48,8 @@ sha above.
 > **Judge in one line, where a reader reads it:** `judge: deepseek-v4-pro`, **therefore NOT comparable
 > to the published figures, which use `gpt-4o-2024-08-06`.**
 >
-> ⚠️ **The QA figure also carries an unexcluded empty-answer risk of unknown direction — §8.1,
+> ⚠️ **The QA figure also carries an unexcluded empty-answer risk whose presence is unknown and whose
+> effect, if present, is deflation — §8.1,
 > [#15550](https://github.com/daniel-ospina/tortoise/issues/15550).** Not a measured bias: see §8.1 for
 > what was fixed (the cause) and what was not (the detection).
 
@@ -413,11 +414,13 @@ model) can re-open it silently. Not fixed here because the fix is a new census c
 a set of pinned report tests — a scope of its own, not a rider on a measurement lane.
 
 **Tracked as its own defect: #15550.** Consequence for this directory, stated where the number is and
-**without over-claiming the direction**: §4.2 fixed the *cause* on this provider **before** the scored
+**with the direction settled while its presence stays open**: §4.2 fixed the *cause* on this provider **before** the scored
 50-question run, and the one measured instance above is labelled *pre-fix* — so **no empty answer is
 known to sit inside the 0.6600**. But because the class is undetected, one **cannot be excluded**
-either. The QA 0.6600 therefore carries an **unexcluded risk of unknown direction**, not a measured
-bias and not a "contaminated lower bound": nothing here supports saying the true score is higher.
+either. The QA 0.6600 therefore carries an **unexcluded risk whose presence is unknown and whose
+effect, if present, is deflation** (an empty reader answer is scored 0), not a measured bias and not
+a claim that the true score *is* higher: which way the score would move is settled — it cannot move
+up — so the open question is only whether the class occurred inside this run at all.
 That is how it is cited in `docs/benchmarks/comparison-systems.md` §0.1/§0.2 (date, base commit,
 substituted judge, `inert` belief posture, staleness and this risk, all named in the same block).
 ⛔ It is cited as a **historical
