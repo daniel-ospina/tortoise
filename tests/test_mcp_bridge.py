@@ -2400,12 +2400,13 @@ def test_an_event_that_never_TERMINATES_still_hits_the_wall_clock():
     reply"). An event that keeps taking in `data:` lines past the deadline is now cut
     once it has taken in `_MAX_LATE_EVENT_LINES` of them (#15587).
 
-    ⛔ THE COST OF THE CUT IS BOUNDED AND PER EVENT: the counter starts when the deadline
-    passes and resets when a new event starts, so a single-line reply past the deadline,
-    a reply split over a few lines, and an event that began inside the budget (however
-    long it is) all still complete and are relayed. Only an event still open after 32
-    further lines is dropped, and it is dropped into `_EVENTS_WITHOUT_A_REPLY`, so the
-    sentence still says the stream was SENDING.
+    ⛔ THE COST OF THE CUT, STATED: the counter starts when the deadline passes and
+    resets when a new event starts, so an ordinary reply — one line, or a few — landing
+    after the deadline still completes and is relayed. An event that STRADDLES the
+    deadline by more than `_MAX_LATE_EVENT_LINES` lines IS cut however early it began;
+    `test_an_event_straddling_the_deadline_by_more_lines_is_cut` pins that boundary as
+    the deliberate trade, and the message names it with its own clause rather than
+    reusing the in-budget wording.
     """
     from tortoise import mcp_bridge
 
@@ -2435,13 +2436,77 @@ def test_an_event_that_never_TERMINATES_still_hits_the_wall_clock():
         {"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
     ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
 
-    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+    assert mcp_bridge._EVENT_UNTERMINATED_PAST_DEADLINE in message, (
         f"a stream of unterminated data lines ran past the {budget:g}s budget without "
         f"being cut by the clock — every payload-carrying line skips the checks, and a "
         f"server that never writes a blank line hangs the session: {message}")
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY not in message, (
+        f"the in-budget clause is printed for a cut that fires on lines sent AFTER the "
+        f"budget: it reads as unrelated progress notifications while the event is "
+        f"half-read: {message}")
     assert mcp_bridge._KEEPALIVES_ONLY not in message, (
         f"a stream that sent payloads is reported as having sent only keepalives: "
         f"{message}")
+
+
+def test_an_event_straddling_the_deadline_by_more_lines_is_cut():
+    """The boundary of the trade is pinned, not left implicit.
+
+    `_MAX_LATE_EVENT_LINES` bounds the lines one event may take in AFTER the deadline, so
+    an event that began well inside the budget and straddles the deadline by more lines
+    than that IS cut — main relayed such a reply and never bounded the stream, and this is
+    what choosing a bound costs. The cut is asserted here so the trade is visible to
+    whoever next reads the constant, and the clause it prints names the real state (an
+    event left unterminated past the deadline), not the in-budget sentence (review round 6).
+
+    ⛔ Verified by mutation: `_MAX_LATE_EVENT_LINES = 10**9` -> this case FAILS (no cut).
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    budget = 0.3
+    late = mcp_bridge._MAX_LATE_EVENT_LINES + 8
+
+    class _Straddling:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            # The first line lands at t=0, INSIDE the budget; at 1 ms/line the deadline
+            # passes around line 300, so this event straddles it by `late` lines.
+            yield 'data: {"jsonrpc": "2.0", "id": 14, "result": {"items": ['
+            for index in range(400 + late):
+                time.sleep(0.001)
+                yield f"data: {index},"
+            time.sleep(0.001)
+            yield "data: 999]}}"
+            yield ""
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _Straddling()
+
+    frames = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 14, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+
+    assert "error" in frames[0], (
+        f"an event straddling the {budget:g}s deadline by more than "
+        f"`_MAX_LATE_EVENT_LINES` lines was NOT cut, so the bound does not bound: "
+        f"{frames}")
+    message = frames[0]["error"]["message"]
+    assert mcp_bridge._EVENT_UNTERMINATED_PAST_DEADLINE in message, (
+        f"the cut does not name the state that fired — an event left unterminated past "
+        f"the budget: {message}")
+    assert "exceeded the bridge's" in message, (
+        f"the cut is not reported as the budget expiring: {message}")
 
 
 def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
@@ -2455,7 +2520,9 @@ def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
     the "fabricate an error for an id the server answered" failure this module refuses
     elsewhere. Nothing else pins that: the unterminated-stream case reds either way,
     because an early cut raises the same `_BudgetExpired` clause (#15588 round 2).
-    Verified by mutation (cut on the first/second data line -> FAILS).
+    Verified by mutation: cutting on the FIRST data line past the deadline reds THIS
+    case; cutting on the second reds only
+    `test_a_reply_split_across_data_lines_is_still_relayed` (this stub sends one line).
     """
     import time
 
