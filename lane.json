@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fx-bridge-1796697823-p3393390-25bffbc0",
+  "_sha": "82941c209ba6a43719a2d53907c98503ae961b5f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fx-bridge.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15540-choices-bridge-destination"
+    },
+    {
+      "kind": "sha",
+      "value": "bcff6b4da48db187638669c3ed0765a5ebf3216e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fx-bridge"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2300,
+  "duration_s": 1709,
+  "ended_at": 1796699532,
+  "exit_code": 143,
+  "heartbeat_at": 1796699532,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fx-bridge-1796697823-p3393390-25bffbc0",
+  "lease_until": 1796701832,
+  "pid": 3393390,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796697823,
+  "state": "FAILED",
+  "tag": "fx-bridge",
+  "worktree": "/home/cmux/tortoise/.worktrees/fx-bridge"
+}
