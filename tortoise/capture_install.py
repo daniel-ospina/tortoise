@@ -3776,6 +3776,7 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
         # (the ownership test wants `__init__.py`, and the `.bak` of it is the only
         # file carrying the marker). Unlink exactly the shapes `_backup_path` can
         # produce for our two shipped names, then let the `rmdir` decide.
+        entry_residue_proven = False
         if plugin_dir.is_dir():
             for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
                 for residue in sorted(plugin_dir.glob(f"{name}.bak*")):
@@ -3794,6 +3795,11 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                             f"left {residue} in place — its contents are not "
                             "provably a copy of ours")
                         continue
+                    if name == HERMES_ENTRY_NAME:
+                        # Second ownership proof for the cache below: a `.bak` of
+                        # the ENTRY module that is provably OURS means the only
+                        # `__init__.py` ever beside it was the ours one.
+                        entry_residue_proven = True
                     if dry_run:
                         actions.append(
                             f"[dry-run] would remove {residue} (backup "
@@ -3845,7 +3851,9 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                         actions.append(
                             f"could not unlink {cache} — {plugin_dir} will stay "
                             "in place")
-        elif plugin_dir.is_dir() and cache.is_dir() and _hermes_cache_is_ours(cache):
+        elif (plugin_dir.is_dir() and cache.is_dir()
+              and _hermes_cache_is_ours(
+                  cache, ours_proven=dir_is_ours or entry_residue_proven)):
             if dry_run:
                 actions.append(
                     f"[dry-run] would remove {cache} (byte-code written by a "
@@ -4299,19 +4307,37 @@ def _hermes_residue_is_ours(path: Path, shipped: bytes | None) -> bool:
         return False
 
 
-def _hermes_cache_is_ours(cache: Path) -> bool:
-    """Whether a ``__pycache__`` holds ONLY byte-code compiled from OUR entry module.
+def _hermes_cache_is_ours(cache: Path, *, ours_proven: bool) -> bool:
+    """Whether a ``__pycache__`` is byte-code compiled from OUR entry module.
 
-    The interpreter writes ``__init__.cpython-*.pyc`` when the harness imports the
-    shipped plugin; anything else in there (a user's own module's byte-code) means
-    the directory is not purely ours, so the recursive delete is not ours to make.
+    ⛔ A FILENAME IS NOT A PROVENANCE. `__init__.cpython-*.pyc` is exactly what ANY
+    Python plugin at `plugins/tortoise-volunteer` produces from its own
+    `__init__.py` — so a name-only test recursed into a FOREIGN directory (whose
+    two artifacts the same run had just refused as "not a Tortoise artifact") and
+    deleted the user's plugin, irrecoverably when the byte-code was the only copy
+    left, under a sentence claiming it was ours. The `.bak` arm beside this one was
+    given a bytes test for the same reason, one round earlier.
+
+    ⛔ AND THE BYTES CANNOT PROVE IT EITHER: a `.pyc` embeds its source PATH, so
+    bytecode compiled from a FOREIGN `__init__.py` at `plugins/tortoise-volunteer/`
+    contains "tortoise-volunteer" whatever it imports — measured. So the proof is
+    about the directory's OTHER contents, not the cache:
+
+    * the directory is ours RIGHT NOW (our entry module is there), or
+    * we have just cleared a `<ENTRY>.bak` that is provably OUR entry module —
+      then the only `__init__.py` that ever lived beside it was the ours one whose
+      bytes we had, and `__init__.*.pyc` is its byte-code.
+
+    A foreign directory proves neither, so its cache is left alone — including a
+    directory whose ONLY remaining content is a foreign `__pycache__`, which is the
+    one shape where deleting it would destroy the user's only copy.
     """
+    if not ours_proven:
+        return False
     try:
         entries = sorted(cache.iterdir())
     except OSError:
         return False
-    if not entries:
-        return True
     prefix = HERMES_ENTRY_NAME.rsplit(".", 1)[0] + "."
     for entry in entries:
         name = entry.name
@@ -4319,6 +4345,9 @@ def _hermes_cache_is_ours(cache: Path) -> bool:
             return False
         if not (name.startswith(prefix) and name.endswith(".pyc")):
             return False
+    # ⛔ `ours_proven` is the LAST word. The shape check above only rejects a cache
+    # that plainly is not one; `__init__.*.pyc` on its own proves nothing, because
+    # that is what ANY plugin at this path compiles to.
     return True
 
 

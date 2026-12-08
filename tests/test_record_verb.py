@@ -916,16 +916,27 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     (plugin_dir / "__init__.py").write_text("# not tortoise at all\n")
     (plugin_dir / "plugin.yaml").write_text("name: theirs\n")
     (plugin_dir / "__init__.py.bak").write_text("USER_BACKUP_15581\n")
-    (plugin_dir / "__pycache__").mkdir()
-    (plugin_dir / "__pycache__").joinpath("their_module.cpython-312.pyc").write_bytes(b"x")
+    # ⛔ A REAL MEDIA `__pycache__`: importing a foreign `__init__.py` at OUR path
+    # produces exactly `__init__.<tags>.pyc`, and the byte-code embeds its source
+    # PATH — so it contains "tortoise-volunteer" whatever it imports. A filename
+    # alone is not provenance (that was the last hole: it deleted a foreign
+    # plugin irrecoverably when byte-code was all that was left).
+    import py_compile
+
+    foreign_cache = plugin_dir / "__pycache__"
+    foreign_cache.mkdir()
+    py_compile.compile(
+        str(plugin_dir / "__init__.py"),
+        cfile=str(foreign_cache / "__init__.cpython-312.pyc"))
     foreign = run("record", "off", "--harness", "hermes")
     assert foreign.returncode == 0, foreign.stderr
     assert (plugin_dir / "plugin.yaml").exists(), (
         "a foreign directory's manifest must never be deleted")
     assert (plugin_dir / "__init__.py.bak").read_text() == "USER_BACKUP_15581\n", (
         "a user's own backup inside a foreign directory must never be deleted")
-    assert (plugin_dir / "__pycache__" / "their_module.cpython-312.pyc").exists(), (
-        "a foreign __pycache__ must never be recursed into")
+    assert (plugin_dir / "__pycache__" / "__init__.cpython-312.pyc").exists(), (
+        "a foreign __pycache__ must never be recursed into, whatever its pyc is "
+        "named — `<entry>.<tags>.pyc` is what ANY plugin here compiles to")
     assert "not provably a copy of ours" in foreign.stdout, foreign.stdout
     _shutil.rmtree(plugin_dir)
 
@@ -934,6 +945,11 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.yaml.bak").write_text(
         'name: tortoise-volunteer\nversion: "0.1.0"\n')
+    # Both halves, as the older installer left them — the `.bak` of the ENTRY
+    # module is the second ownership proof the cache needs (the entry itself is
+    # gone, so nothing proves the `__pycache__` by its name alone).
+    (plugin_dir / "__init__.py.bak").write_text(
+        (_REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py").read_text())
     (plugin_dir / "__pycache__").mkdir()
     (plugin_dir / "__pycache__").joinpath("__init__.cpython-312.pyc").write_bytes(b"x")
     rescued = run("record", "off", "--harness", "hermes")
