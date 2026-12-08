@@ -845,6 +845,21 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
     assert "sys.modules" not in quota_detail, quota_detail
     assert "halted" not in quota_detail, quota_detail
 
+    # The THIRD site of the same seam, and the one no arm reached before the
+    # #15559 review round: `mcp_server._carry_allowances` — the MCP write lane's
+    # OWN import guard, whose text rides `_safe`'s
+    # `{"error": str(e), "code": ERR_QUOTA_SERVER}` payload straight back to the
+    # calling agent (the REST lane above is a different copy, with a different
+    # message, so re-interpolating one never reddened the other).
+    from tortoise.mcp_server import _carry_allowances
+
+    with pytest.raises(QuotaCheckError) as mcp_exc:
+        _carry_allowances(_limits(), "points")
+    mcp_detail = str(mcp_exc.value)
+    assert "allowance gate is unavailable" in mcp_detail, mcp_detail
+    assert "sys.modules" not in mcp_detail, mcp_detail
+    assert "halted" not in mcp_detail, mcp_detail
+
 
 # ── #9567 review round 12 — the CARRY's LANE, and two records that lied ───
 #

@@ -3898,10 +3898,19 @@ def _carry_allowances(limits: dict | None, resource: str) -> dict | None:
     except Exception as e:  # mapped below, never an unmapped 500
         logging.getLogger("tortoise.allowance_gate").error(
             "allowance gate unavailable on the MCP write lane (fail-closed): "
-            "resource=%s error=%r", resource, e)
+            "resource=%s error=%r", resource, e, exc_info=True)
         raise QuotaCheckError(
+            # ⛔ NEVER interpolate the import fault (#15356): this text rides
+            # `_safe`'s `{"error": str(e), "code": ERR_QUOTA_SERVER}` payload
+            # straight back to the calling agent, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its
+            # message. The curated remedy stays; the cause is already logged at
+            # ERROR above, as on the three sibling arms of this same seam
+            # (`quota.enforce_org_limit`, `hosted_api._carry_allowances`,
+            # `allowance_gate`.resolver).
             f"the allowance gate is unavailable on the MCP {resource!r} lane "
-            f"({type(e).__name__}: {e})") from e
+            "- refusing rather than checking a limit whose guard cannot be "
+            "imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         # No declared dimension gates this resource (api_keys/users/graphs), so
         # there is nothing to fill and no control-plane read to pay.
