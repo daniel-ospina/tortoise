@@ -562,7 +562,8 @@ def _tool_request(approved: str, door: str, s: dict):
             # the hand-typed "22/27 answered" above: nothing read the registry.
             {"point_id": s["claim"], "at_date": time.strftime("%Y-%m-%d", time.gmtime())},
             # ⛔ `found`, not `in {found, ambiguous, absent}`. The seed's claim IS live, so
-            # `absent` is the SDK's own "missing point / empty chain" answer (sdk.py:52077) —
+            # `absent` is the SDK's own "missing point / empty chain" answer
+            # (`TortoiseSDK.get_historical_knowledge`, its Return-shapes `"absent"` bullet) —
             # it reads NOTHING back, and the probe's own definition of PASS is "answered,
             # seeded content readable back". Accepting it would let a range/date regression
             # that returned `absent` for everything keep `answered: 24/28`, 0 MISSING and an

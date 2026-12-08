@@ -83,9 +83,9 @@ contains the thing we seeded — not when it is merely non-empty.
 UNDRIVEN TOOLS ARE RECORDED, NEVER PASSED
 =========================================
 
-Four live tools refuse at the tenant HTTP transport by design (filesystem-walk and
-provisioning vectors). They cannot be driven for a PAYLOAD through this fixture, so
-they are listed in ``UNDRIVEN`` with the reason, and
+Three live tools refuse at the tenant HTTP transport by design (two filesystem walks
+and the whole-graph EP refresh). They cannot be driven for a PAYLOAD through this
+fixture, so they are listed in ``UNDRIVEN`` with the reason, and
 ``test_every_live_tool_is_accounted_for`` asserts the union covers the registry
 exactly. A tool added without a case fails that test — the surface cannot grow
 silently past this row. An ``UNDRIVEN`` entry is **not** a pass, and this file does

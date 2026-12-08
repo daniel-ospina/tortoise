@@ -514,8 +514,9 @@ name — so the composed surface is:
   rest of this amendment describes is COMPLETE.
   ⛔ **AND #15195 RE-OPENED IT, WHICH IS WHY THE TARGET NOW READS 28.** The 2026-10-17 amendment's
   "target reached" was true OF THAT AMENDMENT and is superseded, not restated: the choices-door
-  wave (2026-12-07) added `tortoise_choices` — the 28th advertised door — so the chain above ends
-  at 112 → 110 → 109 → **+1 = 28**, and `config/surface-manifest.yml` derives the approval from a
+  wave (2026-12-07) added `tortoise_choices` — the 28th advertised door. The two chains move
+  separately and neither substitutes for the other: **served** 112 → 110 → 109 → **110** (+1 row),
+  **advertised** 27 → **28** (+1 door). `config/surface-manifest.yml` derives the approval from the
   **28**-tool target. A reader taking 27 from this paragraph as the CURRENT approved target would
   contradict the file's own amendment section and every gate that reads it.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
@@ -794,9 +795,10 @@ in the registry and never read).
 **The approved surface landed in PR #15519; the 28th door landed in PR #15540**, and that change
 is what raised `high_water_counts.tools` 27 → 28. ⛔ Recording the approval was not the same as
 executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
-absent from the baseline on purpose until it. (Its absence from `tools/bridge_table.py`'s
-DESTINATION map was the one surface artifact it missed; the row was added with the counts that
-moved with it.)
+absent from the baseline on purpose until it. (What it missed was the three rows
+`tools/bridge_table.py` owes EVERY registry tool — `TARGET_MCP`, `DESTINATION` and `MCP_BACKING` —
+plus the approval reader's second amendment pattern; they were added with the counts that moved
+with them. Any ONE of the three missing reds `--check`.)
 
 **Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
 the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —

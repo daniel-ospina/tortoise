@@ -351,7 +351,7 @@ MANIFEST_HEADER = (
     "# cannot be green by construction.\n"
     "#\n"
     "#\n"
-    "# RAISED 27 \u2192 28 (tools) on 2026-12-07 by #15519 / #15195. The owner approved ONE\n"
+    "# RAISED 27 \u2192 28 (tools) on 2026-12-07 by #15540 / #15195. The owner approved ONE\n"
     "# new door, `tortoise_choices`, and the target moved 27 \u2192 28. The raise is recorded\n"
     "# HERE, in the generator's header, and not only in a committed comment BECAUSE `cut`\n"
     "# rewrites the body from the derived document: a note sitting beside `high_water_counts`\n"
