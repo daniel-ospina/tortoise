@@ -16,11 +16,12 @@ that each run's timings are internally coherent with its own ``elapsed_s``.
 
 import json
 import sys
+from pathlib import Path
 
-D = "docs/research/2026-12-08-13103-postgres-tokeniser/"
-with open(D + "artifact.json") as fh:
+D = Path(__file__).resolve().parent
+with (D / "artifact.json").open() as fh:
     A = json.load(fh)
-with open(D + "artifact-repeat.json") as fh:
+with (D / "artifact-repeat.json").open() as fh:
     B = json.load(fh)
 fails: list[str] = []
 checks = 0
