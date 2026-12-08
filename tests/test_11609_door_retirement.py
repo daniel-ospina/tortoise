@@ -770,7 +770,7 @@ class TestEveryPointerResolvesInOneHop:
         claim as advertised.
         """
         assert len(TOOL_REGISTRY) == 28, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 27 — every wave removes doors "
+            f"live surface is {len(TOOL_REGISTRY)}, not 28 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "

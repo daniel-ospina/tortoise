@@ -100,7 +100,7 @@ class ApprovalUnreadable(Exception):
 #   * canonical: `the MCP target count is 27` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 27 tools**`.
+#   * beta: `**MCP: 28 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(

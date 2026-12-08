@@ -75,11 +75,14 @@ def test_target_mcp_matches_the_beta_doc() -> None:
         "header text or table shape change? This test is the only thing binding the two target sets."
     )
     # The beta doc's method table is one row per SDK METHOD, so a target that has NO
-    # SDK twin cannot appear in it. Ruling B (2026-10-12, on #3540) re-admitted
-    # exactly one such tool, `manage_sources`, and the doc declares it in its own
-    # table — so it is read from the DOC, not from a literal here. (A literal is the
-    # hand-maintained constant this test exists to eliminate; it is what broke when
-    # the owner's ruling took the target from 25 to 26.)
+    # SDK twin cannot appear in it. Ruling B (2026-10-12, on #3540) admitted
+    # `manage_sources`, and the owner's 2026-12-07 amendment admitted `choices`; the
+    # doc declares each in its own `MCP-only addition` table — so they are read from
+    # the DOC, not from a literal here. (A literal is the hand-maintained constant
+    # this test exists to eliminate; it is what broke when the owner's ruling took the
+    # target from 25 to 26.) ⛔ Do not restate the COUNT of such tools here: it moved
+    # 1 -> 2 with `choices`, and a number in this comment is a second, unread copy of
+    # a fact the parse already gets right.
     mcp_only: set[str] = set()
     in_mcp_only = False
     for line in beta.splitlines():
