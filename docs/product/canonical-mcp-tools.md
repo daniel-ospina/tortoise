@@ -795,10 +795,11 @@ in the registry and never read).
 **The approved surface landed in PR #15519; the 28th door landed in PR #15540**, and that change
 is what raised `high_water_counts.tools` 27 → 28. ⛔ Recording the approval was not the same as
 executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
-absent from the baseline on purpose until it. (What it missed was the three rows
-`tools/bridge_table.py` owes EVERY registry tool — `TARGET_MCP`, `DESTINATION` and `MCP_BACKING` —
-plus the approval reader's second amendment pattern; they were added with the counts that moved
-with them. Any ONE of the three missing reds `--check`.)
+absent from the baseline on purpose until it. (What it missed was what a new TARGET DOOR owes
+`tools/bridge_table.py`: a `TARGET_MCP` name (one row per approved target — 28 of them), a
+`DESTINATION` row (the ONE entry every registry tool owes — 110 of them), and an `MCP_BACKING`
+override only where the backing method is not the target's own name (2 exist). Plus the approval
+reader's second amendment pattern. Any ONE of the three missing reds `--check`.)
 
 **Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
 the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —

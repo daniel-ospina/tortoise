@@ -128,7 +128,8 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **110** today. **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **39** live public methods today (row 1, `Tortoise`, is the class itself —
+`tortoise/__all__.py` declares all 40; `tools/sdk_surface.py --check` reports 39). **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
@@ -136,11 +137,14 @@ arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target
 (2026-10-17) added `tortoise_manage_sources` and #15195 (2026-12-07) added `tortoise_choices`,
 neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way, **82 → 81**.
 
-> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
-> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
-> The **SDK** half of the old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do
-> not look for it (`vision-mcp-sdk-surface.md` §Phase table: 0.3 owns the *MCP* table, 0.3b the SDK
-> per-method pair). The MCP half IS generated — `docs/product/mcp-rename-table.md`, kept current by
+> **Every name here is a target, not a description of today.** **39** of the 40 method rows already
+> exist as live public methods (`uv run python tools/sdk_surface.py --check` → 39; row 1, `Tortoise`,
+> is the class itself, declared in `tortoise/__all__.py`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
+> The **SDK** half of the old→new mapping is **generated on demand** — `uv run python
+> tools/sdk_rename_table.py` prints the Phase 0.3b table (`vision-mcp-sdk-surface.md` §Phase table: 0.3
+> owns the *MCP* table, 0.3b the SDK per-method pair) — and its `.md` is deliberately NOT committed
+> (#5373), which is why there is no file to open; `tools/bridge_table.py` already reads its
+> determinations. The MCP half IS a committed artifact — `docs/product/mcp-rename-table.md`, kept current by
 > `tools/mcp_rename_table.py --check` — and `docs/product/bridge-table.md` maps every *current* tool to
 > its destination; neither names the SDK method's replacing name, which is exactly what 0.3b owes.
 
