@@ -1485,9 +1485,9 @@ class EventAPI:
                             door: str, degrade_read: bool = False) -> None:
         """Refuse an ILLEGAL ``:Event`` lifecycle write, with the node's STORED half.
 
-        The decision state table (#15147 S3) is decided by THREE fields —
-        ``status``, ``endedAt``, ``outcome`` — and a record routinely declares
-        only ONE of them, because the writer applies ``SET n += $props`` over the
+        The decision state table (#15147 S3) is decided by TWO fields —
+        ``status`` and ``endedAt`` — and a record routinely declares only ONE of
+        them, because the writer applies ``SET n += $props`` over the
         node it already has. So the door must judge the row that will RESULT, not
         the delta, or `ARM 2` of :func:`~tortoise.live.refuse_event_lifecycle_state`
         never runs and a shipped public door stores rows
@@ -1524,7 +1524,7 @@ class EventAPI:
 
         # ⛔ READ ONLY WHEN THE RECORD DECLARES LIFECYCLE STATE, and the gate is
         # load-bearing in BOTH directions:
-        #   • a record that declares none of `status`/`endedAt`/`outcome` cannot
+        #   • a record that declares none of `status`/`endedAt` cannot
         #     move the row, so the merge cannot refuse anything a declared-only
         #     judgement would accept — and skipping the read there keeps a
         #     RE-RECORD of a legacy illegal row (ingest re-runs `_upsert_event` on

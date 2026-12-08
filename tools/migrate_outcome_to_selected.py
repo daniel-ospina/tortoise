@@ -28,12 +28,9 @@ duplicated (``MERGE``), and a decision with no ``outcome`` is never touched.
 
 ⛔ NOTHING IS DELETED THAT WAS NOT MIGRATED. ``outcome`` is the only carrier of
 what a decision chose, so a row whose decision or option does not resolve to
-exactly one node (by ``id``) is REPORTED and its ``outcome`` is KEPT.
-⛔ ONE EXCEPTION, and it is the design: a ``"none"`` row carries no selection to
-move — zero ``selectedIn`` edges IS "concluded without choosing" — so it is
-CLEARED (the retired field removed, no edge written) rather than reported. The
-identity is ``id`` only: a name arm would write the selection onto every
-same-name node before erasing the only record of the choice (#3633).
+exactly one node (by ``id``) is REPORTED and its ``outcome`` is KEPT. Identity is
+``id`` only: a name arm would write the selection onto every same-name node
+before erasing the only record of the choice (#3633).
 
 ⛔ IT DOES NOT INVENT A DATE. A decision that carried ``outcome`` but no
 ``endedAt`` is REPORTED and skipped: the state table requires an end time for a
@@ -43,8 +40,10 @@ USAGE
     uv run python tools/migrate_outcome_to_selected.py --dry-run
     uv run python tools/migrate_outcome_to_selected.py --graph <name>
 
-Exit codes: 0 = done (or nothing to do), 1 = refused (an unreadable graph, or rows
-the caller must fix first), 2 = usage.
+Exit codes: 0 = done, or every remaining row was skipped BY DESIGN (a ``"none"``
+row, an empty value, a decision with no ``endedAt``) — those are reported and
+never written; 1 = refused: an unreadable graph, or a row this run TRIED to
+migrate and could not resolve (so its ``outcome`` was kept); 2 = usage.
 """
 from __future__ import annotations
 
@@ -205,8 +204,18 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
         print(f"migrated {len(resolved)} decision(s)")
         _report_unresolved(unresolved)
         if report:
-            print("⛔ the reported rows still carry `outcome` — resolve them, then "
-                  "re-run (they are not silently dropped)")
+            _fixable = [row for row in report
+                        if row[2].startswith(("no endedAt", "empty"))]
+            if _fixable:
+                print("⛔ these rows still carry `outcome` AND need a caller: set "
+                      "the field they name, then re-run (they are not silently "
+                      "dropped):")
+                for did, outcome, why, _ended in _fixable:
+                    print(f"    {did}: {why} (outcome={outcome!r})")
+            _by_design = len(report) - len(_fixable)
+            if _by_design:
+                print(f"· {_by_design} row(s) skipped by design (no selection to "
+                      "migrate) — left intact, nothing to fix")
         return _exit_code(unresolved)
     except Exception as exc:
         print(f"refused: {exc}", file=sys.stderr)

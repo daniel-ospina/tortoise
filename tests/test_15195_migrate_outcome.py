@@ -168,3 +168,72 @@ def test_the_dry_run_resolves_and_refuses_like_the_real_run(sdk, capsys):
     # nothing was written, and the row is untouched, as a dry run must leave it
     assert _props(sdk, eid).get("outcome") == "no-such-id"
     assert _selected_in(sdk, eid) == 0
+
+
+def test_an_ambiguous_decision_identity_is_refused_on_BOTH_sides(sdk, capsys):
+    """`d.id OR d.eventId` can match TWO nodes, and the delete would hit both.
+
+    The decision side of `_resolve` is the half that is easy to forget: this row's
+    `did` is node A's `id` and ALSO node B's `eventId`, so an unguarded
+    `MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did … REMOVE d.outcome`
+    erases A's `outcome` — the row being migrated — and B's, which this run never
+    looked at or moved. Both nodes must keep their record.
+    """
+    option = sdk.create_entity("object", "postgres")["node"]["id"]
+    a = _decision_with_legacy_outcome(sdk, "Decision-A", option)
+    b = sdk.create_entity("event", "Decision-B", eventKind="decision")["node"]
+    bid = b.get("eventId") or b.get("id")
+    g = sdk._get_proj().g
+    # The row's `did` is exactly what `_rows` returns for A, so the collision has
+    # to be built against THAT value (`coalesce(d.id, d.eventId)`), not against
+    # whichever identity key the fixture happens to know.
+    did = g.query("MATCH (d:Event) WHERE d.id = $a OR d.eventId = $a "
+                  "RETURN coalesce(d.id, d.eventId) LIMIT 1",
+                  params={"a": a}).result_set[0][0]
+    g.query("MATCH (e:Event) WHERE e.id = $b OR e.eventId = $b "
+            "SET e.eventId = $did, e.outcome = $o, e.endedAt = $at, "
+            "e.status = 'live'",
+            params={"b": bid, "did": did, "o": option, "at": ENDED})
+
+    assert main(["--graph", "test"], sdk=sdk) == 1, (
+        "an ambiguous decision identity must be refused, not written to two nodes")
+    # Count strictly by A's OWN `id`: B legitimately migrates its own row, and its
+    # `eventId` now equals `did`, so an `id OR eventId` read would conflate them.
+    to_a = g.query("MATCH (o)-[:selectedIn]->(d:Event) WHERE d.id = $did "
+                   "RETURN count(o)", params={"did": did}).result_set[0][0]
+    assert to_a == 0, "the refused row still got a selection edge"
+    assert _props(sdk, a).get("outcome") == option, (
+        "node A's `outcome` was erased by a run that refused to migrate it")
+    matches = g.query("MATCH (e:Event) WHERE e.id = $did OR e.eventId = $did "
+                      "RETURN count(e)", params={"did": did}).result_set[0][0]
+    assert matches == 2, f"the fixture did not create the ambiguity ({matches})"
+    assert "UNRESOLVED" in capsys.readouterr().out
+
+
+def test_the_graph_flag_reaches_the_client(monkeypatch):
+    """`--graph` was parsed, documented, required — and never passed to the SDK.
+
+    So `--graph prod` migrated whatever the ambient `TORTOISE_DB_URI` resolved.
+    This asserts the one thing that fix must do, on the CLI path (no `sdk=`).
+    """
+    import tools.migrate_outcome_to_selected as tool
+
+    seen = {}
+
+    class Spy:
+        def __init__(self, *a, **kw):
+            seen.update(kw)
+
+        def _get_proj(self):
+            raise RuntimeError("stop here — the constructor is the subject")
+
+        def close(self):
+            seen["closed"] = True
+
+    monkeypatch.setattr("tortoise.sdk.TortoiseSDK", Spy, raising=True)
+
+    assert tool.main(["--graph", "prod"]) == 1, (
+        "the refusal path returns 1; the point of the test is the constructor")
+    assert seen.get("graph_name") == "prod", (
+        f"`--graph` did not reach TortoiseSDK (got {seen!r})")
+    assert seen.get("closed") is True, "the tool did not close the client it made"
