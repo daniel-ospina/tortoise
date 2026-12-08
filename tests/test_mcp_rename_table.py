@@ -620,8 +620,12 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    assert n_targets == 27, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 27"
+    # The owner ruling of 2026-12-07 (recorded in `docs/product/canonical-mcp-tools.md`
+    # §"Amended 2026-12-07") approved the 28th door `tortoise_choices`, so 27 -> 28.
+    # The pin follows the RECORDED amendment rather than being re-derived from the
+    # registry: a 29th target that arrived without an approval must still red here.
+    assert n_targets == 28, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 

@@ -92,6 +92,20 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15195 — the CHOICE-SET target. The owner ruling of 2026-12-07, recorded in
+    # `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07", grew the target
+    # 27 -> 28 and approved two things: a `section="choices"` value on the existing
+    # `graph_overview` door (adds no target, so it is not listed here), and the 28th
+    # door `tortoise_choices`. The door is a TARGET of its own rather than an arm of
+    # an existing one, because `tortoise_link_entities` now REFUSES `hasMember` (a
+    # bare membership edge carries no set record, so it prices nothing and never
+    # appears in `browse`) while `tortoise_write_question` keeps its IMPL-support
+    # meaning — so membership has exactly one writer, and that writer is this door.
+    #
+    # The NAME is the door minus its `tortoise_` prefix, the convention every
+    # self-destination row below follows (`tortoise_graph_overview` ->
+    # `graph_overview`).
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -284,6 +298,12 @@ DESTINATION = {
     # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
+    # #15195 — the choice-set door is a TARGET, so its destination is its own name
+    # (the same contract the #4282 Phase 2 containers above follow). Not
+    # `link_entities`: that door refuses `hasMember` now, and this one is the
+    # replacement writer, not an arm of it. Not `write_question`: that records IMPL
+    # support, this records the pick-one belief.
+    "tortoise_choices": "choices",
 }
 
 # Namespaces whose suffix must be a real method name. `tenancy:` = the tenancy block
@@ -296,7 +316,16 @@ NAMESPACES = ("tenancy:", "sdk:")
 # DELETES — reporting the target as implemented when the method is going away.
 # The override folds into `update_memory_graph`, so that is what the tool will
 # call, and that is what must exist for the target to be implementable.
-MCP_BACKING = {"graph_set_recording": "update_memory_graph"}
+MCP_BACKING = {
+    "graph_set_recording": "update_memory_graph",
+    # #15195: the choice-set door is served by the SDK's PRIVATE `_choice_set_write`
+    # seam on purpose. The owner approved the TOOL (target 27 -> 28), not a 40th
+    # public method, and `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07"
+    # states exactly that. Without this row the target resolves by its own name,
+    # finds no public `choices` def, and is reported as an unimplemented C1 blocker
+    # — recording the truth here is the fix, not editing that finding away.
+    "choices": "_choice_set_write",
+}
 
 # C1's one Finding column. A single constant so a test can pin the whole
 # section by equality: the section is headed "target tools with NO method",
