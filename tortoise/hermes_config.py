@@ -973,11 +973,10 @@ def _loose_secret_mode(path: Path) -> int | None:
 def _tighten_secret_mode(path: Path) -> int | None:
     """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
 
-    Tightening only — a deliberate 0400 stays. ⛔ The result is ``mode & 0o600``, not
-    ``mode & ~0o077``: both messages say the file is now ``600``, and `~0o077` on a
-    ``0755`` file yields ``0700`` — a printed promise that was false for every
-    owner-executable file. Only 0600 is ever claimed, so only 0600 is ever set
-    (a 0400 stays 0400, which is narrower than the claim).
+    Tightening only — a deliberate 0400 stays 0400. ⛔ The result is ``mode & 0o600``,
+    NOT ``mode & ~0o077``: `~0o077` on a ``0755`` file yields ``0700``, i.e. it
+    keeps the owner-execute bit, and the two callers' messages name the mode they
+    actually set from this return value rather than a hardcoded ``600``.
     """
     mode = _loose_secret_mode(path)
     if mode is None:
