@@ -75,6 +75,11 @@ TARGET_MCP = [
     "manage_sources",
     "mine_knowledge_from_session", "mine_knowledge_from_directory",
     "manage_source_trust", "link_entities", "write_question", "record_decision",
+    # #15195 (2026-12-07, owner-approved 27 -> 28): the choice-set write door. It is
+    # a TARGET name, not a retired one — the amendment recording the approval is in
+    # `docs/product/canonical-mcp-tools.md` ("Amended 2026-12-07"), and
+    # `config/surface-manifest.yml` raises `high_water_counts.tools` to match.
+    "choices",
     "update_knowledge", "supersede_knowledge", "delete_knowledge",
     "adjust_relationship", "refresh_confidence", "approve_merge",
     # Owner decision 2026-09-21: KEPT. Dropping it would leave an agent that hits
@@ -123,6 +128,13 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # #15195 (2026-12-07): the choice-set write door. Its destination is the SDK's
+    # private `_choice_set_write` seam — the name is recorded here WITHOUT the
+    # leading underscore because this map records the capability a caller moves
+    # TO, not the symbol: every other value in this dict is a public method, and
+    # the surface freeze counts those, so inventing a public method to satisfy a
+    # table would grow the surface for a documentation reason.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
