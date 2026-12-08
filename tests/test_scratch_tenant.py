@@ -28,8 +28,10 @@ What this file proves is the destination half, in four behaviours:
    reds here rather than leaving a destination inherited.
 4. **A failure BEFORE the mint is a `Refused`, never a traceback.** `mkdtemp` ran outside the mint's
    `try:` while `main()` catches only `Refused`, so an unwritable or full `TMPDIR` escaped as a raw
-   traceback — breaking the contract every other arm of this module states. The refusal must also
-   leave NOTHING behind, since nothing was minted yet.
+   traceback — breaking the contract every other arm of this module states. (The "leaves nothing
+   behind" half is NOT asserted here and cannot be: `mkdtemp` is what raises, so nothing was ever
+   created — asserting absence at that seam would pass vacuously and prove nothing. The stranded-mint
+   arm below is where keeping-vs-discarding is actually observable.)
 """
 from __future__ import annotations
 

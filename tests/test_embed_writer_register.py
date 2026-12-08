@@ -4049,6 +4049,32 @@ def _declared_symbol_bodies(key: str) -> list[str]:
     return bodies
 
 
+def test_a_non_ascii_docstring_line_does_not_blank_the_code_after_it() -> None:
+    """`_without_docstring` converts `ast`'s BYTE offsets before slicing a `str` — proved, not claimed.
+
+    `col_offset`/`end_col_offset` count UTF-8 bytes; a `str` slice counts characters. On a docstring
+    line carrying non-ASCII the two disagree by (bytes - chars), so the blanking OVERSHOOTS past the
+    closing quotes and eats the head of whatever follows — the FALSE-NEGATIVE direction for a store
+    guard, where the body the guard reads is then not the body that executes.
+
+    Driven at the reader's own grain on a synthetic source, so a revert to byte slicing reddens HERE
+    rather than only in a sentence: this PR's own review measured the behaviour by hand and nothing
+    pinned it, which is the class of drift the helper exists to close.
+    """
+    source = 'def f():\n    """naïve café"""; x.embedding = vecf32(y)\n'
+    node = next(
+        candidate for candidate in ast.walk(ast.parse(source))
+        if isinstance(candidate, ast.FunctionDef) and candidate.name == "f"
+    )
+    body = _without_docstring(source.splitlines(), node)
+    # The `;` is the first character after the docstring, so it is what a byte/char disagreement
+    # eats first. Asserting the CLAUSE (not the helper's signature) keeps `_char_index` free to
+    # change; asserting the `;` too is what makes the two-reader difference visible at all.
+    assert "; x.embedding = vecf32(y)" in body, (
+        "the byte→char conversion overshot the docstring's end and blanked the code after it, so "
+        f"this guard would read a body that does not execute: {body!r}")
+
+
 def test_a_no_live_vector_declaration_executes_no_store_clause() -> None:
     """`#11492` round-2 review (P2): the OTHER half of `stores` is re-derived at HEAD too.
 

@@ -198,10 +198,11 @@ AMBIENT_GRAPH_NAMES = (
 AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
 
 #: ⛔ The OFF-BOX OBJECT STORE is a write destination too, and it is the destructive one:
-#: `prune_record_backups` DELETES whole backup artifacts, and `AlertStore`'s `_write_json` calls
-#: `storage.upload(...)` into whatever bucket the ambient credentials open (`tortoise/alert_store.py`;
-#: `R2Storage` is defined in `tortoise/hosted_backup.py`) — both from `R2Storage()`, which reads the
-#: environment (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
+#: `prune_record_backups` DELETES whole backup artifacts, and `alert_store._write_json` calls
+#: `storage.upload(...)` into whatever bucket the ambient credentials open (`tortoise/alert_store.py` —
+#: a MODULE-level function there, not a method of `AlertStore`; `R2Storage` is defined in
+#: `tortoise/hosted_backup.py`) — both from `R2Storage()`, which reads the environment
+#: (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
 #: IMPORTED from the product (`tortoise.backup_config._MIRROR_REQUIRED`), so those four cannot
 #: drift. The primary half is copied with a pointer rather than imported because
 #: `tortoise/selfhost.py` is the SERVER module: importing it boots the app (fastapi, env reads, the
