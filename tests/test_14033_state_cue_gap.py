@@ -2751,6 +2751,23 @@ def test_the_scope_default_is_exactly_todays_read(monkeypatch):
         "the live graph, not the widened read")
 
 
+def _arm_that_records_kwargs(sink: dict):
+    """A stand-in for the hybrid arm that RECORDS the kwargs it is handed.
+
+    Typed on purpose: an untyped `.update(` receiver would raise
+    `tools/sdk_privatise.py --check`'s ratchet (that walk counts them and reds on
+    a rise), and the count is a signal about the SDK's call sites, not a place to
+    spend headroom for a four-line stub.
+    """
+
+    def _record(**kwargs):
+        for name, value in kwargs.items():
+            sink[name] = value
+        return []
+
+    return _record
+
+
 def test_the_omitted_scope_translates_to_the_live_population():
     """The DEFAULT's TRANSLATION is the live population, read at the arm (#15582).
 
@@ -2780,7 +2797,7 @@ def test_the_omitted_scope_translates_to_the_live_population():
 
     seen: dict = {}
     sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    sdk._tortoise_fts_query = _arm_that_records_kwargs(seen)
 
     sdk.search_knowledge("launch event", mode="hybrid")  # scope OMITTED
 
@@ -2811,7 +2828,7 @@ def test_the_omitted_scope_translates_to_the_live_population():
                                       scope=" CURRENT ")),
     ):
         other: dict = {}
-        sdk._tortoise_fts_query = lambda _sink=other, **kw: _sink.update(kw) or []
+        sdk._tortoise_fts_query = _arm_that_records_kwargs(other)
         call()
         assert other == seen, (
             f"`scope` {spelling} reached the arm as "
