@@ -181,7 +181,19 @@ def test_the_diary_read_serves_no_vector(door, monkeypatch):
 #: "did the value reach what the arm calls?" probe cannot see them. Kept to two
 #: and justified one by one: `tag` slices its page in-method (`offset`) and filters
 #: tombstones in-method (`include_retracted`) over the accessor's whole population.
-IN_METHOD_APPLICATION = {("tag", "offset"), ("tag", "include_retracted")}
+#: Arguments an arm applies IN `search_knowledge` itself, so they legitimately never
+#: reach the arm's own call. Both were already here for the `tag` arm; `scope` joins
+#: them because it is TRANSLATED, not forwarded: `history` becomes `ended_scope=True`
+#: and `all` becomes `include_terminal=True` on the `hybrid` call (#4282 owner
+#: decision). ⛔ A translation is exactly the shape this carve-out must not turn into
+#: a hiding place — an entry listed here has NO other coverage — so the translation
+#: itself is measured at the arm by
+#: `test_14033_state_cue_gap.py::test_history_reaches_the_ended_population` and
+#: `::test_all_includes_both`, which drive the real method and read the kwargs the
+#: arm receives.
+IN_METHOD_APPLICATION = {
+    ("tag", "offset"), ("tag", "include_retracted"), ("hybrid", "scope"),
+}
 
 
 def test_every_table_entry_is_TRULY_applied_by_its_arm(monkeypatch):
