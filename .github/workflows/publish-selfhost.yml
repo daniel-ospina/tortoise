@@ -178,8 +178,11 @@ jobs:
     # readable after the logs expire and names the bound — measured on the run
     # above as `The job has exceeded the maximum execution time of 6h0m0s`. At 40
     # the same annotation names the 40m bound, hours sooner.
-    # `docs/ops/ci-wall-clock.md` §5 is where the next reader is sent for how to
-    # read a bound kill.
+    # `docs/ops/ci-wall-clock.md` §5 is where the next reader is sent for the
+    # GENERAL shape of a bound kill. It is not sufficient on its own for this job:
+    # §5 assumes a readable log, and the disk-exhaustion and bound kills measured
+    # here are exactly the cases where no log survives — the annotations endpoint
+    # is the only surface that does.
     timeout-minutes: 40
     # Hard gate (intentional): a publish path never ships unverified — the
     # selfhost image smoke must pass before push. Unlike deploy-hosted (which
@@ -237,8 +240,8 @@ jobs:
       # #15589: ATTRIBUTION — the second half of the fix, and the half that
       # survives a cause nobody can recover afterwards. The measured failure was
       # NOT a slow build: run 48098660982 died 86 s into a step that needs
-      # 13–20 min (run 48104217152 took 13m10s), and the `Build and publish`
-      # step was left `status=pending`, `conclusion=null` — which every
+      # 13–20 min (that step took 13m10s in run 48104217152), and the `Build and
+      # publish` block was left `status=pending`, `conclusion=null` — which every
       # downstream instrument reads as "did not complete", i.e. "still running"
       # or "cancelled", indistinguishably. By the time anyone looked, the job's
       # own logs were `BlobNotFound` (~2 h retention), so the runner that did it
@@ -266,25 +269,32 @@ jobs:
       # say why) — the #15589 constraint.
       #
       # ⛔ WHAT THIS IS UP AGAINST, measured — and the finding that reframes the
-      # issue. FOUR `build-and-publish` jobs on 2026-12-07/08 left the build step
-      # at `conclusion: null`. THREE carry a check-run annotation naming the cause,
-      # and those annotations are STILL READABLE after the logs expired:
-      #   48098660982  pi-runner-c5-x64-4   86 s     No space left on device,
-      #                                              '/opt/gh-runner-x64-4/_diag/…'
-      #   48042615977  pi-runner-c2-x64-1   5m24s   No space left on device,
-      #                                              '/opt/gh-runner-x64/_diag/…'
-      #   47969483748  pi-runner-c5-x64-4   12 min  runner lost communication
-      #   47933367618  pi-runner-c5-x64-4   365 min the maximum execution time
-      #                                              of 6h0m0s was exceeded
-      # So the dominant measured cause was RUNNER DISK EXHAUSTION, twice on two
-      # hosts — and in both cases the runner filled its OWN `_diag` log, which is
-      # why those jobs cannot record their own death. The durable surface is the
-      # ANNOTATIONS endpoint, not the job log; that is what the emitted block now
-      # tells the next reader, and it is why the block's first instruction is
-      # "read `job.status` first".
+      # issue. THIRTEEN `build-and-publish` jobs created 2026-12-06 → 2026-12-08
+      # left the build step at `conclusion: null` (the whole population of that
+      # window: 13 of 41 runs), and EVERY ONE carries a check-run annotation
+      # naming the cause — annotations that are STILL READABLE after the logs went
+      # `BlobNotFound`:
+      #   10  No space left on device : '/opt/gh-runner-x64*/_diag/Worker_*.log'
+      #       — five runners (c5-x64-4, c5-x64-3, c5-x64-2, c2-x64-1, x64-2) over
+      #       FOUR distinct roots (x64, x64-2, x64-3, x64-4)
+      #    2  The self-hosted runner lost communication with the server
+      #    1  The job has exceeded the maximum execution time of 6h0m0s
+      #       (365 min against the then-default 360; the job ended `cancelled`)
+      # So the dominant measured cause is RUNNER DISK EXHAUSTION across most of the
+      # pool — not a slow build, not this workflow, and not a two-machine blip.
+      # ⛔ What the annotation and this measurement do NOT say: WHAT filled the
+      # disk. The path in the message is where the write FAILED, not what consumed
+      # the filesystem (on a publish runner the builder cache / image layers are at
+      # least as plausible as the diag log). Do not "fix" that with a guess — the
+      # hygiene question belongs to `docs/ops/ci-runner-x64.md`.
+      # What IS certain: the disk was full, and the runner's own `_diag` log write
+      # is where it surfaced — which is exactly why those jobs cannot record their
+      # own death. The durable surface is the ANNOTATIONS endpoint, not the job
+      # log; that is what the emitted block tells the next reader, and it is why the
+      # block's first instruction is "read `job.status` first".
       #
-      # Whether THIS step runs for such a kill is not settled by those four runs:
-      # none of them had an `always()` step to run, and
+      # Whether THIS step runs for such a kill is not settled by those thirteen: no
+      # run before this one had an `always()` step to run, and
       # `release-artifact-canary.yml` records that the docs have the server
       # re-evaluate unfinished steps' `if:` conditions on cancellation (so an
       # `always()` step can run inside the ~5 min grace). It is therefore written
@@ -328,15 +338,15 @@ jobs:
             printf '| ref | `%s` |\n' "$ref"
             printf '| run | `%s` attempt `%s` |\n\n' "$run_id" "$attempt"
             printf 'Measured norm for this job: 13.6–20.0 min (17 successful runs, 2026-12-06 → 2026-12-08, p50 15.7; the bound on this job is 2x that worst case).\n\n'
-            printf '### Every measured occurrence of the #15589 fingerprint\n\n'
-            printf 'Four `build-and-publish` jobs on 2026-12-07/08 left the build step at `conclusion: null`. Three carry a check-run annotation naming the cause, and those annotations are STILL READABLE after the logs expired:\n\n'
-            printf '| run | runner | killed after | annotation (durable) |\n'
+            printf '### The measured occurrences behind this issue\n\n'
+            printf 'THIRTEEN `build-and-publish` jobs created 2026-12-06 → 2026-12-08 left the build step at `conclusion: null` — 13 of the 41 runs in that window — and EVERY ONE carries a check-run annotation naming the cause. Those annotations are STILL READABLE after the logs expired:\n\n'
+            printf '| cause (annotation) | jobs | runners | roots |\n'
             printf '|---|---|---|---|\n'
-            printf '| 48098660982 | pi-runner-c5-x64-4 | 86 s | `No space left on device`, `/opt/gh-runner-x64-4/_diag/…` |\n'
-            printf '| 48042615977 | pi-runner-c2-x64-1 | 5m24s | `No space left on device`, `/opt/gh-runner-x64/_diag/…` |\n'
-            printf '| 47969483748 | pi-runner-c5-x64-4 | 12 min | runner lost communication with the server |\n'
-            printf '| 47933367618 | pi-runner-c5-x64-4 | 365 min | maximum execution time of 6h0m0s exceeded |\n\n'
-            printf 'So the dominant measured cause is RUNNER DISK EXHAUSTION on `/opt/gh-runner-x64*`, twice on two hosts — not a slow build, and not this workflow. In both cases the runner filled its own `_diag` log, which is exactly why those jobs cannot record their own death.\n\n'
+            printf '| `No space left on device` | 10 | 5 | `/opt/gh-runner-x64`, `-2`, `-3`, `-4` |\n'
+            printf '| `The self-hosted runner lost communication with the server` | 2 | 2 | — |\n'
+            printf '| `The job has exceeded the maximum execution time of 6h0m0s` | 1 | 1 | — |\n\n'
+            printf 'Examples of the measured durations: 86 s (the issue), 2m14s, 5m24s, 12m01s, and 365 min against the then-default 360. So the dominant measured cause is RUNNER DISK EXHAUSTION across most of the pool — not a slow build, and not this workflow.\n\n'
+            printf '⛔ What this does NOT tell you: WHAT filled the disk. The path in the annotation is where the write FAILED, not what consumed the filesystem; the runner-hygiene question belongs to `docs/ops/ci-runner-x64.md`. What is certain is that the disk was full and the runner could not write its own `_diag` log — which is exactly why those jobs cannot record their own death, and why the job log is not the place to look.\n\n'
             printf '### How to read THIS row when the job is red\n\n'
             printf -- '- **`failure`** — a step failed; its own log is the evidence and the runner above is where it ran. That log lives ~2 h, so capture it now.\n'
             printf -- '- **`cancelled`, elapsed AT the bound (+ ~5 min grace)** — the bound fired. The check-run annotation names it.\n'
