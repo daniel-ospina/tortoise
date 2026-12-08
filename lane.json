@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fts-q2-1796757224-p3342767-28746990",
+  "_sha": "653b639b30c815f804165d1cc99c8d90a3904d1a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fts-q2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/postgres-text-search-quality-2"
+    },
+    {
+      "kind": "sha",
+      "value": "0dc70ffaece666b336510c9c74bc5a8e84e46750"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fts-q2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1799,
+  "ended_at": 1796759023,
+  "exit_code": 0,
+  "heartbeat_at": 1796759023,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fts-q2-1796757224-p3342767-28746990",
+  "lease_until": 1796795623,
+  "pid": 3342767,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796757224,
+  "state": "DONE",
+  "tag": "fts-q2",
+  "worktree": "/home/cmux/tortoise/.worktrees/fts-q2"
+}
