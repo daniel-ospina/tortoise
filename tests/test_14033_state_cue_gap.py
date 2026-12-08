@@ -3496,17 +3496,25 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     assert "`mode='hybrid'`" in label, (
         "the label states the synonymy without naming the ONE arm where the "
         f"replacement exists, so it now reads as true on every mode: {label!r}")
-    # `beside` is the load-bearing word: the arm names must sit in the SAME sentence as
-    # the exclusivity claim. A file-wide `in` would pass on a label that names the arms
-    # somewhere else entirely and still asserts exclusivity for all of them.
-    switch_claim = next(
-        (s for s in label.split("; ") if "ONLY ended-rows switch" in s), "")
-    assert switch_claim, (
+    # `beside` is the load-bearing word: the arm names must sit in the SAME SENTENCE as
+    # the exclusivity claim, so the assertion is sentence-scoped rather than file-scoped.
+    # A file-wide `in` would pass on a label that names the arms somewhere else entirely
+    # and still asserts exclusivity for all of them.
+    # ⛔ MEASURED, and the first cut of this assertion was WRONG: splitting on "; " only
+    # let a mutant pass that moved the arm names into a PERIOD-separated follow-on
+    # sentence ("it is the ONLY ended-rows switch … . Those arms are `full_text` and
+    # `tag`.") — the claim kept its segment and the assertion stayed green, which is the
+    # same mislabelled-claim defect this pin exists to close, committed by the pin. The
+    # split is therefore on BOTH sentence terminators.
+    claim_sentence = next(
+        (part for part in re.split(r"(?<=[.;])\s+", label)
+         if "ONLY ended-rows switch" in part), "")
+    assert claim_sentence, (
         f"the label no longer makes the arm-scoped exclusivity claim: {label!r}")
     for arm in ("full_text", "tag"):
-        assert f"`{arm}`" in switch_claim, (
+        assert f"`{arm}`" in claim_sentence, (
             f"the exclusivity claim does not NAME `{arm}`, so a caller on that arm "
-            f"cannot tell whether the claim covers it: {switch_claim!r}")
+            f"cannot tell whether the claim covers it: {claim_sentence!r}")
 
     # ⛔ THE BEHAVIOURAL HALF, on the REAL guard — the door's stub never raises, so
     # asserting this through `ms` would read as "served" and silently retire the half
