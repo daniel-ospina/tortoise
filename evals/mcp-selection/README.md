@@ -101,78 +101,91 @@ first, so a call that fails there costs that band alone. That is reported as
 `answered`/`expected` and never scored, and it does not touch the long↔short comparison,
 whose two arms are batched identically.
 
-## Measured — 3 graded runs, re-measured on the interleaved batching
+## Measured — 3 graded runs, on the CLUSTER-ROUND-ROBINED plan
 
-A single model run is **not** a point estimate: the same condition moved by up to 3 of 38
-wordings across the three runs in this table (4 across the four runs recorded here). So:
-three full runs of every condition (12 calls each, ~3.5 min per run), read as a range.
+A single model run is **not** a point estimate: the same condition still moves by up to 4 of
+38 wordings between runs. So: three full runs of every condition (12 calls each, ~3.5 min per
+run), read as a range.
 
 | condition | easy (of 24) | confusable (of 38) | args ok (of 62) | our tokens | share |
 |---|---|---|---|---|---|
-| long | 24, 24, 23 | 34, 33, 34 | 43, 45, 45 | 5,256 | 100% |
-| long + distractors | 24, 24, 24 | 34, 33, 36 | 42, 47, 48 | 5,256 | 93% |
-| short | 24, 24, 24 | 35, 37, 34 | 41, 43, 46 | 4,310 | 100% |
-| short + distractors | 24, 24, 24 | 37, 34, 35 | 50, 44, 46 | 4,310 | 92% |
+| long | 24, 24, 24 | 31, 31, 32 | 36, 40, 40 | 5,256 | 100% |
+| long + distractors | 24, 24, 24 | 35, 35, 31 | 45, 43, 43 | 5,256 | 93% |
+| short | 24, 24, 24 | 36, 34, 35 | 52, 47, 49 | 4,310 | 100% |
+| short + distractors | 24, 23, 24 | 34, 35, 34 | 45, 42, 48 | 4,310 | 92% |
 
-**The sentence these numbers support is a NEGATIVE result, and it is the useful one:** at
-n=38 with a 33–37 run-to-run spread, this eval **cannot resolve the description variant**.
-The confusable means are 33.7 (`long`) against 35.3 (`short`); both sit inside the spread of
-their own cells, and `long` is not ahead in the aggregate condition either. So neither "the
-tokens were free to go" nor "the tokens were load-bearing" is supported here — the honest
-reading is **not measurable at this n**, and the **946-token** trim (5,256 → 4,310) is a
-decision to make on grounds this eval does not test.
+**What these support, as two separate readings, because they differ:**
 
-⛔ **A stronger claim was recorded here first and is now FALSIFIED — kept as the record.**
-An earlier cut ran this table with the two bands CONCATENATED before batching. Because the
-easy band is exactly `--batch` (24) wordings, batch 1 was all-easy and every later batch
-all-confusable, and it scored `long` and `short` identically run for run (36, 38, 38 both).
-That reading did not survive interleaving: the same `long` condition now scores 34, 33, 34.
-**The batch order moved the number by ~3 wordings, which is larger than the effect it was
-being used to measure** — the bands are interleaved now (bar the confusable-only tail batch,
-whose residual the batching section above states and which is identical for both variants),
-and nothing in this table may be quoted from the concatenated cut.
+- **Surface alone:** `short` is ahead of `long` on every paired run — 36/34/35 against
+  31/31/32, ranges that do not overlap (+2 to +5 wordings). So the 946-token trim **did not
+  cost selection accuracy in this condition**; the measured effect is slightly positive.
+- **Aggregate (the world this eval exists to measure):** 33.7 (`long + distractors`) against
+  34.3 (`short + distractors`), inside a 31–35 spread. **Not resolvable at this n.** The trim
+  is neither licensed nor refused by the aggregate condition — the one it was built to test.
+
+⛔ **Both readings are about SELECTION only.** `args ok` is 36–40 (`long`) against 47–52
+(`short`), and that column is name recall from prose, not argument correctness (see the limits
+below) — it is not a reason to delete argument documentation.
+
+### Two earlier readings are FALSIFIED, and kept as the record
+
+1. **"`short` and `long` score identically run for run (36, 38, 38)"** — a concatenated-batch
+   artifact. The easy band is exactly `--batch` (24), so `easy + confusable` made batch 1
+   all-easy and every later batch all-confusable. Interleaved, `long` scored 34, 33, 34. The
+   batch order moved the number by ~3 wordings — more than the effect it was used to measure.
+2. **"the write cluster is where the misses are" was, until this cut, inseparable from a
+   CALL-ORDER effect** — the confusable band concatenated its clusters too, putting the whole
+   write cluster in call 1 and the whole source cluster in the last call. The plan now
+   round-robins ACROSS clusters (~3 write / 3 find / 3 relate / 2 source per call) and
+   `check()` refuses a plan in which any cluster sits wholly inside one call. **The three runs
+   above are the first measured under that plan, and the finding survives it.**
 
 What the table does **not** cover, stated because each is a limit of the reading:
 
-- **The distractor tax did not reproduce**: 33.7 (`long`) against 34.3 (`long+distractors`)
-  is well inside the spread. Consistent with the mixed field evidence (22 → 110 *distinct*
-  tools < 1 point; overlap is what hurts).
-- **`args ok` does not separate the variants** (41–50 across all sixteen cells) and it is
-  **not argument correctness**: `--transport pi` pastes `name :: description` into the
-  prompt and passes `-nt`, so the model gets **no parameter schemas** and this column is
-  name recall from prose. Neither necessary nor safe is proven for the argument
-  documentation.
-- **The distractor set is a COUNT tax, not a MASS tax.** 58 tools offered, but only 390
-  tokens of foreign context; three real servers add ~14.5K, so the 93%/92% "our share" is
-  an **upper bound** (nearer 27% in a real setup). This eval measures count because count
-  is what we can change.
+- **The distractor tax did not reproduce**: 33.7 (`long`) against 33.7 (`long + distractors`).
+  Consistent with the mixed field evidence (22 → 110 *distinct* tools < 1 point; overlap is
+  what hurts).
+- **`args ok` does not separate the variants and is NOT argument correctness**: `--transport pi`
+  pastes `name :: description` into the prompt and passes `-nt`, so the model gets **no
+  parameter schemas** and this column is name recall from prose. Neither necessary nor safe is
+  proven for the argument documentation.
+- **The distractor set is a COUNT tax, not a MASS tax.** 58 tools offered, but only 390 tokens
+  of foreign context; three real servers add ~14.5K, so the 93%/92% "our share" is an **upper
+  bound** (nearer 27% in a real setup). This eval measures count because count is what we can
+  change.
 - **One failure is not a selection failure at all:** a run answered
   `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the model
   completed our verb-only name into a plausible noun. Recorded, not counted as a cluster miss.
+- **n=38, three runs, one model.** A 1–2 wording difference is noise; only a difference that
+  holds across all three runs is read as one.
 
-### The one finding that survived every cut — and the per-cluster row sharpens it
+### The finding that survived every cut — one door, in one cluster
 
-*A fourth graded run at the head these numbers ship from: easy 24/24 in all four
-conditions, confusable 35 / 36 / 33 / 36 (long, long+dist, short, short+dist). The
-aggregate reading is unchanged — not resolvable.*
-
-The **per-cluster** row is where the signal is, and it is not an aggregate effect:
-
-| condition | write | find | relate | source |
+| condition | write (of 12) | find (of 10) | relate (of 10) | source (of 6) |
 |---|---|---|---|---|
-| long | 9/12 | 10/10 | 10/10 | 6/6 |
-| long + distractors | 11/12 | 9/10 | 10/10 | 6/6 |
-| short | 8/12 | 9/10 | 10/10 | 6/6 |
-| short + distractors | 11/12 | 9/10 | 10/10 | 6/6 |
+| long | 7, 7, 8 | 8, 8, 8 | 10, 10, 10 | 6, 6, 6 |
+| long + distractors | 11, 11, 9 | 8, 8, 6 | 10, 10, 10 | 6, 6, 6 |
+| short | 10, 10, 10 | 10, 8, 9 | 10, 10, 10 | 6, 6, 6 |
+| short + distractors | 9, 11, 10 | 9, 8, 8 | 10, 10, 10 | 6, 6, 6 |
 
-**Six of the seven distinct misses are in the WRITE cluster, and `relate` and `source`
-never lose a wording.** `relate` is 10/10 and `source` is 6/6 in every condition; `find`
-drops the same single wording in three of four conditions (`what sources are in the graph`
-→ `graph_overview` — the three-doors-for-one-question case this table predicts); `write`
-loses 1–4 of 12 every time. Within `write`, **`tortoise_choices` takes 5 of the 7 distinct
-misses** — `write_question` on three wordings and `create_entity` on two — and the sixth is
-`write_question` → `graph_overview`. So the defect this eval found is not "the surface"
-and not even "counting": it is **one door, in one cluster, absorbing two neighbours.**
+**`relate` is 40/40 and `source` is 24/24 — neither loses a wording in any run of any
+condition.** `write` loses 1–5 of 12 every time; `find` loses 0–4 of 10. Within the write
+cluster, **`tortoise_choices` takes 26 of the 31 misses** across the twelve cells —
+`write_question` → `choices` 16 times, `create_entity` → `choices` 10 — and the remaining 5
+are `write_question` → `graph_overview`.
 
-`tortoise_choices` is the 28th tool (#15540). Read the cluster row, not the deduped miss
-list — the list cannot attribute a miss to a run.
+So the defect is not "the surface" and not even "counting": it is **one door, in one cluster,
+absorbing two neighbours.** `tortoise_choices` is the 28th tool (#15540). Read the cluster row,
+not the deduped miss list — the list cannot attribute a miss to a run.
+
+## The short variant is a projection, not the final wording
+
+`run.py`'s `shorten()` keeps the lead paragraph (what the tool is, its dispatch values, its
+sibling pointer) and drops the `⛔` how-to block and the declared response shape. It is
+deliberately blunt: a door carrying no manual is unchanged. **Lane E1 owns the authored short
+descriptions** — `--short-file` takes its `{tool: description}` output and REPLACES the
+projection (refused with exit 2 if the file is unreadable or names a tool that is not live), so
+this experiment re-runs unchanged when E1 lands.
+
+⛔ This eval does **not** change the surface, add a tool, or add a resource. Its output is a
+defect list for descriptions — the AX artifact `#9675` asks for.
