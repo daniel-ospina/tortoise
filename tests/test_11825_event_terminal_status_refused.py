@@ -570,7 +570,7 @@ class TestTheUpdateDoor:
         with pytest.raises(ValueError, match="cannot be CALLED OFF"):
             sdk.update_knowledge(pid, status="deprecated")
         assert self._state(sdk, pid) == before, (
-            "the Point arm wrote the word before the :Event table could refuse")
+            "the Point arm wrote the word before the CALLED-OFF rule could refuse")
         assert len(_journal_lines(sdk._test_log)) == records_before
 
     def test_a_lifecycle_update_is_ACCEPTED_on_a_multi_label_event(self, sdk):

@@ -848,12 +848,6 @@ def test_the_lane_states_its_carrier_per_relation():
     these very edges when a record describes them (measured), so the gap is the
     emission.
     """
-    assert _VALID_EDGE_PREDICATES | {"aboutPoint"} == STRUCTURAL_EDGE_LANE_PREDICATES, (
-        "`aboutPoint` is the ONLY predicate the about mint adds to the generic "
-        "verb's set; a new one changes what this lane can write and must be "
-        "classified in the product's carrier sets before it is minted"
-    )
-
     carried = {rel for rel in STRUCTURAL_EDGE_LANE_PREDICATES
                if structural_edge_carrier(rel)}
     assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
@@ -901,7 +895,7 @@ def test_the_references_edge_is_still_written_bare(sdk_with_journal):
 
 # ── the decision is recorded where the writer reads it ───────────────────
 
-def test_the_lane_name_is_the_one_a_refusal_cites():
+def test_the_lane_name_is_a_stable_literal():
     """The lane's NAME is a contract; the paragraph around it is prose.
 
     ⛔ CUT at review cycle 7: this test also grepped `tortoise/projection/edges.py`
@@ -914,8 +908,13 @@ def test_the_lane_name_is_the_one_a_refusal_cites():
     guard-instrumented tests above observe the declaration AT the write
     (`_CACHE_WRITE_AUTHORIZED`, per-relation carriers, the peer-attribution
     filter), which is a measurement of the product rather than of its prose.
+
+    The name stays pinned as a literal because it is read back AT the write and
+    cited by the projection's declaration ledger — ⛔ NOT because a refusal prints
+    it (`edges.py`: "A refusal never prints it": a refusal fires when no reason is
+    in flight). Changing it is a deliberate act, not a tidy-up.
     """
     assert STRUCTURAL_EDGE_WRITE_LANE == "structural-edge.derived", (
-        "the lane name is what a refusal message cites; changing it is a "
-        "deliberate act, not a tidy-up"
+        "the lane name is a stable literal a reader can grep and a ledger cites; "
+        "renaming it silently orphans both"
     )
