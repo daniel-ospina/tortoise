@@ -153,7 +153,10 @@ KNOWN_STALE_TOOL_NAMES = {
         # and `tortoise-onboarding` ARE authored here and were re-pointed in this change).
         "tortoise_search",              # → tortoise_search_knowledge(query=...)
         "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
-        "tortoise_suggest_entry_points",  # → tortoise_search_knowledge(mode="entry_points", ...)
+        # #15578: upstream removed `tortoise_suggest_entry_points` from the mirror's
+        # tool table (it is `tortoise_search_knowledge(mode="entry_points")` now), so
+        # the entry-points row is GONE from this map — the ratchet shrinks, as its own
+        # header requires. Do not re-add it without a re-cut that puts the name back.
         # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
         # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
         # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN

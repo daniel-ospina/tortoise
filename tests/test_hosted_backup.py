@@ -29,6 +29,7 @@ from tortoise.hosted_backup import (
     MemoryStorage,
     R2Storage,
     RestoreVerificationError,
+    StorageUnavailable,
     create_backup,
     decrypt_backup,
     dump_graph,
@@ -843,11 +844,22 @@ def test_restore_copy_failure_leaves_temp_intact(monkeypatch):
         # client (its own read bound), so the failpoint lives at that seam
         # instead of ``falkordb.Graph.copy``.
         monkeypatch.setattr(hb, "_issue_graph_copy", _boom_copy)
-        with pytest.raises(RuntimeError, match="copy boom"):
+        # #15356: the message carries the SAFETY statement (which the route
+        # relays to the customer) — it no longer interpolates the underlying
+        # foreign exception's text, so the assertion names the contract rather
+        # than the leak. `test_dr_endpoints.py` pins the 503 half of the same
+        # contract ("names the verified temp graph as intact").
+        # `match=` is an `re.search`, so the POSITIVE half alone cannot prove
+        # the foreign text was dropped (review round 2 P2) — assert its absence
+        # explicitly, or re-interpolating `: {e}` stays green here.
+        with pytest.raises(
+            RuntimeError, match=r"verified temp graph .* intact"
+        ) as excinfo:
             restore_backup(
                 proj.db, registry, store, dump_key,
                 org_id="team_x", graph_name="tortoise",
             )
+        assert "copy boom" not in str(excinfo.value), excinfo.value
         # live graph is GONE (deleted before copy) and the verified temp graph
         # survives with full content — the documented recovery copy. The
         # pre-restore safety copy of the original live graph also survives.
@@ -1548,8 +1560,15 @@ def test_r2storage_download_missing_key_normalized(monkeypatch):
 
 
 def test_r2storage_non_missing_error_not_swallowed(monkeypatch):
-    """Only NoSuchKey is normalized — other S3 errors surface as RuntimeError
-    (the pipeline's 503 mapping), never as a silent empty result."""
+    """Only NoSuchKey is normalized — other S3 errors surface rather than as a
+    silent empty result.
+
+    #15356 round-3 P2: this asserts the FOREIGN type specifically, not
+    `RuntimeError`. `StorageUnavailable` subclasses `RuntimeError`, so the
+    looser assertion passed either way. (The CLASSIFICATION itself is pinned
+    botocore-free by
+    ``test_r2storage_transport_fault_raises_the_foreign_type`` — this test
+    skips wherever boto3 is absent, which includes CI.) """
     pytest.importorskip("botocore.exceptions")
     from botocore.exceptions import ClientError
 
@@ -1559,8 +1578,86 @@ def test_r2storage_non_missing_error_not_swallowed(monkeypatch):
         raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetObject")
 
     monkeypatch.setattr(type(fake), "get_object", _access_denied)
-    with pytest.raises(RuntimeError, match="R2 download failed"):
+    with pytest.raises(StorageUnavailable, match="R2 download failed"):
         store.download("backups/x/dump.enc")
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "message"),
+    [
+        ("upload", ("backups/team-001/dump.enc", b"x"), "R2 upload failed"),
+        ("create_if_not_exists", ("backups/team-001/claim", b"x"),
+         "R2 create_if_not_exists"),
+        ("download", ("backups/team-001/dump.enc",), "R2 download failed"),
+        ("list", ("backups/team-001/",), "R2 list failed"),
+        ("head_bucket", (), "R2 head_bucket failed"),
+        ("delete", ("backups/team-001/dump.enc",), "R2 delete failed"),
+    ],
+)
+def test_r2storage_transport_fault_raises_the_foreign_type(
+        monkeypatch, method, args, message):
+    """A transport fault leaves ``R2Storage`` as ``StorageUnavailable``.
+
+    #15356 round-3 P2: the whole split rests on this classification. The
+    tenant-facing backups handlers GENERICISE ``StorageUnavailable`` and
+    RELAY a plain ``RuntimeError`` (which is the curated population there), so
+    reverting a transport site to ``raise RuntimeError`` would put the object
+    key and the bucket straight into a response body — and every pin would
+    stay green, because a subclass satisfies ``pytest.raises(RuntimeError)``.
+
+    Deliberately botocore-FREE. ``_s3()`` is the only place boto3 enters, so
+    stubbing it drives the REAL method body (including its own
+    ``except Exception`` wrap) with no boto3 installed — which matters because
+    CI installs ``.[test]``, where boto3 is absent and the boto3-based sibling
+    above SKIPS. A pin that never runs is not a pin.
+
+    #15356 review round 11 P2: parametrised over ALL SIX transport methods.
+    The hoist is ONE structural fix applied at six sites; pinning only
+    ``upload`` left the other five free to revert in EITHER direction with a
+    green suite — the remedy silently genericised (``_s3()`` back inside the
+    ``try``) or, worse, the LEAK reintroduced (``StorageUnavailable`` back to
+    ``RuntimeError``, which the relay arm echoes with the bucket and key).
+    ``download``'s boto3-based sibling does not cover it here: it skips in CI.
+    One behaviour, one test, at the population's own grain.
+    """
+    store = R2Storage(endpoint_url="https://r2.invalid", access_key_id="ak",
+                      secret_access_key="sk", bucket="acme-prod-backups")
+
+    class _BoomingClient:
+        """Every call raises a FOREIGN transport fault naming the bucket and
+        the object key — exactly the text a relayed body would echo."""
+
+        def get_paginator(self, name):
+            raise RuntimeError(
+                f"paginator {name} unavailable — s3://acme-prod-backups")
+
+        def __getattr__(self, _name):
+            def _boom(**_kwargs):
+                raise RuntimeError(
+                    "An error occurred (AccessDenied) — "
+                    "s3://acme-prod-backups/backups/team-001/dump.enc")
+            return _boom
+
+    monkeypatch.setattr(store, "_s3", lambda: _BoomingClient())
+    with pytest.raises(StorageUnavailable, match=message):
+        getattr(store, method)(*args)
+
+    # #15356 review round 10 P2: the CLIENT is resolved OUTSIDE the guarded
+    # region, so ``_s3()``'s OWN curated config error must reach the caller as
+    # a plain ``RuntimeError`` — re-wrapping it as ``StorageUnavailable`` would
+    # genericise a self-hoster's only remedy (``boto3`` lives in the
+    # ``backups`` extra, so setting ``R2_*`` without it lands exactly here).
+    # Reverting the hoist reds HERE. The ``isinstance`` line is the load-bearing
+    # one: the wrap interpolates ``{e}``, so the phrase alone survives it.
+    def _no_boto3():
+        raise RuntimeError(
+            "boto3 not installed — install with: pip install 'tortoise[backups]'")
+
+    monkeypatch.setattr(store, "_s3", _no_boto3)
+    with pytest.raises(RuntimeError) as excinfo:
+        getattr(store, method)(*args)
+    assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
+    assert "boto3 not installed" in str(excinfo.value)
 
 
 def test_r2storage_requires_config(monkeypatch):
@@ -1587,8 +1684,17 @@ def test_r2storage_missing_boto3(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    with pytest.raises(RuntimeError, match="boto3 not installed"):
+    # #15356 round-8 P2: this must raise OUR CURATED message UNWRAPPED. The
+    # old assertion was satisfied either way — `StorageUnavailable` subclasses
+    # `RuntimeError`, and its wrapped form ("R2 upload failed for k: boto3 not
+    # installed …") still `re.search`es "boto3 not installed". So when `_s3()`
+    # was called INSIDE `upload`'s try, a missing optional extra was genericised
+    # to "Backup failed (err_…)" on every route and this test stayed green.
+    # `^` anchors the message, and the isinstance check names the class: either
+    # one reds if `_s3()` is ever moved back inside the wrap.
+    with pytest.raises(RuntimeError, match=r"^boto3 not installed") as excinfo:
         store.upload("k", b"data")
+    assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
 
 
 class _FakeS3:

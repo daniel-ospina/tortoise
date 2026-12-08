@@ -1,0 +1,243 @@
+"""The gate `evals/mcp-selection/README.md` promises, for the two properties that can rot.
+
+`evals/mcp-selection/run.py` is a measurement instrument: it labels tool-selection cases and
+scores which door an agent reaches for. Two things about it can silently stop being true, and
+both are the failures an instrument must not have:
+
+1. **The self-checks can stop running.** They assert that every live door is labelled, that
+   every item has >=2 wordings, that the distractor set is fixed, and that the scorer CAN
+   report a miss. A figure nothing runs is a measurement wearing the language of a gate
+   (`tests/test_14924_nand_constraint.py::TestTheDeterministicEvalIsAGateNotAMeasurementInProse`).
+
+2. **A failed model call can be printed as 0% accuracy.** The graded transport shells out to a
+   model; before this gate, a `pi` that exited non-zero produced a full table of misses and
+   exit 0 — indistinguishable from a real graded run that scored nothing.
+
+Deliberately a handful of tests, nearly all driving the CLI as a user does, so the assertions
+are about outputs and behaviours rather than about the scorer's internals. The one exception
+(`test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim`) drives two functions
+directly for GRAIN, not reachability: the CLI exposes both inputs (`--batch`, and a fake that
+writes the reply's `args`), but it reports `arg_hits` SUMMED over every trial, so one
+synthetic case's credit cannot be isolated there — and `check(batch)` is driven both ways
+(below, and through `--batch`) so the call site is covered too. The scripted run is the cheap
+one (`--transport pi` costs money and is never invoked here).
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+RUN = REPO / "evals" / "mcp-selection" / "run.py"
+CASES = REPO / "evals" / "mcp-selection" / "cases.py"
+
+
+def _cases():
+    """The table itself, so a denominator can be DERIVED rather than re-typed.
+
+    `evals/` is a directory, not a package (the same loader the mcp-surface eval uses),
+    and `cases.py` is pure data — importing it costs nothing and touches no network.
+    """
+    spec = importlib.util.spec_from_file_location("mcp_selection_cases", CASES)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+
+def _module():
+    """`run.py` as a module, for the two figures that are pure functions of its inputs.
+
+    The CLI is still driven for every behaviour a user sees; these two are the ones a fake
+    transport cannot reach without also faking the convention it is meant to test.
+    """
+    spec = importlib.util.spec_from_file_location("mcp_selection_run", RUN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _wordings(band) -> int:
+    """Trial count per band, with `arguable` items excluded — `run.py::trials`' own rule."""
+    return sum(len(c["queries"]) for c in band if not c.get("arguable"))
+
+
+def _has_condition_row(stdout: str) -> bool:
+    """Did a SCORED condition row get printed? Structural on purpose.
+
+    ⛔ A literal denominator (`"/24" not in stdout`) is vacuous the moment the easy band grows
+    to 25 wordings — the documented way to extend this table — because a regressed row would
+    read `long 0/25` and the guard would pass green with the scored table back.
+    """
+    return any(ln.startswith(("long ", "long+", "short ", "short+"))
+               for ln in stdout.splitlines())
+
+
+def _run(*args: str, path_prefix: Path | None = None) -> subprocess.CompletedProcess:
+    import os
+
+    env = dict(os.environ)
+    if path_prefix is not None:
+        env["PATH"] = f"{path_prefix}{os.pathsep}{env.get('PATH', '')}"
+    return subprocess.run([sys.executable, str(RUN), *args], cwd=REPO, env=env,
+                          capture_output=True, text=True, timeout=600)
+
+
+def test_the_self_checks_run_and_pass():
+    """The properties the README says are gated: live coverage, wording count, fixed
+    distractors, and a scorer that can report a miss."""
+    proc = _run("--check")
+    assert proc.returncode == 0, f"self-checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "self-checks OK" in proc.stdout
+
+
+def test_the_table_builds_all_four_conditions():
+    """The scripted transport is the mode CI can always afford; if it cannot build the table,
+    nothing downstream means anything."""
+    proc = _run()
+    assert proc.returncode == 0, f"the scripted run failed:\n{proc.stdout}\n{proc.stderr}"
+    long_row = next(ln for ln in proc.stdout.splitlines() if ln.startswith("long "))
+    # The denominators are DERIVED: adding an item is the documented way to extend the
+    # table, and a literal `/24` would red on an improvement and be repaired by editing
+    # the constant — the treadmill the repo's test rule names.
+    cases = _cases()
+    assert f"/{_wordings(cases.EASY)}" in long_row, long_row
+    assert f"/{_wordings(cases.CONFUSABLE)}" in long_row, long_row
+    # Both variants and both distractor conditions must appear, or a comparison is missing.
+    for condition in ("long", "long+distractors", "short", "short+distractors"):
+        assert any(ln.startswith(condition) for ln in proc.stdout.splitlines()), condition
+    # The scripted number must never be presented as a selection accuracy.
+    assert "NOT a selection accuracy" in proc.stdout
+
+
+def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
+    """A transport that answers nothing must not render as 0% accuracy at exit 0.
+
+    Two shapes, both plausible: the model call FAILS (non-zero exit), and the model answers
+    with 0-based indices so every answer falls outside the 1-based batch range. Neither may
+    produce a table a reader could quote.
+    """
+    failing = tmp_path / "pi"
+    failing.write_text("#!/bin/sh\necho 'provider auth failed' >&2\nexit 1\n")
+    failing.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=tmp_path)
+    assert proc.returncode != 0, f"a dead transport exited 0:\n{proc.stdout}"
+    assert "TRANSPORT FAILED" in proc.stderr
+    assert not _has_condition_row(proc.stdout), "a dead transport still printed a scored table"
+    # The README states this shape writes NOTHING to stdout (`r.json` is an EMPTY file, not a
+    # `complete: false` report), so the claim is asserted rather than described: a future
+    # `{"complete": false}` here would red `json.loads(open('r.json').read())` in a consumer.
+    assert proc.stdout.strip() == "", f"a hard transport failure wrote to stdout: {proc.stdout!r}"
+
+    off_by_one = tmp_path / "zero-based" / "pi"
+    off_by_one.parent.mkdir()
+    # ⛔ ONE escaping level, not two: the emitted file must contain `r'^\d+\. '`. An extra
+    # level writes `r'^\\d+\\. '`, a regex for a literal backslash, which matches nothing —
+    # the fake then sent ZERO answers and this test passed on the dead-transport path it
+    # already covers, never exercising the 0-based misalignment it names.
+    off_by_one.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool': 'tortoise_search_knowledge',"
+        " 'args': {}} for i in range(n)]}))\n"
+    )
+    off_by_one.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=off_by_one.parent)
+    assert proc.returncode != 0, f"dropped answers exited 0:\n{proc.stdout}"
+    assert "INCOMPLETE" in proc.stderr
+    # ⛔ No scored table on THIS shape either: round 3 measured it printing one
+    # (`long 0/24 … 2/38`), and a caller capturing stdout quotes the table, not the code.
+    assert not _has_condition_row(proc.stdout), (
+        f"a misaligned transport still printed a scored table:\n{proc.stdout}")
+    # `--json > r.json` still carries the numbers (only the TEXT table is suppressed), so the
+    # self-describing flag is what makes that path safe — and nothing else asserts it.
+    js = _run("--transport", "pi", "--json", path_prefix=off_by_one.parent)
+    assert js.returncode != 0
+    assert json.loads(js.stdout)["complete"] is False, "an incomplete --json run claimed completeness"
+    assert json.loads(js.stdout)["gaps"], "an incomplete --json run named no gaps"
+    # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
+    # lands in range), so a positive count proves this ran the misalignment path. Zero would
+    # mean the fake saw no requests — the vacuity this assertion exists to catch.
+    counted = re.search(r"'long': \{[^}]*'answered': (\d+)", proc.stderr)
+    assert counted, f"the refusal named no per-condition count:\n{proc.stderr}"
+    assert int(counted.group(1)) > 0, (
+        f"the fake sent no usable answers, so this never tested the 0-based path:\n{proc.stderr}")
+
+    # THIRD shape, and the one a real model is likeliest to emit: a schema-drifted reply using
+    # the function-calling convention (`tool_name`/`arguments`) instead of the prompt's
+    # `tool`/`args`. Every entry carries a VALID `i`, so an `answered == expected` check alone
+    # would pass it straight through and score the whole table 0 — the same false measurement
+    # one key along.
+    drifted = tmp_path / "drifted" / "pi"
+    drifted.parent.mkdir()
+    drifted.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool_name': 'tortoise_search_knowledge',"
+        " 'arguments': {}} for i in range(1, n + 1)]}))\n"
+    )
+    drifted.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=drifted.parent)
+    assert proc.returncode != 0, (
+        f"a schema-drifted reply was scored as a table at exit 0:\n{proc.stdout}")
+    assert "INCOMPLETE" in proc.stderr, proc.stderr
+    # The same no-scored-table guarantee as the other two shapes: a `render()` regression that
+    # emitted rows on an all-rejected reply is the round-3 defect one key along.
+    assert not _has_condition_row(proc.stdout), (
+        f"a schema-drifted reply still printed a scored table:\n{proc.stdout}")
+
+
+def test_a_bad_short_file_is_refused_rather_than_ignored():
+    """`--short-file` is where lane E1's authored descriptions enter. A path that does not
+    exist must fail with the tool's OWN refusal (`exit 2` + a message), not merely crash — an
+    uncaught traceback also exits non-zero and would satisfy a bare "not 0" check."""
+    proc = _run("--short-file", "/nonexistent.json")
+    assert proc.returncode == 2, f"expected the tool's refusal, got {proc.returncode}:\n{proc.stderr}"
+    assert "--short-file unreadable" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
+    """The call-plan guard and the `arg_hits` rule, driven as functions — both are figures.
+
+    ⛔ Both were UNASSERTED when this gate was written (measured by mutation: reverting either
+    left all three tests green), and both change what the delivered table says:
+
+    * the plan guard reasoned about `DEFAULT_BATCH` while the run batches by `--batch`, so
+      `--batch 62` put all four clusters in ONE call and every instrument stayed green;
+    * `arg_hits` credited a prose echo (`"args": "limit=10"`) because `k in "limit=10"` is a
+      SUBSTRING match — inflating the one column that is already name recall, not arguments.
+    """
+    run = _module()
+
+    # A batch the plan cannot survive is REFUSED, at the batch it is given — not at 24.
+    assert run.check() == [], f"the shipped plan is refused at the default batch: {run.check()}"
+    refused = run.check(62)
+    assert refused and any("entirely inside one model call" in b for b in refused), (
+        f"--batch 62 puts all four clusters in one call and was not refused: {refused}")
+    assert run.check(0), "--batch 0 divides the call plan by zero and was not refused"
+    # ⛔ The FUNCTION honouring its parameter is not the fix: the defect was the CALL SITE
+    # (`check(args.batch)` vs `check()`), one level up, and mutation measured that reverting
+    # it left this whole file green while `--batch 62` printed "self-checks OK". So the flag
+    # is driven through the CLI, which is where a reader meets it.
+    cli_batch = _run("--batch", "62", "--check")
+    assert cli_batch.returncode == 1, f"--batch 62 passed the CLI self-check:\n{cli_batch.stdout}"
+    assert "sits entirely inside one model call" in cli_batch.stdout, cli_batch.stdout
+    cli_zero = _run("--batch", "0", "--check")
+    assert cli_zero.returncode == 1, "--batch 0 passed the CLI self-check"
+    assert "--batch must be >= 1" in cli_zero.stdout, cli_zero.stdout
+
+    # An argument echo that is not an OBJECT is not an argument hit; the same call as an
+    # object is. Both directions, so a `{}`-always scorer cannot pass this.
+    case, query = {"tool": "tortoise_poll_events", "args": {"limit": 10}}, "recent events"
+    prose = run.score([(case, query)], {1: {"tool": "tortoise_poll_events", "args": "limit=10"}})
+    as_obj = run.score([(case, query)], {1: {"tool": "tortoise_poll_events", "args": {"limit": 10}}})
+    assert prose["hits"] == as_obj["hits"] == 1, "the door was not credited in both shapes"
+    assert prose["arg_hits"] == 0, f"a prose `args` echo was credited as an argument hit: {prose}"
+    assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"

@@ -77,6 +77,17 @@ export const WORLD = Object.freeze({
   // finite limit with every slot used (`{ max_api_keys: 1 }` + one live row).
   team: ['null', '{ max_api_keys: 1 }'],
   keys: ['[]', "[{ id: 'a' }]"],
+  // #14907 wave 3: the harness step's status strip reads whether the SELECTED
+  // harness has been seen. `onboarding` is the projection the predicate reads
+  // (null = not read yet, and a projection carrying the per-harness evidence),
+  // and the GROUP's `leaf` is what it is asked about (one strip per ticked
+  // harness). Both arms are live for a user on that page, so both are enumerated
+  // — the note that used to say "the wizard's default is 'claude', not 'pi'" is
+  // long gone.
+  onboarding: ['null', "{ install_probe_claude: true }"],
+  // #14907 wave 3: the blocks and the status strip are rendered per GROUP, so the
+  // leaf they read is the group's `leaf` argument, not a page-level pick.
+  leaf: ["'claude'"],
   // The capture row's loop variable and the wizard's live harness selection.
   // Every harness the app offers is an arm — the copy is harness-specific, so a
   // single harness would leave the others unobserved.
@@ -91,14 +102,10 @@ export const WORLD = Object.freeze({
   // that the unpicked arm renders IDENTICALLY to the `claude` arm (the archived
   // block's leaf fallback), pinned in wizardArchived.test.js.
   wizardHarness: [...HARNESS_ORDER.map(jsSource), 'null'],
-  // #14907/#14918: `doneHarnessName`'s two readers are the done step's body
-  // (`Head back to {doneHarnessName}.` and `We haven't seen {doneHarnessName} call
-  // Tortoise yet`), both `<p className="dim">` — NOT one of the anchored prose
-  // families this gate enumerates, so no arm selection here reads it. The entry
-  // is kept as the world's documentation of the derivation and is DECLARED as
-  // read-outside-the-population by the projection census in
-  // `wizardRenderedCopy.test.js`, which reds on a world entry nothing reads.
-  doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
+  // ⛔ #14907 wave 3 DELETED the `doneHarnessName` entry: its two readers were the
+  // last page's body, and that body is gone with the page's connection report
+  // (DECISION 12). An entry nothing reads pins nothing — the projection census in
+  // `wizardRenderedCopy.test.js` reds on exactly that, which is how this was found.
   harnessKey: [jsSource('tk_snapshot')],
   welcomeKey: [jsSource('tk_snapshot')],
   snippetKey: [jsSource('tk_snapshot')],
@@ -124,6 +131,12 @@ export const IMPORTED_NAMES = Object.freeze([
   'HARNESS_SKILLS_IN_PROMPT',
   'HARNESS_SKILLS_IN_STEPS',
   'HARNESS_PERSIST',
+  // #14907 wave 3: the status strip's two sentences and the predicate behind
+  // them. Bound from their modules (never re-typed here), so the pinned rendered
+  // text IS the shipped copy.
+  'harnessConnectionEvidence',
+  'harnessSeenLine',
+  'harnessNotSeenLine',
   // #4915: `HARNESS_CAPTURE_INSTALL` was here. The per-harness status rows (and
   // with them the one node that rendered it — `<pre className="snippet">`) moved
   // out of main.jsx into its own module (`harnessStatusCard.jsx`), so this gate —

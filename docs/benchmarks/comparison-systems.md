@@ -17,8 +17,10 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (§2.6 W7, §6.7 row contr
 
 > **Epic:** #2080 (W7 capstone — publication half). **Issue:** #2106.
 > **Consumes:** W2-b write-path receipts (#2098, merged), W3-a harness
-> receipts (#2099, merged), W7-a 500-Q sealed run (#2105, **OPEN**), W3-b
-> why-layer suite (#2100, **OPEN**), W1 learnings verdicts (#2096, merged).
+> receipts (#2099, merged), W7-a 500-Q sealed run (#2105, **re-opened:
+> POSTPONED — §0.1**), W3-b why-layer suite (#2100, **closed 2026-09-04;
+> baselines are empty skeletons, no receipt — #15553**), W1 learnings
+> verdicts (#2096, merged).
 > **Extends (this revision — #2523):** reserved agent-reasoning-battery row
 > contract (§0 status row, §2 semantics, §3.1 row, §3.2 block, §5, §10).
 > Additive — no published number changes; battery-row fills are gated on
@@ -39,8 +41,8 @@ projection.
 
 | Row | Status | Evidence |
 |---|---|---|
-| Tortoise — LongMemEval 500-Q `recall_all@5` | **PENDING — W7-a sealed run (#2105, OPEN). Not yet measured. No number exists.** | Receipt to be committed by #2105 |
-| Tortoise — why-layer suite (planted-conflict gold, A4 A/B) | **PENDING — W3-b (#2100, OPEN). Not yet measured.** | — |
+| Tortoise — LongMemEval 500-Q `recall_all@5` | **PENDING — W7-a sealed run (#2105, re-opened: POSTPONED). Not yet measured. No official 500-Q figure exists.** ⚠️ **A committed 50-Q pilot exists and is cited — beside this row, never in it (§0.1).** | Receipt to be committed by #2105. ⛔ **The pilot's `0.6600` QA / `0.7800` `recall_all@5` are NOT this row:** different sample (50 type-stratified vs 500), **measured 2026-10-25 at base `4c63488`**, substituted judge (`deepseek-v4-pro`, not the official `gpt-4o-2024-08-06`), 44 days and 136 commits on the retrieval modules + eval harness stale, and carrying an **undetected-empty-answer risk whose presence is unknown and whose effect, if present, is deflation** (its own §8.1; #15550) — and they are retrieval + QA readings on `deterministic` ingest with the **belief layer `inert`**, never evidence about belief scores (§0.1). |
+| Tortoise — why-layer suite (planted-conflict gold, A4 A/B) | **PENDING — the committed `tests/eval/why_suite/baselines/*.json` are empty skeletons (`metrics: {}`, `judge_pin: null`, no history) and no `receipts/` exists, so no why-layer number is published (#2100 built the harness and closed 2026-09-04; #15553).** | — |
 | Tortoise — agent-reasoning battery differentiation profile (R1–R5, L1–L6, D1–D4, all arms A0–A4) | **PENDING — #1416 verdict receipts (epic #1402, OPEN). Row contract pre-registered (#2523, §3.2); no number exists.** | Receipt = `profile.json` + `matched_recall` block (commit + corpus hash + judge pin) to be committed by #1416 |
 | Tortoise — W2 write-path survival (product lane) | ✅ sealed | `tests/eval/write_path/baselines/main.json` + receipt `w2b-2026-09-03-first.json` |
 | Tortoise — W2 write-path survival (deterministic CI lane) | ✅ sealed | `baselines/m2.json` + receipt `w2b-m2-lane-2026-09-03.json` |
@@ -64,12 +66,108 @@ trail (§7), never silently.
 **Handoff to the orchestrator (post-merge):** when #2105 lands, replace the
 PENDING 500-Q row value + receipt link via an annotated fill (§7). The
 multi-session-tail row added by #2516 stays PENDING until its own sealed
-receipt exists — landing the measurement machinery is not a fill. When
-issue #2100 lands, add the why-layer rows the same way. When #1416 lands, fill
+receipt exists — landing the measurement machinery is not a fill. When a
+why-layer measurement is actually run and a receipt exists, add the why-layer
+rows the same way (issue `#2100` closed 2026-09-04 with the harness built; the
+committed baselines are empty skeletons and the `receipts/` directory does not
+exist — see #15553). When #1416 lands, fill
 the reserved battery rows of §3.2 the same way — annotated fill (§7) + the
 matched-recall citation rule (§3.2.1); #2523 only pre-registers the row
 shape. When the W5 fix-wave re-run on the frozen corpus is blessed, add
 the re-run receipt to the W2 row's citation and annotate.
+
+### 0.1 Annotated citation — the 50-Q pilot (⛔ **not** a fill of the row above)
+
+*Added 2026-12-08 (#15537) as an **annotated update** under §7 rule 1+4. The
+`PENDING` row above is **unchanged in status and in value**; nothing is
+substituted, and no official 500-Q number is published anywhere in this file.*
+
+A committed 50-question pilot exists and is public:
+`docs/evidence/2026-10-25-longmemeval-pilot-s/`. It is an executed run with a
+50-row per-question outcome table, so it can be cited — and it must be cited
+somewhere, because this file previously said "No number exists" while our own
+evidence directory published one. It is cited here **with every qualifier a
+reader needs to discount it in the right direction**:
+
+| The pilot, with its qualifiers | Value |
+|---|---|
+| **Measured** | **2026-10-25** |
+| **Base commit** | `4c63488719540398dc631cb5f5d496150f88e37b` (`origin/main` when the run started). The run's own `methodology.git_sha` records this BASE; the tree it ran on was that commit **plus the lane's uncommitted diff** (disclosed in the pilot README's opening paragraph, with the diff digest `sha256:ce74075bc8…`) |
+| **Slice** | **50 questions**, type-stratified across 6 question types; ⛔ **no `_abs`/abstention questions**, so one of the paper's five categories is unmeasured |
+| **Metric family 1 — QA accuracy (end-to-end)** | **0.6600** (33/50), 95% CI **[0.522, 0.776]** |
+| **Metric family 2 — `recall_all@5` (official formula)** | **0.7800** (39/50, non-`_abs` eligible) |
+| **Judge** | **`deepseek:deepseek-v4-pro`** — ⛔ **NOT the official `gpt-4o-2024-08-06`**, so **not comparable to any published LongMemEval figure** — ours or anyone's (§2). The *rubric* is official (hash `82d07b0de05daa48`); the *grader* is substituted and the substitution is **not neutral**: `docs/benchmarks/longmemeval-500q/run-report.md` §1.1 records a **measured UPWARD** direction on the near-miss class — **6/6 over-credited across both DeepSeek judge models** (`deepseek-v4-pro` included), ≈**+2 points** *if* the pilot carried the **1/50 near-miss rate that `judge.py`'s #1949 decision record** carries (a recorded rate from the probe's own basis — ⚠️ **not measured by this pilot, and not this pilot's population**), i.e. the substituted grader can make this run's number look *better*. Its direction on the remaining classes is **unmeasured**, and **this pilot measured neither direction itself** (pilot README §6, divergence 1) — so read it as: the near-miss class is measured upward, the rest is open, and none of it is "conservative" |
+| **Ingest posture** | **`deterministic`** — turn points + raw chunks, **no operators/NANDs; belief layer `inert` (`questions_with_ep: 0`)** |
+| **Staleness** | **44 days** (measured 2026-10-25 → annotated 2026-12-08). Over that interval **66** commits have landed on top of base `4c63488` touching the three **retrieval** modules — `retrieval.py`, `search_engine.py`, `embeddings.py` — and ⚠️ **that is a named subset, NOT "the code this measurement ran on"**: the run executed far more product code than three modules. Two wider counts are stated because they move with every merge and a reader must be able to tell them apart from the number that describes THIS run: **122** touch the wider four-path surface (`retrieval.py`, `search_engine.py`, `extractor_v2.py`, `ep.py`) — ⚠️ **`extractor_v2.py` and `ep.py` were INERT for this `deterministic` run**, and are counted only because they are the two paths the **500-Q** configuration arms — and **138** for the full five-path surface. **136 is the three modules PLUS the eval harness — a named set, not "the code the run executed":** the pilot ran `tools/longmem_eval/` too, and **78** commits touched it in the same interval (**13** of them the reader/judge that produced `0.6600`), so the union of the three modules and the harness is **136**. 66 is the retrieval-path subset. ⛔ **There is no single defensible "executed surface" number, and this cell does not claim one:** the harness calls into the product — `tools/longmem_eval/retrieve.py` and `ingest.py` import `tortoise.sdk` — so the same enumeration extended to the SDK alone adds **227** commits (**323** with the set above), and extends further with every `tortoise` module the harness imports. Quote one of the NAMED sets, never a total. Context, measured against `origin/main` = `261feb0411` (pinned, because these counts move with every merge): **2,612** commits total in the interval, **975** touching `tortoise/`. Re-derive at that pin, with the pathspecs spelled out — a bare basename matches nothing and returns `0`: `git rev-list --count 4c63488..261feb0411 -- tortoise/retrieval.py tortoise/search_engine.py tortoise/embeddings.py` gives **66**; swapping in `tortoise/extractor_v2.py tortoise/ep.py` for the embedding module gives **122**; all five give **138**; drop the `-- <paths>` for the total |
+| **Retrieval scope** | ⛔ **Isolated per-question corpus** — each question's haystack in a fresh graph, **not** the official full-corpus indexing in which every question searches every history (pilot README §6, divergence 3). Recall numbers are therefore **not paper-comparable by construction**, quite apart from the judge substitution |
+| **Reader route** | `deepseek:deepseek-flash` on the **direct** endpoint, `reader_pinned: false` — the pinned spec is `openrouter:deepseek/deepseek-v4-flash`, and no OpenRouter key was available on the box (pilot README §6, divergence 4). Same model family, **different route**; QA accuracy is reader-bound, so this is a qualifier a reader must have, not an implementation note |
+| **Known bias** | The pilot **fixed the cause and added no detection** — pilot README §4.2 removed the empty-content transport cause on this provider, and §8.1 records what remains: an empty reader answer was recorded `valid: True`, `error_classes: {}`, `llm_truncated: 0` and **scored 0**, so no report can distinguish a starved reader from a wrong answer, and `integrity.valid` certifies it either way. The one measured instance is labelled **pre-fix**, so no empty answer is *known* to sit inside `0.6600` — ⚠️ **but with no census class one cannot be excluded either** (#15550). This is therefore stated as an **unexcluded risk whose presence is unknown and whose effect, if present, is deflation, NOT as a measured bias**: an empty answer is scored 0, so the mechanism can only *lower* a reader-graded number — what is unknown is whether it occurred, never which way it would move the score |
+
+**Three things a reader must not conclude from this block:**
+
+1. ⛔ **That the official 500-Q benchmark ran.** It did not. `0.7800` is the
+official metric **formula** applied to a **50-question type-stratified pilot
+slice** — not to the official 500-question set. The row above stays `PENDING`,
+no receipt for an official run exists, and this file publishes no official
+figure. #2105 is **re-opened as POSTPONED**, not completed.
+2. ⛔ **That QA accuracy and `recall_all@5` are the same number, or
+interchangeable.** They are different metric families (§2): `0.6600` is
+end-to-end reader accuracy (the *answer model* over retrieved context),
+`0.7800` is retrieval all-or-nothing recall. Neither may be set against the
+other, and neither may be set against a published vendor figure — the judge
+differs.
+3. ⛔ **That this is evidence about Tortoise's belief layer.** It is not — and
+while the 500-Q row is PENDING this boundary is the load-bearing caveat on our
+entire public evaluation story. The pilot ran **`deterministic` ingest with no
+EP active**: no operators, no NANDs, `posture.belief_layer: "inert"`,
+`questions_with_ep: 0`. The two figures — `0.66` and `0.78`, **measured
+2026-10-25 at base `4c63488`, graded by `deepseek-v4-pro`** — are retrieval + QA
+readings over raw content. **They are not evidence about belief scores** — EP
+confidence, contradiction resolution and belief update remain **unmeasured in
+public**. That is what #2105 measures; the agent-reasoning battery rows of §3.2
+are what would prove the belief layer's *reasoning* behaviour.
+
+**Re-derive it in-repo, without running anything:**
+`docs/evidence/2026-10-25-longmemeval-pilot-s/per-question-outcomes.tsv` holds
+the 50 rows, and the pilot README §9.2 carries the one-liner that reproduces
+`33/50`, `39/50`, `0.8867` and `0.4848`.
+
+**Why this is a citation and not a re-run — and not a bare number.** The pilot
+is 44 days and 136 commits on the retrieval modules + eval harness away from the code it measured, **and
+it carries an undetected-empty-answer risk whose presence is unknown and whose
+effect, if present, is deflation (its own §8.1)**.
+Quoting it as a *current score* would be
+the mirror of the defect this annotation fixes — a number presented without its
+time. ⛔ **These two figures must never be quoted without the measurement date,
+the base commit and the judge above** — quoting an undated number is exactly
+the failure this annotation fixes. A re-run of
+the same 50-question slice on
+current `main` is the honest way to publish a *current* number: **~$0.06 LLM
+spend, ~80 min wall clock** at the rate the pilot itself measured (pilot README
+§3.3, §7). It is **not scheduled and was not executed here** — the owner has
+postponed eval work behind contradiction detection and MCP evals (#15537 and
+issue #2105).
+
+### 0.2 The measurement-integrity gap this citation is exposed to
+
+**`§8.1` of the pilot README is a standing defect, not a footnote of that run:**
+**an empty reader answer is a silent wrong answer, and the integrity block
+certifies it.** A reader call that returns `content: ""` is recorded `valid:
+True` with an empty error census and **scored 0**, indistinguishable from "the
+reader answered and was wrong". The pilot removed the *cause* on one provider; it
+did **not** add the *detection* (a `reader:empty_answer` census class, which is a
+change to the integrity contract and its pinned report tests).
+
+**Consequence for this file:** until that census class exists, **every future
+reader-graded (QA-accuracy) number in this table can be depressed by a transport
+artifact and will certify itself as valid**. It cannot touch the retrieval or
+write-path rows — they never invoke a reader — so the blast radius is the
+QA-accuracy family, which is exactly where this pilot's `0.6600` sits. That is why §0.1 publishes the pilot as an *instrument
+reading with an unexcluded risk named*, rather than as a clean score, and why any
+future LongMemEval row must carry the same disclosure. Tracked as its own
+concern — **#15550** — and
+**deliberately not fixed here**: this lane changes no measurement code and
+re-runs nothing.
 
 ## 1. Rules of the table
 
@@ -90,7 +188,11 @@ the re-run receipt to the W2 row's citation and annotate.
    nothing is compared head-to-head across metric families (§2).
 5. **Every published number traceable.** Tortoise rows cite the committed
    baseline + receipt naming exact commit + corpus hash + judge pin. Vendor
-   rows cite the published source.
+   rows cite the published source. ⚠️ **One row is a recorded deviation, not an
+   instance of this rule:** the §0.1 50-Q pilot has **no valid receipt** — the
+   only one in its directory is `…-INVALID-official-judge-pin.json`, committed
+   as the artifact of a defect — so its traceability rests on the committed
+   `per-question-outcomes.tsv` plus the §9.2 re-derivation (recorded in §7).
 
 ## 2. Metric-semantics key (read before the table)
 
@@ -127,14 +229,14 @@ Value | Notes / citation.
 
 | System | Mechanism (what it actually does) | Benchmark | Metric | Value | Notes / citation |
 |---|---|---|---|---|---|
-| Tortoise | graph (FalkorDB) + EP belief propagation (support chains, NANDs, contestation, supersession) + hybrid retrieval; session→graph write-back via LLM extraction with provenance stamping | LongMemEval 500-Q (official set, sealed keys, pinned judge — W7-a) | `recall_all@5` (official) | **PENDING — W7-a sealed run (#2105, OPEN). Not yet measured. No number exists.** | Receipt (commit + corpus hash + judge pin + `dataset_audit.py` divergence record) to be committed by #2105. Pre-epic n=1 smoke runs existed (wide CI ~[0.207, 1.0] at n=1 — research brief §5); their successor is this run, with honest semantics. **No number is claimed here.** |
+| Tortoise | graph (FalkorDB) + EP belief propagation (support chains, NANDs, contestation, supersession) + hybrid retrieval; session→graph write-back via LLM extraction with provenance stamping | LongMemEval 500-Q (official set, sealed keys, pinned judge — W7-a) | `recall_all@5` (official) | **PENDING — W7-a sealed run (#2105, re-opened: POSTPONED). Not yet measured. No official 500-Q figure exists.** ⚠️ **A 50-Q pilot is cited *beside* this row, never in it — §0.1.** | Receipt (commit + corpus hash + judge pin + `dataset_audit.py` divergence record) to be committed by #2105. Pre-epic n=1 smoke runs existed (wide CI ~[0.207, 1.0] at n=1 — research brief §5); their successor is this run, with honest semantics. **No official number is claimed here.** ⛔ **What the §0.1 pilot citation is, in one line, so no reader substitutes it:** measured **2026-10-25** at base `4c63488`, judge **`deepseek-v4-pro`** (≠ the official `gpt-4o-2024-08-06` ⇒ **not comparable** to any published figure, ours included), **QA accuracy 0.6600** (33/50, CI [0.522, 0.776]) and **`recall_all@5` 0.7800** (39/50) over **50** type-stratified questions — two different metric families (§2), never interchangeable. It ran **`deterministic` ingest with the belief layer `inert`** (`questions_with_ep: 0`), so those are **retrieval + QA readings, NOT belief scores**. It is **44 days and 136 commits on the retrieval modules + eval harness stale** and **carrying an undetected-empty-answer risk whose presence is unknown and whose effect, if present, is deflation** (an empty reader answer would score 0 while certified `valid: True`, and no census class detects it; #15550) — a historical instrument reading, never a current score. |
 | Tortoise | same retrieve/assemble path as above, measured on the **multi-session evidence tail** (the class the #2513 program targets) | LongMemEval-S multi-session tail cohort `longmemeval_2517_ms_tail.json` (built by `tools/longmem_eval/build_cohorts.py`, cohort `sha256:091b6e64a44ce78402fcd410a237cfe8bdf02f054c0bd72a78253a0703093b5e`, **n=71**, type-stratified; 500-Q row stays #2105) | per category: official `recall_all@5` + `session_recall@5` + `evidence_recall@5` + `reader_surface@5` + **`answer_evidence@5`** (the fact-grain bridge, §2) + **`recall_all@N_gold`** (LABELLED VARIANT, never the official row — the spread-evidence class's own cutoff, #10538/#2516) | **PENDING — the machinery landed (#2516, this commit); the sealed Phase-0 run is NOT executed. No number exists.** | The measurement surface is now built and sealed-ready: per-category aggregation (`report.py::retrieval_by_category` + `w7_publish.category_variant_rows`), the fact-grain `answer_evidence@5` leg, a type-stratified slice mandate in `run_protocol.py`, and a receipt gate that REFUSES a completed run without the per-category rows. **⚠️ `recall_all@5` is arithmetically blind to this row's own class:** it is identically `0` for any question whose evidence set exceeds five pieces, at any ranking quality, so the multi-session tail cannot register an improvement under it (#10538's recorded arithmetic). `recall_all@N_gold` — the same official all-or-nothing binary at a cutoff equal to each question's own gold count — is therefore emitted **beside** it as a declared labelled variant (`w7_publish.GOLD_CUTOFF_ROW`), never as a substitute and never mixed into the official number (R12). **No number is claimed here** (§1 rule 3; §10 negative case). At fill time this row carries commit + corpus hash + judge pin + the cohort's `cohort_sha256`, per §7. **⚠️ Two lane disclosures must ride any number published here:** (i) the A′ cohort numbers above are **retrieval-only (`--mock`)** — no reader ran, so this lane cannot see a reader-path (B) failure; (ii) the D3 fixture lane is the **sparse lane** (`retrieval_degraded` 21/21 — the dense leg is inert there). Neither lane may be presented as the other, and **A and B must be measured on ONE population with one real reader** before either class is called dominant (`docs/scoping/2026-09-07-2513-multisession-evidence-surface.md`; #2513 W2C scope cycle, §3–§4.2). |
 | Tortoise | session→graph write-back (LLM extraction posture, BPRE, 5 sessions / 72 planted units / verbatim anchors + distractors + attribution hazards) | planted-gold write-path survival (Cat-35-style, Tortoise corpus — **not** gbrain's Cat 35 corpus) | salient-unit survival **macro** (point-level, REPHRASE-linked dedup) — **anchor fidelity**; **+** judged **`band_weighted`** knowledge preservation (#5085, anchor-blind) | **0.25** (mechanical anchor-fidelity; current blessed product-lane baseline) · **0.7522–0.8100** (judged knowledge preservation, 3-run `band_weighted` series) | `tests/eval/write_path/baselines/main.json` + receipt `w2b-2026-09-03-first.json`: commit `20d3c4ba`, corpus `sha256:52d4a742…d90dc8`, judge `w2-write-path-mechanical-v1`. **First-published 0.3056 (2026-09-03T12:45:44Z) preserved in baseline history**; re-run at the clean head measured 0.25 (LLM extraction jitter, same code/corpus/pin — disclosed, receipt pins the runner commit). This low number is published on purpose (§8). **Two metrics, one write path — read them apart (§2):** the `0.25` is *anchor fidelity* — it requires the planted unit's **verbatim anchor** inside a stored Point, so a paraphrase-only rewrite of a fact the write path kept scores 0. The judged *knowledge-preservation* series is **0.7522 (run c) / 0.8100 (run d) / 0.7822 (run f)**, mean 0.7815: additive and **beside** the anchor number, never a substitute (§8), **not** a `baselines/main.json` value and it does not re-bless one. It was measured on the **7-session / 90-unit** corpus at commit `61ba2bb8e` (corpus `sha256:943a99ec…`, pin `w2-semantic-banded-v1+w2-salience-paraphrase-v1`; committed receipts `receipts/w2b-semantic-banded-2026-09-24{c,d,f}.json`), and on that same 3-run series its own mechanical macros read 0.4889 / 0.4333 / 0.4111 — the `0.25` is the older 5-session / 72-unit baseline, not this series' mechanical pair. Run-d cross-tab: **44 of the 51** mechanically-`content_missing` units were judged preserved (bands `same_fact` / `likely` / `maybe`) — the anchor bar was scoring “reworded” as “lost”. |
 | Tortoise | same write path — deterministic echo lane (extractor posture `m2`) | same planted-gold corpus | salient-unit survival macro / strict | 0.9722 / 0.0 | CI **can-fail determinism gate only** — leakage 11/run is structural on the echo extractor and the product leakage bar does **not** apply to m2 (baseline justification). Receipt `w2b-m2-lane-2026-09-03.json`: commit `99324400`, same corpus + judge pin. Not a product-surface number. |
 | Tortoise | write path (same as above) | same planted-gold corpus | salient-unit survival **strict** (full-credit only) / leakage / sessions emitting | **0.0** / 0 / 1.0 | Strict 0.0 is the honest low number — **published, not suppressed** (§8). Receipt `w2b-2026-09-03-first.json`. **No judged counterpart for `strict` (decision):** the #5085 banded protocol scores a *graded* per-unit preservation and defines no "full-credit-only" analogue, so a judged strict number would require inventing a new protocol/threshold — a re-bless, outside #5157's scope. `strict` therefore stays the **mechanical** full-credit number, read under the anchor-fidelity semantics (§2); the judged knowledge-preservation number sits on the macro row above. |
 | Tortoise | Cat-34-style volunteering-memory harness: hermetic real-seam replay, BPRE 15-session gate corpus, product lane (LLM extraction), **null-reflex** | know-to-ask / false-fire / push / write-back / continuity / isolation | `know_to_ask_failure_rate` / `false_fire_rate` / `push_precision` / `push_recall` / `write_back_fidelity` / `continuity_recall` / `source_isolation_violations` | **1.0 / 0.0 / 0.0 / 0.0 / 0.25 / 0.3333 / 0** | `tests/eval/harness/baselines/main.json` + receipt `w3h-llm-bpre-2026-09-04.json`: commit `e50ae316…`, corpus `sha256:ded9706426…`, judge `w3-volunteering-memory-mechanical-v1`. **NULL-reflex honest numbers**: the standing kta/false-fire/push bars only gate under `config.reflex: "graded"` — the graded EP-scored reflex seam is W4 (#2103, OPEN) and will re-bless. `write_back_fidelity` 0.25 is a REAL finding (echo lane's 1.0 was the deterministic artifact). Continuity 0.3333 (1 of 3 BPRE readers) with LLM-jitter disclosed (a prior run measured 0.667 — unreachable on the 3-reader BPRE corpus). Verdict `inconclusive` on the receipt = reproducibility disclosure, not a pass. |
 | Tortoise | same harness — deterministic echo lane (posture `m2`) | same gate corpus | `know_to_ask_failure_rate` / `false_fire_rate` / `push_precision` / `push_recall` / `write_back_fidelity` / `continuity_recall` / `source_isolation_violations` | **1.0 / 0.0 / 0.0 / 0.0 / 1.0 / 1.0 / 0** | Deterministic CI lane (byte-reproducible PASS at clean replay). Echo-lane artifact disclosed: `write_back_fidelity`/`continuity_recall` 1.0 are deterministic-lane values (echo extractor), not product claims; kta-failure 1.0 / push 0.0 are the same honest NULL-reflex rows as the product lane. Receipt `w3h-m2-bpre-2026-09-05.json`: commit `16d67cab` (filename dated 2026-09-05; internal date 2026-09-04T09:09Z — filename date is the lane label, internal date authoritative). |
-| Tortoise | why-layer (planted-conflict gold: NANDs / supersession surfaced at recall time) | W3-b why-suite | why-layer rates | **PENDING — W3-b (#2100, OPEN). Not yet measured.** | A4 ranking A/B (measured by W3-b) also pending. No number is claimed here. |
+| Tortoise | why-layer (planted-conflict gold: NANDs / supersession surfaced at recall time) | W3-b why-suite | why-layer rates | **PENDING — the committed why-suite baselines are empty skeletons (`metrics: {}`, `judge_pin: null`) and no receipt exists, so no why-layer number is published (#2100 built the harness and closed 2026-09-04; #15553).** | A4 ranking A/B (measured by W3-b) also pending. No number is claimed here. |
 | Tortoise | gbrain-evals adapter scorecard (a Tortoise row through *their* harness) | — | — | **NOT adopted — feasibility assessed, not cheap** | See §9. If adopted later it is an explicit ADDITION, mechanism-named + cited, **never a substitute** for the in-repo numbers. |
 | Tortoise | epistemic graph + Decide workflow (A4) vs no-memory / long-context / generic-memory / RAG arms (A0–A3) on the same scenario battery (#1402) | agent-reasoning battery — differentiation profile | R1–R5, L1–L6, D1–D4 cells (§3.2) | **PENDING — #1416 verdict receipts (epic #1402, OPEN). Contract pre-registered (#2523); no number exists.** | Row contract + per-family semantics: §3.2. Fills land as annotated updates (§7) citing `profile.json` + the `matched_recall` block (#1413). Boundary (§1/§2/§4; #1509): every cell is a reasoning-outcome rate over the scenario battery — **never QA-acc, never retrieval recall, never wire-correctness**; recall is the control variable, held constant per run, never a success metric. |
 
@@ -264,8 +366,15 @@ file and classify.py / verdict.py is drift and fails review.
 - **No 500-Q number until #2105 seals it.** The epic's headline assertion
   (`recall_all@5`, official semantics) is the W7-a deliverable; a placeholder
   number would violate the content validation and repeat gbrain's
-  any-hit/recall_all mistake.
-- **No why-layer claim until #2100 measures it.**
+  any-hit/recall_all mistake. ⚠️ **"No 500-Q number" is not "no number"**: the
+  committed 50-question pilot is cited at §0.1 with its date, base commit,
+  judge, metric families and the §8.1 empty-answer risk named — it is a **different, smaller,
+  older measurement of the retrieval + QA layers**, and reading it as the 500-Q
+  row (or as belief-layer evidence) is exactly the substitution §1 rule 3 and
+  §2 forbid.
+- **No why-layer claim until a why-layer measurement is run and receipted** (#2100 closed
+  2026-09-04 with the harness built; the baselines are empty skeletons and no receipt exists,
+  so what is missing is the measurement, not the machinery — #15553).
 
 ## 5. Tortoise receipts index (self-verification for the J7 auditor)
 
@@ -277,6 +386,7 @@ file and classify.py / verdict.py is drift and fails review.
 | W3 harness product lane 7-metric snapshot | `tests/eval/harness/baselines/main.json` | `tests/eval/harness/receipts/w3h-llm-bpre-2026-09-04.json` | `e50ae316` | `sha256:ded9706426ba6b9ae541c8753ca5c6fbc22ed0555b559af2cd153fcf25ddff21` | `w3-volunteering-memory-mechanical-v1` |
 | W3 harness m2 CI lane snapshot | `tests/eval/harness/baselines/m2.json` | `tests/eval/harness/receipts/w3h-m2-bpre-2026-09-05.json` | `16d67cab` | same | `w3-volunteering-memory-mechanical-v1` |
 | W7 500-Q `recall_all@5` | — | **pending #2105** | — | — | — |
+| **LongMemEval-S 50-Q pilot** — QA accuracy 0.6600 / `recall_all@5` 0.7800 (§0.1). ⛔ **measured 2026-10-25; 44 days / 136 commits on the retrieval modules + eval harness stale; judge `deepseek-v4-pro`, NOT the official `gpt-4o-2024-08-06`; retrieval + QA only — belief layer `inert`; `deterministic` ingest; §8.1 unexcluded empty-answer risk — presence unknown, effect deflationary if present (#15550)** | — (the run report is **not** committed; the per-question rows it produced are) | `docs/evidence/2026-10-25-longmemeval-pilot-s/per-question-outcomes.tsv` (50 rows — every aggregate in §0.1 is recomputable from it, pilot README §9.2) + `…/w7a-pilot50.variants-and-receipt-INVALID-official-judge-pin.json` (**committed as the artifact of a defect, not as a publication** — pilot README §5/§8.2) | `4c63488` (+ the lane's uncommitted diff, digest disclosed in the pilot README's opening paragraph) | `sha256:d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (official split digest, re-verified vs `gate-evidence.json`) | **`unpinned:deepseek-v4-pro`** — the correct pin for this run. The receipt in that directory instead says `longmemeval-official-anscheck-gpt4o-2024-08-06-v1` with `verdict: pass`, which is **the defect it was committed to record** (fixed on `main` by #9992) |
 | Battery differentiation profile (§3.2) | `profile.json` (assembled by `battery/report/assemble.py`; producer #1416) | **pending #1416** | — | — | — |
 
 The harness product-lane receipt carries a **reproducibility disclosure**:
@@ -336,6 +446,8 @@ row's citation, not optional extras.
 | 2026-09-12 | **Amended §3.2.1**: added the `trigger_population` contract row — `trigger_population` = `{a1, a2, a2b, a3, a4}` (retrieval-capable comparators); `a0` excluded from the trigger, retained as its positive control and as a published profile row annotated *recall-confounded*. The prior §3.2.1 wording ("any arm ≥ 0.10 F1 short … fires the trigger") is **annotated, not rewritten**: the original text is preserved above and the `tolerance` row now carries an inline "amended 2026-09-12, #3327" marker. | Record the trigger-population decision (#3327; research brief `docs/research/2026-09-12-matched-recall-a0-control.md`, confidence 0.85) as a pre-registered amendment declared **before any comparator leg runs**. An a0-inclusive trigger fires on every run (a0 recall is 0.0 by construction, `battery/arms/a0_plain.py:26-27`), making every differential run INCONCLUSIVE and leaving a four-verdict contract able to express exactly one verdict. | Additive contract-clarification; **no published number changed**; no row filled; no run executed (declared ex ante). |
 | 2026-09-13 | **Corrected the §3.2.1 `trigger_population` row's "no constant yet" clause** (annotated, not rewritten — the original clause stays in the cell with a dated inline correction). | PR #3439 (#3327) landed `TRIGGER_POPULATION` (`battery/recall/matcher.py:49`) and made it the default of `match_recall`'s keyword-only `population` parameter (`matcher.py:206`), so the row's parenthetical — "**no constant yet** in `matcher.py` (which holds `TOP_K`, `F1_TOLERANCE`, `SUBSET_FLOOR`)" — was left false. The same stale claim (added by #3345, 2026-09-12) was corrected in `docs/agent-reasoning-eval-battery.md`. Scope note: **wiring-status correction only — no contract value changed** (`trigger_population` is still `{a1, a2, a2b, a3, a4}`); the population remains caller-overridable via the `population` parameter, so the a0 positive-control reading is unaffected. | Additive correction; **no published number changed**; no row filled; no run executed. |
 | 2026-09-30 | **Labelled the write-path metric semantics and published the judged knowledge-preservation number beside the anchor number** (#5157): §2 gains two metric-semantics rows (*mechanical anchor fidelity* vs *judged knowledge preservation*); §3.1's product-lane row now carries the judged `band_weighted` 3-run series (0.7522–0.8100) **beside** the mechanical macro 0.25, and its strict row states why no judged counterpart exists; §5 gains the judged-receipt row; §8 states the judged number is published *alongside*, never instead of, the anchor number. The three judged receipts are committed (`w2b-semantic-banded-2026-09-24{c,d,f}.json`, commit `61ba2bb8e`). | An external reader could not tell from the competitor comparison table that `salient-unit survival macro` measures *wording* preservation, not *knowledge* preservation — the anchor bar scored “reworded” as “lost” (run d: **44 of the 51** mechanically-`content_missing` units were judged preserved). #5085 landed the judged number but the table kept publishing only the anchor number. | **Additive labelling + addition — no published number changed**; mechanical 0.25 / strict 0.0 stay visible at their measured values; `baselines/main.json` untouched; the stale cited baseline (corpus hash / code / judge-pin) is **not** re-blessed (out of scope). Also a **formatting-only** markdownlint pass on this file (7 bare vendor URLs wrapped in `<…>`, a line-initial `#2100` reflowed to `issue #2100`) — no number, claim, or mechanism text changed. |
+| 2026-12-08 | **Annotated the `PENDING` 500-Q row with the committed 50-Q pilot citation — new §0.1 + §0.2, the §3.1 row, one §4 bullet, a §5 receipts-index row, the frontmatter `Consumes:` clause, the §1 rule 5 deviation clause and the §10 content-validation checklist row (whose "numbers linked to validated receipts" cell no longer certifies the receipt-less pilot row) — and corrected two false issue-state claims: #2105 (`OPEN` → `re-opened: POSTPONED`) and #2100 (`OPEN` → closed 2026-09-04, its rows stay PENDING because the committed baselines are empty skeletons and no receipt exists — #15553). `PENDING` **and the absence of any official 500-Q figure are unchanged** — a citation, never a value substitution. | The file published `PENDING — Not yet measured. No number exists.` while `docs/evidence/2026-10-25-longmemeval-pilot-s/` published an executed 50-question run (QA **0.6600** 33/50 CI [0.522, 0.776]; official-formula `recall_all@5` **0.7800**, 39/50). **Our auditor-facing document contradicted our own evidence directory**, and an external evaluator read the file and correctly concluded no benchmark existed (#15537). The pilot does **not** fill this row — different sample, substituted judge — so §7 rule 4's *fill* path does not apply; rule 1's *annotated update* does. | **No published number changed, edited, removed or re-pinned**; no row filled; no run executed. The `PENDING` status is kept in meaning at every site; the 500-Q rows now say *no official figure* exists, because a cited pilot does exist and the old wording conflated the two. **§1 rule 5 deviation recorded rather than glossed:** §1 asks a Tortoise row to cite a baseline **+ receipt**, and for these figures **no valid receipt exists** — the only one in that directory is named `…-INVALID-official-judge-pin.json` and is committed as the artifact of a defect, not a publication (pilot README §5/§8.2) — so traceability rests on the committed `per-question-outcomes.tsv` and the §9.2 re-derivation, which the §5 row states. Severity (§7 rule 3): metric families named separately (`QA-acc ≠ recall_all@5`, §2); substituted judge (`deepseek-v4-pro` ≠ official `gpt-4o-2024-08-06` ⇒ not comparable); measurement date and base commit; 44-day / 136-commits-on-the-retrieval-modules-plus-eval-harness staleness; `deterministic`-ingest / `inert`-belief posture (retrieval + QA only — **not belief scores**); and the §8.1 empty-answer class stated as an **unexcluded risk whose presence is unknown and whose effect, if present, is deflation**, not as a measured bias (#15550). |
+| 2026-12-08 | **Four review-round corrections to the same annotation; no published number, gate or receipt value touched.** (a) **Staleness relabelled** — `136` is the retrieval modules **+ the eval harness** (`tools/longmem_eval/`, 78 commits, 13 of them the reader/judge) and is no longer called "the executed surface": the harness imports `tortoise.sdk` (227 commits; 323 with the set above) and further modules beyond that, so no single "executed surface" total is defensible — the cell now says to quote a NAMED set, with `66` as the retrieval-path subset. (b) **Judge direction** — the row no longer calls the substituted grader's direction "unknown": `docs/benchmarks/longmemeval-500q/run-report.md` §1.1 records a **measured UPWARD** direction on the near-miss class (6/6 over-credited across both DeepSeek judge models, ≈+2 points *if* the 1/50 rate `judge.py`'s #1949 record carries applies — not measured by this pilot and not its population), with the remaining classes unmeasured. (c) **Pilot README §6 divergence 1 annotated** (never rewritten) with the same probe. (d) The **full path** `docs/benchmarks/longmemeval-500q/run-report.md` is cited, not a bare `run-report.md` that resolves to no file. | Each correction removes a claim its evidence did not support: a subset labelled as the executed surface; a flat "unknown" direction where a probe measured one class; and a citation that resolves to nothing. (c) is required *because* of (b) — without it the pilot README would assert the opposite of §0.1 inside the same repo, the exact disagreement this annotation exists to close. | **No published number changed**; no row filled; no run executed. `PENDING` and the absence of any official 500-Q figure are unchanged. |
 
 ## 8. Publishing bad numbers on purpose
 
@@ -402,7 +514,7 @@ runner stabilizes post-audit and (b) the W7-a receipt exists to mirror.
 | Neutral cited tables | ✅ §3, §5 |
 | NO win claims on benchmarks not run | ✅ (checked at review: vendor rows ⚠️, Tortoise pending rows say PENDING) |
 | Metric-mixing explicitly flagged (QA-acc ≠ R@k ≠ recall_all@k) | ✅ §2 |
-| Numbers linked to validated receipts naming commit + corpus hash + judge pin | ✅ §5 (W7-a pending #2105) |
+| Numbers linked to validated receipts naming commit + corpus hash + judge pin | ✅ §5 for the harness rows. ⚠️ **One row is receipt-less by construction:** the §0.1 50-Q pilot's only in-directory receipt is the `…-INVALID-official-judge-pin.json` artifact and its pin is `unpinned:deepseek-v4-pro`, so traceability rests on the committed `per-question-outcomes.tsv` + the §9.2 re-derivation — a deviation **recorded** in §7, not certified away here. W7-a pending #2105 |
 | Bad numbers published on purpose, never suppressed | ✅ §8 (mechanical 0.25/0.0 with receipt, **and** the judged `band_weighted` knowledge-preservation number beside it — §2/§3.1; NULL-reflex rows named) |
 | Errata policy documented (annotate, never silently edit) | ✅ §7 |
 | Reserved battery-row contract (#2523) — §3.2 rows all PENDING, 0 win claims on a benchmark not run; fills gated on #1416 receipts + matched-recall block | ✅ (checked at review) |

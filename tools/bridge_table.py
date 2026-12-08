@@ -92,15 +92,11 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
-    # Amended 2026-12-07 (owner ruling, relayed in PR #15519; the door itself
-    # landed in #15540): the ONE write door for the choice-set primitive of
-    # #15195, so the target grows 27 -> 28. It is a TARGET NAME, not an arm of
-    # an existing door, and the approval records why: overloading
-    # `link_entities` was rejected on the recorded #4282 shape (one door per
-    # question) and `write_question` keeps its own meaning (IMPL support edges)
-    # — the door's own description names both refusals. Its `MCP_BACKING` entry
-    # below is what makes its existence checkable: the door is served by the
-    # SDK's PRIVATE `_choice_set_write` seam, so no 40th public method exists.
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
+    # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
+    # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
+    # #4282 shape (one door per question), not an arm of `link_entities`: that
+    # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
     "choices",
 ]
 
@@ -133,6 +129,10 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
+    # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
+    # and its destination is its own target name.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
@@ -294,11 +294,6 @@ DESTINATION = {
     # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
-    # Amended 2026-12-07 (`docs/product/canonical-mcp-tools.md`): the approved
-    # 28th target door. It is its OWN destination — a live target, neither a
-    # retirement nor a forward-shim — following the same rule as every other
-    # container row above (`tortoise_write_question` -> `write_question`).
-    "tortoise_choices": "choices",
 }
 
 # Namespaces whose suffix must be a real method name. `tenancy:` = the tenancy block
@@ -313,11 +308,11 @@ NAMESPACES = ("tenancy:", "sdk:")
 # call, and that is what must exist for the target to be implementable.
 MCP_BACKING = {
     "graph_set_recording": "update_memory_graph",
-    # The 28th door (2026-12-07 amendment, landed in #15540) is served by the
-    # SDK's PRIVATE `_choice_set_write` seam (tortoise/mcp_server.py:8210), so
-    # the target's backing method has a different name — the same shape as the
-    # row above. Without this row Part C1 would report a FALSE finding ("no
-    # `def` on TortoiseSDK") against a door that is implemented.
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam ON PURPOSE — the freeze counts TOOLS and
+    # PUBLIC methods, and the owner approved the tool, not a 40th public method.
+    # Without this row C1 would report `choices` as "no `def` on TortoiseSDK", i.e.
+    # it would demand the very public method the approval withholds.
     "choices": "_choice_set_write",
 }
 
