@@ -514,7 +514,7 @@ class TestHintsCannotDrift:
         # comparison in `TestTheReadThroughToolsRegressionPin`.
         #
         # ⛔ The `assert len(expected) == 54` that used to close this test is GONE, along
-        # with the eleven re-cuts of "N -> M" above it. It was a count over a set whose
+        # with the seven recorded re-cuts above it. It was a count over a set whose
         # membership the line above already asserts, so it could not catch a WRONG
         # classification — only an approved registry change nobody had retyped it for
         # (#15540's 28th door is the live case). The writing POPULATION's size is still
