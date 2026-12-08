@@ -861,12 +861,19 @@ def test_the_lane_states_its_carrier_per_relation():
                        & _VALID_ABOUT_EDGE_PREDICATES), (
         "only the about* family among this lane's write set is snapshot-carried "
         "(the endpoint Point's `aboutEntities`, which "
-        "`entities._upsert_point_edges` resurrects). An EXTRA member means "
-        "`DERIVABLE_STRUCTURAL_RELS` was WIDENED and replay's claim moved with it; "
-        "a MISSING one means it was NARROWED, so replay stopped resurrecting an "
-        f"about edge: carried={sorted(carried)} "
-        "expected="
-        f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}"
+        "`entities._upsert_point_edges` resurrects). The two sides are "
+        "`lane & DERIVABLE_STRUCTURAL_RELS` and `lane & "
+        "_VALID_ABOUT_EDGE_PREDICATES`, so a disagreement has FOUR possible "
+        "inputs: `lane & DERIVABLE`="
+        f"{sorted(carried)}, `lane & about*`="
+        f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}, "
+        "snapshot-only="
+        f"{sorted(carried - (STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES))} "
+        "(either `DERIVABLE_STRUCTURAL_RELS` was widened OR the about mint's "
+        "allow-list was narrowed), about-only="
+        f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)} "
+        "(`DERIVABLE_STRUCTURAL_RELS` was narrowed, so replay stopped "
+        "resurrecting that about edge)"
     )
 
     assert structural_edge_record_carrier("IMPL") is None, (

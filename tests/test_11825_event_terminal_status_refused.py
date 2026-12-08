@@ -676,9 +676,11 @@ class TestTheUpdateDoor:
         This decision chose an option (one `selectedIn` edge) and the caller
         declares only `status='deprecated'`; `deprecated` means *called off*, and a
         decision that chose cannot be called off, so the write is refused and the
-        node is untouched. Without the stored read AND the edge count the door
-        would see `deprecated` with nothing else declared and wrongly call it
-        legal.
+        node is untouched. Both halves are load-bearing, and differently (measured
+        against `refuse_event_lifecycle_state`): without the STORED read the door
+        has no `endedAt`, so it never reaches the CALLED-OFF arm and refuses a
+        bare FINAL word instead; without the EDGE COUNT it reads the legal
+        `deprecated`+`endedAt` row and ACCEPTS the write.
         """
         eid = _decision(sdk, name="Decision-concluded", status="live")
         option = sdk._create_point("statement", "Concluded option")["id"]
