@@ -119,11 +119,12 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > rationale block and the §5 old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal
 > narration and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word
 > like every knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a
-> `decision` additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block
+> `decision` additionally carries an `outcome` whose legal states are §5's table, plus the all-absent record a
+> legacy write may still carry. §5's second rationale block
 > (`The decision lifecycle is a departure from An Event is a dated fact`) restated the table above it; its two
 > clauses the table does not state — a correction never rewrites the payload or `startedAt`, and a replacement
-> writes the lifecycle word (and `endedAt` if unset) on the earlier decision — survive in `tortoise/live.py`, and
-> the second also as the `OVERRIDES` line in the v3.40 entry above, not here. The
+> writes the lifecycle word (and `endedAt` if unset) on the earlier decision — are restated in §4.5 and survive
+> in `tortoise/live.py`, the second as the `OVERRIDES` line in the v3.40 entry above. The
 > old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal dogfooding, so the
 > write-side refusal lives in the code's own comment (`domain_loader._POINT_KINDS_REMOVED`); a stored legacy
 > `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object **relocation is not

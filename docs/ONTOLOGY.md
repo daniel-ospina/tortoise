@@ -542,6 +542,11 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries an `outcome`,
 and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
+**An event's lifecycle word is never changed by editing it.** A later event corrects an earlier one: the payload
+and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The one
+carve-out is supersession, which writes the word (and `endedAt`, if it had not ended) on the earlier decision so a
+replaced decision is findable AS replaced.
+
 **The decision state table (#15147 S3, `eventKind: decision`).** The three
 fields decide the state, and any combination outside this table is **refused at
 the write door** (`lifecycle_vocabulary.read_decision_state`) rather than
