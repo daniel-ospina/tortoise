@@ -113,7 +113,8 @@ def test_declared_clients_name_every_shipped_hook_recorder() -> None:
     for path in ("tortoise/pi-hooks/tortoise-capture.ts",
                  "tortoise/claude-hooks/session-end.sh",
                  "tortoise/codex-hooks/session-end.sh",
-                 "tortoise/cursor-hooks/session-end.sh"):
+                 "tortoise/cursor-hooks/session-end.sh",
+                 "tortoise/hermes-plugin/__init__.py"):
         assert path in declared, path
 
 
