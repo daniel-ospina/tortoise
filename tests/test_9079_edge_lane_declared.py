@@ -128,6 +128,13 @@ NO_SNAPSHOT_CARRIER = frozenset({
     # carrier — the mint journals `DirectEdgeCreated`, which is what makes the
     # menu survive `rebuild_all`.
     "consideredIn",
+    # #15195: the decision SELECTION — the menu's counterpart, and the same two
+    # answers for the same reasons (a chosen option's record holds no
+    # `aboutEntities` entry for the decision that chose it). It reaches
+    # `STRUCTURAL_EDGE_LANE_PREDICATES` through `create_edge`'s allow-list, so
+    # leaving it unclassified is a predicate the lane can write and this
+    # partition does not answer for.
+    "selectedIn",
 })
 
 DOC_URL = "https://docs9195.test/page"

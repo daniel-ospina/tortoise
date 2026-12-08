@@ -24500,7 +24500,7 @@ class TortoiseSDK:
             # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
             _in_menu = _proj_sel.g.ro_query(
                 "MATCH (s)-[:consideredIn]->(d:Event) "
-                "WHERE (s.id = $sid OR s.name = $sid) "
+                "WHERE s.id = $sid "
                 "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
                 params={"sid": from_id, "did": to_id},
             ).result_set
