@@ -8504,9 +8504,8 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # read so the sentence a caller sees is the `scope` one rather than an arm-guard
     # sentence about a different argument, and the SDK keeps its own guard for
     # non-MCP callers. Both render `unknown_scope_refusal`, so they cannot disagree.
-    if not scope_omitted:
-        if not isinstance(scope, str) or scope.strip().lower() not in SCOPES:
-            return _SafeError({"error": unknown_scope_refusal(scope)})
+    if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
+        return _SafeError({"error": unknown_scope_refusal(scope)})
     _scope_word = "current" if scope_omitted else scope.strip().lower()
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
