@@ -31,6 +31,7 @@ import re
 import threading
 import time
 import unicodedata
+import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
@@ -319,6 +320,20 @@ USER_ACCOUNT_DELETE_GRACE_HOURS = _RESTORE_WINDOW_HOURS
 ACCOUNT_DELETION_IN_FLIGHT_SECONDS = 900.0
 
 _logger = logging.getLogger(__name__)
+
+
+def _error_ref() -> str:
+    """A quotable reference for a tenant-facing refusal (#15356).
+
+    A route that catches a FOREIGN exception (boto/S3/R2, httpx, a control-
+    plane client) must not put that exception's own text in the response — the
+    text can carry a storage key, a bucket, a host:port or a URL query string.
+    The customer gets a generic message plus this id, and the server-side log
+    line carries the SAME id beside the full text, so a report quoting it can
+    be matched to the failure it describes. ``err_`` so an id pasted into a
+    support ticket reads as a server-side reference, not a key or graph id.
+    """
+    return "err_" + uuid.uuid4().hex[:12]
 
 
 # Embedded-fallback keep-alive: one anchored SDK per namespace (the FIRST
@@ -33186,10 +33201,13 @@ async def _graph_quota_gate(org: dict) -> None:
     try:
         count = _make_sdk(namespace="registry")._graph_count(org["id"])
     except Exception as e:
-        _logger.error("graph count failed (fail-closed #686): team=%s error=%s",
-                      org["id"], e)
-        raise HTTPException(status_code=500,
-                            detail=f"Quota check failed: {e}") from None
+        ref = _error_ref()
+        _logger.error("graph count failed (fail-closed #686): team=%s ref=%s error=%s",
+                      org["id"], ref, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Quota check failed ({ref}). Nothing was created; quote "
+                    "the reference if you report this.")) from None
     if count >= int(max_graphs):
         raise HTTPException(
             status_code=409,
@@ -33315,12 +33333,15 @@ def _provision_graph(org: dict, name: str,
             try:
                 after = sdk._graph_count(org["id"])
             except Exception as e:
+                ref = _error_ref()
                 _logger.error(
                     "post-insert re-count failed (fail-closed #686): "
-                    "team=%s error=%s", org["id"], e)
+                    "team=%s ref=%s error=%s", org["id"], ref, e)
                 _rollback_graph(org["id"], graph)
-                raise HTTPException(status_code=500,
-                                    detail=f"Quota check failed: {e}") from None
+                raise HTTPException(
+                    status_code=500,
+                    detail=(f"Quota check failed ({ref}). Nothing was created; "
+                            "quote the reference if you report this.")) from None
             if after > int(max_graphs):
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
@@ -37406,7 +37427,15 @@ async def accept_invite(body: dict, request: Request,
             # a max_users rejection is caught BEFORE the accepted_at write, so
             # this except-path only fires for genuinely exceptional failures.
             _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", invite["org_id"], invite["id"], ref, e,
+                exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
     # #1880: drop the fake invite-{iid} membership row (ghost-members bug)
     _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
     # #2003 (W7): arm the invitee's member slot (fail-soft; never masks the
@@ -37852,7 +37881,14 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             sdk._membership_create(org_id, user["user_id"], invite["role"])
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, invite["id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, invite["id"])  # #1880
     return {"org_id": org_id, "role": invite["role"]}
 
@@ -38384,7 +38420,14 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             sdk._membership_create(org_id, user["user_id"], role)
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, iid)
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, iid, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, iid)  # #1880 ghost cleanup
     return {"org_id": org_id, "role": role}
 
@@ -47290,7 +47333,14 @@ async def _create_onboarding_org_lane(org: dict, name: str,
             if "HTTP 409" in str(e):
                 raise HTTPException(status_code=409,  # noqa: B904
                                     detail="Organization name already exists")
-            raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "onboarding team create failed (control plane): org=%s ref=%s "
+                "error=%s", org["org_id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=400,
+                detail=(f"Team create failed ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _update_onboarding_state(org["org_id"], org_created=True)
         await _track_onboarding_event(org, "question_answered",
                                       question_id="create_team", answer="yes")
@@ -47310,7 +47360,14 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         result = sdk._org_create(name, mint_key=False,
                                  owner_user_id=owner_user_id)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.error(
+            "onboarding team create failed (registry lane): org=%s ref=%s "
+            "error=%s", org["org_id"], ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(f"Team create failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     _update_onboarding_state(org["org_id"], org_created=True)
     await _track_onboarding_event(org, "question_answered",
                                   question_id="create_team", answer="yes")
@@ -49380,7 +49437,13 @@ async def _exchange_github_token(code: str) -> str:
             }, headers={"Accept": "application/json"})
             tok = r.json()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"GitHub token exchange failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.error("GitHub token exchange failed: ref=%s error=%s",
+                      ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail=(f"GitHub token exchange failed ({ref}). Quote the "
+                    "reference if you report this.")) from None
     access_token = tok.get("access_token")
     if not access_token:
         raise HTTPException(status_code=502, detail="GitHub token exchange failed")
@@ -52354,8 +52417,13 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=f"Backup failed: {e}")  # noqa: B904
     except Exception as e:
-        _logger.exception("backup failed for team %s", org_id)
-        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.exception("backup failed for team %s ref=%s error=%s",
+                          org_id, ref, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     finally:
         if sdk is not None:
             sdk.close()
@@ -52482,8 +52550,13 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
         except RuntimeError as e:
             raise HTTPException(status_code=503, detail=f"Restore failed: {e}")  # noqa: B904
         except Exception as e:
-            _logger.exception("restore failed for team %s", org_id)
-            raise HTTPException(status_code=500, detail=f"Restore failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.exception("restore failed for team %s ref=%s error=%s",
+                              org_id, ref, e)
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         finally:
             if sdk is not None:
                 sdk.close()

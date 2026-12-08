@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -6419,6 +6421,45 @@ class TestBackupEndpoints:
         r = pro_client.get("/backups")
         assert r.status_code == 200
         assert len(r.json()["backups"]) == 1
+
+    def test_backup_failure_does_not_echo_the_exception_text(
+            self, pro_client, monkeypatch, caplog):
+        """#15356 — a foreign exception's own message never reaches the customer.
+
+        The backup seam wraps boto/S3/R2 failures, whose text can carry the
+        bucket, the storage key and the host. The route must answer with a
+        generic message plus a quotable reference, and the full text must go to
+        the server log under the SAME reference — otherwise the customer either
+        sees the storage layout or gets a dead end they cannot report.
+
+        Mutation this REDs: restore ``detail=f"Backup failed: {e}"`` (or drop
+        the ref from either half) and the leaked-markers / reference assertions
+        fail.
+        """
+        from tortoise import hosted_api as _ha
+
+        leaked = ("An error occurred (NoSuchBucket) when calling the HeadObject "
+                  "operation: s3://acme-prod-backups/team-001/dump.enc "
+                  "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE")
+
+        def _storage_fault(*_args, **_kwargs):
+            raise OSError(leaked)
+
+        monkeypatch.setattr(_ha, "create_backup", _storage_fault)
+        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
+            r = pro_client.post("/backups")
+        assert r.status_code == 500, r.text
+        detail = r.json()["detail"]
+        for marker in ("acme-prod-backups", "s3://", "AKIAIOSFODNN7EXAMPLE"):
+            assert marker not in detail, detail
+        ref = re.search(r"err_[0-9a-f]{12}", detail)
+        assert ref is not None, detail
+        # The operator half: the SAME reference beside the full text, so the
+        # customer can quote the id and support can find the cause.
+        logged = [rec.getMessage() for rec in caplog.records
+                  if rec.name == "tortoise.hosted_api"]
+        assert any(ref.group(0) in line and "AKIAIOSFODNN7EXAMPLE" in line
+                   for line in logged), logged
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""
