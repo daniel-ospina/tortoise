@@ -380,6 +380,27 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
             f"rest on it, they would render `—`, and the arm would exit 0 with no reading on the "
             f"cell the verdict rests on"
         )
+    # ⛔ AND A PARTIAL SET IS NOT A READING EITHER, so it is refused here too — BEFORE the window
+    # and elevation tests below, not after them. An arm that kept one query sample and lost one to
+    # an exception passes every EMPTY-SET test in this function and prints a `RESTORE blk` computed
+    # from the survivors: the probe that raised is never appended to `query_samples` at all, so
+    # `_stats` does not see it and the survivor set looks complete. That understates the block by
+    # construction, because the block is the MAX — the probe in flight across the rebuild is the one
+    # a client gives up on first, so the lost sample is the most likely one to have been the long
+    # one. Placement matters for the DIAGNOSIS, not just the verdict: the elevation test below reads
+    # `worst <= own idle` and blames "the probe(s) over the window finished before the block began",
+    # which is FALSE when the block's own sample was the one discarded — the 5 000-node fulltext arm
+    # (32.6 ms block, 5.9 ms idle) reaches exactly that shape if its block sample is lost, leaving
+    # survivors at ~1.2-1.4 ms. So this branch runs first and names the lost samples. PING is
+    # opportunistic, so a partial PING loss is REPORTED (stderr, so the committed stdout artifacts
+    # stay byte-reproducible) rather than refusing a run whose verdict it cannot move.
+    if bystander.query_failures:
+        h._invalid_harness(
+            f"the other-tenant QUERY probe lost {bystander.query_failures} sample(s) in arm "
+            f"{arm!r} and kept {len(bystander.query_samples)} — the block column is the MAX of the "
+            f"survivors, so a lost probe can only UNDERSTATE it, and the arm would exit 0 with a "
+            f"partial reading on the cell the verdict rests on"
+        )
     # ⛔ The empty-sample refusal is SESSION-wide below; an INDEX arm additionally needs a sample
     # IN the restore window, because that is the cell the verdict rests on. Without this an index
     # arm whose block fell between polls would print "—" for its block and still exit 0 — a
@@ -423,24 +444,6 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
             f"the bystander PING probe took no successful samples in arm {arm!r} "
             f"({bystander.ping_failures} failed) — the PING column would render `—` while the arm "
             f"exited 0"
-        )
-    # ⛔ THE REFUSALS ABOVE ARE ALL EMPTY-SET TESTS, and a PARTIAL set is not
-    # a reading either. An arm that kept one query sample and lost one to an exception passes every
-    # one of them and prints a `RESTORE blk` computed from the survivors — the probe that raised is
-    # never appended to `query_samples` at all, so `_stats` does not see it and the survivor set
-    # looks complete. That understates the block by construction, because the block is the
-    # MAX: the probe in flight across the rebuild is the one a client gives up on first, so the lost
-    # sample is the most likely one to have been the long one. Same false-pass class as `—` over the
-    # cell the verdict rests on (a printed number, an exit 0, no measurement). The QUERY probe is the
-    # one the DUMP/RESTORE block columns rest on, so it refuses. PING is opportunistic, so a partial
-    # PING loss is REPORTED (stderr, so the committed stdout artifacts stay byte-reproducible)
-    # rather than refusing a run whose verdict it cannot move.
-    if bystander.query_failures:
-        h._invalid_harness(
-            f"the other-tenant QUERY probe lost {bystander.query_failures} sample(s) in arm "
-            f"{arm!r} and kept {len(bystander.query_samples)} — the block column is the MAX of the "
-            f"survivors, so a lost probe can only UNDERSTATE it, and the arm would exit 0 with a "
-            f"partial reading on the cell the verdict rests on"
         )
     if bystander.ping_failures:
         print(
