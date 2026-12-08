@@ -590,6 +590,18 @@ test('#14907 review: the completion latch reads the sentinel STRICTLY — "unava
   assert.deepEqual(sentinel.completeCalls, [],
     'a graph-down sentinel must never be read as "complete" — it is the absence of a verdict')
 
+  // ⛔ AND THE BOOLEAN `false` THAT EVERY NON-COMPLETE READ SERVES. The sentinel row
+  // alone left a mutant alive: `typeof … === 'boolean'` latches on `false` and passed
+  // both this file and the whole dashboard suite (measured by mutation in review).
+  // `SERVER_PAYLOAD` already carries `onboarding_complete: false`, so this is the
+  // default payload with no override at all — the most common answer the server gives.
+  const notComplete = environment({
+    api: async () => ({ onboarding: structuredClone(SERVER_PAYLOAD) }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: notComplete }))
+  assert.deepEqual(notComplete.completeCalls, [],
+    'a boolean `false` must not latch either — it is what every non-complete read returns')
+
   const reallyComplete = environment({
     api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: true } }),
   })

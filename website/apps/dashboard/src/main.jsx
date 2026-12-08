@@ -4368,9 +4368,12 @@ function claimIntentInFlight() {
         // user loses the re-entry door (`showReentryCard` requires
         // `!onboardingComplete`) and never gets it back without a reload, after an
         // outage that may have lasted one request. The strict form is this codebase's
-        // convention for the sentinel — `overview.js` and `setupGuide.js` both
-        // type-check it, and the server's own consumer does the same
-        // (`mcp_server.py`: `bool(complete) if isinstance(complete, bool) else False`).
+        // convention for the sentinel — `setupGuide.js` (`onboarding_complete ===
+        // true`), `wizardFlow.js` (`!== true`, with a comment naming the string), and
+        // the server's own consumer (`mcp_server.py`: `bool(complete) if
+        // isinstance(complete, bool) else False`). ⛔ NOT `overview.js`: it stopped
+        // reading this field (its own comment records that), so a reader following a
+        // citation there finds the opposite claim.
         if (st.onboarding.onboarding_complete === true) setOnboardingComplete(true)
         applied = true
       }
