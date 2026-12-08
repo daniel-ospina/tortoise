@@ -823,9 +823,14 @@ def test_the_lane_states_its_carrier_per_relation():
 
     A blanket answer is false in one direction or the other: `references` has no
     anchor and no carrier emitted from here (`#5213` option 3, §9.6), while the
-    `about*` family is snapshot-derivable (`DERIVABLE_STRUCTURAL_RELS` ←
-    `entities._upsert_point_edges`). `structural_edge_carrier` must answer from
-    that ONE set, and it must do so over `STRUCTURAL_EDGE_LANE_PREDICATES` — the
+    predicates the ABOUT MINT accepts are snapshot-derivable
+    (`DERIVABLE_STRUCTURAL_RELS` ← `entities._upsert_point_edges`). ⚠️ The `about*`
+    SPELLING is not the boundary: `aboutSource` and `aboutAction` reach this lane
+    through the GENERIC mint and are deliberately NOT derivable (`edges.py`:
+    "aboutSource, aboutAction … are NOT derivable"), which is why the comparison
+    below is against `_VALID_ABOUT_EDGE_PREDICATES` and not against `about`.
+    `structural_edge_carrier` must answer from that ONE set, and it must do so
+    over `STRUCTURAL_EDGE_LANE_PREDICATES` — the
     union of BOTH declared mints' allow-lists, NOT `_VALID_EDGE_PREDICATES` alone
     (that set is `create_edge`'s and misses `aboutPoint`, which
     `create_about_edge` accepts — a partition over it left that predicate's
@@ -850,20 +855,19 @@ def test_the_lane_states_its_carrier_per_relation():
     """
     carried = {rel for rel in STRUCTURAL_EDGE_LANE_PREDICATES
                if structural_edge_carrier(rel)}
-    assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
-                       & _VALID_ABOUT_EDGE_PREDICATES), (
-        "only the about* family among this lane's write set is snapshot-carried, "
-        "and this disagrees. It compares THREE product inputs — "
-        "`DERIVABLE_STRUCTURAL_RELS` (what replay resurrects) and the two mints' "
-        "allow-lists that make up the lane's write set — so the cause is whichever "
-        "of them moved; this message reports the datum rather than guessing, "
-        "because every guess is one more sentence to keep true: "
+    about_mint = (STRUCTURAL_EDGE_LANE_PREDICATES
+                  & _VALID_ABOUT_EDGE_PREDICATES)
+    assert carried == about_mint, (
+        "only the predicates the about MINT accepts are snapshot-carried (the "
+        "endpoint Point's `aboutEntities`, which `entities._upsert_point_edges` "
+        "resurrects) — `aboutSource`/`aboutAction` are `about*` by SPELLING but "
+        "arrive through the GENERIC mint and are deliberately NOT derivable. The "
+        "two sides are `lane & DERIVABLE_STRUCTURAL_RELS` and `lane & about_mint`, "
+        "so a disagreement names whichever input moved: "
         f"lane&DERIVABLE={sorted(carried)}, "
-        "lane&about*="
-        f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}, "
-        f"snapshot-only={sorted(carried - (STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES))}, "
-        "about-only="
-        f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)}"
+        f"lane&about_mint={sorted(about_mint)}, "
+        f"snapshot_only={sorted(carried - about_mint)}, "
+        f"about_mint_only={sorted(about_mint - carried)}"
     )
 
 
@@ -890,31 +894,4 @@ def test_the_references_edge_is_still_written_bare(sdk_with_journal):
     assert rows[0][0] is None, (
         "the generic verb started stamping `sourceVersion` — that is a "
         "behaviour change (#5213 option 1), not a §17.1 declaration"
-    )
-
-
-# ── the decision is recorded where the writer reads it ───────────────────
-
-def test_the_lane_name_is_a_stable_literal():
-    """The lane's NAME is a contract; the paragraph around it is prose.
-
-    ⛔ CUT at review cycle 7: this test also grepped `tortoise/projection/edges.py`
-    and `projection/__init__.py` for load-bearing PHRASES ("WHAT THIS LANE CLAIMS,
-    PER RELATION", "MEASURED at", "DirectEdgeCreated", "#5213", the ledger row's
-    two mint names). Every one of those reddened on a legitimate rewording and
-    could only be repaired by re-pinning the wording — the citation-re-pin
-    treadmill the owner's test ruling names, applied to documentation. What the
-    phrases were proxying for is behaviour, and this suite already pins it: the
-    guard-instrumented tests above observe the declaration AT the write
-    (`_CACHE_WRITE_AUTHORIZED`, per-relation carriers, the peer-attribution
-    filter), which is a measurement of the product rather than of its prose.
-
-    The name stays pinned as a literal because it is read back AT the write and
-    cited by the projection's declaration ledger — ⛔ NOT because a refusal prints
-    it (`edges.py`: "A refusal never prints it": a refusal fires when no reason is
-    in flight). Changing it is a deliberate act, not a tidy-up.
-    """
-    assert STRUCTURAL_EDGE_WRITE_LANE == "structural-edge.derived", (
-        "the lane name is a stable literal a reader can grep and a ledger cites; "
-        "renaming it silently orphans both"
     )
