@@ -492,9 +492,12 @@ test('#3661: the shipped bundle states the capture opt-in and never claims captu
   // (#3661) is unchanged and still measured — a rendered sentence that mentions
   // capture on a hook seam must name the per-machine opt-in — so it is asserted
   // where that promise now lives: the harness step's block 4, which names
-  // `export TORTOISE_CAPTURE=1` for the seams the opt-in still gates. That
-  // sentence is pinned as RENDERED copy by wizardRenderedCopy.test.js; here it is
-  // pinned as SHIPPED BYTES, which is the only thing this file can see.
+  // `export TORTOISE_CAPTURE=1` for the seams the opt-in still gates. ⛔ NOTHING
+  // ELSE PINS THAT SENTENCE — block 4's clause is a bare <p>, so it is not a
+  // `wizard-caption` node and does not appear in `wizardRenderedCopy.snapshot.json`
+  // (0 occurrences of `that also requires`; code-review P2, which falsified the
+  // earlier claim here that the rendered-copy test covered it). THIS file's
+  // shipped-bytes pin is the clause's only guard.
   //
   // ⛔ code-review P1: the clause must be pinned by a literal ONLY IT PROVIDES.
   // The previous form (`'also requires'` + `'TORTOISE_CAPTURE=1'`) was two

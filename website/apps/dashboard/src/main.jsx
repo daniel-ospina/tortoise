@@ -10949,6 +10949,14 @@ function claimIntentInFlight() {
                                         and never for the three teach-human leaves, whose OAuth
                                         attribution is the NEXT wave. */}
                                     {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
+                                    {/* ⛔ code-review P2: the tick is DECORATIVE (aria-hidden),
+                                        so without this companion the one fact it carries — the
+                                        server holds per-harness evidence for this family —
+                                        reaches assistive tech nowhere: the strip states it only
+                                        for TICKED leaves, and `aria-pressed` on this button says
+                                        "selected", not "connected". The text sits INSIDE the
+                                        button so it joins its accessible name. */}
+                                    {seen && <span className="sr-only"> — connected</span>}
                                   </button>
                                 )
                               })}
@@ -10966,6 +10974,8 @@ function claimIntentInFlight() {
                                       <span className="harness-surface-name">
                                         {sf.name}
                                         {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
+                                        {/* same text alternative as the family row above */}
+                                        {seen && <span className="sr-only"> — connected</span>}
                                       </span>
                                       {sf.hint && <span className="harness-surface-hint">{sf.hint}</span>}
                                     </button>

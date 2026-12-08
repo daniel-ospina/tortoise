@@ -271,7 +271,7 @@ test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, nev
     'block 4 must describe the SETTING ("When on …"), not assert an observed filing')
   assert.doesNotMatch(block4, /Tortoise files the sessions/,
     'the present-fact sentence claimed filing that has not happened — it must not return')
-  // ⛔ The map is keyed by capture SEAM; `wizardConnectHarness` is a chooser LEAF.
+  // ⛔ The map is keyed by capture SEAM; a harness LEAF is a chooser name.
   // Asserting the LEAF form (as this pin first did) certified the wrong keying:
   // `HARNESS_CAPTURE_REQUIRES_OPT_IN['codexDesktop']` is `undefined` while
   // `HARNESS_RECORDER['codexDesktop'] === 'codex'`, so the clause silently

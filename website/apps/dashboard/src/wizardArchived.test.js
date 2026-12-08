@@ -1679,11 +1679,14 @@ const COPY_READ_CENSUS = Object.freeze({
   CAPTURE_OPT_IN_LINE: [3, 0],
   HARNESS_CAPTURE_INSTALL: [1, 0],
   HARNESS_CAPTURE_REASON: [1, 0],
-  // #14918 c16: 1 → 2. Block 4 now names the extra opt-in for the leaves that
-  // require it (`HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness]`), which is
-  // a SECOND live read alongside the done step's `doneCaptureClaim` clause. This
-  // is the deliberate update the census's own message asks for — the constant is
-  // still read live on both sites, so nothing became reference-only.
+  // #14918 c16: 1 → 2 → 1. Block 4 names the extra opt-in for the leaves that
+  // require it, through the SEAM-keyed map:
+  // `HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]]`. The count is back to
+  // ONE because the SECOND reader recorded here (the done screen's `doneCaptureClaim`
+  // clause) was deleted by #14907 wave 3, and the `wizardConnectHarness` spelling
+  // this note used to show is that same commit's deleted page-level alias — the
+  // group's `leaf` is the subject now. Nothing became reference-only: the one
+  // surviving read is live at block 4 exactly as the pin asks.
   HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
   HARNESS_CAPTURE_SUPPORT: [1, 0],
   HARNESS_CONTINUE_LABEL: [1, 1],

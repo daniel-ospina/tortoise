@@ -80,9 +80,10 @@ export const WORLD = Object.freeze({
   // #14907 wave 3: the harness step's status strip reads whether the SELECTED
   // harness has been seen. `onboarding` is the projection the predicate reads
   // (null = not read yet, and a projection carrying the per-harness evidence),
-  // and `wizardConnectHarness` is the leaf it is asked about. Both arms are live
-  // for a user on that page, so both are enumerated — the note that used to say
-  // "the wizard's default is 'claude', not 'pi'" is long gone.
+  // and the GROUP's `leaf` is what it is asked about (one strip per ticked
+  // harness). Both arms are live for a user on that page, so both are enumerated
+  // — the note that used to say "the wizard's default is 'claude', not 'pi'" is
+  // long gone.
   onboarding: ['null', "{ install_probe_claude: true }"],
   // #14907 wave 3: the blocks and the status strip are rendered per GROUP, so the
   // leaf they read is the group's `leaf` argument, not a page-level pick.

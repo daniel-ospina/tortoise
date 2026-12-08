@@ -599,6 +599,16 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // the checkmark: present only from per-harness evidence, in BOTH rows
   assert.equal((connect.match(/\{seen && <span className="harness-check" aria-hidden="true">/g) || []).length, 2,
     'the family row and the surface row each render the evidence checkmark')
+  // ⛔ code-review P2: the tick is aria-hidden, and the strip states the fact only for
+  // TICKED leaves — so the tick needs a text alternative or "this harness is connected"
+  // is conveyed ONLY visually on an unticked row. One companion per tick, and it must
+  // not itself be hidden.
+  const srCompanions = connect.match(/\{seen && <span className="sr-only">[^<]*<\/span>\}/g) || []
+  assert.equal(srCompanions.length, 2,
+    'each evidence tick needs an sr-only companion — a decorative checkmark with no text is '
+    + 'invisible to assistive tech, and the strip cannot answer for an unticked harness')
+  assert.doesNotMatch(connect, /<span className="sr-only" aria-hidden/, 
+    'the companion must NOT be aria-hidden — that would restore the defect it exists to fix')
   assert.equal((connect.match(/harnessConnectionEvidence\(onboarding, (id|sf\.id)\)/g) || []).length, 2,
     'and each derives it from the per-harness evidence for its own leaves — never from another harness')
   // #14907: NOTHING is selected on load — the old `|| HARNESS_FAMILIES[0]`
