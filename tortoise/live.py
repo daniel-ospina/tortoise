@@ -1149,10 +1149,13 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
        to advance) as every other knowledge kind. ⛔ Before #15147 the whole key
        was refused; that is the reversal, and the four words are enough.
     2. **the STATE** — when the event is a DECISION (``eventKind: decision``),
-       the ``(endedAt, outcome, word)`` triple must be one of the five rows of
-       the design note's table (:func:`lifecycle_vocabulary.read_decision_state`).
-       A finished ``live`` decision must carry an outcome; a ``deprecated``
-       record never does. Nothing else is classified into a nearby row.
+       the ``(endedAt, word)`` pair must be one of the five rows of the design
+       note's table (:func:`lifecycle_vocabulary.read_decision_state`). What was
+       SELECTED is its ``selectedIn`` edges, not a field (#15195), so a concluded
+       decision that chose nothing is a legal row; and because the table cannot
+       see edges, the one selection-shaped refusal is the caller's
+       ``selected_count`` — a decision that CHOSE cannot be ``deprecated``.
+       Nothing else is classified into a nearby row.
 
     ⛔ **``outdated`` is still REFUSED** (``True``, on an Event): it names an
     ending without saying whether anything replaced it, and the retired word is
@@ -1166,7 +1169,7 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
 
     ``event_kind`` / ``stored`` let the STATE arm see the triple that will
     RESULT from the write rather than the delta alone: ``stored`` is the node's
-    current ``{"endedAt", "outcome", "eventKind"}`` (or ``None`` at a create
+    current ``{"endedAt", "status", "eventKind"}`` (or ``None`` at a create
     door), and the keys present in ``props`` override it — exactly the merge a
     ``SET n += $props`` performs. A door that cannot read the node passes
     ``None`` and the arm judges the declared values only, which is the correct

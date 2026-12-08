@@ -65,7 +65,7 @@ opposite (*"an ``:Event`` has no lifecycle (design §8 — #11825)"*); that deci
 was reversed because a **deliberation is one record whose pre-open, open,
 concluded and called-off states must read through the same id**. The four words
 were already enough — no new word was minted — and what the reversal adds is the
-``(endedAt, outcome, word)`` state table below, which is the decision half of
+``(endedAt, word)`` state table below, which is the decision half of
 this same door. ``tests/test_15147_decision_state_table.py`` pins every row of
 it, and the two ``OVERRIDES`` lines live on #15147 and on #13100.
 

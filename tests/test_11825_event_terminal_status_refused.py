@@ -68,7 +68,7 @@ lines carry the departure, on #15147 and on #13100:
    and every row of the table; this file pins the DOORS.
 5. **no over-block.** A `:Point` / `:Subject` / `:Object` still takes a terminal status,
    `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact
-   carrying `endedAt` and no outcome is left alone — the table is the DECISION model,
+   carrying `endedAt` is left alone — the table is the DECISION model,
    not a rule for every Event.
 
 ⛔ Every refusal test here goes RED if the guard is removed: the write is ACCEPTED at the
@@ -673,15 +673,21 @@ class TestTheUpdateDoor:
         assert len(_journal_lines(sdk._test_log)) == records_before + 1, (
             "an accepted restatus must be journalled — the fold replays it")
 
-    def test_a_concluded_decision_CAN_be_CALLED_OFF(self, sdk):
+    def test_a_concluded_decision_WITHOUT_a_selection_CAN_be_CALLED_OFF(self, sdk):
         """⛔ FLIPPED under #15195 (was `..._cannot_be_CALLED_OFF`).
 
         #15147 row 4 refused `deprecated` on a decision that recorded an
         `outcome`, because "called off" never carries one. #15195 retired the
-        field: what a decision SELECTED is its `selectedIn` edges, which this
-        door cannot see and does not try (`decision_state_violation` judges the
-        record's lifecycle fields), so `deprecated` + `endedAt` is one of the four
-        legal rows for EVERY decision — concluded or not.
+        field: what a decision SELECTED is its `selectedIn` edges, and the TABLE
+        judges lifecycle fields only (`decision_state_violation`), so
+        `deprecated` + `endedAt` is one of the four legal rows — for a decision
+        that chose NOTHING, which is what this fixture is.
+
+        ⛔ The refusal did not disappear, it MOVED: a decision that DID select
+        cannot be called off, because that is a deliberative act undone
+        (`live.refuse_event_lifecycle_state`'s `selected_count` arm — the count is
+        edges, which the table cannot see, so the door is handed it). This is the
+        SDK `update_knowledge` path for that refusal, and nothing else pinned it.
         """
         eid = _decision(sdk, name="Decision-concluded", status="live",
                         endedAt="2026-12-03T00:00:00Z")
@@ -695,6 +701,25 @@ class TestTheUpdateDoor:
         # table and not a special case for one word.
         sdk.update_knowledge(eid, status="superseded")
         assert _props(sdk, eid)["status"] == "superseded"
+
+    def test_a_decision_that_SELECTED_cannot_be_called_off(self, sdk):
+        """The half #15195 KEPT, on the same door the flip above vacated.
+
+        `selectedIn` is an edge, so the state table cannot see it; the door is
+        handed the count and refuses `deprecated` on a decision that chose. Read
+        off the STORED half: the caller declares only `status='deprecated'` and
+        the refusal comes from the selection already on the node.
+        """
+        eid = _decision(sdk, name="Decision-chose", status="live",
+                        endedAt="2026-12-03T00:00:00Z")
+        option = sdk.create_entity("object", "opt-1")["node"]["id"]
+        sdk.link_entities("selectedIn", option, eid)
+        before = _props(sdk, eid)
+        records_before = len(_journal_lines(sdk._test_log))
+        with pytest.raises(ValueError, match="already SELECTED"):
+            sdk.update_knowledge(eid, status="deprecated")
+        assert _props(sdk, eid) == before
+        assert len(_journal_lines(sdk._test_log)) == records_before
 
 
 # ── The lifecycle doors: retract / supersede / invalidate ────────────────────

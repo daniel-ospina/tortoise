@@ -35574,7 +35574,7 @@ class TortoiseSDK:
             _declares = (
                 f"declares status {', '.join(repr(v) for v in _status_values)}"
                 if _status_values else
-                "declares `endedAt`/`outcome` with no lifecycle word"
+                "declares `endedAt` with no lifecycle word"
             )
             violations.append({
                 "section": "entities", "index": i,
@@ -35584,7 +35584,7 @@ class TortoiseSDK:
                            + " ".join(_faults)
                            + " WHAT TO DO: pass one of the four lifecycle words "
                            "(`draft` / `live` / `deprecated` / `superseded`) with "
-                           "the `endedAt`/`outcome` its row names; for a thing "
+                           "the `endedAt` its row names; for a thing "
                            "that has not happened yet you may also use a plan "
                            "(`core:plan`); for ingest bookkeeping use "
                            "`eventStatus` (`pending` -> `indexed`); to clear a "
@@ -58224,10 +58224,10 @@ class TortoiseSDK:
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
         if declares_event_state_key(props):
-            # #15147: the STORED half of the triple. The decision table is decided
-            # by `(endedAt, outcome, word)` and a write may supply only one of
-            # them, so the door reads the node's current values and lets the
-            # caller's keys override them — the merge `SET n += $props` performs.
+            # #15147: the STORED half of the table. The decision table is decided
+            # by `(endedAt, word)` and a write may supply only one of them, so the
+            # door reads the node's current values and lets the caller's keys
+            # override them — the merge `SET n += $props` performs.
             # ⛔ TWO indexed reads, not one, and the trade is deliberate (#15179):
             # the probe above answers "is this node an Event"; the helper answers
             # "what does it currently carry". ONE spelling of the stored triple is
@@ -58246,7 +58246,7 @@ class TortoiseSDK:
                     props, door="update_entity", stored=_stored,
                     selected_count=_selected_count(proj.g, id_val))
             # (`stored` carries the WORD too: a delta declaring only
-            # `outcome`/`endedAt` is judged against the node's real status.)
+            # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
         # lifecycle words and returns only for a CLEAR (`status=None`, the
         # documented un-mark route for a legacy row); the decision arm judges the
@@ -66263,7 +66263,7 @@ class TortoiseSDK:
         ``consideredIn`` (#15147 S4) is the decision menu —
         ``(any entity)-[:consideredIn]->(:Event)``, one edge per weighed option,
         no properties. Its role (selected / rejected / considered) is DERIVED
-        from the decision's ``outcome`` slot, never stored
+        from the decision's ``selectedIn`` / ``consideredIn`` edges, never stored
         (``decide_wiring.participation_roles``).
 
         Returns {edge: {relation, from, to}, created: bool, nudges: [...]} — plus

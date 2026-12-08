@@ -23,6 +23,12 @@ reports the plan and writes nothing.
 ⛔ IDEMPOTENT BY CONSTRUCTION: an existing ``selectedIn`` edge is matched, not
 duplicated (``MERGE``), and a decision with no ``outcome`` is never touched.
 
+⛔ NOTHING IS DELETED THAT WAS NOT MIGRATED. ``outcome`` is the only carrier of
+what a decision chose, so a row whose option does not resolve to exactly one node
+(by ``id``) is REPORTED and its ``outcome`` is KEPT — the same contract as the
+rows below. The identity is ``id`` only: a name arm would write the selection onto
+every same-name node before erasing the only record of the choice (#3633).
+
 ⛔ IT DOES NOT INVENT A DATE. A decision that carried ``outcome`` but no
 ``endedAt`` is REPORTED and skipped: the state table requires an end time for a
 concluded record, and guessing one would assert when a decision was made.
@@ -38,8 +44,11 @@ from __future__ import annotations
 
 import sys
 
-# #5128: refuse a <3.12 interpreter before the imports below — a module-level
-# 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
+# #5128: refuse a <3.12 interpreter before any other import, so a refusal is
+# ATTRIBUTED to this file and the interpreter it got. The contract is the
+# `tools/**/*.py` entry-point census (`tests/test_entry_point_python_guard.py`,
+# D9 shape), not a 3.11-only import this tool happens to carry — it imports no
+# such module today, and the guard is what keeps a future one from failing first.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/migrate_outcome_to_selected.py requires Python >= 3.12 (got "
@@ -79,7 +88,8 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
     return migrate, report
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, sdk=None) -> int:
+    """``sdk`` is the test seam (a caller-supplied client); the CLI builds its own."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--graph", help="graph name to migrate (required unless --dry-run)")
     ap.add_argument("--dry-run", action="store_true",
@@ -88,9 +98,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.graph and not args.dry_run:
         ap.error("--graph is required unless --dry-run")
 
-    from tortoise.sdk import TortoiseSDK
+    if sdk is None:
+        from tortoise.sdk import TortoiseSDK
 
-    sdk = TortoiseSDK()
+        # ⛔ `--graph` must REACH the client. Parsed, documented, required — and
+        # ignored — it migrated whatever the ambient `TORTOISE_DB_URI` resolved:
+        # the caller names one graph and the tool writes to another.
+        sdk = TortoiseSDK(graph_name=args.graph)
+        _owned = True
+    else:
+        _owned = False
     try:
         graph = sdk._get_proj().g
         migrate, report = _plan(_rows(graph))
@@ -98,21 +115,39 @@ def main(argv: list[str] | None = None) -> int:
               f"({len(migrate)} to migrate, {len(report)} to report)")
         for did, outcome, why, _ended in report:
             print(f"  · skip {did}: {why} (outcome={outcome!r})")
+        unresolved: list[tuple[str, str, int]] = []
         if args.dry_run:
             for did, outcome in migrate:
                 print(f"  → {did}: selectedIn {outcome}")
             print("dry run — nothing written")
             return 0
         for did, option in migrate:
+            # RESOLVE FIRST, WRITE SECOND, DELETE LAST. `outcome` is the only
+            # carrier of what a decision chose, so a `REMOVE d.outcome` that runs
+            # after a write which MATCHED nothing destroys the record and reports
+            # success. A row whose option does not resolve to exactly ONE node is
+            # therefore reported and left INTACT, the same contract `_plan`
+            # already applies to the rows it cannot migrate.
+            # ⛔ Id ONLY — never `o.name` (#3633): identity is not a name here, and
+            # a name arm would write the selection onto every same-name node
+            # before erasing the only record of the choice.
+            _hit = graph.ro_query(
+                "MATCH (o) WHERE o.id = $oid RETURN count(o)",
+                params={"oid": option},
+            ).result_set
+            _found = _hit[0][0] if _hit else 0
+            if _found != 1:
+                unresolved.append((did, option, _found))
+                continue
             graph.query(
                 "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-                "MATCH (o) WHERE (o.id = $oid OR o.name = $oid) "
+                "MATCH (o) WHERE o.id = $oid "
                 "MERGE (o)-[:selectedIn]->(d)",
                 params={"did": did, "oid": option},
             )
             graph.query(
                 "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-                "MATCH (o) WHERE (o.id = $oid OR o.name = $oid) "
+                "MATCH (o) WHERE o.id = $oid "
                 "MERGE (o)-[:consideredIn]->(d)",
                 params={"did": did, "oid": option},
             )
@@ -121,16 +156,27 @@ def main(argv: list[str] | None = None) -> int:
                 "REMOVE d.outcome",
                 params={"did": did},
             )
-        print(f"migrated {len(migrate)} decision(s)")
+        print(f"migrated {len(migrate) - len(unresolved)} decision(s)")
+        if unresolved:
+            for did, option, found in unresolved:
+                print(f"  ⛔ UNRESOLVED {did}: outcome={option!r} matched "
+                      f"{found} node(s), so nothing was written and its "
+                      f"`outcome` was KEPT — point it at an id, then re-run")
+            print("⛔ the unresolved rows still carry `outcome` — resolve them, then "
+                  "re-run (they are not silently dropped)")
         if report:
             print("⛔ the reported rows still carry `outcome` — resolve them, then "
                   "re-run (they are not silently dropped)")
-        return 0
+        # The documented contract (module docstring): "1 = refused (an unreadable
+        # graph, or rows the caller must fix first)". Work left behind is not
+        # "done" — exiting 0 here told an automation the migration finished.
+        return 1 if (unresolved or report) else 0
     except Exception as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     finally:
-        sdk.close()
+        if _owned:
+            sdk.close()
 
 
 if __name__ == "__main__":
