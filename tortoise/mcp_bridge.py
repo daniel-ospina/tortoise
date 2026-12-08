@@ -111,30 +111,41 @@ is NOT applied to it — and `callTool` 3 600 000 ms, passed explicitly. So the
 bridge runs TWO legs, split on the only question the client answers differently —
 is this a tool CALL?
 
-* SHORT (`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`, default 45 s, a WALL-CLOCK
-  budget) for everything else: `initialize`, `tools/list`, `notifications/*`,
-  `ping`, `resources/*`, `prompts/*`, a relayed client response.
-* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s, an IDLE budget) for
-  `tools/*` except `tools/list` — a call the client waits an hour for and a
-  streaming call that keeps moving must not be truncated.
+* SHORT (`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`, default 40 s) for everything
+  else: `initialize`, `tools/list`, `notifications/*`, `ping`, `resources/*`,
+  `prompts/*`, a relayed client response.
+* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s) for `tools/*` except
+  `tools/list` — a call the client waits an hour for.
 
-The short leg exists so that the bridge is NEVER THE SILENT PARTY, and the
-wall-clock part is load-bearing rather than pedantic: httpx's per-request
-`timeout` is a per-READ bound, while the endpoint's Streamable-HTTP response
-carries an SSE keepalive comment every 15 s (sse_starlette's
-`DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream that is open
-but not answering, an idle bound never fires and the bridge waits until the
-client abandons the request. Measured: an 18 s bridge budget and a 25 s tool call
-returned the result after 28 s. A keepalive is not progress, so the short leg is
-a clock. 45 s is the client's 60 s minus the 15 s this bridge keeps to write and
-have read its own error frame, and it also clears the one measured slow handshake
-(15.55 s cold, a 35.4 s stall after ~100 s idle).
+Both legs are WALL CLOCKS, and that is load-bearing rather than pedantic: httpx's
+per-request `timeout` is a per-READ bound, while the endpoint's Streamable-HTTP
+response carries an SSE keepalive comment every 15 s (sse_starlette's
+`DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream that is open but
+not answering, an idle bound never fires. Measured: an 18 s bridge budget and a
+25 s tool call returned the result after 28 s. A keepalive is not progress, so each
+leg also carries a clock, and because this module reads stdin SEQUENTIALLY, a
+request with no clock would silence every later frame of the session, not just its
+own.
+
+The clock is evaluated on byte arrival, so a live-but-silent stream is detected up
+to one keepalive interval late: the short leg therefore reserves
+`_DIAGNOSIS_MARGIN` = one keepalive (15 s) + 5 s to write the frame and have it
+read, which is why its default is 60 − 20 = 40 s — worst case 55 s, inside the
+client's 60 s. It also clears the one measured slow handshake (15.55 s cold, a
+35.4 s stall after ~100 s idle), so a legitimately slow enumeration is not cut.
+For the LONG leg the budget has always meant "the wall time this bridge will spend
+on a call": a call that legitimately needs longer raises `TORTOISE_MCP_BRIDGE_TIMEOUT`,
+which is what that knob has always documented.
 
 A budget at or above the client's means the client gives up first, and the named
 error this module writes for a timeout — naming the leg, the budget and the knob
 that raises it — is then unreachable by construction, which is exactly what the
 harness's generic `-32001` hid on 2026-12-07. The startup log prints both resolved
 budgets beside the credential line, so a lane's log makes the arithmetic visible.
+
+⛔ A timeout never fabricates a failure for work that was delivered: the replies a
+stream produced before the clock ran out are relayed, and an error is written only
+for the ids still unanswered (`_partial_reply`).
 
 ⛔ These are the CLIENT's numbers, not ours, and they are not versioned with this
 repo (they live in agent-infra's `extensions/mcp-client`). If a harness lowers its
@@ -189,26 +200,36 @@ _DEFAULT_TIMEOUT = 120.0
 #: already stopped waiting for (#15535).
 _CLIENT_REQUEST_BUDGET = 60.0
 
-#: How much of the client's budget the bridge keeps for ITSELF, so its named
-#: timeout frame is written and READ before the client gives up. 15 s is ~4× the
-#: fastest handshake ever measured here (0.62–0.72 s warm), and ~25× the time the
-#: bridge itself needs to write one line.
-_DIAGNOSIS_MARGIN = 15.0
+#: How much of the client's budget the bridge keeps for ITSELF, plus the ONE
+#: keepalive interval that can elapse between the deadline and the next line
+#: arriving (the deadline is evaluated on byte arrival, so a live-but-silent
+#: stream is detected up to one interval late). 15 s cadence + 5 s to write the
+#: frame and have it read = 20 s.
+_KEEPALIVE_CADENCE = 15.0
+_WRITE_AND_READ_MARGIN = 5.0
+_DIAGNOSIS_MARGIN = _KEEPALIVE_CADENCE + _WRITE_AND_READ_MARGIN
 
 #: Seconds allowed for `initialize`, `tools/list`, `notifications/*` and every
 #: other non-tool-call message — a WALL-CLOCK budget (see `_response_messages`),
 #: because the endpoint emits an SSE keepalive every 15 s and an idle bound would
 #: never fire on a stream that is alive but not answering.
 #:
-#: `_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN` = 45 s, and it must also stay ABOVE
-#: a legitimate slow handshake: the one measured cold start in the fleet's own
-#: harness source (`agent-infra/extensions/mcp-client/index.ts`, the file the 60 s
-#: numbers come from) is **15.55 s** after ~45 s idle, with a **35.4 s** stall
-#: observed after ~100 s idle. 45 s clears that stall and still leaves the client
-#: 15 s to receive the diagnosis. Raise it with
+#: `_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN` = 40 s: plus up to one keepalive
+#: interval that is at most 55 s, inside the client's 60 s; and it must also stay
+#: ABOVE a legitimate slow handshake — the one measured cold start in the fleet's
+#: own harness source (`agent-infra/extensions/mcp-client/index.ts`, the file the
+#: 60 s numbers come from) is **15.55 s** after ~45 s idle, with a **35.4 s** stall
+#: observed after ~100 s idle. Raise it with
 #: `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` — never to `_CLIENT_REQUEST_BUDGET` or
 #: above, or the diagnosis becomes unreachable again.
 _DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN
+
+#: The default text carried by `_BudgetExpired` when the deadline is reached by a
+#: line that carries no payload (an empty line, or an SSE keepalive comment).
+_KEEPALIVES_ONLY = (
+    "the stream stayed open without answering: what arrived inside the budget was "
+    "keepalives, not a JSON-RPC reply"
+)
 
 #: The namespace of a tool CALL — the ONLY thing the harness allows an hour for
 #: (`callTool`, 3 600 000 ms, passed explicitly). Everything else runs under the
@@ -238,6 +259,12 @@ _METHOD_PRESERVING_REDIRECTS = frozenset({307, 308})
 #: How many same-origin hops one forwarded message may take before the bridge
 #: reports a loop. `/mcp` → `/mcp/` is one; three is already generous.
 _MAX_REDIRECT_HOPS = 3
+
+#: The floor given to httpx as a per-request bound when the wall clock has almost
+#: expired. Not zero: httpx rejects a non-positive timeout, and a request that has
+#: already run out of clock must still produce the bridge's OWN named error rather
+#: than an `httpx` ValueError that no arm of `forward()` expects.
+_MIN_TIMEOUT_S = 0.001
 
 
 def _is_tool_call(method: Any) -> bool:
@@ -305,14 +332,25 @@ def resolve_budgets() -> dict[str, float]:
 
 
 class _BudgetExpired(Exception):
-    """The short leg's WALL-CLOCK budget ran out mid-stream.
+    """A wall-clock budget ran out mid-stream — carrying what already arrived.
 
-    Deliberately not an `httpx` error: httpx's per-request `timeout` is a per-READ
-    (idle) bound, and the endpoint emits an SSE keepalive every 15 s, so a stream
-    that is open but not answering never trips it. This exception is how the read
-    loop says "the clock, not the socket, is what expired", and `forward()` turns
-    it into the same named timeout any other exhausted budget produces.
+    Two properties, both load-bearing:
+
+    * it is deliberately NOT an `httpx` error: httpx's per-request `timeout` is a
+      per-READ (idle) bound, and the endpoint emits an SSE keepalive every 15 s, so
+      a stream that is open but not answering never trips it.
+    * it carries `messages`, the replies the stream DID deliver. Throwing them away
+      would make `forward()` fabricate a timeout error for an id the server
+      answered — the silence-vs-false-report trade this module already refuses on
+      the partial-batch path.
+
+    `detail` is the clause the timeout message appends after the budget.
     """
+
+    def __init__(self, messages: list[Any], detail: str) -> None:
+        super().__init__(detail)
+        self.messages = messages
+        self.detail = detail
 
 
 def _timeout_message(
@@ -321,10 +359,14 @@ def _timeout_message(
     """The named error for a budget the bridge exhausted — never silence.
 
     `delivered` separates two states that must not be conflated: a timeout on a
-    request that REACHED the endpoint (the server may still be working on it) and
-    a connect/pool timeout where nothing was sent at all. Reporting the second as
-    "the server may still be working" is this module's own complaint in mirror
-    image — a bridge timeout indistinguishable from a dead endpoint.
+    request that reached the endpoint, with at least its body transmitted (the
+    server may still be working on it), and `ConnectTimeout`/`PoolTimeout`/
+    `WriteTimeout`, where a complete request was never handed over. Reporting the
+    second as "the server may still be working" is this module's own complaint in
+    mirror image: a bridge timeout indistinguishable from a dead endpoint, and one
+    that makes an agent retry a write on the wrong assumption. `WriteTimeout`
+    belongs to the second state — a partially written body cannot be parsed as a
+    JSON-RPC request, so the server cannot have executed it.
     """
     if delivered:
         cause = (
@@ -335,8 +377,8 @@ def _timeout_message(
     else:
         cause = (
             f"this {kind} request to {url} could not be DELIVERED within "
-            f"{budget:g}s ({detail}) — the endpoint never accepted it, so nothing "
-            f"was sent and the server has no work in flight for it."
+            f"{budget:g}s ({detail}) — no complete request reached the endpoint, so "
+            f"the server has no work in flight for it."
         )
     return f"MCP bridge timeout: {cause} Raise {_KNOBS[kind]} to wait longer."
 
@@ -441,6 +483,65 @@ def _errors_for_ids(ids: list[Any], code: int, message: str) -> list[dict]:
              "error": {"code": code, "message": message}} for request_id in ids]
 
 
+def _unanswered(payload: Any, messages: list[Any]) -> list[Any]:
+    """The request ids this reply did NOT answer — deduped, order preserved.
+
+    ANSWERED AS A SET, not as "any": one answered id is not a complete answer to a
+    batch, and the id that went unanswered then gets no output at all, which is the
+    silence this module refuses. HASHABLE IDS, without dropping any: a JSON-RPC `id`
+    may be an array or an object, and a set-keyed comparison over those raises
+    `TypeError` (a fabricated "internal failure" that discards real answers), while
+    filtering them out leaves the request with no answer AND no error. `_id_key`
+    makes every JSON value a key and keeps `1` distinct from `"1"`.
+    """
+    answered = {_id_key(item["id"]) for item in messages
+                if isinstance(item, dict) and item.get("id") is not None}
+    seen: set[str] = set()
+    missing: list[Any] = []
+    for request_id in _request_ids(payload):
+        id_key = _id_key(request_id)
+        if id_key in seen:
+            continue
+        seen.add(id_key)
+        if id_key not in answered:
+            missing.append(request_id)
+    return missing
+
+
+def _partial_reply(
+    payload: Any, messages: list[Any], code: int, message: str,
+    key: str | None, state: dict,
+) -> list[Any]:
+    """Relay what the endpoint DID answer, then an error for each id still missing.
+
+    ONE relay policy, used by the partial-batch guard AND by every timeout arm. The
+    reason it is shared: both situations are "some ids answered, some not", and the
+    module already refuses the version of it that answers every id from the payload
+    — that emits an error for a request that SUCCEEDED, and (with a timeout message)
+    tells the client the server may still be working on a result it has already been
+    handed. A timeout that discards the replies it received before expiring is that
+    same defect with a different trigger.
+
+    Messages are filtered to THIS request's ids (an id-less server notification must
+    not lead a reply a request/response harness cannot correlate), redacted (a
+    relayed reply may quote the credential the server rejected) and mined for the
+    negotiated protocol version on the way out — both because the timeout paths
+    bypass the sweep at the tail of `forward()`.
+    """
+    if not _request_ids(payload):
+        _log(f"{message} (no response: the message was a notification)")
+        return []
+    expected_keys = {_id_key(request_id) for request_id in _request_ids(payload)}
+    relayed = [_redact_message(item, key) for item in messages
+               if isinstance(item, dict) and item.get("id") is not None
+               and _id_key(item["id"]) in expected_keys]
+    _capture_protocol_version(relayed, state)
+    missing = _unanswered(payload, messages)
+    if not missing:
+        return relayed
+    return [*relayed, *_errors_for_ids(missing, code, message)]
+
+
 def _response_messages(
     response: httpx.Response, expected_ids: list, sent: Connection,
     deadline: float | None = None,
@@ -461,7 +562,13 @@ def _response_messages(
     unconditionally), so a stream that is ALIVE but not answering resets the idle
     clock forever while the CLIENT's own budget runs down — measured, not
     reasoned: an 18 s bridge budget and a 25 s tool call returned the result after
-    28 s. A keepalive is not progress, so the short leg is a wall clock.
+    28 s. A keepalive is not progress, so each leg carries a clock.
+
+    Two rules keep the clock from destroying work it should deliver: a `data:`
+    line never triggers it (the event is parsed at its closing blank line, so a
+    reply that arrived in hand is returned rather than replaced by a timeout), and
+    what was already collected travels out on `_BudgetExpired`, so a timeout
+    answers only the ids the server did NOT answer.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -495,37 +602,56 @@ def _response_messages(
         # read timeout.
         return [], ""
     data: list[str] = []
-    for line in response.iter_lines():
-        if deadline is not None and time.monotonic() > deadline:
-            # Checked at the TOP of every line — a keepalive is a line too, and it
-            # is exactly what an idle bound would mistake for progress.
-            raise _BudgetExpired()
-        if line.strip():
-            if line.startswith("data:"):
-                data.append(line[len("data:"):].lstrip())
-            continue
-        if not data:
-            continue
-        chunk = "".join(data)
-        data = []
-        try:
-            message = json.loads(chunk)
-        except ValueError:
-            _log(f"ignoring non-JSON event-stream payload: {redact(chunk, sent.key)[:120]}")
-            continue
-        # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply arrives
-        # as a list in ONE event, while the non-SSE path above already returns a
-        # flat list of messages. Appending the list would leave `messages` mixing
-        # shapes, and every consumer below — the no-reply guard, the `result`
-        # capture and `_emit` — reads per-message dicts. Appending made a batch
-        # close `pending` (the loop two lines down unwraps it) and then be
-        # declared "no JSON-RPC reply" with the answer in hand. One shape out.
-        messages.extend(message if isinstance(message, list) else [message])
-        for item in (message if isinstance(message, list) else [message]):
-            if isinstance(item, dict) and "id" in item:
-                pending.discard(_id_key(item["id"]))
-        if not pending:
-            break
+    try:
+        for line in response.iter_lines():
+            if line.strip():
+                if line.startswith("data:"):
+                    # A DATA line is never a deadline trigger: it may be the answer
+                    # itself, and discarding a reply that arrived in hand only to
+                    # report "the endpoint did not answer" is the worse error. The
+                    # event is parsed at its closing blank line, which is reached
+                    # before any check below.
+                    data.append(line[len("data:"):].lstrip())
+                elif deadline is not None and time.monotonic() > deadline:
+                    # A keepalive is a line too, and it is exactly what an idle
+                    # bound mistakes for progress. This check is therefore on the
+                    # lines that carry NO payload — so the effective bound is the
+                    # budget plus at most one keepalive interval, which is what the
+                    # docs say.
+                    raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
+                continue
+            if not data:
+                if deadline is not None and time.monotonic() > deadline:
+                    raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
+                continue
+            chunk = "".join(data)
+            data = []
+            try:
+                message = json.loads(chunk)
+            except ValueError:
+                _log(f"ignoring non-JSON event-stream payload: "
+                     f"{redact(chunk, sent.key)[:120]}")
+                continue
+            # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply
+            # arrives as a list in ONE event, while the non-SSE path above already
+            # returns a flat list of messages. Appending the list would leave
+            # `messages` mixing shapes, and every consumer below — the no-reply
+            # guard, the `result` capture and `_emit` — reads per-message dicts.
+            # Appending made a batch close `pending` (the loop two lines down
+            # unwraps it) and then be declared "no JSON-RPC reply" with the answer
+            # in hand. One shape out.
+            messages.extend(message if isinstance(message, list) else [message])
+            for item in (message if isinstance(message, list) else [message]):
+                if isinstance(item, dict) and "id" in item:
+                    pending.discard(_id_key(item["id"]))
+            if not pending:
+                break
+    except httpx.TimeoutException as exc:
+        # The idle bound firing MID-STREAM: the events already collected are carried
+        # out on the exception, because a timeout must never fabricate an error for
+        # an id the server answered (see `_BudgetExpired`).
+        raise _BudgetExpired(
+            messages, f"the response stream timed out ({redact(str(exc), sent.key)})") from exc
     return messages, ""
 
 
@@ -761,15 +887,21 @@ def forward(
 
     `budgets` is `resolve_budgets()`'s mapping, passed in so a session resolves it
     once; this message's own leg is chosen from its `method` (#15535).
+
+    BOTH legs run on a WALL CLOCK, and each leg's budget is that clock as well as
+    httpx's per-request bound: an idle bound alone never fires on the endpoint's
+    shape (an open SSE stream with a keepalive every 15 s), so without the clock a
+    hung request is never answered — and because this function is called from a
+    SEQUENTIAL stdin loop, one hung request silences every later frame of the
+    session. For the LONG leg that means a call needing more wall time than
+    `TORTOISE_MCP_BRIDGE_TIMEOUT` must have that knob raised, which is what it has
+    always meant; the short leg is the one this module now protects.
     """
     if budgets is None:
         budgets = resolve_budgets()
     kind = _budget_kind(payload)
     budget = budgets[kind]
-    # WALL CLOCK on the short leg only. The long leg stays IDLE-based on purpose:
-    # a >120 s `tools/call` that keeps streaming is exactly the Direction-2 case
-    # this split exists to stop truncating, so its budget may be reset by traffic.
-    deadline = (time.monotonic() + budget) if kind == "handshake" else None
+    deadline = time.monotonic() + budget
     expected_ids = _request_ids(payload)
     connection = resolve_connection()
     url = connection.url
@@ -777,8 +909,13 @@ def forward(
     hops = 0
     try:
         while True:
+            # The per-request bound is what REMAINS of the wall clock, so a
+            # connect that eats the budget cannot be followed by a fresh read
+            # budget (connect + response headers are each bounded by the value
+            # handed here, and a redirect hop must not restart the clock).
+            remaining = max(deadline - time.monotonic(), _MIN_TIMEOUT_S)
             with client.stream(
-                "POST", url, content=body, timeout=budget,
+                "POST", url, content=body, timeout=remaining,
                 headers=_headers(connection, state, payload),
             ) as response:
                 session_id = response.headers.get("mcp-session-id")
@@ -857,75 +994,34 @@ def forward(
 
                 messages, snippet = _response_messages(
                     response, expected_ids, connection, deadline)
-                # ANSWERED AS A SET, not as "any". `not any(...)` treated one answered
-                # id as a complete answer, so a BATCH whose second id went unanswered
-                # produced no output for it at all — the harness then waits on that id
-                # forever, which is the exact silence this guard exists to prevent.
-                # HASHABLE IDS, WITHOUT DROPPING ANY. A JSON-RPC `id` may be an array or
-                # an object; a set-keyed comparison over those raises `TypeError` (a
-                # fabricated "internal failure" that discards real answers), and
-                # filtering them out of the comparison leaves the request with no
-                # answer AND no error — the silence this guard exists to prevent.
-                # `_id_key` makes every JSON value a key and keeps `1` distinct from
-                # `"1"`, so no id can fall through either hole.
-                answered = {_id_key(m["id"]) for m in messages
-                            if isinstance(m, dict) and m.get("id") is not None}
-                expected_keys = {_id_key(i) for i in expected_ids}
-                # Dedupe on the KEY, not the raw id: `dict.fromkeys(expected_ids)`
-                # raises on exactly the unhashable ids this helper exists to support.
-                seen: set[str] = set()
-                missing: list[Any] = []
-                for request_id in expected_ids:
-                    key = _id_key(request_id)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    if key not in answered:
-                        missing.append(request_id)
+                missing = _unanswered(payload, messages)
                 if missing:
                     # A request MUST be answered. A reply with no JSON-RPC message for
                     # it (odd status, unparseable body, an SSE stream carrying only a
                     # notification) would otherwise be written back as NOTHING — the
                     # harness waits forever and the bridge looks merely slow.
                     #
-                    # The ANSWERED messages are kept, in order: a batch where id 1 was
-                    # answered and id 2 was not must deliver id 1's result AND an error
-                    # for id 2, or fixing one silence creates another. Only messages
-                    # carrying one of THIS request's ids are relayed, so an id-less
-                    # server notification does not lead a reply a request/response
-                    # harness has no way to correlate.
-                    #
-                    # ⛔ REDACTED HERE EXPLICITLY. This early return bypasses the
-                    # `_redact_message` sweep at the end of `forward()` — the sweep that
-                    # exists BECAUSE a relayed reply may quote the credential the server
-                    # rejected. Applying the guard without it traded a silence for a
-                    # leak on the busiest relay path, which is strictly worse.
-                    relayed = [_redact_message(m, connection.key) for m in messages
-                               if isinstance(m, dict) and m.get("id") is not None
-                               and _id_key(m["id"]) in expected_keys]
-                    # ⛔ AND SO IS THE PROTOCOL-VERSION CAPTURE. It lives in the tail,
-                    # which this return skips, so a batched `initialize` whose sibling
-                    # id went unanswered would negotiate a version and then never send
-                    # `MCP-Protocol-Version` again for the life of the session.
-                    _capture_protocol_version(relayed, state)
-                    return [
-                        *relayed,
-                        *_errors_for_ids(
-                            missing, -32603,
-                            f"the MCP endpoint answered HTTP {response.status_code} with no "
-                            f"JSON-RPC reply for id(s) {missing}"
-                            + (f": {snippet[:300]}" if snippet.strip() else ""),
-                        ),
-                    ]
+                    # The ANSWERED messages are kept, in order — `_partial_reply` is
+                    # the ONE policy for that: whether the stream ended cleanly with an
+                    # id missing or was cut by a budget, an id the server answered must
+                    # never be reported as unanswered, and an id-less server
+                    # notification must never lead the reply.
+                    return _partial_reply(
+                        payload, messages, -32603,
+                        f"the MCP endpoint answered HTTP {response.status_code} with no "
+                        f"JSON-RPC reply for id(s) {missing}"
+                        + (f": {snippet[:300]}" if snippet.strip() else ""),
+                        connection.key, state,
+                    )
                 break
-    except _BudgetExpired:
-        return _errors_for(
-            payload, -32603,
-            _timeout_message(
-                kind, budget, url,
-                f"the stream stayed open for {budget:g}s without answering "
-                f"(keepalives are not progress)",
-                delivered=True),
+    except _BudgetExpired as exc:
+        # The replies received BEFORE the clock ran out are relayed: dropping them
+        # would report "the endpoint did not answer" for an id it did answer, and a
+        # client reading that retries a write that already completed.
+        return _partial_reply(
+            payload, exc.messages, -32603,
+            _timeout_message(kind, budget, url, exc.detail, delivered=True),
+            connection.key, state,
         )
     except httpx.TimeoutException as exc:
         # A BUDGET THE BRIDGE EXHAUSTED IS STILL A DIAGNOSIS, and it is the one
@@ -938,7 +1034,8 @@ def forward(
         # connection "the bridge's cap, the server may still be working" is the
         # inverse of this module's own complaint (a bridge timeout indistinguishable
         # from a dead endpoint), so the two get different messages.
-        undelivered = isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout))
+        undelivered = isinstance(
+            exc, (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteTimeout))
         return _errors_for(
             payload, -32603,
             _timeout_message(

@@ -20,9 +20,10 @@ distinguishes "resolved per request" from "captured at start".
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
 import threading
@@ -294,9 +295,29 @@ class _Upstream:
         self.release = threading.Event()
         #: While stalling, emit an SSE KEEPALIVE COMMENT every `ping_seconds` — what
         #: the real endpoint does (sse_starlette's `: ping - <ts>`, every 15 s). An
-        #: idle-based budget never fires on such a stream, which is why the short leg
-        #: is a wall clock and not an httpx timeout (#15535 review).
+        #: idle-based budget never fires on such a stream, which is why the legs are
+        #: wall clocks (#15535 review).
         self.ping_seconds: float | None = None
+        #: Answer the FIRST id of a batch and then stall with keepalives: the shape
+        #: that shows whether a timeout keeps the replies it already received.
+        self.answer_first_then_stall = False
+
+    async def _answer_first_then_stall(self, request_id, send) -> None:
+        """One id answered, the rest never — with keepalives, until `release`."""
+        with contextlib.suppress(Exception):
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "more_body": True, "body": (
+                b"data: " + json.dumps({
+                    "jsonrpc": "2.0", "id": request_id,
+                    "result": {"tools": [{"name": "tortoise_search"}]},
+                }).encode() + b"\n\n")})
+            while not self.release.is_set():
+                await send({"type": "http.response.body",
+                            "body": b": ping - keepalive\n\n", "more_body": True})
+                await asyncio.sleep(0.1)
+            await send({"type": "http.response.body", "body": b"",
+                        "more_body": False})
 
     async def _stall(self, send) -> None:
         """Answer nothing until `release`, optionally keeping the stream alive.
@@ -344,6 +365,9 @@ class _Upstream:
         })
 
         method = payload.get("method") if isinstance(payload, dict) else None
+        if self.answer_first_then_stall and isinstance(payload, list):
+            await self._answer_first_then_stall(payload[0]["id"], send)
+            return
         if self.slow_method and method == self.slow_method:
             await asyncio.sleep(self.slow_seconds)
         if self.stall_method and (method == self.stall_method
@@ -544,10 +568,24 @@ class _Bridge:
             text=True, bufsize=1, env=env, cwd=str(cwd),
         )
         threading.Thread(target=self._drain_stderr, daemon=True).start()
+        # stdout is drained by its OWN thread into a queue, not read under
+        # `select()`. `select` watches the file DESCRIPTOR, so a line that Python's
+        # `TextIOWrapper` already buffered is invisible to it: the second of two
+        # frames written together looked like silence, and a test reading two
+        # frames measured the helper's buffering instead of the bridge (#15535
+        # review). A queue makes "a line arrived" and "no line arrived" the same
+        # question at any framing.
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(target=self._drain_stdout, daemon=True).start()
 
     def _drain_stderr(self) -> None:
         for line in self.proc.stderr:  # type: ignore[union-attr]
             self.stderr_lines.append(line.rstrip())
+
+    def _drain_stdout(self) -> None:
+        for line in self.proc.stdout:  # type: ignore[union-attr]
+            self._lines.put(line)
+        self._lines.put(None)  # EOF: stdout closed
 
     def send(self, message: dict) -> None:
         assert self.proc.stdin is not None
@@ -556,17 +594,21 @@ class _Bridge:
 
     def read(self, timeout: float = 60.0) -> dict:
         """The next JSON-RPC line the bridge wrote — fails loudly on silence."""
-        assert self.proc.stdout is not None
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        assert ready, f"the bridge wrote nothing within {timeout}s: {self.stderr_lines}"
-        line = self.proc.stdout.readline()
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            raise AssertionError(
+                f"the bridge wrote nothing within {timeout}s: {self.stderr_lines}") from None
+        assert line is not None, f"stdout closed without a message; {self.stderr_lines}"
         assert line.strip(), f"empty line on stdout; stderr: {self.stderr_lines}"
         return json.loads(line)
 
     def read_nothing(self, timeout: float = 2.0) -> None:
-        assert self.proc.stdout is not None
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        assert not ready, f"expected no stdout message, got: {self.proc.stdout.readline()!r}"
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            return
+        raise AssertionError(f"expected no stdout message, got: {line!r}")
 
     @staticmethod
     def await_requests(stub, count: int, timeout: float = 15.0) -> None:
@@ -1750,12 +1792,14 @@ def test_a_batch_is_short_only_when_NO_member_is_a_tool_call(
 def test_a_CONNECT_timeout_does_not_claim_a_request_that_never_left():
     """An undelivered request must not read as "the server may still be working".
 
-    `ConnectTimeout`/`PoolTimeout` are `httpx.TimeoutException`s like any other, so
-    without a split they inherit the message that exists for a request the endpoint
-    RECEIVED — and that sentence is the whole difference between "your write may
-    have landed, follow the retry rule" and "nothing was sent, a retry is safe".
-    Saying the first about the second is this module's own complaint in mirror
-    image: a bridge timeout indistinguishable from a dead endpoint.
+    `ConnectTimeout`, `PoolTimeout` and `WriteTimeout` are `httpx.TimeoutException`s
+    like any other, so without a split they inherit the message that exists for a
+    request the endpoint RECEIVED — and that sentence is the whole difference
+    between "your write may have landed, follow the retry rule" and "nothing was
+    sent, a retry is safe". Saying the first about the second is this module's own
+    complaint in mirror image: a bridge timeout indistinguishable from a dead
+    endpoint. `WriteTimeout` belongs here too: a partially written body cannot be
+    parsed as a JSON-RPC request, so the server cannot have executed it.
 
     Driven through `forward` with a transport that raises before sending: the
     distinction is a decision about the exception, so a real blackholed host (which
@@ -1765,20 +1809,86 @@ def test_a_CONNECT_timeout_does_not_claim_a_request_that_never_left():
 
     from tortoise.mcp_bridge import forward
 
-    class _Client:
-        def stream(self, *_a, **_k):
-            raise httpx.ConnectTimeout("connection attempt timed out")
+    for failure in (httpx.ConnectTimeout("connection attempt timed out"),
+                    httpx.PoolTimeout("pool timed out"),
+                    httpx.WriteTimeout("write operation timed out")):
+        class _Client:
+            def stream(self, *_a, failure=failure, **_k):
+                raise failure
 
-    messages = forward(_Client(), {}, [
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
-    ])
+        messages = forward(_Client(), {}, [
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
+        ])
 
-    detail = messages[0]["error"]["message"]
-    assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
-        f"the timeout names no knob to raise: {detail}")
-    assert "may still be working" not in detail, (
-        f"a request that never left is reported as possibly executed, so a client "
-        f"cannot tell a safe retry from a duplicate write: {detail}")
+        detail = messages[0]["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
+            f"the timeout names no knob to raise ({type(failure).__name__}): {detail}")
+        assert "may still be working" not in detail, (
+            f"a {type(failure).__name__} — a request that was never fully written — "
+            f"is reported as possibly executed, so a client cannot tell a safe "
+            f"retry from a duplicate write: {detail}")
+
+
+def test_a_timeout_relays_the_answers_the_stream_ALREADY_delivered(
+    upstream, home, bridge_factory,
+):
+    """A budget must never fabricate an error for an id the server answered.
+
+    The first version checked the clock before parsing the line in hand and threw
+    away every message collected earlier, then answered from the PAYLOAD: a batch
+    whose id 21 was answered and whose id 22 was not got a timeout error for 21 —
+    "the server may still be working on it" about a result the client could have had
+    — and a retry on that error re-executes a completed write.
+    """
+    _, stub = upstream
+    stub.answer_first_then_stall = True
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send([
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/list"},
+        ])
+        answered = bridge.read(timeout=5.0)
+        unanswered = bridge.read(timeout=5.0)
+
+        assert answered["id"] == 21 and "result" in answered, (
+            f"the result the server DID send was replaced by a failure: {answered}")
+        assert unanswered["id"] == 22 and "error" in unanswered, (
+            f"the id that was never answered got no error: {unanswered}")
+    finally:
+        stub.release.set()
+
+
+def test_a_hung_tool_call_is_answered_instead_of_silencing_the_session(
+    upstream, home, bridge_factory,
+):
+    """One hung call must not swallow the rest of the session.
+
+    `forward()` is called from a SEQUENTIAL stdin loop, so a request that never
+    expires blocks every later frame: the reviewer's reproduction against a real
+    keepalive stream had a `tools/call` on a 1.5 s budget write NOTHING, and the
+    next message was never even read from stdin. The long leg therefore carries a
+    clock too, which is why the budget keeps its documented meaning — the wall time
+    this bridge will spend on a call.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/call"
+    stub.ping_seconds = 0.1
+    bridge = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="1.5")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 41, "method": "tools/call",
+                     "params": {"name": "tortoise_dream", "arguments": {}}})
+        timed_out = bridge.read(timeout=6.0)
+        assert timed_out["id"] == 41 and "error" in timed_out, timed_out
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in timed_out["error"]["message"], (
+            timed_out)
+
+        # The session is still alive: the NEXT request is read and answered.
+        stub.release.set()
+        bridge.send({"jsonrpc": "2.0", "id": 42, "method": "tools/list"})
+        assert bridge.read(timeout=5.0)["id"] == 42
+    finally:
+        stub.release.set()
 
 
 def test_a_nonsense_budget_falls_back_instead_of_killing_every_request(
