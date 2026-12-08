@@ -27,11 +27,11 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
-# #14033: the caller-facing predictability block is owned by the recogniser module
-# (`tortoise/state_intent.py`, stdlib-only — so this import cannot cycle). The
-# SERVED text and the routing test read the same string; see `ROUTING_NOTE`'s own
-# note on why it is not served from a docstring.
-from tortoise.state_intent import ROUTING_NOTE
+# #14033 / #15521: the caller-facing state-question guidance is owned by the
+# recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
+# cycle). The DOOR serves the short pointer; the guidance itself is published from
+# `ROUTING_DOC` (see `ROUTING_POINTER`'s own note on why it left the description).
+from tortoise.state_intent import ROUTING_POINTER
 
 
 @dataclass(frozen=True)
@@ -1614,29 +1614,26 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_search_knowledge",
         id="surface.search_knowledge",
-        description="Find things by text — ONE search door (#4282 row 3). mode selects "
-                    "which question: hybrid (default) = meaning-ranked RRF fusion of "
-                    "full-text + vector + structural, EP-annotated (omit query and set "
-                    "kind to enumerate a kind); full_text = exact pointKind/property "
-                    "matching with NO ranking, paged over a total order and returning "
-                    "{results,total,hasMore} (`query` refused here); tag = "
-                    "the Points reachable through one "
-                    "Tag (page sliced from a full scan — approximate when walked); "
-                    "sessions = indexed agent sessions (agent/topics/after/before); "
-                    "entry_points = natural-language query → matching entities; "
-                    "issue_insight = 'there is more in the graph' for a would-be issue "
-                    "(title/body/repo), call BEFORE filing. For a single known id use "
+        description="Find things by text — ONE search door (#4282 row 3). mode selects: "
+                    "hybrid (default) = meaning-ranked RRF fusion, EP-annotated "
+                    "(omit query + set kind to enumerate); full_text = exact "
+                    "pointKind/property match, NO ranking, "
+                    "paged over a total order, returns {results,total,hasMore} "
+                    "(`query` refused); "
+                    "tag = Points reachable through one Tag, sliced from a full scan — a "
+                    "walked page is APPROXIMATE; sessions = indexed agent sessions "
+                    "(agent/topics/after/before); entry_points = query → entities; "
+                    "issue_insight = 'more in the graph' for a would-be issue "
+                    "(title/body/repo); call before filing. One id → "
                     "tortoise_get_entity.\n\n"
-                    # ⛔ #14033: the state-question routing table is part of the SERVED
-                    # description, on the LIVE door. `mode="hybrid"` forwards to
-                    # `_tortoise_fts_query`, which is where the state router lives, so
-                    # this is the description a caller reads to predict whether their
-                    # ending question will be answered from the ended population. It is
-                    # owned in `state_intent` (a stdlib-only module, so no cycle) and
-                    # served from here rather than from a handler docstring: FastMCP
-                    # uses an explicit `description=` INSTEAD of the docstring, so
-                    # prose in `mcp_server.tortoise_search.__doc__` reaches no caller.
-                    + ROUTING_NOTE,
+                    # ⛔ #15521: the how-to left this description. The state-question routing
+                    # note (#14033) is ~832 of the ~1,019 tokens this row used to spend, and a
+                    # description is read on EVERY call while the guidance is read once — so
+                    # the guidance moved to `state_intent.ROUTING_DOC` (linked from the shipped
+                    # `how-to-use-tortoise` skill) and the served text keeps only what changes
+                    # what a caller DOES: which wordings route, and that an empty reply is not
+                    # evidence (#10183 — a legible intent, so no refusal, just the fact).
+                    + ROUTING_POINTER,
         # ⛔ maintenance, NOT read: its `full_text` arm delegates to `list_knowledge`,
         # whose `source_reliability` arm reaches the caching `get_source_reliability` —
         # and #4122 refuses a read-only hint over a declared read-through write (the
@@ -2419,6 +2416,66 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 )
 
 
+SEARCH_SCOPE_VALUES: tuple[str, ...] = ("current", "history", "all")
+
+#: The served help for `tortoise_search_knowledge`'s `scope=` — the ONE clause that
+#: replaces the eight-hundred-token how-to the description used to carry (#15521).
+#: Short on purpose: it states the closed set, which value is the default, and what
+#: each means, which is everything a caller needs to CHOOSE. The worked phrasings
+#: live in `state_intent.ROUTING_DOC`.
+SEARCH_SCOPE_HELP = (
+    "Which population to answer from: `current` (default) = the live graph, exactly "
+    "the read you get by omitting this; `history` = the ENDED records "
+    "(withdrawn/superseded/closed); `all` = both. An unknown value is refused "
+    "naming the set.")
+
+#: `include_retracted` is the door's OLD spelling of `scope='all'` (owner decision
+#: 2026-12-07, condition 2: "do not leave two spellings unlabelled"). The schema
+#: says BOTH things — that it still works, and that it is the old spelling — so a
+#: caller reading the tool cannot mistake the overlap for two different capabilities.
+SEARCH_INCLUDE_RETRACTED_HELP = (
+    "DEPRECATED spelling of `scope='all'` — the same read, kept for a deprecation "
+    "window so an existing call keeps working. Prefer `scope`.`")
+
+
+def _with_search_scope_help(tool: Any, name: str) -> Any:
+    """Author the served schema for the search door's population switches (#15521).
+
+    ⛔ WHY A SCHEMA AUGMENTATION AND NOT A DOCSTRING `Args:` SECTION: the entry's
+    `description=` is explicit, and the handler's `scope` default is `None` (so an
+    OMITTED word is distinguishable from an explicit `scope='current'` — see
+    `mcp_server.tortoise_search_knowledge`). The APPROVED served shape is
+    `scope="current"`, so this writes the property out in full: a closed `enum`, the
+    default the decision specified, and the help. Doing it here rather than in the
+    signature keeps the handler's own default free to be the sentinel it needs.
+
+    The same call labels `include_retracted` as the deprecated alias — one place, so
+    the two spellings cannot be left unlabelled (owner decision 2026-12-07, cond. 2).
+
+    Scoped by NAME: only `tortoise_search_knowledge` declares either property, so an
+    unattached call is a no-op rather than an error (a future rename must not crash
+    registration).
+    """
+    if name != "tortoise_search_knowledge":
+        return tool
+    parameters = dict(getattr(tool, "parameters", None) or {})
+    properties = dict(parameters.get("properties") or {})
+    if "scope" not in properties:
+        return tool
+    properties["scope"] = {
+        "type": "string",
+        "enum": list(SEARCH_SCOPE_VALUES),
+        "default": SEARCH_SCOPE_VALUES[0],
+        "description": SEARCH_SCOPE_HELP,
+    }
+    if "include_retracted" in properties:
+        _retracted = dict(properties["include_retracted"])
+        _retracted["description"] = SEARCH_INCLUDE_RETRACTED_HELP
+        properties["include_retracted"] = _retracted
+    parameters["properties"] = properties
+    return tool.model_copy(update={"parameters": parameters})
+
+
 def _with_graph_argument(tool: Any, name: str) -> Any:
     """Advertise the optional `graph` parameter on a registered tool (#9340).
 
@@ -2524,6 +2581,7 @@ class FastMCPAdapter:
                 annotations=entry.annotations,
             )
             tool = _with_graph_argument(tool, entry.name)
+            tool = _with_search_scope_help(tool, entry.name)
             self._mcp.add_tool(tool)
 
 

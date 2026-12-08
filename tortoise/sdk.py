@@ -144,6 +144,17 @@ from .live import same_mitigation_assertion  # #9962 redelivery vs re-assertion
 from .live import epistemic_label_queries  # #7853 epistemic-label id sweep
 from .live import epistemic_disjunction  # #7853 epistemic-label traversal clause
 from .search_engine import belief_value, VECTOR_LEG_BUDGET_MS  # #11702; #11691
+# #4282 owner decision 2026-12-07: `scope=` names the population. The recogniser
+# module is stdlib-only (`tortoise/state_intent.py`, imports `re`/`unicodedata`/
+# `dataclasses` and nothing from this package), so this import cannot cycle — and
+# it is module-level rather than late so the vocabulary and the refusal sentence
+# have ONE home instead of a local copy at the call site.
+from .state_intent import (
+    SCOPE_ALL,
+    SCOPE_HISTORY,
+    SCOPES,
+    unknown_scope_refusal,
+)
 from .live import ACCEPTED_DIRECTION_VALUES  # #7852 Layer-1 four-value direction set
 from .live import canonical_direction  # #7852 legacy alias → model value
 from .live import direction_flows  # #7852 (source→target, target→source) flows
@@ -32113,7 +32124,7 @@ class TortoiseSDK:
         "hybrid": frozenset({
             "query", "kind", "entity_type", "min_confidence", "order_by",
             "threshold", "relationship_filter", "traversal_path",
-            "include_retracted",
+            "include_retracted", "scope",
         }),
         "full_text": frozenset({"kind", "offset", "include_retracted", "filters"}),
         "tag": frozenset({"tag", "offset", "include_retracted"}),
@@ -32131,6 +32142,7 @@ class TortoiseSDK:
                          limit: int | None = None,
                          offset: int = 0,
                          include_retracted: bool = False,
+                         scope: str = "current",
                          min_confidence: float = 0.0,
                          order_by: str = "relevance",
                          threshold: float = 0.0,
@@ -32211,6 +32223,44 @@ class TortoiseSDK:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
+        # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+        #
+        # ONE word names what the router used to GUESS: `current` (default, the
+        # live graph and exactly the read an existing caller gets), `history` (the
+        # ended population) and `all` (both). The router stays as a safety net for a
+        # caller who omits it; this is the contract. #4282's block was about two
+        # NAMES on the MCP surface, and this is one defaulted PARAMETER — the
+        # approval and its OVERRIDES line are on #4282's decision comment.
+        #
+        # ⛔ VALIDATED BEFORE the arm guard below, so an unknown value gets the
+        # three-part `scope` refusal (#10183 Rule 2) rather than whichever arm's
+        # "this arm cannot apply scope" sentence — the value being wrong is the
+        # more actionable fact, and it is wrong on every arm.
+        #
+        # ⛔ NOT-SET SPELLINGS STAY SERVED: `None`/`""` are how a migrated caller
+        # whose argument list carries a default spells "absent" — the same rule as
+        # every named argument in the guard below. An EXPLICIT `"current"` is the
+        # documented default and is served identically.
+        scope_word = (scope or "").strip().lower() if isinstance(scope, str) else scope
+        if scope_word in (None, ""):
+            scope_word = "current"
+        if scope_word not in SCOPES:
+            raise ValueError(unknown_scope_refusal(scope))
+        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and
+        # the schema help says so (owner decision 2026-12-07, condition 2). It stays
+        # honoured for the deprecation window, so an existing call keeps its read.
+        # A caller who ALSO named `history` has asked for two different populations;
+        # picking one silently is the wrong-answer class this door refuses elsewhere,
+        # so the contradiction is refused with its fix.
+        if include_retracted:
+            if scope_word == SCOPE_HISTORY:
+                raise ValueError(
+                    f"conflicting populations: `include_retracted=True` is the "
+                    f"deprecated spelling of `scope='{SCOPE_ALL}'`, but "
+                    f"`scope='{SCOPE_HISTORY}'` names the ended population ALONE. "
+                    f"Pass `scope='{SCOPE_ALL}'` for both, or `scope="
+                    f"'{SCOPE_HISTORY}'` on its own.")
+            scope_word = SCOPE_ALL
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
         # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
@@ -32251,6 +32301,7 @@ class TortoiseSDK:
                 ("entity_type", entity_type, "point"),
                 ("offset", offset, 0),
                 ("include_retracted", include_retracted, False),
+                ("scope", scope, "current"),
                 ("min_confidence", min_confidence, 0.0),
                 ("order_by", order_by, "relevance"),
                 ("threshold", threshold, 0.0),
@@ -32328,18 +32379,28 @@ class TortoiseSDK:
                 f"keyword (`status=\"live\"`), never as `filters=`; "
                 f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
-                f"`include_retracted=` -> `full_text`/`tag`/`hybrid`; `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`/`entry_points`; `offset=` -> "
+                f"`include_retracted=` -> `full_text`/`tag`/`hybrid`; `scope=` -> "
+                f"`mode='hybrid'` (it names a POPULATION, and only the hybrid arm has "
+                f"one); `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`/`entry_points`; `offset=` -> "
                 f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."
                 + (f" The filter key(s) this arm cannot apply: "
                    f"{', '.join(unapplied_filters)}." if unapplied_filters else ""))
         if mode == "hybrid":
+            # ⛔ `scope=` and the deprecated `include_retracted` are the SAME two
+            # read switches (`ended_scope` / `include_terminal`), resolved ONCE
+            # here so the door cannot apply one and honour the other. `history`
+            # REPLACES the read with the ended population (`ended_scope`), `all`
+            # WIDENS it to include the ended rows (`include_terminal`) — the two are
+            # not interchangeable, which is why `ended_scope`'s own docstring warns
+            # that self-healing one into the other changes which question is answered.
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
                 min_confidence=min_confidence, order_by=order_by,
                 limit=10 if limit is None else limit, threshold=threshold,
                 relationship_filter=relationship_filter,
                 traversal_path=traversal_path,
-                include_terminal=include_retracted)
+                include_terminal=(include_retracted or scope_word == SCOPE_ALL),
+                ended_scope=(scope_word == SCOPE_HISTORY))
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,

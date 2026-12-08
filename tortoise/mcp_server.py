@@ -53,6 +53,15 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
+# #4282 owner decision 2026-12-07: `scope=` names the population on the search door.
+# The vocabulary and the three-part refusal live in `state_intent` (stdlib-only, so
+# no cycle) and are imported at module level rather than inline so the DOOR and the
+# SDK cannot word the same refusal differently.
+from tortoise.state_intent import (
+    SCOPES,
+    SCOPE_OMITTED_LINE,
+    unknown_scope_refusal,
+)
 # ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
 # its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
 # CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
@@ -8460,6 +8469,7 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
                               limit: int | None = None,
                               offset: int = 0,
                               include_retracted: bool = False,
+                              scope: str | None = None,
                               min_confidence: float = 0.0,
                               order_by: str = "relevance",
                               threshold: float = 0.0,
@@ -8475,9 +8485,28 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     """Find things by text — full-text and hybrid (#4282 row 3).
 
     One search door; `mode` selects the question (hybrid | full_text | tag |
-    sessions | entry_points | issue_insight). Every arm answers with the rows its
-    own read returned, and an unknown mode refuses naming the valid set.
+    sessions | entry_points | issue_insight). `scope` names the POPULATION
+    (current | history | all). Every arm answers with the rows its own read
+    returned, and an unknown mode or scope refuses naming the valid set.
     """
+    # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+    #
+    # ⛔ `scope: str | None = None` in the SIGNATURE, with `default: "current"`
+    # advertised by `_with_search_scope_help` (tool_registry). `None` is what makes
+    # "the caller never named a word" OBSERVABLE, which is the precondition for the
+    # one-line notice below — with a `"current"` literal in the signature, an
+    # explicit `scope='current'` would be indistinguishable from an omission and the
+    # notice would fire on a caller who had already said exactly what they meant.
+    # The SERVED schema is still the approved `scope="current"` (see the helper),
+    # so a caller reading the tool sees the default the decision specified.
+    scope_omitted = scope is None or (isinstance(scope, str) and not scope.strip())
+    # ⛔ VALIDATED HERE *AND* IN THE SDK, deliberately: this door refuses before the
+    # read so the sentence a caller sees is the `scope` one rather than an arm-guard
+    # sentence about a different argument, and the SDK keeps its own guard for
+    # non-MCP callers. Both render `unknown_scope_refusal`, so they cannot disagree.
+    if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
+        return _SafeError({"error": unknown_scope_refusal(scope)})
+    _scope_word = "current" if scope_omitted else scope.strip().lower()
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
     # can never MATCH: the accessor builds an equality against a string property, so
@@ -8508,14 +8537,37 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
     # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
     # `issue_insight`) and any `_SafeError` refusal pass through untouched.
-    return _row_section_envelope(_safe(
+    payload = _row_section_envelope(_safe(
         _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
         entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, min_confidence=min_confidence,
+        include_retracted=include_retracted, scope=_scope_word,
+        min_confidence=min_confidence,
         order_by=order_by, threshold=threshold,
         relationship_filter=relationship_filter,
         traversal_path=traversal_path, agent=agent, topics=topics, after=after,
         before=before, title=title, body=body, repo=repo))
+    # ── THE UNCERTAINTY LINE (owner decision 2026-12-07, condition 1) ──
+    #
+    # "Omitting it must never be wrong silently." When the caller never named a
+    # `scope` and the question LOOKS like a history question, say so in one line and
+    # name the word — the caller learns the explicit spelling from the reply that
+    # used the implicit one.
+    #
+    # ⛔ IT CLAIMS ONLY WHAT IS CERTAIN. The SDK's router fires only for a PLAIN
+    # question (a retrieval knob at a non-default value suppresses it), and this note
+    # does not know that gate's outcome — so it says the question LOOKS like a
+    # history question and names the word. It must NOT claim "it was answered from
+    # the ended population": with `threshold=0.3` that sentence would be false, and a
+    # wrong cause is worse than no note.
+    #
+    # ⛔ ADDITIVE AND ONLY ON THE DEFAULT WORD: a caller who passed `scope` has
+    # already been told, and `_SafeError` payloads carry the refusal instead.
+    if (scope_omitted and query and _scope_word == "current"
+            and isinstance(payload, dict) and "error" not in payload):
+        from tortoise.state_intent import ENDED, detect_state_question
+        if detect_state_question(query).population == ENDED:
+            payload = {**payload, "scopeNote": SCOPE_OMITTED_LINE}
+    return payload
 
 
 def tortoise_list_knowledge(kind: str = "claim",
