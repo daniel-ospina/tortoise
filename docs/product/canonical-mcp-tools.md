@@ -768,7 +768,7 @@ folded into the list above; two were filed as issues: **#4113** (surface guards 
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
 
-**Amended 2026-12-07** (owner ruling, granted in session; relayed here by **PR #15496**) —
+**Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
 **the target grows 27 → 28.** Two approvals:
 
 1. **`tortoise_choices`** — the ONE write door for the choice-set primitive of **#15195**:
