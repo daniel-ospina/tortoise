@@ -993,6 +993,48 @@ def _installer_skills() -> list[str]:
     return m.group(1).split()
 
 
+def test_every_harness_the_wizard_hands_the_installer_is_accepted():
+    """#15581: the rendered skills step runs the served script with
+    ``--harness <id>``, and the script's own ``case`` is the only thing that
+    decides whether that command works.
+
+    Hermes was made a first-class family while the script still rejected it, so
+    a real onboarding ended at ``Unknown harness: hermes (expected
+    claude|codex|cursor|pi)`` — exit 2 — and the served document told the agent
+    the skills were installed. Both suites were green, because nothing tied the
+    rendered command to the set the installer accepts. This is that tie: a
+    harness the wizard renders the skills command for must be a harness the
+    shipped script can install into.
+    """
+    installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    accepted = set(re.findall(r"^\s{2}([\w-]+)\)\s*DEST=", installer, re.M))
+    assert accepted, "installer conveys no --harness arms; parse is stale"
+
+    harnesses = (REPO_ROOT / "website" / "apps" / "dashboard" / "src"
+                 / "harnesses.js").read_text(encoding="utf-8")
+    families = set(re.findall(
+        r"Object\.freeze\(\{\s*id: '([\w-]+)',\s*name: '[^']*',\s*surfaces:",
+        harnesses))
+    assert families, "no harness families parsed; the shape changed"
+    # The three suppression lists are the ONLY reason a family renders no
+    # command (no local filesystem, or the step is inside its own prompt).
+    suppressed: set[str] = set()
+    for m in re.finditer(
+            r"^export const HARNESS_(?:SKILLLESS|SKILLS_IN_PROMPT|"
+            r"SKILLS_IN_STEPS) = \[([^\]]*)\]", harnesses, re.M):
+        suppressed.update(re.findall(r"'([\w-]+)'", m.group(1)))
+
+    rendered = families - suppressed
+    assert rendered, "every family is suppressed; parse is stale"
+    assert rendered <= accepted, (
+        "the wizard renders `--harness <id>` for "
+        f"{sorted(rendered - accepted)}, which the served installer rejects — "
+        f"it accepts {sorted(accepted)}. Add the arm (with the harness's real "
+        "skills directory) or suppress the step; never ship a command that "
+        "exits 2.")
+
+
 def test_m8_installer_ships_the_three_capabilities_not_onboarding():
     """#4365: onboarding is DELIVERED AS INSTRUCTIONS, not installed as a
     skill — the installer ships the three reusable capabilities only. The

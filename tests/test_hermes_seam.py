@@ -1499,6 +1499,13 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     module = _capture_module(tmp_path, monkeypatch, key="")
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_API_URL", raising=False)
+    # `_install_and_load` ran `tortoise install hermes`, which wrote the OAUTH
+    # entry. Drop it first: `--api-key` on a machine whose entry is OAuth adds
+    # nothing (the entry is not rewritten, so nothing would interpolate the
+    # variable) and the installer now says so instead of leaving an unreferenced
+    # secret behind. Removing the entry is the documented way to switch, and it
+    # is what makes this a real installer-written `.env` rather than a fixture.
+    assert hermes_config.remove_mcp_entry().ok
     installed = hermes_config.install_mcp_entry(api_key="tt_from_env_file")
     assert installed.ok, installed.refusal
     env_text = hermes_config.env_path().read_text()

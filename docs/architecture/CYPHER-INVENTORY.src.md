@@ -265,7 +265,7 @@ rather than the prose that explains them: `--check` printed `25 pinned counts ma
 while §3 published all of them stale, so a reader who trusts the green alone is reading
 the older tree (#14625 review, the `#14624` class).
 
-**What the unresolved bucket is.** 104 sites hand a door a statement built where no static reader
+**What the unresolved bucket is.** 105 sites hand a door a statement built where no static reader
 can follow: a **parameter** (`def _count(proj, query: str)` in `tortoise/audit.py:252`), a
 **call-built** string (`proj.g.query(cypher, …)` where `cypher` is an argument), a helper's return
 value, or — since `#13098` review P1 — a `CALL` whose procedure NAME the text cannot prove

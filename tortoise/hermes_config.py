@@ -533,22 +533,30 @@ def _read(path: Path) -> tuple[str, str | None]:
         return "", f"{path} could not be read ({exc}) — refusing to touch it"
 
 
-def _write(path: Path, text: str) -> None:
-    """Atomic write, preserving the file's mode when it already exists."""
+def _write(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Atomic write, preserving the file's mode when it already exists.
+
+    ``mode`` is the mode for a NEW file only. ``mkstemp`` creates 0600 and this
+    function would otherwise chmod every new file to 0644; a caller writing a
+    SECRET must pass ``0o600`` (``~/.hermes/.env`` holds the API key, and a
+    0644 file there is readable by every local user on a 0755-``$HOME`` host).
+    An EXISTING file keeps its own mode, because the user may have set it
+    deliberately.
+    """
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = 0
+    file_mode = 0
     try:
-        mode = path.stat().st_mode & 0o777
+        file_mode = path.stat().st_mode & 0o777
     except OSError:
-        mode = 0o644
+        file_mode = mode if mode is not None else 0o644
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".",
                                suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.chmod(tmp, mode or 0o644)
+        os.chmod(tmp, file_mode or 0o644)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -631,20 +639,52 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
 
     actions: list[str] = []
     changed = False
+    # Whether the `.env` line is NEEDED is decided by the entry that ends up IN
+    # FORCE, never by `result.changed`. An entry that already matches can still
+    # be the bearer form whose `.env` line is missing (that line must be
+    # written), and an entry left alone because it is OAuth needs no token at
+    # all — writing one there puts a secret on disk that nothing references and
+    # tells the user a token is in force when `config.yaml` still says `oauth`.
+    effective = new_text if result.changed else text
+    needs_bearer = BEARER_ENV_VAR in effective
+    write_env = needs_bearer and env_result.changed
+
     if result.changed:
         if dry_run:
             actions.append(f"[dry-run] would add mcp_servers.{MCP_SERVER_NAME} "
                            f"to {path}")
-        else:
-            _write(path, new_text)
-            actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
         changed = True
     else:
         actions.extend(result.actions)
-    if env_result.changed and not dry_run:
-        _write(env_file, new_env)
-    actions.extend(env_result.actions)
-    changed = changed or env_result.changed
+
+    if not dry_run and (result.changed or write_env):
+        # The SECRET is written FIRST, then the config that references it. A
+        # config carrying `Authorization: Bearer ${MCP_TORTOISE_API_KEY}` for a
+        # variable that was never written is a 401 the user cannot see, and
+        # there is no rollback between these two writes — so the order is the
+        # failure contract, and both failures are one refusal rather than a
+        # traceback (the plugin half of this same install reports its own
+        # write failures the same way).
+        try:
+            if write_env:
+                _write(env_file, new_env, mode=0o600)
+            if result.changed:
+                _write(path, new_text)
+        except OSError as exc:
+            return MergeResult(refusal=(
+                f"{path} could not be written ({exc}) — refusing to leave "
+                "a half-written Hermes install"))
+        if result.changed:
+            actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
+
+    if write_env:
+        actions.extend(env_result.actions)
+        changed = True
+    elif api_key is not None and not needs_bearer:
+        actions.append(
+            f"mcp_servers.{MCP_SERVER_NAME} already exists without the bearer "
+            f"header — the API key was NOT written, because nothing in {path} "
+            "would reference it")
     return MergeResult(changed=changed, actions=tuple(actions))
 
 

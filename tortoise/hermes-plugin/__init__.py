@@ -129,9 +129,11 @@ _TRUTHY = {"1", "true", "yes", "on"}
 #: NOTE: the record lands in the canonical
 #: ``capture-errors/<harness>-install.json`` slot, but a capture-less Python
 #: seam has NO automated reader yet (unlike the shell seams, whose
-#: ``session-start.sh`` renders ``install-inert``). ``session verify``
-#: enumerates ``capture_install.CAPTURE_SEAM`` and has no ``hermes`` arm
-#: (Hermes has no capture hook — ingestion rides ``sessions import``), and
+#: ``session-start.sh`` renders ``install-inert``). ``session verify`` DOES
+#: carry a ``hermes`` arm as of #15545 (``session_verify.HEADLESS_FIRABLE``
+#: and its named ``UNVERIFIABLE_REASON``), because the seam is a native Python
+#: plugin loaded in-process — not firable by that command, not untestable. What
+#: is still missing is the automated reader for ``install-inert`` itself, and
 #: ``capture_breadcrumb.render()`` deliberately owns only
 #: ``capture-failure``. Do not claim otherwise: the record is
 #: operator-inspectable at its canonical slot, and the missing reader is

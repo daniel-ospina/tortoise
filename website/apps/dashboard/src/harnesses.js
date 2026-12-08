@@ -670,13 +670,6 @@ ${PI_CAPTURE_INSTALL}
   // below are the fallback for a machine where the CLI is unavailable. There
   // is deliberately NO capture copy in HARNESS_CAPTURE_INSTALL: the plugin is
   // both halves, so no per-machine opt-in sentence applies (#3661).
-  // #2120: OpenClaw — reference-only (this map is reachable only from the
-  // archived LEGACY_WIZARD_ARCHIVED render; see the reachability note above).
-  // The live install path is `tortoise install openclaw`, which copies the
-  // whole plugin directory and enables it in openclaw.json; the manual steps
-  // below are the fallback for a machine where the CLI is unavailable. There
-  // is deliberately NO capture copy in HARNESS_CAPTURE_INSTALL: the plugin is
-  // both halves, so no per-machine opt-in sentence applies (#3661).
   // #15545 stage 3: Hermes — reference-only, same reachability rule. The live
   // path is the agent prompt (wizardPromptText) over the shipped installer;
   // this copy exists so the A0 rollback render still has a body for the leaf
