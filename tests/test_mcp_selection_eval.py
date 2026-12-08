@@ -298,3 +298,19 @@ def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     monkeypatch.setattr(shave, "shorten", lambda d: d.strip()[:-1])
     bad_shave = shave.check()
     assert any("barely shrinks the doors it treats" in b for b in bad_shave), bad_shave
+
+    # 4. A surface carrying NO ⛔ manual at all — the state #15563's rewrite travels toward.
+    #    Drive the surface into it, because block 0 above only asserts a fact about TODAY's
+    #    doors and therefore passes even if the vacuity arm is deleted (measured, #15595 review
+    #    cycle 3). This block is what makes the arm itself load-bearing: removing the `if not
+    #    manuals:` arm leaves no message, so the assertion fails.
+    no_manual = _module()
+    stripped = {n: no_manual._MANUAL.split(d, maxsplit=1)[0].rstrip()
+                for n, d in no_manual.live_descriptions().items()}
+    monkeypatch.setattr(no_manual, "live_descriptions", lambda: dict(stripped))
+    bad_none = no_manual.check()
+    assert any("vacuously empty" in b for b in bad_none), (
+        f"a surface with no ⛔ manual left the vacuity arm silent: {bad_none}")
+    # It is the ONLY issue, so the arm isolates: stripping the manuals is not the same event
+    # as `shorten()` failing, and a guard that reported both would not say which happened.
+    assert len(bad_none) == 1, f"the vacuity arm did not isolate: {bad_none}"

@@ -289,12 +289,14 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
     # PLACEHOLDER measuring something, not a product decision about the surface.
     # The corpus-wide denominator conflated two different events: "the variant stopped cutting"
     # and "the product got leaner". #15563 moved the how-to out of the descriptions and into
-    # `docs/ax/state-question-routing.md` — the very operation `shorten()` performs — so the
-    # surface now carries 2 manuals where it carried many, while the treatment that remains is
-    # unchanged and real: 834 chars over 6 doors, which is 4.7% of the corpus but 23% of the
-    # CHARS on those six doors (834/3636 — not 23% of the doors themselves, which is 6/28). A
-    # corpus ratio therefore reds MONOTONICALLY as that rewrite reaches more doors, i.e. it
-    # forbids the intended direction of travel.
+    # `docs/ax/state-question-routing.md` — the very operation `shorten()` performs. ⛔ The door
+    # COUNT did not fall: it was 2 manual-bearing doors either side of that merge
+    # (`tortoise_search_knowledge` + `tortoise_adjust_relationship`), because `search_knowledge`
+    # still carried one (`ROUTING_NOTE` itself begins with `⛔`). What moved was the manual's
+    # SIZE on that one door, and that is what took the ratio with it: removals went
+    # 3,784/21,025 = 18.0% (the old guard passed) to 834/17,942 = 4.65% (it reds). A corpus
+    # ratio therefore reds MONOTONICALLY as that rewrite reaches more doors, i.e. it forbids the
+    # intended direction of travel.
     # Two properties are what the A/B actually needs, and each fails a different way:
     #   * every door carrying a ⛔ manual IS moved — a manual `shorten()` silently stops cutting
     #     is the precise regression this projection exists to catch, and it leaves any ratio
@@ -312,7 +314,9 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
     if not manuals:
         bad.append("no door on the shipped surface carries a ⛔ manual, so the 'left the manual "
                    "in place' arm is vacuously empty — it cannot report a miss and therefore "
-                   "measures nothing")
+                   "measures nothing. ⛔ `check()` gates the whole run, so this refuses to "
+                   "PRODUCE a table (the paid transport included), not just one column: the "
+                   "projection must be re-anchored on whatever the surface now carries")
     uncut = sorted(set(manuals) - {n for n, _, _ in moved})
     if uncut:
         bad.append(f"`shorten()` left the ⛔ manual in place on {uncut} — those doors would be "
@@ -533,7 +537,7 @@ def main() -> int:
         corpus = sum(len(d) for _, d in corpus_pairs)
         reach = (
             f"the built-in projection moves {len(moved)}/{len(corpus_pairs)} doors "
-            f"({moved_short}/{moved_long} chars where it moves, leaving "
+            f"(leaving {moved_short} of those {moved_long} chars, i.e. "
             f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
             f"{corpus}-char corpus), {len(manuals)} door(s) carrying a ⛔ manual"
             if args.short_file is None else
