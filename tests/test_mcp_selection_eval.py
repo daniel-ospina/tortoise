@@ -123,6 +123,10 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     assert proc.returncode != 0, f"a dead transport exited 0:\n{proc.stdout}"
     assert "TRANSPORT FAILED" in proc.stderr
     assert not _has_condition_row(proc.stdout), "a dead transport still printed a scored table"
+    # The README states this shape writes NOTHING to stdout (`r.json` is an EMPTY file, not a
+    # `complete: false` report), so the claim is asserted rather than described: a future
+    # `{"complete": false}` here would red `json.loads(open('r.json').read())` in a consumer.
+    assert proc.stdout.strip() == "", f"a hard transport failure wrote to stdout: {proc.stdout!r}"
 
     off_by_one = tmp_path / "zero-based" / "pi"
     off_by_one.parent.mkdir()
