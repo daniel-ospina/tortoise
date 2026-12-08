@@ -11938,6 +11938,84 @@ def _capture_stats_with_step_witness(out: dict, committed: int) -> dict:
     return stats
 
 
+#: The receipt/read key the #15473 capture diagnostic rides under (#15541).
+#:
+#: ⛔ NOT ``diagnostics``. That key predates #15473 (#2335 WI-2) and means the RAW
+#: EXTRACTION ERROR strings on BOTH capture receipts — `_capture_resp_error_split`,
+#: which the sdk and hosted receipts each call for it. Serving the #15473 block
+#: under the same word would leave one key meaning two different things on two
+#: surfaces, i.e. the exact opposite of what #15541 asks for (a reader must not
+#: be able to tell which surface a `diagnostics` object came from). So the
+#: diagnostic gets its OWN key, on both surfaces.
+_CAPTURE_DIAGNOSTICS_KEY = "capture_diagnostics"
+
+
+def _capture_diagnostics(step_witness) -> dict | None:
+    """The #15473 diagnostic, as ONE object every surface serves identically.
+
+    #15541: the receipt's ``stats.step_witness`` answers *"why did this capture
+    not relate two contradictory claims?"* — the prior set the classifier was
+    handed (``consolidation``: prior counts, the per-decision histogram and one
+    row per adjudicated candidate) beside the retrieval that fed it (``search``:
+    ``mode``/``queries_run``/``hits``/``query_coverage``). Both are #15473's.
+    They existed only on the HTTP response, so an investigator who notices a
+    silent pair LATER had nothing to read.
+
+    This is the projection from the ONE witness dict to the ONE object:
+    ``capture_diagnostics`` is derived here and nowhere else, so the write-time
+    receipt and the after-the-fact read cannot drift into two shapes.
+
+    ``None`` — never a fabricated ``{}`` — when there is no witness at all: a
+    replay, the M2 lane, a keyless store-only capture, a stub extractor. The
+    read surfaces publish ``null`` for it and the receipts OMIT the key, so
+    "not collected" stays distinguishable from "collected and empty" (the
+    latter is the witness's own empty block: ``consolidation.priors == {}``).
+    """
+    if not isinstance(step_witness, dict):
+        return None
+    consolidation = step_witness.get("consolidation")
+    search = step_witness.get("search")
+    if not isinstance(consolidation, dict) and not isinstance(search, dict):
+        return None
+    return {
+        "search": search if isinstance(search, dict) else {},
+        "consolidation": consolidation if isinstance(consolidation, dict) else {},
+    }
+
+
+def _capture_diagnostics_stored(value) -> str | None:
+    """``capture_diagnostics`` as the JSON TEXT a graph property holds.
+
+    A FalkorDB property is a scalar (or a flat array), so the object is stored
+    as its JSON text under ``:Session.capture_diagnostics``.
+    ``sort_keys`` keeps the stored text deterministic, which is what lets a pin
+    compare the persisted bytes rather than a re-serialisation of them.
+    ``None`` stays ``None``: the capture's ``SET`` of a null property DELETES it
+    (FalkorDB semantics, the same mechanism #14232's phase clear relies on), so
+    "not collected" is an absent property and never an empty object.
+    """
+    if value is None:
+        return None
+    return _json.dumps(value, sort_keys=True)
+
+
+def _capture_diagnostics_read(raw) -> dict | None:
+    """The stored JSON text back to an object — ``None`` for anything unreadable.
+
+    Fail-soft by design: a pre-#15541 session has no property, and a value this
+    cannot parse is a session whose diagnostic is NOT readable. Both report
+    ``None`` (absent) rather than a fabricated ``{}``, which is the distinction
+    #15541's acceptance turns on.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = _json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def _emit_capture_observation(*, session_id: str, lane: str, mode: str,
                               turns: int, meta: dict) -> None:
     """#2335 WI-1d: the structured observation leg — ONE JSON line per
@@ -20071,7 +20149,9 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("_stamp_capture_attempt_state")
     def _stamp_capture_attempt_state(self, proj, session_id: str, *,
                                      capture_ok: bool,
-                                     capture_extractor: str) -> None:
+                                     capture_extractor: str,
+                                     capture_diagnostics: dict | None = None
+                                     ) -> None:
         """Record the #2335 WI-2b attempt outcome on the `:Session`, then journal it.
 
         ⛔ WHY THIS IS ITS OWN DOOR (#9206 review). Same shape as
@@ -20089,20 +20169,48 @@ class TortoiseSDK:
         ONLY after the live SET succeeded, so live and replay stay in lockstep
         (that null was consumed by the TRUE-retry gate above — a session whose
         capture FAILED silently stopped retrying).
+
+        #15541: the same statement carries ``capture_diagnostics`` — the #15473
+        diagnostic block, as JSON TEXT (a FalkorDB property is a scalar) —
+        because THIS is the one moment it exists and the one place the attempt's
+        outcome is recorded. Writing it beside ``capture_ok`` rather than in a
+        second round trip is what keeps the diagnostic from being a field a
+        crash between two writes can lose, and it is why the persisted value is
+        the SAME object the receipt returns (both come from
+        `_capture_diagnostics`). ``None`` deletes the property on FalkorDB, so a
+        keyless/store-only capture leaves it absent — never ``{}``.
         """
+        _diag_text = _capture_diagnostics_stored(capture_diagnostics)
         self._graph_write_with_retry(
             lambda: proj.g.query(
                 "MATCH (s:Session {id:$sid}) "
                 "SET s.capture_ok=$ok, "
-                "    s.capture_extractor=$extractor",
+                "    s.capture_extractor=$extractor, "
+                # ⛔ coalesce, NOT a plain assignment (#15541): an attempt that
+                # collected no diagnostic (a keyless store-only capture, an
+                # extractor that returned before its witness) must not ERASE the
+                # one an earlier attempt of the same session persisted — the
+                # diagnostic describes the session, and the receipt publishes
+                # the same "collected now, else persisted" rule. A session that
+                # never had one stays absent (`SET null` deletes on FalkorDB).
+                "    s.capture_diagnostics=coalesce($diag, s.capture_diagnostics)",
                 params={"sid": session_id, "ok": capture_ok,
-                        "extractor": capture_extractor}),
+                        "extractor": capture_extractor,
+                        "diag": _diag_text}),
             what="capture attempt-outcome stamp",
         )
         self._emit_event(
             "SessionRecorded", id=session_id,
             capture_ok=capture_ok,
-            capture_extractor=capture_extractor)
+            capture_extractor=capture_extractor,
+            # ⛔ The trailing record is the property's ONLY journal carrier
+            # (#4911/#3664's rule: a raw graph SET on the capture path MUST
+            # emit one under the same gate as the write, or a journal-only
+            # rebuild restores the Session without it and live/replay diverge).
+            # ``_fold_session_recorded`` carries it. Omitted — not nulled —
+            # when nothing was collected, matching the live SET's delete.
+            **({"capture_diagnostics": _diag_text}
+               if _diag_text is not None else {}))
 
     # ⛔ #4282 (owner ruling 2026-10-27) deleted the PUBLIC name
     # `TortoiseSDK.capture_session`; the surface was 124 methods then and is 119 today
@@ -20360,7 +20468,14 @@ class TortoiseSDK:
         session_row = proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
-            "s.capture_extractor AS extractor",
+            "s.capture_extractor AS extractor, "
+            # #15541: APPENDED at the END — the "not collected" state of a
+            # pre-#15541 / keyless / replayed session, read from the SAME probe
+            # that already answers the replay gate (no second round trip). The
+            # receipt below publishes it so a REPLAY of a session that HAS a
+            # persisted diagnostic answers with that diagnostic rather than
+            # `null` — the session's answer, which is what both surfaces promise.
+            "s.capture_diagnostics AS diag",
             params={"sid": session_id},
         ).result_set[0]
         session_existed = bool(session_row[0])
@@ -20386,6 +20501,11 @@ class TortoiseSDK:
         # request runs v2 (env != m2) — otherwise replay.
         prior_capture_ok = session_row[1]
         prior_capture_extractor = session_row[2]
+        # #15541: the diagnostic a PREVIOUS capture persisted, if any. Held for
+        # the receipt (a replay reports the session's answer, not this
+        # request's) and never written back by an attempt that collected none —
+        # see the stamp below.
+        prior_capture_diagnostics = _capture_diagnostics_read(session_row[3])
         # #3892: a keyless capture records lane "none" (no lane ran), and a
         # FAILED prior attempt is re-attempted (#2335 TRUE retry) — that is
         # how a session captured without a key gets its memory points once a
@@ -21007,6 +21127,18 @@ class TortoiseSDK:
         _record_session_state = (
             (not session_existed) if no_provider
             else (not session_existed or retry_failed_capture))
+        # #15541: the diagnostic block THIS attempt collected, if any. It is the
+        # SAME object the receipt returns (both from `_capture_diagnostics`), so
+        # "read it now" and "read it later" cannot drift. On a replay or a
+        # keyless/store-only capture there is no witness — `_capture_diagnostics`
+        # yields None and the surface publishes the session's PERSISTED value
+        # (`prior_capture_diagnostics`), so both surfaces answer about the
+        # SESSION rather than about the request.
+        _diagnostics_collected = _capture_diagnostics(
+            (meta.get("stats") or {}).get(_STEP_WITNESS_KEY))
+        _diagnostics_out = (_diagnostics_collected
+                            if _diagnostics_collected is not None
+                            else prior_capture_diagnostics)
         if _record_session_state:
             # #2335 WI-2b: the attempt outcome is recorded ONLY on a genuine
             # attempt (fresh OR retry) — a replay performs NO Session write
@@ -21039,7 +21171,8 @@ class TortoiseSDK:
                 self._stamp_capture_attempt_state(
                     proj, session_id,
                     capture_ok=_capture_ok_record,
-                    capture_extractor=_capture_extractor_record)
+                    capture_extractor=_capture_extractor_record,
+                    capture_diagnostics=_diagnostics_collected)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
@@ -21108,6 +21241,17 @@ class TortoiseSDK:
             # capture, {"unattributed": N} on an M2 capture that reached the
             # provider, #3824). Additive.
             "stats": meta.get("stats") or {},
+            # #15541: the #15473 diagnostic — the prior set the classifier was
+            # handed, the retrieval that fed it, and one row per adjudicated
+            # candidate — under its OWN key, the SAME object
+            # `GET /v1/sessions/<id>` serves for this session. ADDITIVE like the
+            # other receipt-only blocks (`relation_write`,
+            # `source_change_notices`): omitted, never `null`/`{}`, when nothing
+            # was collected — so "not collected" and "collected and empty" are
+            # different receipts. (The session VIEW publishes `null` for the
+            # same state: its key set is a pinned projection.)
+            **({_CAPTURE_DIAGNOSTICS_KEY: _diagnostics_out}
+               if _diagnostics_out is not None else {}),
             # #4911: how many credential-shaped spans this capture redacted
             # before the turn text was persisted. Always present (0 when
             # nothing matched) so "we checked and found nothing" is
@@ -61644,7 +61788,12 @@ class TortoiseSDK:
             # phase pair. Appended LAST for the reason this projection's header
             # gives: `list_sessions` and this read build dicts POSITIONALLY, so a
             # column inserted earlier silently re-binds every column after it.
-            "s.capture_extraction_phase, s.capture_extraction_phase_at",
+            # #15541: APPENDED AFTER the pair (sess[15]) — the persisted #15473
+            # capture diagnostic, as JSON text. Not served raw: the payload
+            # below parses it, so this read and the hosted detail endpoint serve
+            # the SAME object rather than two renderings of one column.
+            "s.capture_extraction_phase, s.capture_extraction_phase_at, "
+            "s.capture_diagnostics",
             params={"sid": session_id},
         ).result_set
         if not rows:
@@ -61825,6 +61974,13 @@ class TortoiseSDK:
             "turn_points": turn_points,
             "extracted_points": extracted_points,
             "source": source,
+            # #15541: the #15473 capture diagnostic, parsed from the Session's
+            # own property — `null` when this session has none (never `{}`), so
+            # "not collected" and "collected and empty" stay distinguishable.
+            # The hosted detail endpoint derives this from the same column, so
+            # one session reads the same on both doors (#3557's parity
+            # contract).
+            _CAPTURE_DIAGNOSTICS_KEY: _capture_diagnostics_read(sess[15]),
         }
 
     def _record_turn_answer(self, session_id: str, *,

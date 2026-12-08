@@ -921,6 +921,7 @@ silently-empty cell.
 | `capture_extractor` | `_capture_abandoned_marker`, `_report_capture`, `_rebuild_all_replay`, `_fold_session_recorded`, `_stamp_capture_attempt_state` |
 | `capture_extraction_phase` | `_capture_abandoned_marker`, `_clear_capture_phase`, `_rebuild_all_replay`, `_report_capture`, `_write_capture_phase` |
 | `capture_extraction_phase_at` | `_capture_abandoned_marker`, `_clear_capture_phase`, `_rebuild_all_replay`, `_report_capture`, `_write_capture_phase` |
+| `capture_diagnostics` | `_report_capture`, `_stamp_capture_attempt_state`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `entity_links_attempted` | `_link_off_loop`, `_stamp_entity_link_counters`, `_relink_sessions_after_index`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `entity_links_created` | `_link_off_loop`, `_stamp_entity_link_counters`, `_relink_sessions_after_index`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `value_nodes_created` | `_execute_commit_writes`, `_rebuild_all_replay` |

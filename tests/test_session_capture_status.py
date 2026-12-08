@@ -675,4 +675,8 @@ def test_new_columns_appended_at_end():
         "s.turn_max_index",
         # #14232: APPENDED after the tail witness — same rule, same reason.
         "s.capture_extraction_phase", "s.capture_extraction_phase_at",
+        # #15541: APPENDED after the phase pair — the persisted #15473 capture
+        # diagnostic, served PARSED (a caller must not depend on the storage
+        # encoding). Same rule, same reason: a new column goes at the END.
+        "s.capture_diagnostics",
     ], detail_sel

@@ -12347,6 +12347,16 @@ def _session_fields(s: dict, fields: tuple[str, ...] | None = None) -> dict[str,
             # is unrecorded (never a bare `stored` for a session whose
             # extraction outcome nobody recorded).
             out[field] = _session_extraction_display(val)
+        elif field == "capture_diagnostics":
+            # #15541: the capture diagnostic is an OBJECT too (the #15473
+            # block), so it gets the same rule `extraction` gets — a Python
+            # dict repr is not a rendering. Absent (None) renders `-` beneath,
+            # never a fabricated `{}`; present renders as compact JSON so the
+            # one line stays one line and the value stays copy-pasteable into
+            # the investigation it exists for.
+            import json as _json
+            out[field] = ("-" if val is None
+                          else _json.dumps(val, sort_keys=True, default=str))
         elif val is None or val == "":
             out[field] = "-"
         elif field == "created_at" and isinstance(val, str):
