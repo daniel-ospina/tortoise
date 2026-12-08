@@ -20117,6 +20117,12 @@ async def register_user(request: Request, response: Response):
             status_code=422,
             detail={
                 "error_code": "INVALID_REGISTER_BODY",
+                # The rejected field NAMES, structured: a client (and the pin in
+                # `tests/test_hosted_api.py`) reads `detail["fields"]` rather than
+                # parsing the sentence below, so the prose can be reworded without
+                # reddening a test for an unchanged outcome. NAMES only — the
+                # rejected VALUE is never echoed (#15356).
+                "fields": fields,
                 "message": (f"the registration body is not valid "
                             f"({', '.join(fields) or 'body'}) — email must be "
                             "a valid address and password must be 8-128 "

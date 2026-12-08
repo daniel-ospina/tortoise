@@ -6539,12 +6539,16 @@ class TestBackupEndpoints:
         # behaviour change (the re-pin treadmill the test doctrine names).
         # ⛔ Not `"email" in message`: the static tail ALWAYS says "email must be
         # … and password must be …", so that assertion cannot red (review round 7
-        # — it had exactly this flaw). Parse the field list out instead.
+        # — it had exactly this flaw).
+        # ⛔ Nor a regex over the sentence (`r"not valid \((.*)\)"`) — that version
+        # of this assertion WAS the treadmill: it pinned the prose's exact phrase,
+        # its parentheses and its `", "` separator, so `"invalid fields: …"`
+        # reddened with the caller learning exactly the same thing (#15356 review).
+        # The field list is served STRUCTURED in `detail["fields"]`, so the sentence
+        # is free to be rewritten while this still pins the outcome.
         reg_detail = r.json()["detail"]
         assert reg_detail["error_code"] == "INVALID_REGISTER_BODY", reg_detail
-        named = re.search(r"not valid \(([^)]*)\)", reg_detail["message"])
-        assert named is not None, reg_detail
-        assert set(named.group(1).split(", ")) == {"email", "password"}, reg_detail
+        assert set(reg_detail["fields"]) == {"email", "password"}, reg_detail
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""
