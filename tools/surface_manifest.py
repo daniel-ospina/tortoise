@@ -46,7 +46,7 @@ WHAT `check` DOES NOT PROVE — APPROVAL IS NOT MACHINE-CARRIED
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
@@ -326,7 +326,7 @@ _PROVENANCE_RECORD = """\
 
 
 MANIFEST_HEADER = (
-    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
+    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
     "#\n"
     "# ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface\n"
     "# as it exists today (`counts.sdk_public_methods`, derived \u2014 never typed into a comment)\n"    "# because the required `surface-guard` job compares the live class against them and is run\n"
@@ -1112,7 +1112,7 @@ def read_approval(path: Path | None = None) -> dict:
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
