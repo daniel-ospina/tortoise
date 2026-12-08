@@ -653,14 +653,21 @@ def _tool_request(approved: str, door: str, s: dict):
         ),
         # ── the 28th approved door (#15195 / the 2026-12-07 amendment) ────────
         # `tortoise_choices` answers `{"ok": bool, "receipt": str}`
-        # (`tortoise/choice_sets.py::_set_write`), or `{"error": …}` on a schema
-        # error. `operation` DEFAULTS to `add`, so the probe must not omit it and
-        # silently retire something.
+        # (`tortoise/choice_sets.py::_set_write`). ⛔ On THIS probe's seed the answer is the
+        # `§6.4/§9 journal-less build` REFUSAL, not a receipt: the fixture's SDK has no event
+        # log armed, so the door refuses to write a set that could not survive a rebuild.
+        # That refusal IS the documented answer for this fixture — `evals/mcp-surface/cases.py`
+        # pins the very same expectation for the same seed — so the predicate requires its
+        # TEXT, never "any error": a door that starts refusing differently still FAILs, which
+        # is the distinction `_refusal_verdict`'s docstring forbids collapsing.
+        # The success arm (`set created`) needs an event-logged lane and is covered by
+        # `tests/test_15195_choice_sets.py` (ARM GAP shape). `operation` is explicit because
+        # it DEFAULTS to `add`, and omitting it must never be how a probe retires something.
         "choices": (
             {"operation": "add", "word": "partner", "members": [s["claim"]]},
-            lambda p: (isinstance(p, dict) and p.get("ok") is True
-                       and bool(p.get("receipt")),
-                       f"no choice-set receipt: {_shape_of(p)}"),
+            lambda p: (isinstance(p, dict) and p.get("ok") is False
+                       and str(p.get("receipt", "")).startswith("journal unavailable"),
+                       f"neither a receipt nor the documented journal-less refusal: {_shape_of(p)}"),
         ),
     }
     return R[approved]
