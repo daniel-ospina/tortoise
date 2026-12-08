@@ -147,11 +147,23 @@ _TOP_KEY = re.compile(r"^(mcp_servers)[ \t]*:(?P<rest>.*)$")
 class MergeResult:
     """What a merge/removal did — or why it refused.
 
-    ``refusal`` populated means NOTHING was touched: the caller reports it and
-    leaves the file exactly as it found it (the merge contract, matching
-    ``capture_install.InstallResult.error``). ``actions`` names every write for
-    the caller's report, so an install never prints a success over an edit it
-    did not make.
+    ⛔ ``refusal`` IS NOT ALWAYS "NOTHING WAS TOUCHED" — there are TWO arms, and a
+    caller must print ``actions`` on BOTH (``capture_install.InstallResult.error``
+    states the same rule for the same reason, #10241: *"``actions`` MAY be
+    non-empty WHEN ``error`` IS SET … never describe a result with actions as
+    'nothing happened'"*):
+
+    * a refusal raised by the TEXT merges (:func:`merge_config_text`,
+      :func:`remove_config_text`) touches nothing — the file is returned
+      unchanged and untouched;
+    * a refusal raised by a WRITE (:func:`install_mcp_entry`,
+      :func:`remove_mcp_entry`) is a PARTIAL result: the credential lives in a
+      SECOND file that is written first (the entry's ``${VAR}`` header reads it),
+      so a later config failure leaves it behind with no rollback. Those arms put
+      what already landed in ``actions`` and the caller prints it.
+
+    ``actions`` names every write for the caller's report, so an install never
+    prints a success over an edit it did not make — nor a refusal over one it did.
     """
 
     changed: bool = False
@@ -801,10 +813,19 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
                     actions.append(
                         f"set {BEARER_ENV_VAR} in {env_file} (that part did "
                         "land)")
+                    return MergeResult(actions=tuple(actions), refusal=(
+                        f"{path} could not be written ({exc}) — the credential "
+                        f"WAS written to {env_file} but the MCP entry was not, "
+                        "so the Hermes install is PARTIAL; re-run after fixing "
+                        "the file"))
+                # ⛔ NO CREDENTIAL WAS WRITTEN ON THIS PATH (no `--api-key`, or a key
+                # already in force), so the sentence above would name a secret that
+                # does not exist and point the user at `~/.hermes/.env`. The two
+                # arms differ in what they must REPORT, not just in what they did.
                 return MergeResult(actions=tuple(actions), refusal=(
-                    f"{path} could not be written ({exc}) — the credential was "
-                    f"written to {env_file} but the MCP entry was not, so the "
-                    "Hermes install is PARTIAL; re-run after fixing the file"))
+                    f"{path} could not be written ({exc}) — nothing was written "
+                    f"to {env_file} and the MCP entry is missing; re-run after "
+                    "fixing the file"))
             actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
 
     if dry_run and api_key is not None and not write_env:

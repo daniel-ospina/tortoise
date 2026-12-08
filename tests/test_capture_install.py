@@ -6408,10 +6408,18 @@ def test_cli_install_claude_uninstall_discloses_the_live_capture_seam(cli):
 
 def test_install_uninstall_help_does_not_overpromise(cli):
     """`tortoise install --help` must not describe `--uninstall` as removing
-    "the hook registration" — the capture seam survives it.
+    "the hook registration", and must not claim the capture seam always survives.
 
-    Mutation: revert the help string to "Remove the hook registration for the
-    harness" (the promise the live capture seam contradicts)."""
+    ⛔ The SECOND half is #15545's: the old string said the capture seam "is left
+    in place" without qualification, which is true for Pi and FALSE for Hermes —
+    whose `install hermes --uninstall` removes the plugin as well as the entry, by
+    design (there is no separate Hermes capture switch). A user reading the shared
+    help before uninstalling was told their capture seam survived a command that
+    deletes it. The help now names the split.
+
+    Mutation: revert either string — the bare "Remove the hook registration for
+    the harness" promise, or the unqualified "the capture seam is left in place".
+    """
     run, _root, _home = cli
 
     r = run("install", "--help")
@@ -6419,7 +6427,10 @@ def test_install_uninstall_help_does_not_overpromise(cli):
     assert r.returncode == 0, r.stderr
     # argparse wraps help to the terminal width — compare unwrapped text.
     help_text = " ".join(r.stdout.split())
-    assert "capture seam is left in place" in help_text, help_text
+    assert "What happens to the CAPTURE seam is per harness" in help_text, help_text
+    assert "Pi keeps its capture hook" in help_text, help_text
+    assert "removes both the plugin and the `mcp_servers.tortoise` entry" in help_text, help_text
+    assert "the capture seam is left in place" not in help_text, help_text
     assert "Remove the hook registration for the harness" not in help_text, (
         help_text)
 

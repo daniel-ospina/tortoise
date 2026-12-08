@@ -699,6 +699,21 @@ def test_a_failed_config_write_reports_the_credential_that_did_land(tmp_path):
                for a in result.actions), result.actions
     assert (config.parent / ".env").exists(), "the credential write is the one that landed"
 
+    # ⛔ THE OTHER ARM: with NO key there is no credential write, and the sentence
+    # must not name one — it sent the user to an `~/.hermes/.env` that does not
+    # exist. `record on --harness hermes` reaches exactly this path (it calls the
+    # merger with no `api_key`).
+    secret = config.parent / ".env"
+    secret.unlink()
+    config.unlink()
+    config.symlink_to(tmp_path / "still-not-checked-out.yaml")
+    plain = hermes_config.install_mcp_entry()
+    assert plain.refusal, plain.refusal
+    assert "PARTIAL" not in plain.refusal, plain.refusal
+    assert "nothing was written" in plain.refusal, plain.refusal
+    assert plain.actions == (), plain.actions
+    assert not secret.exists(), "nothing may be written on the no-key path"
+
 
 def test_a_non_mapping_mcp_servers_is_a_refusal_not_a_traceback(tmp_path):
     """`mcp_servers: 5` / a list / a string parse fine and are not a mapping.

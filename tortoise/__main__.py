@@ -8729,6 +8729,13 @@ def _install_read_hook_impl(args) -> int:
                     api_key=getattr(args, "api_key", None))
                 for line in entry.actions:
                     print(line)
+                # #15545: this arm exists BECAUSE the entry is the half that fails
+                # hardest when absent — so a refusal from it is the one sentence the
+                # user must read. Dropping it (the brother of the #10241
+                # short-circuit: printing the actions but not the error) told the
+                # user the tool surface was missing and never why.
+                if entry.refusal:
+                    print(entry.refusal, file=_sys.stderr)
                 return 1
             print(f"{'Updated' if ours else 'Installed'} {target_path} "
                   f"({label})")
@@ -19734,7 +19741,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Remove the per-turn read-hook (volunteer-turn.sh) registration "
              "for the harness — only registrations this installer wrote are "
              "removed (a user wrapper or a foreign hook is refused, not "
-             "deleted); the capture seam is left in place")
+             "deleted). What happens to the CAPTURE seam is per harness: Pi "
+             "keeps its capture hook (this verb only unregisters the read "
+             "hook), while Hermes has no separate capture switch, so its "
+             "`install hermes --uninstall` removes both the plugin and the "
+             "`mcp_servers.tortoise` entry")
     # #15545: Hermes' `mcp_servers` entry is written with `auth: oauth` (no
     # credential at all) unless the user hands the installer a key. When they
     # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a
