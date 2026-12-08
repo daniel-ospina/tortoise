@@ -11015,16 +11015,24 @@ function claimIntentInFlight() {
                                   )}
                                   <button type="button"
                                     className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
-                                    aria-pressed={Boolean(activeFamily && activeFamily.id === f.id)}
+                                    aria-pressed={picked.length > 0}
+                                    aria-expanded={Boolean(activeFamily && activeFamily.id === f.id)}
                                     aria-describedby={seen ? `harness-seen-family-${f.id}` : undefined}
-                                    /* ⛔ #14907 wave 3: `aria-pressed` on a family row says "this
-                                       family is REVEALED" (the visual `.active`), not "one of its
-                                       leaves is ticked" — those are different facts, and a
-                                       single-surface family (Cursor / Pi / ChatGPT) has no
-                                       surface row to carry the second one. `data-picked` is that
-                                       fact for the journeys that clear the checklist
-                                       (`_untick_all_harnesses`); it is a test hook, not an
-                                       accessibility claim, so it is not an aria attribute. */
+                                    /* ⛔ #14907 wave 3: this row carries TWO facts and each has its
+                                       own ARIA state — collapsing them is how the last two rounds
+                                       broke something.
+                                         * `aria-pressed` = HAS A TICKED LEAF. For a
+                                           single-surface family (Cursor / Pi / ChatGPT) this row is
+                                           the toggle itself, so pressed is the only signal
+                                           assistive tech has that the leaf is picked. Pointing it at
+                                           "revealed" made a second click read as no change.
+                                         * `aria-expanded` = THIS FAMILY'S SURFACES ARE SHOWING
+                                           (the visual `.active`). That is a disclosure state, which
+                                           is what `aria-expanded` is for; it used to ride
+                                           `aria-pressed`, where it displaced the toggle state.
+                                       `data-picked` stays as the same fact for the journeys that
+                                       clear the checklist: a test may not depend on which of the
+                                       two a11y attributes carries it. */
                                     data-picked={picked.length > 0 ? 'true' : undefined}
                                     onClick={() => {
                                       setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')

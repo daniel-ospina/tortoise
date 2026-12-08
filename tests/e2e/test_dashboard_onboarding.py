@@ -448,11 +448,15 @@ def _untick_all_harnesses(page: Page) -> None:
     clicking the family row (its click both reveals and toggles). A multi-surface
     family's row only reveals, so it is left alone.
 
-    ⛔ #14907 wave 3: the "is it ticked?" signal is `data-picked` on the FAMILY row,
-    NOT `aria-pressed` — that attribute now says "this family is revealed", which is
-    a different fact (and the one the visual `.active` state means). Using it here
-    made a picked single-surface family read as unticked, so the loop clicked it
-    forever: toggle off → row re-reads as unpressed → toggle on."""
+    ⛔ #14907 wave 3: the "is it ticked?" signal used here is `data-picked` on the
+    FAMILY row, deliberately NOT an ARIA attribute. The row carries two facts and
+    `main.jsx` gives each its own state (`aria-pressed` = a leaf of this family is
+    ticked, `aria-expanded` = its surfaces are showing), but a journey that clears a
+    checklist must not become the reason one of them can never be re-pointed — and
+    the round that read "revealed" off `aria-pressed` did exactly this: a picked
+    single-surface family read as unticked, so the loop clicked it forever
+    (toggle off → row re-reads as unpressed → toggle on). A surface row's tick IS
+    `aria-pressed`, because that button selects and does nothing else."""
     for _ in range(20):  # bounded: at most one click per ticked leaf
         pressed_surface = page.locator('.harness-surface[aria-pressed="true"]')
         if pressed_surface.count():
