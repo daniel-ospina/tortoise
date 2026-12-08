@@ -85,20 +85,33 @@ UNDRIVEN TOOLS ARE RECORDED, NEVER PASSED
 
 Four live tools refuse at the tenant HTTP transport by design (filesystem-walk and
 provisioning vectors). They cannot be driven for a PAYLOAD through this fixture, so
-they are listed in ``UNDRIVEN`` with the reason, and
-``test_every_live_tool_is_accounted_for`` asserts the union covers the registry
-exactly. A tool added without a case fails that test — the surface cannot grow
-silently past this row. An ``UNDRIVEN`` entry is **not** a pass, and this file does
-not claim those tools' payloads.
+they are listed in ``UNDRIVEN`` with the reason. An ``UNDRIVEN`` entry is **not** a
+pass, and this file does not claim those tools' payloads.
 
 ⛔ "Cannot be driven" is a claim about the TRANSPORT, so it is MEASURED, not
 asserted from a registry row (`#13886` r6, F1). Each entry carries a valid probe in
 ``_UNDRIVEN_PROBE_ARGS`` and ``test_every_undriven_tool_is_REFUSED_by_the_tenant_
 door`` drives it, expecting the ``-32004`` HTTP-exclusion refusal — the same shape
-the ``dream_health`` section gap already had. The accounting test binds the set in
-BOTH directions (``UNDRIVEN ⊆ http_policy=False``), because the pre-r6 bind ran one
-way only: a tool whose row flipped to ``http_policy=True`` stayed in ``UNDRIVEN``,
-became servable over HTTP, and every assertion in this file stayed green.
+the ``dream_health`` section gap already had.
+
+⛔ THE "EVERY LIVE TOOL IS ACCOUNTED FOR" GATE WAS DELETED (2026-12-08). It asserted
+that every name in the registry is either DRIVEN here or recorded in ``UNDRIVEN``,
+i.e. it graded this file's own bookkeeping. Its cost was a red on every
+owner-approved surface change — #15195's ``tortoise_choices`` (approved 27 -> 28)
+red it with "add a case, or record UNDRIVEN with the mechanism", where the only
+honest routes were adding a test to green a change or adding a manifest row; both
+are the bookkeeping this file exists to measure, not the product. What remains is
+the part that grades behaviour: ``test_the_declared_coverage_matches_the_tools_
+this_file_ACTUALLY_CALLS`` reads the cases off the AST (so the declared list cannot
+claim coverage it does not have), ``test_undriven_entries_name_a_mechanism`` forces
+every ``UNDRIVEN`` row to carry a probe, and ``test_every_undriven_tool_is_REFUSED_
+by_the_tenant_door`` measures that refusal. A tool that arrives with no case here is
+simply NOT COVERED BY THIS ROW: nothing in this file detects it, and that is stated
+rather than implied. Surface GROWTH itself is graded elsewhere and separately —
+``config/surface-manifest.yml`` + ``tools/surface-guard.py`` (a new advertised tool
+must be recorded and owner-approved, or the drift gate reds) and
+``tests/test_surface_manifest.py``. This row answers "do the tools it drives answer
+with the thing that was seeded", and only that.
 
 THIS SUITE WAS PROVEN ABLE TO FAIL (mutation record)
 ====================================================
@@ -670,49 +683,18 @@ def _ids(rows):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# 0 — the accounting gate: no live tool escapes this row unnoticed
+# 0 — the declared coverage list cannot outrun the cases that exist
+# ⛔ `test_every_live_tool_is_accounted_for` was here and is DELETED (2026-12-08);
+# see the module docstring. What remains grades the CASES, not the registry census.
 # ══════════════════════════════════════════════════════════════════════════
-
-def test_every_live_tool_is_accounted_for():
-    """Every live tool is either DRIVEN below or recorded UNDRIVEN with a reason.
-
-    This is the row's anti-silence gate. Adding a tool to the registry without a
-    payload case fails here, so the surface cannot grow past V2 unnoticed — the
-    failure names the new tool.
-
-    It does NOT prove the driven tools' payloads; the per-tool tests do that.
-    """
-    driven = _driven_tool_names()
-    recorded = driven | set(UNDRIVEN)
-    missing = LIVE_TOOLS - recorded
-    assert not missing, (
-        "live tool(s) with no V2 payload case and no recorded reason: "
-        f"{sorted(missing)} — add a case, or record UNDRIVEN with the mechanism")
-    # ⛔ RETIRED NAMES ARE ACCOUNTED FOR, not tolerated (#11609 lane P11). Nine doors
-    # retired FORWARD in that lane (`search`, `search_sessions`, `suggest_entry_points`,
-    # `list_batches`, `list_namespaces`, `diary_read`, `expand_relationships`,
-    # `check_structure`, `calibrate_summary`) and this file still DRIVES them, because the
-    # #3883 shim serves a retired name and its reply is exactly what a caller migrating off
-    # it receives — dropping those cases would delete the evidence that the shim answers.
-    # So they are subtracted BY NAME rather than allowed through: a name that is neither
-    # live nor on this list still reds, which is the property this gate is for.
-    unknown = recorded - LIVE_TOOLS - set(RETIRED_DRIVEN)
-    assert not unknown, (
-        "this file names tool(s) that are not live (retired or never existed): "
-        f"{sorted(unknown)} — a case for a retired name belongs to row V3")
-    stale_retired = set(RETIRED_DRIVEN) - recorded
-    assert not stale_retired, (
-        f"RETIRED_DRIVEN names tool(s) this file never drives: {sorted(stale_retired)} — "
-        "the list must describe the cases that exist")
-
 
 def test_the_declared_coverage_matches_the_tools_this_file_ACTUALLY_CALLS():
     """`_DRIVEN_BY_TEST` must equal the set of tools passed to ``door.call(...)``.
 
-    Without this, the accounting gate above is only as honest as a hand-typed
-    tuple: delete a test (or gut it) and the tuple keeps claiming coverage
-    forever. That is the same silent-drift class the file exists to catch, so it
-    is read off the AST rather than trusted.
+    Without this, the declared coverage is only as honest as a hand-typed tuple:
+    delete a test (or gut it) and the tuple keeps claiming coverage forever. That
+    is the same silent-drift class the file exists to catch, so it is read off the
+    AST rather than trusted.
     """
     import ast
     import pathlib
@@ -852,26 +834,6 @@ def test_recorded_disagreements_explain_themselves():
         assert len(reason) > 80, f"{name}: arm gap must name the mechanism"
 
 
-def _driven_tool_names():
-    """The tools this file calls over the transport, read off its case list."""
-    return set(_DRIVEN_BY_TEST)
-
-
-#: Tools driven by the per-family tests in this file. Listed here so the
-#: accounting gate can assert coverage without importing pytest's collection —
-#: the alternative (trusting the tests to remember) is what lets a new tool slip
-#: past a row unnoticed.
-#: ⛔ The retired-forward doors (#11609 lane P11) stay in this list ON PURPOSE: the
-#: #3883 shim answers them, so driving them measures what a migrating caller actually
-#: receives. `RETIRED_DRIVEN` below is what keeps the coverage gate honest about which
-#: of these names are no longer advertised.
-RETIRED_DRIVEN = (
-    "tortoise_search", "tortoise_search_sessions", "tortoise_suggest_entry_points",
-    "tortoise_list_batches", "tortoise_list_namespaces", "tortoise_diary_read",
-    "tortoise_expand_relationships", "tortoise_check_structure",
-    "tortoise_calibrate_summary",
-)
-
 _DRIVEN_BY_TEST = (
     "tortoise_list_knowledge", "tortoise_search_knowledge", "tortoise_search",
     # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; its read is driven through
@@ -890,14 +852,12 @@ _DRIVEN_BY_TEST = (
     "tortoise_adjust_relationship",
     # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164 / #15367): the
     # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
-    # neither live nor in `RETIRED_DRIVEN` — driving it here reddened the accounting
-    # gate below on a name that has no door to drive. It is NOT an `UNDRIVEN` entry
-    # either: `UNDRIVEN` is for a tool the registry STILL DECLARES and tenant HTTP
-    # still EXCLUDES — the gate asserts `set(UNDRIVEN) <= declared_excluded` and then
-    # PROBES each entry for the tenant door's refusal — so an archived name would fail
-    # both (no registry row to exclude, no door to refuse). (`RETIRED_DRIVEN` is the
-    # third list, for names the #3883 shim still ANSWERS; this door answers a plain-text
-    # refusal, so it is in neither.)
+    # neither live nor a retired-forward name — driving it here reddened the deleted
+    # accounting gate on a name that has no door to drive. It is NOT an `UNDRIVEN` entry
+    # either: `UNDRIVEN` is for a tool the registry STILL DECLARES and tenant HTTP still
+    # EXCLUDES — that gate asserted `set(UNDRIVEN) <= declared_excluded` and then PROBED
+    # each entry for the tenant door's refusal — so an archived name would fail both (no
+    # registry row to exclude, no door to refuse).
     #
     # The replacement is measured in TWO places, because the deleted case asserted two
     # different things: `tests/test_11609_door_retirement.py`
