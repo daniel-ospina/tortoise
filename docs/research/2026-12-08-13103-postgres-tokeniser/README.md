@@ -115,8 +115,8 @@ labels, then the call sites of `_tortoise_fts_query` / `run_fts_query` / `_fts_r
 `limit` exists) and a bare list of numbers has already been wrong twice. **It is not a proof of
 exhaustiveness:** a new FTS read path added later, or one this pass missed, is not covered by it.
 
-⛔ **`:Source` is prose**, the distribution most likely to move under a scorer change, and the leg
-#125/#3518 exists to keep findable.
+⛔ **`:Source` is prose**, the distribution most likely to move under a scorer change, and it is the
+leg #125/#3518 exists to keep findable.
 
 ### 0.1 What this run clears, and what it does not
 
@@ -132,12 +132,12 @@ surface, and it shows no detectable cost.
 
 **It does not clear the other four labels.** The widths the point legs read are Point-only:
 
-* `_resolve_subgraph_seed` passes `entity_type="point"` explicitly at `limit=5` (reached from the
+- `_resolve_subgraph_seed` passes `entity_type="point"` explicitly at `limit=5` (reached from the
   registered MCP tool `tortoise_recall(mode="subgraph")`);
-* `_tortoise_fts_query`'s `entity_type` **default is `"point"`**, and so is `tortoise_search`'s — so the
+- `_tortoise_fts_query`'s `entity_type` **default is `"point"`**, and so is `tortoise_search`'s — so the
   width-10 "search surface" is a **Point** surface *unless the caller passes another `entity_type`*, which
   is exactly how `subject` / `source` / `document` are reached;
-* the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes — which is why
+- the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes — which is why
   the point leg is listed at 40, not 3 — and the review pool reads at `limit=200`.
 
 ⇒ **What must still be measured before an index is dropped — as a RULE, because the width set is
@@ -263,35 +263,35 @@ to build an arm for is now the shipped path.*
 
 **Other declared residuals — stated, not hidden:**
 
-* **Index-time tokenisation is not fully controlled.** The graph leg writes through the real projection;
+- **Index-time tokenisation is not fully controlled.** The graph leg writes through the real projection;
   the Postgres table is flat `(id, name)`. Both are queried by name, so the compared surface is the same,
   but they are different stores.
-* **`pg/native` is not deployable as-is.** It hands the store a sanitised raw string, not the term list
+- **`pg/native` is not deployable as-is.** It hands the store a sanitised raw string, not the term list
   the product builds. It is the ceiling.
-* **The corpus is a sample of strings captures contain, not a census of `:Object` rows** — same declared
+- **The corpus is a sample of strings captures contain, not a census of `:Object` rows** — same declared
   limit as `#11901`. Pinned and reproducible, not representative.
-* **One box, one run.** M3 committed a second independent run (`artifact-repeat.json`) because a
+- **One box, one run.** M3 committed a second independent run (`artifact-repeat.json`) because a
   re-index window can book a present name as a miss; this lane reproduces four independently-committed
   numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
   says so instead of pretending to a repeat it did not run.
-* **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
+- **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
   pg_search BM25 both weight a term by its inverse document frequency, which is a function of the document
   count — so the **k ≥ 13 identity** (and the k=3 non-significance) and the k=4–6 gaps are figures **at N = 300**, while M4's motivating graph is
   **20k → 90k nodes**. Low materiality for a name-identity lookup (the target is usually the only document
   holding every term), which is why it is declared here rather than treated as a blocker.
-* **Four of the five fulltext labels are not modelled at all, at ANY width** — §0/§0.1. The width-3
+- **Four of the five fulltext labels are not modelled at all, at ANY width** — §0/§0.1. The width-3
   `object` leg is this corpus's surface and is cleared; the same index drop also removes FTS over
   `_FULLTEXT_INDEX_LABEL_FIELDS` = `Point`, `Event`, `Subject`, `Object`, `Source`. §0's per-label table gives
   each one's widths **as formulas**, because the set is open-ended (a caller-supplied `limit` exists) and a
   bare list of numbers was wrong twice. ⛔ **For those labels NOTHING is covered — not even widths ≥15:**
   the k ≥ 13 convergence that bounds wider Object widths is an `:Object` fact and does not transfer across
   labels. **This list is not claimed exhaustive** either — a new FTS read path added later is not covered.
-* **The 4–6 band is significant on this surface** (full population −2.67 / −2.67 / −2.00, p = 0.039 /
+- **The 4–6 band is significant on this surface** (full population −2.67 / −2.67 / −2.00, p = 0.039 /
   0.021 / 0.031; tokens-controlled −4.57 / −4.57 / −3.43, same p's) — and those are the pages the seed
   resolver consumes, even though no arm here models the `:Point` label it reads. Carried as an **open
   residual**, not dismissed. ⛔ **Not "the width-5 gap":** pages 4 and 6 are significant too, and an earlier
   cut that singled out 5 understated the residual it exists to flag.
-* **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
+- **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
   passes (`native_switch_independence.identical_rank_maps_across_both_passes = true`), which is the
   self-check that it never calls `production_terms`.
 
@@ -386,13 +386,13 @@ about the **instance block** on restore, not query latency.
 
 ## 5. What this does NOT measure
 
-* **The restore block itself.** M4 owns that: bystander worst ping **358.9 ms → 1535.2 ms**
+- **The restore block itself.** M4 owns that: bystander worst ping **358.9 ms → 1535.2 ms**
   (20k → 90k nodes) with the index kept, **10.6 ms → 41.2 ms** dropped. Quoted here as context from the
   committed logs, not re-run.
-* **Whether the index should move.** Not this lane's call (§0). What this run does settle is that the
+- **Whether the index should move.** Not this lane's call (§0). What this run does settle is that the
   **one live path whose surface it models — the width-3 `object` leg, the capture-time noun prior — shows
   no detectable cost**; the four other fulltext labels that same drop removes do not.
-* **A production graph.** Nothing here touched one: the FalkorDB target is this worktree's own private
+- **A production graph.** Nothing here touched one: the FalkorDB target is this worktree's own private
   lane container (`tools/test_lane.py`, `fdb-lane-643b66df89`, port 16391, throwaway `m4q_*` graphs);
   Postgres is a local `paradedb/paradedb:0.26.6-pg16` on 127.0.0.1:16550. ⛔ The `arm_falkordb` count
   assertion is **stale/contaminated-graph detection that runs AFTER the population write** — all 300
@@ -400,10 +400,10 @@ about the **instance block** on restore, not query latency.
   refuses before the **query sweep**, never before the writes. What actually keeps this off a production
   target is the freshly minted throwaway graph name (`m4q_{stamp}_{on|off}`) on this worktree's own private
   lane container, not the guard.
-* **`pg_search` at any other version.** 0.26.6 on PostgreSQL 16.15, the same pair M3 pinned. A
+- **`pg_search` at any other version.** 0.26.6 on PostgreSQL 16.15, the same pair M3 pinned. A
   different version could change the default tokeniser, which would change §2 — so the version is part
   of the result.
-* **Any product change.** No tokeniser change, no index change, no new test, no new gate.
+- **Any product change.** No tokeniser change, no index change, no new test, no new gate.
 
 ---
 
