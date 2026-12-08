@@ -752,8 +752,8 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
         "#14907: the last page carries exactly ONE control (the copy) — the owner rejected the rest"
     # and none of the deleted reporting
     done_text = done.inner_text()
-    for gone in ("We haven't seen", "GitHub was not connected", "Finish connecting",
-                 "Open Setup guide", "Go to dashboard"):
+    for gone in ("We haven't seen", "GitHub was not connected", "Back to sources",
+                 "Finish connecting", "Open Setup guide", "Go to dashboard"):
         assert gone not in done_text, f"#14907 wave 3 deleted this from the last page: {gone!r}"
     # The only exit is the header's ("Open my dashboard →") — the done step's own
     # "Go to dashboard" / "Open Setup guide" buttons were owner-rejected.
@@ -2548,6 +2548,29 @@ def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -
     _walk_to_connect(page)
     expect(page.locator(".harness-connect-status")).to_contain_text(
         "Success. Claude Code just called Tortoise.", timeout=10_000)
+
+    # …and it refuses a leaf the product cannot OBSERVE. Claude Web has no recorder
+    # and no per-harness evidence key can ever exist for it (the OAuth attribution
+    # is the next wave), so a line here would say "We haven't seen Claude Web call
+    # Tortoise yet" to every working connector, permanently, beside a Re-check that
+    # re-reads a projection in which that key cannot appear. The chosen arm is
+    # SILENCE — the same population the advance warning is scoped to — so the group
+    # renders its procedure and no status line at all.
+    _seed_cookie(page, "u-w3-strip-teach-human")
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True})
+    _walk_to_connect(page)
+    _pick_only(page, "Claude", "Claude Web")
+    expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
+    assert page.locator(".harness-connect-status").count() == 0, \
+        "#14907: a teach-human leaf gets no status line — nothing could ever " \
+        "contradict an observation claim there"
+    assert page.get_by_role("button", name="Re-check connection").count() == 0, \
+        "#14907: and no Re-check — it could only re-read a projection in which that " \
+        "harness's key cannot appear"
+    assert "We haven't seen Claude Web" not in page.locator("body").inner_text(), \
+        "#14907: the strip must never claim a connector we cannot observe is unseen"
 
 
 def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None:

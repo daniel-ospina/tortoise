@@ -6811,8 +6811,9 @@ function claimIntentInFlight() {
   // the product can actually observe (`HARNESS_RECORDER`), which is also the
   // only population the diagnostic prompt can help: its questions are "the
   // server entry, the key, or the restart", none of which a cloud connector
-  // has. The STATUS STRIP (below) still states the plain fact for every leaf,
-  // because a status line that is merely uninformative is not an interruption.
+  // has. The STATUS STRIP (below) is scoped to the SAME population, for the same
+  // reason: for a leaf nothing can observe, a line could only ever assert an
+  // absence the projection cannot express.
   async function wizardHarnessContinue() {
     setWizardConnectBusy(true)
     // Best-effort, matching every other refreshOnboarding call site: it only
@@ -6843,14 +6844,19 @@ function claimIntentInFlight() {
     // missing data, which is the exact rule the status strip two screens later
     // states (and `recordingStateKnown` next door already honours). Advance
     // silently: the warning is only meaningful over data we actually read.
-    if (!latest) {
+    // ⛔ AND THE GRAPH-DOWN ARM IS THE SAME ARM: the server serves the literal
+    // `status: 'unavailable'` for a projection it could not read (graph down),
+    // which is a projection we did not read — so it must not turn into "we have
+    // not seen it" either.
+    const read = latest && latest.status !== 'unavailable' ? latest : null
+    if (!read) {
       setWizardPaused(false)
       setWizardStep(3)
       return
     }
     const unseen = selected
       .filter((h) => Boolean(HARNESS_RECORDER[h]))
-      .filter((h) => !harnessConnectionEvidence(latest, h))
+      .filter((h) => !harnessConnectionEvidence(read, h))
     if (unseen.length > 0) {
       // #2392 a11y: remember what had focus BEFORE the dialog opens, so dismissing
       // it returns the user there — not to <body>. Captured here because this is
@@ -10211,8 +10217,19 @@ function claimIntentInFlight() {
                               that happens before the projection is read mounts
                               nothing: `{onboarding && …}` refuses to state a
                               connection fact we have not read. */}
-        {/* the status strip: per-harness, so it lives INSIDE the group */}
-        {onboarding && (
+        {/* the status strip: per-harness, so it lives INSIDE the group.
+            ⛔ AND IT RENDERS ONLY FOR A LEAF THE PRODUCT CAN OBSERVE
+            (`HARNESS_RECORDER`) — the same population the advance warning is
+            scoped to. For the three teach-human leaves (Claude Desktop, Claude
+            Web, ChatGPT) `harnessConnectionEvidence` is false by construction
+            (no recorder seam; their OAuth attribution is the next wave), so a
+            line here would print "We haven't seen Claude Web call Tortoise yet"
+            to EVERY working connector, permanently — an absence the projection
+            cannot express, beside a Re-check that re-reads a key nothing ever
+            writes. Silence invents no observation, so that is the arm. The
+            wording (and why "just called" is the owner's copy over a PAST
+            observation) lives in `connectionObservation.js`. */}
+        {onboarding && HARNESS_RECORDER[leaf] && (
                                 <div className="harness-connect-status">
                                   <div role="status">
                                     <p className="wizard-caption">
@@ -10221,25 +10238,10 @@ function claimIntentInFlight() {
                                         : harnessNotSeenLine(displayName)}
                                     </p>
                                   </div>
-                                  {/* ⛔ code-review P2: the strip (a status line) is
-                                      per-leaf, but the CONTROL is only meaningful
-                                      for a leaf the product can observe. For
-                                      `claude-desktop` / `claude-web` / `chatgpt`
-                                      `harnessConnectionEvidence` is false by
-                                      construction (no recorder seam; DECISION 12
-                                      line 43 stages their OAuth attribution for the
-                                      next wave), so Re-check re-read a key nothing
-                                      ever writes — a button that cannot change its
-                                      own line. Render it only where a recorder
-                                      exists; the LINE still states the plain fact for
-                                      every leaf, because a status sentence is not an
-                                      interruption. */}
-                                  {HARNESS_RECORDER[leaf] && (
-                                    <button type="button" className="ghost small"
-                                      onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
-                                      {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
-                                    </button>
-                                  )}
+                                  <button type="button" className="ghost small"
+                                    onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
+                                    {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
+                                  </button>
                                 </div>
         )}
       </>

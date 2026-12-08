@@ -507,17 +507,23 @@ test('#14907 w3: no projection read means NO warning — advance silently', asyn
   // "we haven't seen Claude Code call Tortoise yet" about EVERY advance: a claim
   // about the user's machine drawn from our own missing data. Advancing silently
   // is the only honest outcome over data we never read.
-  const env = environment({
-    harnessConnectionEvidence: realEvidence,
-    onboarding: null,
-    onboardingLatestRef: { current: null },
-    refreshOnboarding: async () => ({ applied: false, superseded: false }),
-  })
-  await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
-  assert.deepEqual(env.warnCalls, [],
-    'an unread projection must not be reported as "nothing observed" — that is a claim ' +
-    'about the user drawn from our own missing data')
-  assert.deepEqual(env.stepCalls, [3], 'it advances')
+  //
+  // ⛔ AND THE GRAPH-DOWN ARM IS THE SAME ARM: the server answers
+  // `status: 'unavailable'` for a projection it could not read, so it is a
+  // projection we did not read either — the same false claim, one shape further in.
+  for (const unread of [null, { status: 'unavailable' }]) {
+    const env = environment({
+      harnessConnectionEvidence: realEvidence,
+      onboarding: null,
+      onboardingLatestRef: { current: unread },
+      refreshOnboarding: async () => ({ applied: false, superseded: false }),
+    })
+    await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+    assert.deepEqual(env.warnCalls, [],
+      `an unread projection (${JSON.stringify(unread)}) must not be reported as "nothing `
+      + 'observed" — that is a claim about the user drawn from our own missing data')
+    assert.deepEqual(env.stepCalls, [3], 'it advances')
+  }
 })
 
 test('#14907 w3: a leaf this product cannot observe is not warned about', async () => {

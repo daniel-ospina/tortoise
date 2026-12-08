@@ -605,6 +605,11 @@ test('#14907 w3: the done step is the success screen and holds NO navigation', (
     'the success screen must not navigate back into the setup steps — it is the exit')
   assert.doesNotMatch(branch, /GitHub was not connected/,
     'a data source must never be reported on a page that is not about it')
+  // …and neither may the affordance that sentence carried. Pinned HERE as its own
+  // absence rather than left to the `!githubConnected` gate below: a re-typed
+  // "Back to sources" beside any other condition would pass that gate.
+  assert.doesNotMatch(branch, /Back to sources/,
+    'the way back to the sources belongs to the connection report, which is gone')
   assert.doesNotMatch(branch, /!githubConnected/,
     'the incomplete-setup variant is gone with its sentence')
   // …and the page really is the success screen: the owner's prompt, and one

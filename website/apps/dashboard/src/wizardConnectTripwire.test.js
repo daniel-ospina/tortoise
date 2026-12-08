@@ -1168,6 +1168,7 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
     /Tortoise is capturing your agent's sessions/,  // the capture claim
     /Head back to /,                       // the harness hand-back
     /GitHub was not connected/,            // a data source reported off-surface
+    /Back to sources/,                     // …and the affordance that sentence carried
     /Open Setup guide/,                    // owner-rejected control
     /Go to dashboard/,                     // owner-rejected control
     /← Go back to the setup steps/,        // the way back is gone with the state
@@ -1356,8 +1357,6 @@ test('#3428/#2937: the build-fork done body names no harness and asserts nothing
     'the endpoint is named instead, so the sentence is true with or without a key')
   assert.doesNotMatch(done, /Settings \u2192 Setup guide\), and it shows up here on its own/,
     'the build remedy must not name a surface that can never render harness setup')
-  assert.equal((done.match(/knownHarnessName\(wizardHarness\)/g) || []).length, 0,
-    'only the self-fork arms name a harness — the build branch must not')
   // review cycle 6 (item 1): the stall notice renders on THIS screen too, so the
   // build arm's standing promise must be keyed on the stall flag exactly as the
   // self arm's is. MUTATION: restoring the unkeyed "...and it shows up here on

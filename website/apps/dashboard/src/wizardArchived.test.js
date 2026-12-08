@@ -1742,6 +1742,10 @@ const COPY_READ_CENSUS = Object.freeze({
   // round): its population argument is gone — it runs while the PICKER is on screen
   // and is bounded by an in-flight guard, a backoff and a cap — so the read that
   // was the fifth belongs to the warning's filter and the block-4 derivation only.
+  // ⛔ and the STRIP's own gate is recorder-scoped, not just its Re-check control:
+  // on the three teach-human leaves the LINE was the false claim ("we haven't seen
+  // Claude Web call Tortoise yet", permanently, about a connector that works), so
+  // that gate moved to the whole strip and replaces the control's.
   HARNESS_RECORDER: [5, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
@@ -1761,11 +1765,13 @@ const COPY_READ_CENSUS = Object.freeze({
   // one harness is ticked.
   harnessDisplayName: [3, 0],
   harnessFamilyOf: [1, 0],
-  // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports: its
-  // only two readers were the done page's harness-name derivations
-  // (`doneHarnessName`, `doneHarnessHeadingName`), and that page names no harness
-  // at all now — it is a success screen (DECISION 12/13). The per-harness NAME
-  // lives on in the harness step's status strip, which does not need this helper.
+  // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports, and the
+  // code-review P2 DELETED the export itself: its only two readers were the done
+  // page's harness-name derivations (`doneHarnessName`, `doneHarnessHeadingName`),
+  // and that page names no harness at all now — it is a success screen
+  // (DECISION 12/13). The per-harness NAME lives on in the harness step's status
+  // strip, which reads `harnessDisplayName` and never needed the null-returning
+  // variant. An export nothing renders is a claim waiting for its next reader.
   //
   // #14907 wave 3 ADDS the two prompts the wizard now hands over as data:
   // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the

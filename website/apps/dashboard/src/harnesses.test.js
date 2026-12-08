@@ -26,7 +26,7 @@ import {
   SKILLS_LIST,
   CAPTURE_OPT_IN_ENV, CAPTURE_OPT_IN_LINE, CLAUDE_WEB_FILING, HARNESS_CAPTURE_REQUIRES_OPT_IN,
   HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
-  harnessDisplayName, knownHarnessName,
+  harnessDisplayName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
   HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
@@ -179,15 +179,6 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(preferredSurface(cursor, 'pi'), 'cursor')
   assert.equal(harnessDisplayName('codexDesktop'), 'Codex Desktop')
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
-  // #3428 (lane B3, review cycle 1 P2-1): `knownHarnessName` is the user-facing
-  // lookup — a KNOWN leaf (including the HARNESS_EXTRA_NAMES-only Codex
-  // Desktop) resolves, and an unknown id returns null so the CALLER owns the
-  // neutral fallback (unlike harnessDisplayName, which falls back to the raw
-  // id and would leak "codexDesktop" into the sentence).
-  assert.equal(knownHarnessName('codexDesktop'), 'Codex Desktop')
-  assert.equal(knownHarnessName('claude-desktop'), 'Claude Desktop')
-  assert.equal(knownHarnessName('pi'), 'Pi')
-  assert.equal(knownHarnessName('not-a-harness'), null)
 })
 
 // ── #2936: the copy-attribution vocabulary bridge ──────────────────────────

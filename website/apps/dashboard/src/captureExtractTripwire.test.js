@@ -296,10 +296,17 @@ test('#14907 w3: the status strip names the harness, prints nothing before a pic
   // with a per-harness status STRIP under the numbered blocks, so the claims below
   // are re-derived rather than relaxed:
   //
-  //   (1) it renders only when there is a SUBJECT and a READ — a harness is picked
-  //       (`wizardHarness`) and the projection has arrived (`onboarding`). Printing
-  //       "we haven't seen X call Tortoise" over an unread projection would be a
-  //       claim about the user's machine drawn from our own missing data.
+  //   (1) it renders only when there is a SUBJECT, a READ and an OBSERVABLE
+  //       harness — a harness is ticked (the group exists), the projection has
+  //       arrived (`onboarding`), and the leaf has a recorder
+  //       (`HARNESS_RECORDER[leaf]`). Printing "we haven't seen X call Tortoise"
+  //       over an unread projection would be a claim about the user's machine
+  //       drawn from our own missing data; printing it for a teach-human leaf
+  //       would make the SAME false claim permanently, because no per-harness
+  //       evidence key can exist for one until the OAuth attribution wave — which
+  //       is why the chosen arm for those three is SILENCE, with no Re-check to
+  //       re-read a projection in which their key cannot appear. (The advance
+  //       warning is scoped to the same population, for the same reason.)
   //   (2) it carries the Re-check control, which re-reads the server (the only
   //       source the projection has) and cannot race the advance (shared busy flag).
   //   (3) ⚠️ "just called" IS now the shipped wording — the owner's copy (DECISION
@@ -315,13 +322,16 @@ test('#14907 w3: the status strip names the harness, prints nothing before a pic
   // The control's own opening tag: the label comes after `onClick`/`disabled`, so
   // the window runs from just before the label back over its attributes.
   const afterStrip = mainJsx.slice(recheckAt - 400, recheckAt + 100)
-  // (1) both gates, in the strip's own opening condition
+  // (1) ALL THREE gates, in the strip's own opening condition
   // #14907 wave 3: the strip lives INSIDE a group (one per ticked harness), so the
   // "a pick exists" half is the group map itself — a group exists only for a ticked
-  // leaf. The remaining gate is the READ: nothing prints over an unread projection.
-  assert.match(mainJsx.slice(Math.max(0, stripStart - 200), stripStart),
-    /\{onboarding && \(/,
-    'the strip requires a READ — nothing prints over an unread projection')
+  // leaf. The remaining gates are the READ (nothing prints over an unread
+  // projection) and the RECORDER (nothing prints a claim no evidence can ever
+  // contradict).
+  assert.match(mainJsx.slice(Math.max(0, stripStart - 300), stripStart),
+    /\{onboarding && HARNESS_RECORDER\[leaf\] && \(/,
+    'the strip requires a READ and a RECORDER — no line over an unread projection, '
+    + 'and none for a leaf the product cannot observe (the teach-human leaves)')
   assert.match(mainJsx, /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>/,
     'and it only exists inside a group, i.e. for a ticked harness — no pick, no group, no strip')
   // ⛔ code-review P2: the text pin above cannot FAIL for the reason it names —
