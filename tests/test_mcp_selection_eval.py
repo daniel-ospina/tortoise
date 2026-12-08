@@ -311,6 +311,30 @@ def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     bad_none = no_manual.check()
     assert any("vacuously empty" in b for b in bad_none), (
         f"a surface with no ⛔ manual left the vacuity arm silent: {bad_none}")
-    # It is the ONLY issue, so the arm isolates: stripping the manuals is not the same event
-    # as `shorten()` failing, and a guard that reported both would not say which happened.
-    assert len(bad_none) == 1, f"the vacuity arm did not isolate: {bad_none}"
+    # It ISOLATES: stripping the manuals is not the same event as `shorten()` failing, so none
+    # of the three projection-arm messages may fire. ⛔ Asserted as "no projection-arm message",
+    # NOT as a global message count: a count of 1 held only incidentally — the four non-manual
+    # doors still shrank via `Returns {…}`, and a copy edit dropping those shapes would have
+    # made this a test about description copy that repairs by relaxing the number (#15595
+    # review cycle 4).
+    for other_arm in ("left the ⛔ manual in place", "removes nothing from any door",
+                      "barely shrinks the doors it treats"):
+        assert not any(other_arm in b for b in bad_none), (
+            f"the vacuity arm did not isolate — {other_arm!r} fired too: {bad_none}")
+
+    # 5. A FULLY AUTHORED short file means `build_catalogue` never calls `shorten()`, so the
+    #    projection's vacuity has no bearing on that run and must not refuse it. Measured
+    #    before this: a complete authored file on a zero-manual surface exited 1 with no table
+    #    (#15595 review cycle 4). Pinned here because it is the eval's stated end state —
+    #    `--short-file` is where lane E1's authored descriptions enter.
+    all_authored = _module()
+    stripped_all = {n: all_authored._MANUAL.split(d, maxsplit=1)[0].rstrip()
+                    for n, d in all_authored.live_descriptions().items()}
+    monkeypatch.setattr(all_authored, "live_descriptions", lambda: dict(stripped_all))
+    authored = {n: "authored short text" for n in stripped_all}
+    assert all_authored.check(24, authored) == [], (
+        "a fully authored short file was refused because the PROJECTION it does not use has no "
+        f"manual to cut: {all_authored.check(24, authored)}")
+    # ...and the projection's arms are still live for the doors it does resolve, so scoping did
+    # not switch them off wholesale.
+    assert all_authored.check(24, {}), "a zero-manual surface passed once NO file was authored"
