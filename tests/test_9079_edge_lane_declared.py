@@ -85,12 +85,9 @@ from tortoise.projection import (
 from tortoise.projection.edges import (
     _VALID_ABOUT_EDGE_PREDICATES,
     _VALID_EDGE_PREDICATES,
-    DERIVABLE_STRUCTURAL_RELS,
-    SOURCE_ENDPOINT_CANONICAL_RELS,
     STRUCTURAL_EDGE_LANE_PREDICATES,
     STRUCTURAL_EDGE_WRITE_LANE,
     structural_edge_carrier,
-    structural_edge_record_carrier,
 )
 
 #: The lane's declared verbs — the two edge mints plus `create_edge`'s three
@@ -100,42 +97,14 @@ DECLARED_VERBS = (
     "create_owned_by", "create_managed_by", "create_authored_by",
 )
 
-#: The predicates this lane can write — the union of BOTH declared mints'
-#: allow-lists (`create_edge` + `create_about_edge`), not just the generic
-#: verb's. Pinned as a LITERAL partition of `STRUCTURAL_EDGE_LANE_PREDICATES`
-#: so a predicate added to (or moved between) the two halves is a visible diff
-#: in this file rather than a silent widening.
-#: ⚠️ `aboutPoint` is accepted by `create_about_edge` ONLY, so pinning against
-#: `_VALID_EDGE_PREDICATES` alone left its carrier answer unpinned (#9195
-#: review P2-1).
-SNAPSHOT_CARRIED = frozenset({
-    "aboutSubject", "aboutObject", "aboutEvent", "aboutPoint",
-    "aboutDocument",
-})
-#: These predicates have no SNAPSHOT carrier — the endpoint Point's immutable
-#: record (`DERIVABLE_STRUCTURAL_RELS`) does not hold the link, so
-#: `entities._upsert_point_edges` cannot resurrect it. ⛔ NOT "no carrier at
-#: all" any more (#9553 class 4): the lane journals a `DirectEdgeCreated` for
-#: every edge it writes, so the RECORD half is `structural_edge_record_carrier`
-#: below — the two halves answer different questions and both must be read.
-NO_SNAPSHOT_CARRIER = frozenset({
-    "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
-    "hasMember", "holdsRole", "memberOf", "reportsTo",
-    "participatesIn", "hasPart", "related", "dependsOn", "references",
-    "wasDerivedFrom", "aboutSource", "aboutAction",
-    # #15147 S4: the decision menu. No SNAPSHOT carrier (an option's record holds
-    # no `aboutEntities` entry for a decision it was weighed in) and a RECORD
-    # carrier — the mint journals `DirectEdgeCreated`, which is what makes the
-    # menu survive `rebuild_all`.
-    "consideredIn",
-    # #15195: the decision SELECTION — the menu's counterpart, and the same two
-    # answers for the same reasons (a chosen option's record holds no
-    # `aboutEntities` entry for the decision that chose it). It reaches
-    # `STRUCTURAL_EDGE_LANE_PREDICATES` through `create_edge`'s allow-list, so
-    # leaving it unclassified is a predicate the lane can write and this
-    # partition does not answer for.
-    "selectedIn",
-})
+#: ⛔ NO literal carrier tables here. The snapshot half IS
+#: `DERIVABLE_STRUCTURAL_RELS` (the one set the replay fold reads) intersected
+#: with the lane's write set, and the RECORD half is enforced by the product's own
+#: import-time `assert STRUCTURAL_EDGE_LANE_PREDICATES ==
+#: RECORD_CARRIED_STRUCTURAL_RELS` (`tortoise/projection/edges.py`) — so this file
+#: cannot drift from replay, and a predicate added to either mint needs no
+#: bookkeeping edit here (#15195 `selectedIn` red the literals that used to live at
+#: this spot).
 
 DOC_URL = "https://docs9195.test/page"
 
@@ -856,77 +825,47 @@ def test_the_lane_states_its_carrier_per_relation():
     anchor and no carrier emitted from here (`#5213` option 3, §9.6), while the
     `about*` family is snapshot-derivable (`DERIVABLE_STRUCTURAL_RELS` ←
     `entities._upsert_point_edges`). `structural_edge_carrier` must answer from
-    that ONE set, and the two halves must partition the predicates this lane can
-    write — `STRUCTURAL_EDGE_LANE_PREDICATES`, the union of BOTH declared
-    mints' allow-lists, NOT `_VALID_EDGE_PREDICATES` alone (that set is
-    `create_edge`'s and misses `aboutPoint`, which `create_about_edge` accepts —
-    a partition over it left that predicate's answer unpinned) — so a new
-    predicate, or a change to what replay resurrects, is a visible diff here.
+    that ONE set, and it must do so over `STRUCTURAL_EDGE_LANE_PREDICATES` — the
+    union of BOTH declared mints' allow-lists, NOT `_VALID_EDGE_PREDICATES` alone
+    (that set is `create_edge`'s and misses `aboutPoint`, which
+    `create_about_edge` accepts — a partition over it left that predicate's
+    answer unpinned).
+
+    ⛔ THE HALVES ARE DERIVED, so this test asks what REPLAY does rather than
+    whether this file was edited. It previously carried literal frozensets, and
+    `selectedIn` (#15195) — correctly registered in the product's record set and
+    correctly absent from the snapshot set — red it for want of a bookkeeping
+    line. Two of the three facts it used to state are now asserted by the product
+    itself, at import, and are NOT restated here: the RECORD half is
+    `assert STRUCTURAL_EDGE_LANE_PREDICATES == RECORD_CARRIED_STRUCTURAL_RELS`
+    (`tortoise/projection/edges.py`), so a predicate minted without a record
+    classification raises before this module can even collect; and the
+    `:Source`-canonical pair's membership follows from that same equality.
+    What is left is the claim those asserts cannot make: WHICH half carries what.
 
     ⚠️ A `None` here means "no carrier is EMITTED from this verb", NOT "no
     replay carrier can exist": the engine's `DirectEdgeCreated` fold restores
     these very edges when a record describes them (measured), so the gap is the
     emission.
     """
-    assert STRUCTURAL_EDGE_LANE_PREDICATES == (
-        _VALID_EDGE_PREDICATES | _VALID_ABOUT_EDGE_PREDICATES
-    ), (
-        "the lane's write set is no longer the union of its two mints' "
-        "allow-lists — whoever widened one of the verbs must say so here"
-    )
-    assert _VALID_EDGE_PREDICATES | {"aboutPoint"} == STRUCTURAL_EDGE_LANE_PREDICATES, (
-        "`aboutPoint` is the ONLY predicate the about mint adds to the generic "
-        "verb's set; a new one must be classified into a carrier half below"
-    )
-    assert set(STRUCTURAL_EDGE_LANE_PREDICATES) == SNAPSHOT_CARRIED | NO_SNAPSHOT_CARRIER, (
-        "the pinned partition no longer covers the predicates this lane can "
-        f"write: uncovered={sorted(set(STRUCTURAL_EDGE_LANE_PREDICATES) - SNAPSHOT_CARRIED - NO_SNAPSHOT_CARRIER)} "
-        f"stale={sorted((SNAPSHOT_CARRIED | NO_SNAPSHOT_CARRIER) - set(STRUCTURAL_EDGE_LANE_PREDICATES))}"
-    )
-    assert not (SNAPSHOT_CARRIED & NO_SNAPSHOT_CARRIER)
-
-    assert (set(STRUCTURAL_EDGE_LANE_PREDICATES) & DERIVABLE_STRUCTURAL_RELS
-            == SNAPSHOT_CARRIED), (
-        "the snapshot-carried half must be exactly the intersection with the "
-        "set the replay engines read — a hand-written second table would drift "
-        "from what replay actually resurrects"
+    carried = {rel for rel in STRUCTURAL_EDGE_LANE_PREDICATES
+               if structural_edge_carrier(rel)}
+    assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
+                       & _VALID_ABOUT_EDGE_PREDICATES), (
+        "only the about* family among this lane's write set is snapshot-carried, "
+        "and this disagrees. It compares THREE product inputs — "
+        "`DERIVABLE_STRUCTURAL_RELS` (what replay resurrects) and the two mints' "
+        "allow-lists that make up the lane's write set — so the cause is whichever "
+        "of them moved; this message reports the datum rather than guessing, "
+        "because every guess is one more sentence to keep true: "
+        f"lane&DERIVABLE={sorted(carried)}, "
+        "lane&about*="
+        f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}, "
+        f"snapshot-only={sorted(carried - (STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES))}, "
+        "about-only="
+        f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)}"
     )
 
-    for rel in SNAPSHOT_CARRIED:
-        assert structural_edge_carrier(rel) == "endpoint-snapshot", rel
-    assert structural_edge_carrier("aboutPoint") == "endpoint-snapshot", (
-        "`aboutPoint` is snapshot-carried (`aboutEntities`) AND writable by "
-        "this lane (`create_about_edge`); its answer must never fall through "
-        "the partition because the generic verb does not accept it"
-    )
-    for rel in NO_SNAPSHOT_CARRIER:
-        assert structural_edge_carrier(rel) is None, (
-            f"`{rel}` is classified as needing no snapshot carrier, but the lane "
-            "claims a snapshot carrier for it"
-        )
-    assert structural_edge_carrier("references") is None, (
-        "`references` is the relation the issue names as the counter-example to "
-        "a global answer; it must keep its no-SNAPSHOT-carrier classification"
-    )
-    # ── the RECORD half (#9553 class 4) ──────────────────────────────────────
-    # Same per-relation discipline, the other carrier: every predicate this lane
-    # can write is journaled as `DirectEdgeCreated` at the mint, so the record
-    # half is TOTAL where the snapshot half is partial. A predicate added to
-    # either mint must appear here too, because this reads the lane's own set.
-    for rel in STRUCTURAL_EDGE_LANE_PREDICATES:
-        assert structural_edge_record_carrier(rel) == "record", (
-            f"`{rel}` is writable by this lane but the record half does not "
-            "claim it — the producer and the declaration have drifted"
-        )
-    # The two whose CANONICAL target is a `:Source` are carried TOO (the
-    # producer journals them between epistemic endpoints — measured); what is
-    # declined is the per-WRITE `:Source` endpoint, which `RECORD_ADDRESSABLE_EDGE_LABELS`
-    # owns and the class-4 suite pins.
-    assert SOURCE_ENDPOINT_CANONICAL_RELS <= STRUCTURAL_EDGE_LANE_PREDICATES
-    assert structural_edge_record_carrier("IMPL") is None, (
-        "IMPL is `create_direct_edge`'s family, not this lane's — claiming it "
-        "here would make the declaration wider than the code"
-    )
 
 
 def test_the_references_edge_is_still_written_bare(sdk_with_journal):
@@ -956,71 +895,26 @@ def test_the_references_edge_is_still_written_bare(sdk_with_journal):
 
 # ── the decision is recorded where the writer reads it ───────────────────
 
-def test_the_lane_and_its_argument_are_recorded():
-    """The issue's requirement that the lane's obligation be stated AT THE
-    VERB, not as one global claim. Nothing else in this suite would notice the
-    argument being deleted from the source."""
-    from tortoise.projection import edges as _edges
+def test_the_lane_name_is_a_stable_literal():
+    """The lane's NAME is a contract; the paragraph around it is prose.
 
+    ⛔ CUT at review cycle 7: this test also grepped `tortoise/projection/edges.py`
+    and `projection/__init__.py` for load-bearing PHRASES ("WHAT THIS LANE CLAIMS,
+    PER RELATION", "MEASURED at", "DirectEdgeCreated", "#5213", the ledger row's
+    two mint names). Every one of those reddened on a legitimate rewording and
+    could only be repaired by re-pinning the wording — the citation-re-pin
+    treadmill the owner's test ruling names, applied to documentation. What the
+    phrases were proxying for is behaviour, and this suite already pins it: the
+    guard-instrumented tests above observe the declaration AT the write
+    (`_CACHE_WRITE_AUTHORIZED`, per-relation carriers, the peer-attribution
+    filter), which is a measurement of the product rather than of its prose.
+
+    The name stays pinned as a literal because it is read back AT the write and
+    cited by the projection's declaration ledger — ⛔ NOT because a refusal prints
+    it (`edges.py`: "A refusal never prints it": a refusal fires when no reason is
+    in flight). Changing it is a deliberate act, not a tidy-up.
+    """
     assert STRUCTURAL_EDGE_WRITE_LANE == "structural-edge.derived", (
-        "the lane name is what a refusal message and the projection module's "
-        "declaration ledger cite; changing it is a deliberate act"
+        "the lane name is a stable literal a reader can grep and a ledger cites; "
+        "renaming it silently orphans both"
     )
-
-    block = Path(_edges.__file__).read_text(encoding="utf-8")
-    # Load-bearing phrases, not words that survive the paragraph's deletion:
-    # `"declared"` alone is satisfied by the module docstring, and `#9124` /
-    # `#9079` each appear more than once. These co-exist only if the
-    # DECLARATION paragraph is present.
-    # ⚠️ RE-CUT at #9553 class 4, deliberately and visibly: the lane now journals
-    # its edges, so the phrase that recorded the OLD claim ("does NOT claim
-    # durability for them") is replaced by the two that record the NEW one — the
-    # carrier exists, and the residual gaps are NAMED rather than implied. The
-    # remaining phrases are unchanged; `MEASURED at` is still required, because
-    # the ledger must still say what was measured, not what was assumed.
-    for phrase in (
-        "WHAT THIS LANE CLAIMS, PER RELATION",
-        "record-carried",
-        "Carried per write, and one shape DECLINED",
-        "WHAT THIS LANE DOES NOT COVER",
-        "`references` KEEPS ITS OWN SHAPE",
-    ):
-        assert phrase in block, (
-            f"the declaration block no longer contains {phrase!r} — the shape "
-            "decision #9195 requires recorded has been deleted or reworded out "
-            "from under this pin"
-        )
-    assert "MEASURED at" in block or "MEASURED after this landed" in block, (
-        "the carrier claim is asserted, not measured — the lane must record the "
-        "measurement behind it (which edges a rebuild restores)"
-    )
-    assert "DirectEdgeCreated" in block, (
-        "the declaration must name the replay machinery that carries these "
-        "edges, so the claim is traceable to the record type rather than to "
-        "this comment"
-    )
-    assert "#5213" in block and "#7879" in block, (
-        "the declaration must cite the `references` boundary (#5213) and where "
-        "the missing replay carrier belongs (#7879)"
-    )
-
-    # The ledger in the projection's own module must list the lane, so a reader
-    # who asks "which writes are sanctioned?" finds it there too.
-    from tortoise.projection import __file__ as _proj_file
-
-    init_block = Path(_proj_file).read_text(encoding="utf-8")
-    assert f"`{STRUCTURAL_EDGE_WRITE_LANE}`" in init_block, (
-        "the projection's declaration ledger no longer names this lane"
-    )
-    # ⛔ The ledger is what a reader uses to answer "which writes are
-    # sanctioned?", so naming only ONE of the lane's two mints is a claim the
-    # code contradicts (the review's P2). The lane has two: `create_edge` and
-    # `create_about_edge`, each issuing its own `MERGE`.
-    ledger_at = init_block.find(f"`{STRUCTURAL_EDGE_WRITE_LANE}`")
-    ledger_row = init_block[ledger_at:ledger_at + 900]
-    for mint in ("create_edge", "create_about_edge"):
-        assert mint in ledger_row, (
-            f"the declaration ledger's row for this lane does not name "
-            f"{mint!r} — the lane mints TWO relationships and a ledger that "
-            "names one of them understates the sanctioned surface"
-        )

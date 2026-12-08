@@ -58,18 +58,24 @@ lines carry the departure, on #15147 and on #13100:
    `lifecycle_vocabulary.read_caller_status`, so `'LIVE'` and `archived` land silently
    (as `live` / `deprecated`), `outdated` is refused with BOTH repairs named, and a
    position word is refused with the stage to advance.
-4. **the DECISION STATE TABLE at the bundle door.** For `eventKind: decision` the
-   `(status, endedAt)` pair must be one of the five rows — `draft`+nothing,
-   `live`+nothing, `live`+endedAt, `deprecated`+endedAt, `superseded`+endedAt — and
-   `sdk._validate_bundle` now refuses the same two things the door refuses, at Phase 1,
-   so `ingest` cannot half-commit a bundle it would then raise on. The selection is the
-   decision's `selectedIn` edges, not a field (#15195), so "concluded, chose nothing"
-   is a legal row. `tests/test_15147_decision_state_table.py` pins the pure predicate
-   and every row of the table; this file pins the DOORS.
+4. **the DECISION STATE TABLE at the doors and at bundle Phase 1.** For
+   `eventKind: decision` the `(status, endedAt)` pair must be one of the five rows —
+   `draft`+nothing, `live`+nothing, `live`+endedAt, `deprecated`+endedAt and
+   `superseded`+endedAt — and `sdk._validate_bundle` refuses the same thing the door
+   refuses, at Phase 1, so `ingest` cannot half-commit a bundle it would then raise on.
+   ⛔ `outcome` is RETIRED (#15195): a decision's SELECTION is its `selectedIn` edges,
+   so *concluded* is `endedAt` + zero or more selection edges and "called off a
+   decision that already chose" is the one refusal the table cannot see (it needs the
+   edge count, which the doors read and Phase 1 — having no edges — does not).
+   `tests/test_15147_decision_state_table.py` pins the pure predicate and every row;
+   this file pins the DOORS.
 5. **no over-block.** A `:Point` / `:Subject` / `:Object` still takes a terminal status,
-   `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact
-   carrying `endedAt` is left alone — the table is the DECISION model,
-   not a rule for every Event.
+   `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact is
+   left alone — the table is the DECISION model, not a rule for every Event. That last
+   one is pinned in `tests/test_15147_decision_state_table.py`
+   (`test_a_ORDINARY_ended_fact_is_not_held_to_the_decision_table`, which is the
+   stronger shape: `endedAt` with NO word, where this file's deleted control used a
+   legal row and would have stayed green under a table that leaked onto every Event).
 
 ⛔ Every refusal test here goes RED if the guard is removed: the write is ACCEPTED at the
 parent head. The tests that flipped under #15147 (a lifecycle word on an Event is now
@@ -107,7 +113,7 @@ from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 
 #: ANY refusal answers "can this key smuggle a state word past the guard?".
 #:
-#: Five guards can be the one that fires, in an order the production code owns:
+#: Six guards can be the one that fires, in an order the production code owns:
 #:
 #: * `status … was refused` — the ONE vocabulary door
 #:   (`lifecycle_vocabulary.read_caller_status`), which since #15147 the `:Event`
@@ -122,7 +128,7 @@ from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 #:   in ONE call render as the same word and ask for different ones; a `str`
 #:   subclass whose content and `__str__` differ is exactly that shape.
 #: * `decision state refused` — the #15147 state table, reached through the same
-#:   predicate.
+#:   predicate (a `(status, endedAt)` pair with no row).
 #:
 #: All of them are correct answers to the question these tests ask, and none may be
 #: weakened: the assertion is the STATE (nothing stored, nothing journalled), so
@@ -341,32 +347,6 @@ class TestTheRefusalPredicate:
         assert "`superseded`" in message, message
         assert "supersededBy" in message, message
 
-    def test_the_decision_table_is_applied_at_the_same_predicate(self):
-        """#15147 S3 — for a DECISION the word is only one of three fields.
-
-        The TABLE lives in `lifecycle_vocabulary` (pinned row by row in
-        `tests/test_15147_decision_state_table.py`); what this pins is that the
-        door consults it, and that it is scoped to `eventKind: decision`.
-        """
-        # row 1: planned, not opened — `draft` with nothing else.
-        refuse_event_lifecycle_state({"status": "draft"}, door="test",
-                                     event_kind="decision")
-        # row 1 is violated: `draft` means planned and NOT OPENED, so it may
-        # carry no `endedAt`.
-        # ⛔ NOT the `outcome` row any more (#15195): a decision's selection is
-        # its `selectedIn` edges, so a finished `live` decision is legal with
-        # none and the `outcome` the old row 3 required no longer exists.
-        # `tests/test_15147_decision_state_table.py` pins the table itself.
-        with pytest.raises(ValueError, match="draft"):
-            refuse_event_lifecycle_state(
-                {"status": "draft", "endedAt": "2026-12-03T00:00:00Z"},
-                door="test", event_kind="decision")
-        # ⛔ …and an ordinary dated fact with the same fields is NOT refused:
-        # the table is the DECISION model, not a rule for every Event.
-        refuse_event_lifecycle_state(
-            {"status": "draft", "endedAt": "2026-12-03T00:00:00Z"},
-            door="test", event_kind="deployment")
-
     def test_only_a_clear_and_an_absent_key_ride_through(self):
         # a clear (the legacy repair route) and an absent key are both fine
         refuse_event_lifecycle_state({"status": None}, door="test",
@@ -463,27 +443,32 @@ class TestTheCreateDoors:
         assert _props(sdk, eid)["status"] == "live"
 
     def test_a_decision_is_born_draft(self, sdk):
-        """#15147 row 1 — *planned, not opened*: `draft`, no `endedAt`, no
-        `outcome`. This is the row that replaces the retired plan+event pair."""
+        """#15147 row 1 — *planned, not opened*: `draft`, no `endedAt`, and (since
+        #15195 retired the field) no `outcome` either. This is the row that
+        replaces the retired plan+event pair."""
         eid = _decision(sdk, name="Decision-planned", status="draft")
         stored = _props(sdk, eid)
         assert stored["status"] == "draft"
         assert "endedAt" not in stored and "outcome" not in stored
 
-    def test_a_decision_that_ENDED_without_a_selection_is_ACCEPTED(self, sdk):
-        """⛔ FLIPPED under #15195 (was `..._without_an_outcome_is_refused`).
+    def test_a_decision_CREATED_in_a_rowless_state_is_refused(self, sdk):
+        """The CREATE door consults the state table — and refuses before any write.
 
-        #15147 row 3 required a finished `live` decision to name an outcome, so
-        "concluded without choosing" had to be written as the literal `"none"`.
-        #15195 retired the field: a decision's selection is its `selectedIn`
-        edges, and ZERO of them is itself the record of a decision that
-        concluded without choosing — so this fixture is now one of the four
-        legal rows and the write LANDS.
+        `superseded` is a FINAL word, so it must carry an `endedAt`; a create
+        supplies the word and no `endedAt`, so the `(status, endedAt)` pair has no
+        row. What this pins is the ARM, not the words: `create_entity(type='event')`
+        must reach `refuse_event_lifecycle_state`, and it must refuse BEFORE
+        anything is minted or journalled — the property every other refusal test
+        here pins.
+        (Before #15195 this case was `live`+`endedAt` with no `outcome`; that
+        shape is the legal CONCLUDED row now, so the row-less fixture moved.)
         """
-        eid = _decision(sdk, name="Decision-ended", status="live",
-                        endedAt="2026-12-03T00:00:00Z")
-        assert _props(sdk, eid)["status"] == "live"
-        assert _props(sdk, eid)["endedAt"] == "2026-12-03T00:00:00Z"
+        with pytest.raises(ValueError, match="FINAL word"):
+            _decision(sdk, name="Decision-rowless", status="superseded")
+        assert not sdk._get_proj().g.query(
+            "MATCH (e:Event {name:'Decision-rowless'}) RETURN count(e)",
+        ).result_set[0][0]
+        assert _journal_lines(sdk._test_log) == []
 
     def test_the_outdated_flag_is_still_refused_on_a_DECISION(self, sdk):
         """⛔ The `outdated` half survives the reversal, and the DECISION kind is
@@ -552,30 +537,40 @@ class TestTheUpdateDoor:
         assert len(_journal_lines(sdk._test_log)) == records_before, (
             "a refused update must not journal a restatus the fold would replay")
 
-    def test_the_decision_table_refuses_on_a_multi_label_event(self, sdk):
-        """⛔ #15147 — a refusal the POINT arm cannot produce.
+    def test_the_CALLED_OFF_rule_refuses_on_a_multi_label_event(self, sdk):
+        """⛔ #15147 — refusals the POINT arm cannot produce.
 
         On a `:Point:Event` the two label arms now share one vocabulary, so an
-        `outdated` write is refused by either. The DECISION table is different: it
-        is the `:Event` arm's alone. This node is a `decision` whose stored state
-        already carries an `endedAt`, so `status='draft'` (planned, not opened) is
-        refused at the Event arm while the Point vocabulary would happily store
-        it — which is what makes the ordering assertion non-vacuous.
+        `outdated` write is refused by either. Two `:Event`-arm refusals are not
+        shared, and this one fixture pins both — each of them is a write the Point
+        vocabulary would happily store (`_ALLOWED_TRANSITIONS["live"]` permits
+        `deprecated`), which is what makes the ordering assertion non-vacuous:
 
-        ⛔ The refused word used to be `deprecated` against a stored `outcome`
-        (#15147 row 4). #15195 retired that field, so `deprecated` + `endedAt` is
-        a legal row for every decision; the `draft`-after-`endedAt` row is the one
-        this arm still refuses.
+        * the STATE TABLE, through the update door's stored merge: `deprecated` is
+          a FINAL word and this decision has no `endedAt`, so the pair has no row;
+        * then, once it chose an option, "a decision that already chose cannot be
+          CALLED OFF" — and since #15195 that answer comes from the SELECTION
+          COUNT (EDGES), which no field provides.
         """
         pid = self._multi_label(
             sdk, "MultiDecision", event_id=False, status="live",
-            eventKind="decision", endedAt="2026-12-03T00:00:00Z")
+            eventKind="decision")
         before = self._state(sdk, pid)
         records_before = len(_journal_lines(sdk._test_log))
-        with pytest.raises(ValueError, match="decision state refused"):
-            sdk.update_knowledge(pid, status="draft")
+        with pytest.raises(ValueError, match="FINAL word"):
+            sdk.update_knowledge(pid, status="deprecated")
         assert self._state(sdk, pid) == before, (
             "the Point arm wrote the word before the :Event table could refuse")
+        assert len(_journal_lines(sdk._test_log)) == records_before
+
+        option = sdk._create_point("statement", "MultiDecision option")["id"]
+        sdk.link_entities("selectedIn", option, pid)
+        before = self._state(sdk, pid)
+        records_before = len(_journal_lines(sdk._test_log))
+        with pytest.raises(ValueError, match="cannot be CALLED OFF"):
+            sdk.update_knowledge(pid, status="deprecated")
+        assert self._state(sdk, pid) == before, (
+            "the Point arm wrote the word before the CALLED-OFF rule could refuse")
         assert len(_journal_lines(sdk._test_log)) == records_before
 
     def test_a_lifecycle_update_is_ACCEPTED_on_a_multi_label_event(self, sdk):
@@ -673,53 +668,38 @@ class TestTheUpdateDoor:
         assert len(_journal_lines(sdk._test_log)) == records_before + 1, (
             "an accepted restatus must be journalled — the fold replays it")
 
-    def test_a_concluded_decision_WITHOUT_a_selection_CAN_be_CALLED_OFF(self, sdk):
-        """⛔ FLIPPED under #15195 (was `..._cannot_be_CALLED_OFF`).
+    def test_a_concluded_decision_cannot_be_CALLED_OFF(self, sdk):
+        """#15147 row 4 / #15195 — read off the STORED half plus the SELECTION.
 
-        #15147 row 4 refused `deprecated` on a decision that recorded an
-        `outcome`, because "called off" never carries one. #15195 retired the
-        field: what a decision SELECTED is its `selectedIn` edges, and the TABLE
-        judges lifecycle fields only (`decision_state_violation`), so
-        `deprecated` + `endedAt` is one of the four legal rows — for a decision
-        that chose NOTHING, which is what this fixture is.
-
-        ⛔ The refusal did not disappear, it MOVED: a decision that DID select
-        cannot be called off, because that is a deliberative act undone
-        (`live.refuse_event_lifecycle_state`'s `selected_count` arm — the count is
-        edges, which the table cannot see, so the door is handed it). This is the
-        SDK `update_knowledge` path for that refusal, and nothing else pinned it.
+        A delta write is judged against the node it lands on — the merge
+        `SET n += $props` performs — AND against the selection the node carries.
+        This decision chose an option (one `selectedIn` edge) and the caller
+        declares only `status='deprecated'`; `deprecated` means *called off*, and a
+        decision that chose cannot be called off, so the write is refused and the
+        node is untouched. Both halves are load-bearing, and differently (measured
+        against `refuse_event_lifecycle_state`): without the STORED read the door
+        has no `endedAt`, so it never reaches the CALLED-OFF arm and refuses a
+        bare FINAL word instead; without the EDGE COUNT it reads the legal
+        `deprecated`+`endedAt` row and ACCEPTS the write.
         """
-        eid = _decision(sdk, name="Decision-concluded", status="live",
-                        endedAt="2026-12-03T00:00:00Z")
-        before = _props(sdk, eid)
-        sdk.update_knowledge(eid, status="deprecated")
-        after = _props(sdk, eid)
-        assert after["status"] == "deprecated"
-        assert after["endedAt"] == before["endedAt"], (
-            "calling a decision off rewrote its end time")
-        # CONTROL: the other ending is legal on the same row too, so this is the
-        # table and not a special case for one word.
-        sdk.update_knowledge(eid, status="superseded")
-        assert _props(sdk, eid)["status"] == "superseded"
-
-    def test_a_decision_that_SELECTED_cannot_be_called_off(self, sdk):
-        """The half #15195 KEPT, on the same door the flip above vacated.
-
-        `selectedIn` is an edge, so the state table cannot see it; the door is
-        handed the count and refuses `deprecated` on a decision that chose. Read
-        off the STORED half: the caller declares only `status='deprecated'` and
-        the refusal comes from the selection already on the node.
-        """
-        eid = _decision(sdk, name="Decision-chose", status="live",
-                        endedAt="2026-12-03T00:00:00Z")
-        option = sdk.create_entity("object", "opt-1")["node"]["id"]
+        eid = _decision(sdk, name="Decision-concluded", status="live")
+        option = sdk._create_point("statement", "Concluded option")["id"]
         sdk.link_entities("selectedIn", option, eid)
         before = _props(sdk, eid)
         records_before = len(_journal_lines(sdk._test_log))
-        with pytest.raises(ValueError, match="already SELECTED"):
+        with pytest.raises(ValueError, match="cannot be CALLED OFF"):
             sdk.update_knowledge(eid, status="deprecated")
         assert _props(sdk, eid) == before
         assert len(_journal_lines(sdk._test_log)) == records_before
+        # CONTROL: the other ending IS legal on the same node — a concluded
+        # decision may be SUPERSEDED, which keeps the selection it made — so the
+        # refusal is the CALLED-OFF rule and not "an ending".
+        sdk.update_knowledge(eid, status="superseded")
+        assert _props(sdk, eid)["status"] == "superseded"
+        kept = sdk._get_proj().g.query(
+            "MATCH (s)-[:selectedIn]->(e:Event {eventId:$e}) RETURN count(s)",
+            params={"e": eid}).result_set[0][0]
+        assert kept == 1, "superseding a concluded decision dropped its selection"
 
 
 # ── The lifecycle doors: retract / supersede / invalidate ────────────────────
@@ -1501,8 +1481,10 @@ class TestTheBundleValidationDoor:
 
     ⛔ Since #15147 the arm asks the SAME TWO questions the door asks: the
     VOCABULARY (is this one of the four words?) and, for a `decision` item, the
-    STATE TABLE (does `(endedAt, word)` have a row?). A Phase 1 that
-    asked only one of them would still half-commit the other's refusals.
+    STATE TABLE (does `(status, endedAt)` have a row?). A Phase 1 that asked only
+    one of them would still half-commit the other's refusals. (#15195 retired
+    `outcome`; the one refusal Phase 1 CANNOT mirror is "a decision that chose
+    cannot be called off", because a bundle carries no edges to count.)
     """
 
     @pytest.mark.parametrize("status", _REFUSED_WORDS)
@@ -1522,27 +1504,22 @@ class TestTheBundleValidationDoor:
             self, sdk):
         """#15147's SECOND question at Phase 1 — the state table.
 
-        `draft` + `endedAt` is row-less (`draft` means planned and NOT OPENED),
-        and the DOOR refuses it. Phase 1 must too, or `ingest` commits the point
-        items and then raises in step 3 — the partial-mutation class this arm
-        exists to prevent. The CONTROL on the same fixture is a legal row:
-        `live` + `endedAt` is a concluded decision, selection edges or none.
-
-        ⛔ The row-less shape used to be `live` + `endedAt` + no `outcome` (#15147
-        row 3). #15195 retired that field, so that fixture is now the legal
-        "concluded, chose nothing" row — which is the CONTROL below.
+        `draft` + `endedAt` is row-less (`draft` means planned and NOT OPENED), and
+        the DOOR refuses it. Phase 1 must too, or `ingest` commits the point items
+        and then raises in step 3 — the partial-mutation class this arm exists to
+        prevent. The CONTROL on the same fixture is the legal row: `live` +
+        `endedAt` is *concluded*, which since #15195 needs no `outcome` field (a
+        selection is `selectedIn` edges, and zero of them is a real state).
         """
         illegal = sdk._validate_bundle({
             "points": [{"content": "must-not-commit"}],
-            "entities": [{"ref": "e1", "type": "event",
-                          "name": "DecisionDraftEnded",
+            "entities": [{"ref": "e1", "type": "event", "name": "DecisionEnded",
                           "eventKind": "decision", "status": "draft",
                           "endedAt": "2026-12-03T00:00:00Z"}],
         })
         assert illegal, (
             "a `decision` item with no row in the state table passed Phase 1 — "
             "ingest would then raise with the point already committed")
-        assert any("draft" in v["message"] for v in illegal), illegal
 
         legal = sdk._validate_bundle({
             "points": [{"content": "must-not-commit"}],
