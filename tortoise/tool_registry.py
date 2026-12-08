@@ -2440,9 +2440,9 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 #: passes their question meets a refusal instead of an answer.
 SEARCH_SCOPE_HELP = (
     f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
-    f"(naming it stops a history-shaped question being routed, in `mode='hybrid'` "
-    f"— the only arm that routes); OMIT this parameter for the default read, which "
-    f"still routes one there; `{SCOPE_HISTORY}` = the ENDED point/object/subject "
+    f"(naming it stops a history-shaped question being routed); OMIT this parameter "
+    f"for the default read, which still routes one in `mode='hybrid'` — the only "
+    f"arm whose rows you receive; `{SCOPE_HISTORY}` = the ENDED point/object/subject "
     f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
     f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
     f"them. An unknown value is refused naming the set.")

@@ -32718,8 +32718,13 @@ class TortoiseSDK:
         # omit `query`") is a call the arm rejects. There the family refusal below is
         # the one-hop answer; here it must not be pre-empted.
         from .ended import FAMILIES as _ENDED_FAMILIES
+        # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `in` on a dict hashes
+        # its operand, so `entity_type=['point']` raised `TypeError: unhashable type` here
+        # and through the door became a refusal naming nothing — where `main` reached the
+        # arm's own `entity_type must be 'point', …` sentence. A non-str names no family.
         if (scope_word == SCOPE_HISTORY and query is not None
                 and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+                and isinstance(entity_type, str)
                 and entity_type in _ENDED_FAMILIES):
             raise ValueError(history_with_query_refusal())
         # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
@@ -32752,7 +32757,8 @@ class TortoiseSDK:
         if (include_retracted and scope_word == SCOPE_HISTORY
                 and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
             raise ValueError(include_retracted_conflict_refusal(
-                scope, history_served=entity_type in _ENDED_FAMILIES))
+                scope, history_served=(isinstance(entity_type, str)
+                                       and entity_type in _ENDED_FAMILIES)))
         if include_retracted:
             scope_word = SCOPE_ALL
         # ⛔ `SCOPE_CURRENT` IS NOT A REFUSABLE WORD (#15563 review, P2 — measured).
@@ -32986,8 +32992,16 @@ class TortoiseSDK:
             raise ValueError(
                 "search_knowledge(mode='issue_insight') requires title= (or "
                 "query=) — the insight is matched against a would-be issue")
+        # ⛔ `scope='current'` MUST REACH THIS ARM'S INNER SEARCH TOO (#15583 review, P1 —
+        # measured). `_issue_insight` runs a hybrid search of its own, so the state router
+        # fires there: a history-shaped title/body could be answered from the ENDED
+        # population and pass the relevance gate, i.e. a caller who named `current` to
+        # force a live read was served a RETRACTED claim as "prior knowledge" — the
+        # wrong-population class this whole parameter removes, and the reason the served
+        # help's "`current` = the live graph only" is true only when the flag is threaded.
         return self._issue_insight(
-            subject, body=body, repo=repo, limit=2 if limit is None else limit)
+            subject, body=body, repo=repo, limit=2 if limit is None else limit,
+            suppress_ended_route=_scope_given)
 
     #: The `kind=` values :meth:`list_knowledge` dispatches on.
     LIST_KNOWLEDGE_KINDS = (
@@ -47694,7 +47708,8 @@ class TortoiseSDK:
     _ISSUE_INSIGHT_TOKEN_RE = re.compile(r"[a-z0-9']+")
 
     def _issue_insight(self, title: str, body: str | None = None,
-                      repo: str | None = None, limit: int = 2) -> dict:
+                      repo: str | None = None, limit: int = 2,
+                      suppress_ended_route: bool = False) -> dict:
         """Return a compact 'there's more in the graph' insight for a would-be issue.
 
         Surface (b) of #1196: called by the creating agent at issue-creation time
@@ -47809,6 +47824,10 @@ class TortoiseSDK:
             pool_limit = max(limit * 5, 20)
             semantic_hits = self._tortoise_fts_query(
                 text, entity_type="point", limit=pool_limit,
+                # #15583 review P1: an explicit `scope='current'` on the door must not
+                # be routed to the ended population here either — a retracted claim
+                # passing this stage's relevance gate IS the wrong-population answer.
+                suppress_ended_route=suppress_ended_route,
                 _record_reads=False,  # #7983: a candidate pool
                 _valid_time_rerank=False,  # #8487: caller re-owns the order
                 _rerank_candidates=False,  # #12297: same re-owned order
@@ -49005,7 +49024,11 @@ class TortoiseSDK:
                 # (an Event has none — design §8). For any other family the
                 # question keeps the relevance read rather than being answered
                 # with a population that does not exist for it.
-                if entity_type not in _ENDED_FAMILIES:
+                # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — pre-existing here, measured:
+                # `entity_type=['point']` raised `TypeError: unhashable type` out of this
+                # router, so the caller never reached the arm's own `entity_type must be
+                # …` sentence. A non-str names no family.)
+                if not isinstance(entity_type, str) or entity_type not in _ENDED_FAMILIES:
                     if _state_question_out is not None:
                         # #14033: a shape DID fire and the family refusal below is what
                         # declined it. That is a different remedy from "no shape
@@ -49081,7 +49104,9 @@ class TortoiseSDK:
             # ⛔ IT SITS ABOVE THE KNOB REFUSAL because fixing the family is what makes
             # the knob question matter — and that sentence's remedy ("keep
             # `scope='history'`") is refused for a family the ended read does not serve.
-            if entity_type not in _SERVED_FAMILIES and _scope_word == SCOPE_HISTORY:
+            if (isinstance(entity_type, str)
+                    and entity_type not in _SERVED_FAMILIES
+                    and _scope_word == SCOPE_HISTORY):
                 from .state_intent import (
                     history_with_family_refusal as _family_refusal,
                 )
@@ -49102,7 +49127,11 @@ class TortoiseSDK:
             # call the read then rejects for the family anyway. Falling through is not a
             # silent drop: the arm below raises.
             from .ended import FAMILIES as _ENDED_FAMILIES
-            if _refused_ended and entity_type in _ENDED_FAMILIES:
+            # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured: `entity_type=['point']`
+            # raised `TypeError: unhashable type: 'list'` HERE, one block below the guard
+            # this round type-guarded — so the door funnelled a refusal naming nothing).
+            if (_refused_ended and isinstance(entity_type, str)
+                    and entity_type in _ENDED_FAMILIES):
                 # ⛔ NAME THE WORD THE CALLER PASSED (#15583 review, P1 — measured).
                 # `ended_scope` is an internal parameter, and `scope='history'` puts
                 # this refusal on a surface that does not expose it: a caller who sent

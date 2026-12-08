@@ -58,8 +58,9 @@ SDK's own read.
 ⛔ SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
  — an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. ⛔ A PARAMETER DOES FORCE IT: `scope='history'` ENUMERATES the ended records
-(omit `query`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
-ROWS either — this reply is the rows alone. It is NOT reported on every surface: the report rides the
+(omit `query` and any ranking knob, and use `entity_type='point'|'object'|'subject'`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
+ROWS either — the ROWS carry no such label; the reply may also carry the one-line `scope` NOTICE
+that the `scope` help describes. It is NOT reported on every surface: the report rides the
 HOSTED `GET /v1/search` response body — a SELF-HOST `/v1/search` runs the
 same ended read and answers with the rows alone, unreported — and the SDK's
 caller-owned state-question sink (a private keyword argument, so it is reachable

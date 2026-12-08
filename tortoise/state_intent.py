@@ -269,8 +269,9 @@ def history_with_family_refusal(entity_type: object,
         f"({', '.join(sorted(families))}) — not {entity_type!r}. An Event's ending is "
         f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator or a Source has "
         f"no ending here at all. Pass one of those `entity_type=` values "
-        f"(with `query` omitted — that population is enumerated, not searched), or "
-        f"ask a relevance question with `scope='{SCOPE_ALL}'`.")
+        f"(with `query` and any ranking knob omitted — that population is "
+        f"enumerated, not searched), or ask a relevance question with "
+        f"`scope='{SCOPE_ALL}'`.")
 
 
 def history_with_knobs_refusal(applied: list[str]) -> str:
@@ -325,8 +326,12 @@ def include_retracted_conflict_refusal(value: object,
     exists to remove. The guard itself must still fire there (dropping it would serve
     the `all` read silently), so the fix is the WORDING: one remedy, which always works.
     """
-    keep = (", or drop `include_retracted` and keep the scope you named"
-            if history_served else ".")
+    # ⛔ AND THE SECOND REMEDY NAMES EVERYTHING IT NEEDS (#15583 review, P2 — measured):
+    # `scope='history'` beside a RANKING KNOB is refused, so "keep the scope you named"
+    # alone lands the caller in that sentence — the same two-hop its sibling sentences
+    # were given their clause for.
+    keep = (", or drop `include_retracted` and keep the scope you named (with `query` "
+            "and any ranking knob removed)" if history_served else ".")
     return (
         f"conflicting populations: `include_retracted=True` is the deprecated "
         f"spelling of `scope='{SCOPE_ALL}'`, but `scope={value!r}` names a "
@@ -1423,8 +1428,9 @@ SDK's own read.
 \u26d4 SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
  \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. \u26d4 A PARAMETER DOES FORCE IT: `scope='history'` ENUMERATES the ended records
-(omit `query`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
-ROWS either \u2014 this reply is the rows alone. It is NOT reported on every surface: the report rides the
+(omit `query` and any ranking knob, and use `entity_type='point'|'object'|'subject'`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
+ROWS either \u2014 the ROWS carry no such label; the reply may also carry the one-line `scope` NOTICE
+that the `scope` help describes. It is NOT reported on every surface: the report rides the
 HOSTED `GET /v1/search` response body \u2014 a SELF-HOST `/v1/search` runs the
 same ended read and answers with the rows alone, unreported \u2014 and the SDK's
 caller-owned state-question sink (a private keyword argument, so it is reachable

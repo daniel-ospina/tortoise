@@ -8722,7 +8722,8 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # refuses a family with no lifecycle, so for `entity_type='event'` the note would
     # prescribe a call the read rejects. There is no silence to close on that path
     # either — the population does not exist for the family, so the relevance read is
-    # the only answer and the router's own `missed_route` report says so.
+    # the only answer. (The router's `missed_route` report exists but this door has no
+    # sink for it, so there is no remedy a note could offer that the read accepts.)
     # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
     # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
     # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and

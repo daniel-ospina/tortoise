@@ -3270,21 +3270,32 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
             f"mode={mode!r} now SERVES `scope='all'`, so this test's premise (the "
             f"notice prescribes a refused call) is gone: {refused.value}")
 
-    # ⛔ AND THE SERVED TEXT MUST SAY SO (#15583 review, P2 — measured): the router lives
-    # in `_tortoise_fts_query`, which only `hybrid` calls, so a claim that the default
-    # read "still routes one" is FALSE on every other arm — a caller reading the tool on
-    # `mode='entry_points'` was told the ended population answers when nothing routes.
-    # Both served sentences now name the arm; this assertion is what keeps them honest
-    # as the surface is edited, and it reddens if either loses the qualifier.
+    # ⛔ AND THE SERVED TEXT MUST SAY SO (#15583 review, P2 — measured): the router runs
+    # inside `_tortoise_fts_query`, which the text-reading arms all reach, but `hybrid` is
+    # the only arm whose ROWS a routed read is allowed to survive — `entry_points`
+    # routes and then drops every row, `issue_insight` gates them (`issue_insight_relevant`
+    # is token overlap, not a currency filter). So a bare claim that the default read
+    # "still routes one" promises ended rows on arms that deliver none, and this test's
+    # neighbours pin that reading.
+    #
+    # ⛔ SCOPED TO THE CLAUSE (#15583 review, P2, on a previous round): a whole-string
+    # `in` check passed while ONE of the two routing claims in the same help still named
+    # no arm, so each clause is asserted on its own.
     from tortoise.state_intent import ROUTING_POINTER
     from tortoise.tool_registry import SEARCH_SCOPE_HELP
 
-    for served_text, where in ((ROUTING_POINTER, "the door description"),
-                               (SEARCH_SCOPE_HELP, "the served `scope` help")):
-        assert "`mode='hybrid'`" in served_text, (
-            f"{where} states that the default read still routes without naming the ONE "
-            f"arm that runs the router, so the claim is false on every other mode: "
-            f"{served_text!r}")
+    for served_text, clause, where in (
+        (ROUTING_POINTER, "`mode='hybrid'` still routes a history",
+         "the door description's pointer"),
+        (SEARCH_SCOPE_HELP, "still routes one in `mode='hybrid'`",
+         "the `scope` help's OMIT clause"),
+        (SEARCH_SCOPE_HELP, "the only arm whose rows you receive",
+         "the `scope` help's arm claim"),
+    ):
+        assert clause in served_text, (
+            f"{where} states a routing claim without naming the arm whose rows it "
+            f"actually delivers, so the claim is false on every other mode — expected "
+            f"{clause!r} in {served_text!r}")
 
 
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
@@ -3799,6 +3810,77 @@ def test_suppression_does_not_hide_a_family_decline(monkeypatch):
         "the live graph, so there is nothing to report")
 
 
+def test_the_insight_arm_honours_a_named_current(monkeypatch):
+    """`current` must reach the INNER search of the arms that run one.
+
+    ⛔ `#15583` review, P1, measured through the live door: `mode='issue_insight'` with
+    `scope="current"` returned `data_points: [{"kind": "Claim", "content": "…withdrawn…"}]`
+    — an ended row offered as PRIOR KNOWLEDGE — because `_issue_insight` runs a hybrid
+    search of its own, the state router fired there, and the stage's relevance gate is
+    token overlap, not a currency filter. The served help says "`current` = the live
+    graph only", so a caller who names the word to force a live read was served the
+    population they asked to exclude, silently: the wrong-population class this whole
+    parameter removes.
+    """
+    import contextlib
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_CURRENT
+
+    class _Rows:
+        def __init__(self):
+            self.result_set = [[1]]
+
+    class _Graph:
+        def query(self, *a, **kw):
+            return _Rows()
+
+    class _Proj:
+        g = _Graph()
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._get_proj = lambda: _Proj()
+
+    def _inner_flag(scope):
+        got: dict = {}
+        sdk._tortoise_fts_query = lambda *a, **kw: got.update(kw) or []
+        # Downstream ranking needs a candidate shape this stub does not provide: what
+        # this test measures is whether the flag REACHES the inner read.
+        with contextlib.suppress(Exception):
+            sdk._issue_insight("has anything we relied on been withdrawn",
+                               suppress_ended_route=scope)
+        return got.get("suppress_ended_route")
+
+    assert _inner_flag(True) is True, (
+        "an explicit `scope='current'` did not reach `_issue_insight`'s inner search, "
+        "so the state router still ran there and an ENDED row could be served as prior "
+        "knowledge")
+    assert _inner_flag(False) is False, (
+        "an OMITTED `scope` suppressed the insight arm's inner route, which is the "
+        "default read's behaviour")
+
+    # …and the DOOR path forwards the word (the seam above `_issue_insight`).
+    seen: dict = {}
+
+    def _record(*a, **kw):
+        seen.update(kw)
+        return {}
+
+    sdk._issue_insight = _record
+    sdk.search_knowledge("has anything we relied on been withdrawn",
+                         mode="issue_insight")
+    assert seen.get("suppress_ended_route") is False, (
+        f"an omitted `scope` reached the insight arm as "
+        f"{seen.get('suppress_ended_route')!r}")
+    seen.clear()
+    sdk.search_knowledge("has anything we relied on been withdrawn",
+                         mode="issue_insight", scope=SCOPE_CURRENT)
+    assert seen.get("suppress_ended_route") is True, (
+        f"a named `scope='current'` reached the insight arm as "
+        f"{seen.get('suppress_ended_route')!r}, so its inner read routes the ended "
+        f"population")
+
+
 def test_a_non_string_entity_type_does_not_escape_the_door(monkeypatch):
     """A value the schema types as a string must not crash the tool body.
 
@@ -3821,6 +3903,26 @@ def test_a_non_string_entity_type_does_not_escape_the_door(monkeypatch):
     # is no population to report, and the SDK's own sentence is the answer.
     ms.tortoise_search_knowledge(query="has anything we relied on been withdrawn",
                                  entity_type=["point"])
+
+    # ⛔ AND WITH A `scope` WORD, WHICH IS THE SHAPE THAT ESCAPED (#15583 review, P2 —
+    # measured): the family guards the `scope` code added hash `entity_type` too, so the
+    # unhashable value has to be probed BESIDE the word, not only without it.
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    for word in (SCOPE_HISTORY, "current"):
+        ms.tortoise_search_knowledge(query="has anything we relied on been withdrawn",
+                                     entity_type=["point"], scope=word)
+
+    bare = TortoiseSDK.__new__(TortoiseSDK)
+    for word in (SCOPE_HISTORY, None):
+        with pytest.raises(ValueError) as refused:
+            kwargs = {} if word is None else {"scope": word}
+            bare.search_knowledge("has anything we relied on been withdrawn",
+                                  mode="hybrid", entity_type=["point"], **kwargs)
+        assert "entity_type must be" in str(refused.value), (
+            f"a non-string entity_type (scope={word!r}) did not get the arm's own "
+            f"actionable sentence — a bare TypeError names nothing: {refused.value}")
 
 
 def test_the_history_remedies_name_every_constraint_they_need(monkeypatch):
@@ -3849,7 +3951,8 @@ def test_the_history_remedies_name_every_constraint_they_need(monkeypatch):
     assert "ranking knob" in history_with_query_refusal(), (
         f"the `query` refusal keeps a ranking knob alive in its remedy: "
         f"{history_with_query_refusal()!r}")
-    assert "`query` omitted" in history_with_family_refusal("event", ["point"]), (
+    assert "`query` and any ranking knob omitted" in history_with_family_refusal(
+        "event", ["point"]), (
         f"the family refusal sends the caller back with their `query` still set, into "
         f"the query refusal: {history_with_family_refusal('event', ['point'])!r}")
 
