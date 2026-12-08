@@ -143,8 +143,11 @@ neither of which was ever on this list — the two switches #3540 retires were n
 > The **SDK** half of the old→new mapping is **generated on demand** — `uv run python
 > tools/sdk_rename_table.py` prints the Phase 0.3b table (`vision-mcp-sdk-surface.md` §Phase table: 0.3
 > owns the *MCP* table, 0.3b the SDK per-method pair) — and its `.md` is deliberately NOT committed
-> (#5373), which is why there is no file to open; `tools/bridge_table.py` already reads its
-> determinations. The MCP half IS a committed artifact — `docs/product/mcp-rename-table.md`, kept current by
+> (#5373), which is why there is no file to open. The DEPENDENCY runs the other way: the one
+> AST walk of the SDK surface lives in `tools/bridge_table.py` (`_sdk_targets`), which
+> `tools/sdk_rename_table.py` imports — and `bridge_table` carries the two contested destinations
+> that table determined, in `CONTESTED_DESTINATION`. A new or changed SDK determination belongs
+> in `bridge_table`'s walk (a second copy would be a second answer). The MCP half IS a committed artifact — `docs/product/mcp-rename-table.md`, kept current by
 > `tools/mcp_rename_table.py --check` — and `docs/product/bridge-table.md` maps every *current* tool to
 > its destination; neither names the SDK method's replacing name, which is exactly what 0.3b owes.
 
