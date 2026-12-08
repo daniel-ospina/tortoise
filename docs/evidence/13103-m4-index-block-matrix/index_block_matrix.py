@@ -66,7 +66,9 @@ so a lost probe can only understate it); or, on an INDEX arm, either no bystande
 query overlapped the restore window **or** that arm's worst overlapping query was not
 above its OWN idle baseline — which is fail-closed for BOTH
 "the instrument missed the block" and "the restore was shorter than the 50 ms poll",
-i.e. below this instrument's own resolution.
+i.e. below this instrument's own resolution — **or** that arm's idle BASELINE itself
+recorded no query sample, which is its own refusal because a missing baseline is not a
+disabled gate.
 
 ⛔ THE ELEVATION HALF IS NOT REDUNDANT WITH THE COUNT HALF, and a count gate alone was
 the record's own defect. Attribution is by OVERLAP, so a probe that completed BEFORE
@@ -78,7 +80,9 @@ must show elevation over its own baseline or refuse.
 
 A missing reading on the cell a row's verdict rests on — the overlapping QUERY sample,
 and on an index arm its elevation over that arm's own idle — is a REFUSAL, never a
-proceed. The PING column is reported OPPORTUNISTICALLY in the sense that no row's verdict
+proceed. That includes a MISSING BASELINE: the per-arm `idle_baseline()` runs its own
+bystander and refuses nothing, so an empty baseline refuses at the comparison rather than
+comparing against nothing. The PING column is reported OPPORTUNISTICALLY in the sense that no row's verdict
 rests on it: it prints "—" whenever no ping overlapped a phase. ⚠️ That is NOT licence to
 run without it — an EMPTY PING sample set is its own exit-2 refusal (see the exit codes
 above), because a column of "—" from a probe that collected nothing is a missing reading,
@@ -429,7 +433,20 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
         # per-arm `idle_baseline()`, and a None/empty baseline REFUSES rather than disables the gate.
         _idle_worst = (baseline or {}).get("bystander_query_worst_ms")
         _blocked = result["during_restore"]["query_worst_ms"]
-        if _blocked is None or _idle_worst is None or _blocked <= _idle_worst:
+        # ⛔ A MISSING BASELINE IS NOT A DISABLED GATE, and it is not "the probe missed the block"
+        # either. `idle_baseline()` runs its OWN bystander for `IDLE_SECONDS` and — unlike an arm,
+        # which refuses on an empty sample set — refuses nothing, so a transient probe failure there
+        # yields `worst: None`. The comparison below would then print "did not span the block"
+        # against "— ms": a cause that is simply FALSE, because there is nothing to compare to. It
+        # gets its own wording, so the reader is told which reading is missing.
+        if _idle_worst is None:
+            h._invalid_harness(
+                f"arm {arm!r} has NO idle-baseline other-tenant query reading "
+                f"({_fmt(_idle_worst)} ms) — the baseline bystander collected no sample in "
+                f"{IDLE_SECONDS}s, so there is nothing to compare this arm's block against; a "
+                f"missing baseline is not a disabled gate"
+            )
+        if _blocked is None or _blocked <= _idle_worst:
             h._invalid_harness(
                 f"arm {arm!r} kept {sorted(kinds)} but its worst other-tenant query during the "
                 f"restore ({_fmt(_blocked)} ms) is NOT above its own idle baseline "

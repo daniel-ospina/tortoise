@@ -311,9 +311,10 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   erroring, and buries the message carrying the failure count.
 - The elevation test reads `worst <= that arm's own idle` and blames *"the probe(s) that overlapped
   the window did not span the block (they finished before it began, or began after it ended)"* —
-  also **false** when the block's own sample was the one discarded, and it names only one of the two
-  ways a **live** probe can miss a block (an overlapping sample that began *after* the block ended
-  is counted too, which at a 50 ms poll inside a 77 ms restore is the *more* likely of the two). The
+  also **false** when the block's own sample was the one discarded. ✅ The message names **both**
+  ways a live probe can miss a block, and the *likelier* one at these sizes is the second: at a
+  50 ms poll inside a 77 ms restore, an overlapping sample that began *after* the block ended is
+  counted by the overlap filter and sits at idle. The
   5 000-node fulltext arm reaches exactly that shape if its block sample is lost:
   32.6 ms block against a 5.9 ms idle, and the survivors land at ~1.2–1.4 ms.
 
@@ -415,12 +416,13 @@ refuses rather than printing `—` or a non-elevated block.
   block by construction, so the figure is the outage's **duration**, not a latency distribution, and
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
   now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples, on an arm
-  whose worst overlapping query is not above that arm's own idle baseline, **or** on an arm that
-  **lost** a QUERY sample to an exception (a partial set is not a reading either — §7: the block is
-  a MAX, so a lost probe can only understate it) — the first is exactly the cell
+  whose worst overlapping query is not above that arm's own idle baseline, on an arm whose **idle
+  baseline itself collected no query sample** (a missing baseline is not a disabled gate), **or** on
+  an arm that **lost** a QUERY sample to an exception (a partial set is not a reading either — §7:
+  the block is a MAX, so a lost probe can only understate it) — the first is exactly the cell
   the verdict rests on and would otherwise print `—` and exit 0; the second catches the overlap
-  filter counting a probe that finished before the block began, which would print a *calm* number
-  and exit 0. None of them fires on any committed arm.
+  filter counting a probe that finished before the block began (or one that began after it ended),
+  which would print a *calm* number and exit 0. None of them fires on any committed arm.
 - **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
   charges a probe in flight across the boundary to **both** windows, and the `DEL` between them is
   sub-millisecond (0.4–0.8 ms across the committed logs), so the boundary is effectively a point:
@@ -458,10 +460,13 @@ refuses rather than printing `—` or a non-elevated block.
   gave **0.494 s / 0.089 s** for vector / fulltext against the committed **0.468 s / 0.077 s** — a
   **5.6×** ratio against 6.1×, so the shape and direction reproduce while the absolute seconds move
   **+5 % / +16 %**. Do not cite 0.494 / 0.089 as a measurement. ⚠️ **The 20 000 fulltext arm was also
-  run twice by this lane, and that pair moves more:** §7's clean re-run (the one that proves the new
-  refusal is not permanently red — same build, same server, driven by a patch that touched only the
-  *baseline* bystander) gave **0.316 s / 254.7 ms** against the committed **0.346 s / 319.0 ms** —
-  **−9 % / −20 %**. So **319.0 ms carries at least that spread**, and a reader comparing it with
+  run twice by this lane, and that pair moves more:** §7's re-run (the one that proves the new
+  refusals are not permanently red) gave **0.316 s / 254.7 ms** against the committed
+  **0.346 s / 319.0 ms** — **−9 % / −20 %**. ⚠️ **Its provenance, stated once so it cannot be read two
+  ways:** it is the REAL harness, same build and same server, driven from a process that patched the
+  query probe's loop to lose **one** sample — and that loss landed in the arm's **pre-cycle idle
+  baseline**, so the arm itself ran the **unmodified** loop. Nothing about the arm's numbers came
+  from patched code. So **319.0 ms carries at least that spread**, and a reader comparing it with
   another day's figure should not read a sub-20 % difference as a signal; the *direction* and the
   5.5×/5.9× pair survive a −20 % move. The 90 000 arms were run once each; repeat-run spread there is
   **not** known.
