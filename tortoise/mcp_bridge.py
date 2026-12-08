@@ -273,13 +273,16 @@ _EVENTS_WITHOUT_A_REPLY = (
     "reply to this request"
 )
 
-#: The namespace of a tool CALL — the ONLY thing the harness allows an hour for
-#: (`callTool`, 3 600 000 ms, passed explicitly). Everything else runs under the
-#: client's ~60 s, so everything else takes the short leg: `initialize`, `ping`,
-#: `resources/*`, `prompts/*`, `notifications/*`, a relayed client response — and
-#: `tools/list`, which is in this namespace but is an ENUMERATION, not a call.
-_TOOL_CALL_PREFIX = "tools/"
-_TOOL_ENUMERATION_METHODS = frozenset({"tools/list"})
+#: The ONE method the client allows an hour for (`callTool`, 3 600 000 ms, passed
+#: explicitly). Everything else runs under the client's ~60 s, so everything else
+#: takes the short leg: `initialize`, `ping`, `resources/*`, `prompts/*`,
+#: `notifications/*`, a relayed client response, and `tools/list`.
+#:
+#: ⛔ NAMED, not matched by the `tools/` prefix. The client's single long-budget path
+#: is `callTool`; a future or experimental `tools/<verb>` would otherwise silently
+#: take the 3580 s leg while its client abandons at 60 s — #15535 in mirror image,
+#: and the docstring below argues exactly this while the prefix contradicted it.
+_TOOL_CALL_METHODS = frozenset({"tools/call"})
 
 #: The knob that governs each leg, named in a timeout error so the operator knows
 #: what to raise rather than guessing which of the two budgets they hit.
@@ -353,9 +356,7 @@ def _is_tool_call(method: Any) -> bool:
     this split exists to remove. The client states ONE long-budget request kind,
     so that is what is named here and everything else is short.
     """
-    return (isinstance(method, str)
-            and method.startswith(_TOOL_CALL_PREFIX)
-            and method not in _TOOL_ENUMERATION_METHODS)
+    return isinstance(method, str) and method in _TOOL_CALL_METHODS
 
 
 def _budget_kind(payload: Any) -> str:
@@ -432,6 +433,7 @@ class _BudgetExpired(Exception):
 
 def _timeout_message(
     kind: str, budget: float, url: str, detail: str, *, delivered: bool,
+    phase: str | None = None,
 ) -> str:
     """The named error for a budget the bridge exhausted — never silence.
 
@@ -444,6 +446,14 @@ def _timeout_message(
     that makes an agent retry a write on the wrong assumption. `WriteTimeout`
     belongs to the second state — a partially written body cannot be parsed as a
     JSON-RPC request, so the server cannot have executed it.
+
+    ⛔ An UNDELIVERED timeout must not report `budget`. The bound that actually fired
+    is the PHASE cap (`_MAX_PHASE_TIMEOUT_S`), not the leg's budget, and it is not
+    reachable from the leg's knob at all (`connect=min(remaining, cap)` stays at the
+    cap for every larger `remaining`). Saying "could not be delivered within 3580s"
+    for a failure at 10 s, and then advising the operator to raise a knob that cannot
+    move it, is #15535's own defect — a diagnosis that cannot resolve the failure —
+    in the one arm this module advertises as the actionable one.
     """
     if delivered:
         cause = (
@@ -452,11 +462,15 @@ def _timeout_message(
             f"verdict — the server may still be working on the request."
         )
     else:
+        phase = phase or "connect"
         cause = (
-            f"this {kind} request to {url} could not be DELIVERED within "
-            f"{budget:g}s ({detail}) — no complete request reached the endpoint, so "
-            f"the server has no work in flight for it."
+            f"this {kind} request to {url} could not be DELIVERED: the {phase} phase "
+            f"is capped at {_MAX_PHASE_TIMEOUT_S:g}s by this bridge ({detail}) — no "
+            f"complete request reached the endpoint, so the server has no work in "
+            f"flight for it. That cap is NOT what `{_KNOBS[kind]}` raises: it bounds "
+            f"the wait before the request is handed over, not the wait for a reply."
         )
+        return f"MCP bridge timeout: {cause}"
     return f"MCP bridge timeout: {cause} Raise {_KNOBS[kind]} to wait longer."
 
 
@@ -1151,11 +1165,16 @@ def forward(
         # from a dead endpoint), so the two get different messages.
         undelivered = isinstance(
             exc, (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteTimeout))
+        phase = (
+            "connect" if isinstance(exc, httpx.ConnectTimeout)
+            else "pool" if isinstance(exc, httpx.PoolTimeout)
+            else "write"
+        )
         return _errors_for(
             payload, -32603,
             _timeout_message(
                 kind, budget, url, redact(str(exc), connection.key),
-                delivered=not undelivered),
+                delivered=not undelivered, phase=phase if undelivered else None),
         )
     except httpx.HTTPError as exc:
         return _errors_for(
