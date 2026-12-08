@@ -5700,8 +5700,11 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     #     says so. The manifest carries no target FIELD: `read_approval` copies only the
     #     canonical doc's `approval_*` fields into it (`tools/surface_manifest.py`), and the
     #     OVERRIDES line it emits quotes the target as a POINTER to that doc, never as the
-    #     manifest's own datum — which is why the doc, not this file, is the source of truth
-    #     (and why that quoted figure can lag the doc it points at);
+    #     manifest's own datum — which is why the doc, not this file, is the source of truth.
+    #     That pointer cannot be left behind, either: every copy of the figure is graded
+    #     EQUAL to the doc's parsed target by
+    #     `test_the_overrides_marker_names_the_same_target_in_every_copy`, so a re-cut moves
+    #     the copies WITH the doc rather than after it;
     #   * compliance with the target is `tools/surface-target-check.py`, which reads the
     #     canonical doc. That check is RED at this head (`live 28 != approved target 27`)
     #     because the doc's PARSED target has not been re-cut yet — fixed by the open #15554,
