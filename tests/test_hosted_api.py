@@ -6522,6 +6522,31 @@ class TestBackupEndpoints:
             assert marker not in list_detail, list_detail
         assert re.search(r"err_[0-9a-f]{12}", list_detail), list_detail
 
+        # The RESTORE arm — the third `except StorageUnavailable`, on a third
+        # route (review round 10 P2: reverting it to `detail=f"Restore failed:
+        # {e}"` left every suite green, so this arm's leak was unpinned while
+        # the create/list rows stayed red-catchable). `restore_backup` is the
+        # seam `R2Storage.download` raises through, and its message carries the
+        # object key and the bucket.
+        def _restore_fault(*_args, **_kwargs):
+            raise StorageUnavailable(
+                "R2 download failed for backups/team-001/default/"
+                "20260101T000000Z_aaaa/dump.enc: An error occurred "
+                "(AccessDenied): s3://acme-prod-backups")
+
+        monkeypatch.setattr(_ha, "restore_backup", _restore_fault)
+        r = pro_client.post(
+            "/backups/restore",
+            json={"backup_key": f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+                  "confirm": True},
+        )
+        assert r.status_code == 503, r.text
+        restore_detail = r.json()["detail"]
+        for marker in ("backups/team-001", "dump.enc", "s3://",
+                       "acme-prod-backups", "AccessDenied"):
+            assert marker not in restore_detail, restore_detail
+        assert re.search(r"err_[0-9a-f]{12}", restore_detail), restore_detail
+
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
         # pydantic v2 renders WITH the submitted value — on that route, the

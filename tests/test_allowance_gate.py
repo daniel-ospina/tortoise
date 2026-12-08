@@ -774,6 +774,12 @@ def test_a_resolver_fault_at_the_rest_seam_is_the_documented_500(monkeypatch):
     detail = str(exc.value.detail)
     assert detail.startswith("Quota check failed:"), detail
     assert "allowances could not be resolved" in detail, detail
+    # ⛔ And the resolver's OWN text must not ride the body either (#15356).
+    # The seeded fault text is the sentinel, so a re-interpolated `({e})` — the
+    # round-9 shape — reds THIS line, while the curated phrase asserted above is
+    # a PREFIX of the leaked form and therefore cannot (review round 10 P2:
+    # adding the interpolation back left the whole regression set green).
+    assert "control plane unreachable" not in detail, detail
 
 
 def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
@@ -826,6 +832,18 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
               if r.levelno == logging.ERROR]
     assert any("allowance gate unavailable (fail-closed)" in m for m in errors), \
         errors
+
+    # The SIBLING site, same fault: `quota.enforce_org_limit` wraps its OWN
+    # import in the same documented refusal, with a whole other message that can
+    # be re-interpolated on its own — the MCP/quota lane reaches that one, not
+    # the REST seam asserted above (review round 10 P2: `({type(exc).__name__}:
+    # {exc})` back in it left 107 + 10 tests green).
+    with pytest.raises(QuotaCheckError) as quota_exc:
+        enforce_org_limit(_limits(), "sessions")
+    quota_detail = str(quota_exc.value)
+    assert "allowance gate is unavailable" in quota_detail, quota_detail
+    assert "sys.modules" not in quota_detail, quota_detail
+    assert "halted" not in quota_detail, quota_detail
 
 
 # ── #9567 review round 12 — the CARRY's LANE, and two records that lied ───
