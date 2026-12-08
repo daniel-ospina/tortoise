@@ -22,10 +22,11 @@
 Row 1 of the owner's table is `Tortoise(...)` — the class a caller constructs. It resolves
 to `TortoiseSDK` (the only constructible entry point); it is not a method on it.
 
-`docs/product/beta-sdk-surface.md` states "only four of the 40 exist in the current SDK".
-That sentence is STALE: 39 exist, plus the constructor. It is recorded here rather than
-edited there, because the approved document is the owner's ruling and this baseline is not
-the place to amend it (#10044).
+`docs/product/beta-sdk-surface.md` states "**39** of the 40 method rows
+already exist as live public methods" — against 39 measured here. The two agree.
+The beta document is where the count is stated, and it is corrected THERE; this baseline
+only records that its own measurement matches it, and re-quotes the sentence above
+whenever the document moves — `baseline --check` reds until it is re-rendered.
 
 ## Approved but not implemented yet
 
