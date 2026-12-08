@@ -1,15 +1,23 @@
 """Verify this lane's claim: the 19:15Z repeat run is rank-identical to the committed 12:06Z run."""
-import json, sys
-D = "docs/research/2026-12-08-13103-postgres-tokeniser/"
-A = json.load(open(D + "artifact.json"))
-B = json.load(open(D + "artifact-repeat.json"))
-fails, checks = [], 0
 
-def ck(name, ok):
+import json
+import sys
+
+D = "docs/research/2026-12-08-13103-postgres-tokeniser/"
+with open(D + "artifact.json") as fh:
+    A = json.load(fh)
+with open(D + "artifact-repeat.json") as fh:
+    B = json.load(fh)
+fails: list[str] = []
+checks = 0
+
+
+def ck(name: str, ok: bool) -> None:
     global checks
     checks += 1
     if not ok:
         fails.append(name)
+
 
 ck("population_digest", A["population_digest"] == B["population_digest"] == "668229a6adeb9d0a")
 ck("same population_file", A["population_file"] == B["population_file"])
