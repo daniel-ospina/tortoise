@@ -1990,12 +1990,17 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
 test('#2865: the live connect step makes the two Claude leaves key-less OAuth', () => {
   const connect = connectStep()
   // the live branch keys off the shared vocabulary, not a second literal list
-  // #14907 wave 3: the group's leaf decides, and the advance label reads the
-  // PRIMARY pick (`primaryKeyless`) — two reads of ONE vocabulary.
+  // #14907 wave 3: the group's leaf decides (`wizardKeyless`).
+  // ⛔ code-review P2: the advance label now reads the WHOLE selection
+  // (`primaryKeyless` — every ticked leaf key-less), not the primary pick: with
+  // Claude Web ticked first and Cursor second, "no API key is needed" sat above a
+  // group that opens with "Get your API key". Same vocabulary, wider subject.
   assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(leaf\)/,
     'the live OAuth branch reads HARNESS_OAUTH (one vocabulary with harnesses.js)')
-  assert.match(connect, /const primaryKeyless = HARNESS_OAUTH\.includes\(wizardHarness\)/,
-    'and the advance label follows the PRIMARY pick through the same list')
+  assert.match(connect,
+    /const primaryKeyless = wizardHarnesses\.length > 0\s*\n\s*&& wizardHarnesses\.every\(\(h\) => HARNESS_OAUTH\.includes\(h\)\)/,
+    'and the advance label reads the whole ticked set through the same list — a MIXED selection '
+    + 'must not claim a key-less journey')
   // a key-less leaf opens on the CONNECTOR block — no "1 Get your API key"
   // step. #3218's numbered prompt block still follows it, so the arm is a
   // fragment wrapping (connector → prompt), never a key block.

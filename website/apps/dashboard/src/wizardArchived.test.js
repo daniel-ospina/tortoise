@@ -1708,7 +1708,11 @@ const COPY_READ_CENSUS = Object.freeze({
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
   // (a legend over a list with nothing to copy promises a control that is not
   // there). Both are live; nothing became reference-only.
-  HARNESS_ORDER: [2, 1],
+  // #14907 wave 3 (code-review P2, fourth round): 2 → 3 — the harness page's poll
+  // now derives the leaves it is waiting on from `HARNESS_ORDER` (the picker's own
+  // population) instead of stopping on the Organization-wide edge, which left the
+  // ticks frozen for unticked rows and the strip frozen for a second ticked harness.
+  HARNESS_ORDER: [3, 1],
   HARNESS_PERSIST: [0, 2],
   // #14907: the harness page renders block 4 ("Extract agent sessions into
   // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
@@ -1735,7 +1739,11 @@ const COPY_READ_CENSUS = Object.freeze({
   // status strip's Re-check control, which now renders only where a recorder
   // exists — the control was offered on the three teach-human leaves, whose line
   // it could never change.
-  HARNESS_RECORDER: [5, 0],
+  // …and the sixth (code-review P2, same review) is the harness page's poll, whose
+  // stop condition now asks whether every TICKED recorder leaf has evidence instead
+  // of reading the Organization-wide edge — the strip it serves is per-harness, so
+  // the org-wide edge left a second ticked harness never polling at all.
+  HARNESS_RECORDER: [6, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],

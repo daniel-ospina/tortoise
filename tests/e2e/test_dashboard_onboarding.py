@@ -446,13 +446,19 @@ def _untick_all_harnesses(page: Page) -> None:
 
     A surface is toggled off by clicking it; a single-surface FAMILY is toggled by
     clicking the family row (its click both reveals and toggles). A multi-surface
-    family's row only reveals, so it is left alone."""
+    family's row only reveals, so it is left alone.
+
+    ⛔ #14907 wave 3: the "is it ticked?" signal is `data-picked` on the FAMILY row,
+    NOT `aria-pressed` — that attribute now says "this family is revealed", which is
+    a different fact (and the one the visual `.active` state means). Using it here
+    made a picked single-surface family read as unticked, so the loop clicked it
+    forever: toggle off → row re-reads as unpressed → toggle on."""
     for _ in range(20):  # bounded: at most one click per ticked leaf
         pressed_surface = page.locator('.harness-surface[aria-pressed="true"]')
         if pressed_surface.count():
             pressed_surface.first.click()
             continue
-        pressed_family = page.locator('.harness-family[aria-pressed="true"]')
+        pressed_family = page.locator('.harness-family[data-picked="true"]')
         if pressed_family.count():
             pressed_family.first.click()
             continue
@@ -2417,8 +2423,6 @@ def test_done_page_names_no_harness_and_offers_no_remedy(page: Page) -> None:
     text = page.locator("div.done").inner_text()
     assert "ask an owner or admin" not in text and "Settings → Setup guide" not in text, \
         f"#14907 wave 3: no remedy renders on the last page: {text!r}"
-
-
 
 
 def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None:

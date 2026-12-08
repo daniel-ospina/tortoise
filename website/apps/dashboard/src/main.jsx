@@ -2472,11 +2472,21 @@ function claimIntentInFlight() {
   // serverHarnessConnected` line; that line is gone, the poll is not.)
   // Deliberately a separate, simpler effect from the done step's poll: that one
   // owns a stall/backoff contract for a standing promise, which this page makes
-  // with one sentence and no timing claim. It also stops as soon as the org-wide
-  // edge lands — from then on the per-harness evidence is what moves, and the
-  // advance/re-check reads are what refresh it.
+  // with one sentence and no timing claim.
+
+  // ⛔ #14907 wave 3 (code-review P2, fourth round): the STOP condition follows the
+  // evidence the surfaces display, not the Organization-wide edge. Keeping the
+  // org-wide guard left the ticks frozen for unticked rows AND the strip frozen for
+  // a SECOND ticked harness in any org that already carries `harness-connected` —
+  // every returning org — on the page whose whole point is several harnesses at
+  // once. It now polls while any recorder leaf the picker can draw a tick for has
+  // no evidence yet (the teach-human leaves have none to wait for, so they are
+  // excluded exactly as the strip's Re-check is).
+  const pickerRecorderLeaves = HARNESS_ORDER.filter((h) => Boolean(HARNESS_RECORDER[h]))
+  const anyPendingEvidence = wizardStep === 2 && !isBuildFork && !capNotice
+    && pickerRecorderLeaves.some((h) => !harnessConnectionEvidence(onboarding, h))
   React.useEffect(() => {
-    if (!(welcomeMode && authed) || wizardStep !== 2 || serverHarnessConnected) return
+    if (!(welcomeMode && authed) || wizardStep !== 2 || !anyPendingEvidence) return
     let active = true
     const wizardHarnessPageTick = () => {
       if (!active || document.hidden) return
@@ -2486,7 +2496,7 @@ function claimIntentInFlight() {
     const handle = setInterval(wizardHarnessPageTick, 5000)
     return () => { active = false; clearInterval(handle) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardStep, welcomeMode, authed, serverHarnessConnected])
+  }, [wizardStep, welcomeMode, authed, anyPendingEvidence])
 
   const [wizardStepAnnounce, setWizardStepAnnounce] = React.useState('')
 
@@ -6782,10 +6792,15 @@ function claimIntentInFlight() {
     setWizardConnectBusy(false)
   }
   // "Let me try again" — closes the dialog and STAYS on the step, re-reading the
-  // server so the strip beside the blocks updates with the answer.
-  function wizardAdvanceWarningRetry() {
+  // server so the strip beside the blocks updates with the answer. ⛔ code-review
+  // P2: it takes the same busy flag as Re-check — the two are different triggers
+  // for ONE server read, so letting both fly is the race that flag exists to stop.
+  async function wizardAdvanceWarningRetry() {
     setWizardAdvanceWarn(null)
-    refreshOnboarding().catch(() => {})
+    if (wizardConnectBusy) return
+    setWizardConnectBusy(true)
+    await refreshOnboarding().catch(() => {})
+    setWizardConnectBusy(false)
   }
   // "Continue anyway" — closes the dialog and advances. Deliberately the same
   // three statements the clean path runs, so the two arms cannot drift.
@@ -10520,16 +10535,20 @@ function claimIntentInFlight() {
                   {(() => {
                     // Step 0 on an org-holding account is a read-only summary
                     // whose body already says "You're set up in <org>…" — a
-                    // second line here would repeat it. Same for step 4 (done)
-                    // without an observed connection: its <h1> already names the state
-                    // (wizardStageLabel's not-connected arm) and
-                    // the body carries the recovery (PR-gate UX: the old paused
-                    // lede restated both). Review cycle 1 P1-1: keying this on
+                    // second line here would repeat it.
+                    // ⛔ #14907 wave 3 (code-review P2): the OTHER reason this used
+                    // to give — "step 4 without an observed connection: its <h1>
+                    // already names the state (`wizardStageLabel`'s not-connected
+                    // arm) and the body carries the recovery" — is deleted with
+                    // that arm. The success screen's lede is its ONE line and is
+                    // suppressed only on the build fork (`wizardStepSub(4, {
+                    // buildFork: true }) === null`, pinned in wizardFlow.test.js).
+                    // Review cycle 1 P1-1: keying this on
                     // `effectivelyPaused` left the DIRECT Continue path
-                    // (`wizardPaused` false) rendering the lede "Your agent takes
-                    // over from here." beneath a "Not connected yet" <h1> — the
-                    // #2364/#2912 heading-vs-body contradiction, reassembled. It
-                    // is now keyed on the same derived flag the <h1> uses.
+                    // (`wizardPaused` false) rendering a lede beneath a
+                    // contradicting <h1> — the #2364/#2912 heading-vs-body
+                    // contradiction. It is keyed on the same derived flag the
+                    // <h1> uses.
                     //
                     // #3725: the arm is now the pure `wizardStepSub` helper
                     // (wizardFlow.js, unit-tested) — the build fork's step 3
@@ -10570,7 +10589,15 @@ function claimIntentInFlight() {
                       // promise a credential their surface never asks for. The
                       // build fork keeps its own SDK body (no chooser renders
                       // there), so this arm is scoped to the connector step.
-                      if (!isBuildFork && HARNESS_OAUTH.includes(wizardHarness)) {
+                      // ⛔ #14907 wave 3 (code-review P2): the test is the WHOLE
+                      // selection, not the primary pick. With Claude Web ticked
+                      // first and Cursor second this lede told the user "no API key
+                      // is needed" above a group that opens with "Get your API
+                      // key" — the heading-vs-body contradiction class #2912/#3725
+                      // exist to prevent.
+                      const allKeyless = wizardHarnesses.length > 0
+                        && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
+                      if (!isBuildFork && allKeyless) {
                         return <p className="welcome-lede">Add Tortoise as a custom connector — Claude signs in to Tortoise, so no API key is needed.</p>
                       }
                       if (!isOwnerAdmin) {
@@ -10950,9 +10977,13 @@ function claimIntentInFlight() {
                       const familyById = (id) => HARNESS_FAMILIES.find((f) => f.id === id) || null
                       const activeFamily = familyById(wizardFamilyOpen) || harnessFamilyOf(wizardHarness)
                       const surfaces = activeFamily ? activeFamily.surfaces : []
-                      // The advance label follows the PRIMARY pick (the first ticked),
-                      // which is also the harness the later steps read.
-                      const primaryKeyless = HARNESS_OAUTH.includes(wizardHarness)
+                      // The advance label follows the PRIMARY pick (the first
+                      // ticked), which is also the harness the later steps read —
+                      // but a MIXED selection (a key-less leaf plus a keyed one) must
+                      // not read as key-less: the group below asks for a key
+                      // (code-review P2).
+                      const primaryKeyless = wizardHarnesses.length > 0
+                        && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
                       return (
                         <div className="harness-connect">
                           <div className="harness-chooser">
@@ -10986,6 +11017,15 @@ function claimIntentInFlight() {
                                     className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
                                     aria-pressed={Boolean(activeFamily && activeFamily.id === f.id)}
                                     aria-describedby={seen ? `harness-seen-family-${f.id}` : undefined}
+                                    /* ⛔ #14907 wave 3: `aria-pressed` on a family row says "this
+                                       family is REVEALED" (the visual `.active`), not "one of its
+                                       leaves is ticked" — those are different facts, and a
+                                       single-surface family (Cursor / Pi / ChatGPT) has no
+                                       surface row to carry the second one. `data-picked` is that
+                                       fact for the journeys that clear the checklist
+                                       (`_untick_all_harnesses`); it is a test hook, not an
+                                       accessibility claim, so it is not an aria attribute. */
+                                    data-picked={picked.length > 0 ? 'true' : undefined}
                                     onClick={() => {
                                       setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
                                       // #14907: a family click REVEALS its surfaces; it

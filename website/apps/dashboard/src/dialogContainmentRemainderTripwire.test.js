@@ -474,9 +474,18 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
     ['captured-session delete', 'rememberFocusedTrigger(sessionDeleteRestoreRef)'],
     ['key-create', 'rememberFocusedTrigger(keyModalRestoreRef)'],
     ['graph delete', 'rememberFocusedTrigger(graphDeleteRestoreRef)'],
+    // #14907 wave 3 (code-review P2): the advance-warning modal claimed #2392's
+    // full set in its comment while implementing only inert + containment +
+    // focus-INTO, so every stay-put close dropped focus on <body>. Its restore is
+    // captured at the OPENING gesture and run from the containment effect's
+    // cleanup (release first), which the source-order pin below also grades.
+    ['advance warning (#14907 w3)', 'rememberFocusedTrigger(wizardAdvanceRestoreRef)'],
   ]) {
     assert.ok(mainJsx.includes(needle), `${name}: the opening gesture must capture the restore target`)
   }
+  assert.match(mainJsx,
+    /const release = applyBackgroundInert\(el, document\)[\s\S]{0,600}?return \(\) => \{\s*release\(\)[\s\S]{0,200}?restoreFocus\(wizardAdvanceRestoreRef\)/,
+    'advance warning (#14907 w3): the inert background must be released BEFORE the focus restore')
 })
 
 test('#8670: existing Escape / busy wiring is preserved on every wired dialog', () => {

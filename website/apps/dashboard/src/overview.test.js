@@ -456,8 +456,14 @@ test('#4646 (F): both effects that consume the derivation list it as a dependenc
   // announced stage) stayed absent while this guard stayed green. Membership
   // now, so ADDING a dep stays green and dropping a required one does not.
   const code = stripComments(mainJsxSrc)
-  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*serverHarnessConnected\s*\]/,
-    'the connect poll must re-run when the observed connection lands')
+  // ⛔ #14907 wave 3 (code-review P2): the CONNECT poll's stop condition moved
+  // from the Organization-wide edge to its surface's own fact — the strip it
+  // serves is per-harness, so `serverHarnessConnected` never started the poll for
+  // a SECOND ticked harness in an org that already carried the edge. The dep is
+  // `anyPendingEvidence` now; the property this pin exists for is unchanged (the
+  // poll must re-run when the fact it displays changes), so the pin follows it.
+  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*anyPendingEvidence\s*\]/,
+    'the connect poll must re-run when the evidence it displays changes')
   const call = code.indexOf('setWizardStepAnnounce(')
   assert.notEqual(call, -1, 'the step-announcement effect must exist')
   const depsStart = code.indexOf('}, [', call)
