@@ -277,7 +277,8 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > none (the ruling above: no warning that names nothing). Their capabilities survive on
 > SDK/REST where one exists — `GET /v1/packs` and `POST /v1/packs/manifests` for the two pack
 > tools — and the live surface is **68** MCP tools after this batch (`surface_manifest.py
-> check` is the live count; the target is 27, and batches 2+ are the containers).
+> check` is the live count; the target was **27** then — **28** since #15540 registered the
+> choice-set door, 2026-12-07 — and batches 2+ are the containers).
 
 **What this does NOT authorise — stated because the answer was broader than the question.** The
 **18** existing `RETIRED_USE_INSTEAD` forward entries are a *different population*: every one of them

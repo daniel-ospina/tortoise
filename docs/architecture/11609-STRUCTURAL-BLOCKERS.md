@@ -39,8 +39,8 @@ aboutObjects: "#11609, TOOL_REGISTRY, PROTECTED, NO_CONTAINER_YET, FastAPIRouter
 >   if a paged arm ever needs a declared `anyOf`. Nothing in the tree annotates a container.
 > - §2.3 (`query`) and §1.4 (`org_create`, `ingest`) were UNCHANGED **at that lane**, and
 >   those three were the only doors left off the target then. ⛔ **ALL THREE HAVE SINCE
->   LANDED, and the surface is now exactly the owner's target — 27 MCP tools / 40 SDK
->   methods**: `query` and `org_create` in #11609 lane P12, and the last one, `ingest`, in
+>   LANDED, and the surface is now exactly the owner's target — **28** MCP tools / 40 SDK
+>   methods (27 when this was written; #15540 registered the 28th door, 2026-12-07)**: `query` and `org_create` in #11609 lane P12, and the last one, `ingest`, in
 >   **#14919** — where the destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`), its
 >   caller MOVED onto it, and the door ARCHIVED. Read §1.4 and §2.3 as the records of how
 >   each was cleared, not as open work.

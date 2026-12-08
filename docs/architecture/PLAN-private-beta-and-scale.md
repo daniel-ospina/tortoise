@@ -26,7 +26,7 @@ competitor research (`SCALING-ROADMAP.md` §1–§2.5) · trackers `#11081` (rel
 
 - **Product (private beta, owner 2026-11-20):** storage migration done enough that new writes never need re-migrating ·
   extractor v4 verified · the approved surface **answered, not merely counted**: 22/27 tools and 27/40 SDK methods answered, 12 SDK
-  methods `UNMEASURED`, 1 arm gap (`approve_merge`) — and the capstone's verdict on the **tool count** is **NOT 27/40** (**40 live MCP tools against an approved 27**, `docs/evidence/11609-surface-capstone/`), so the surface is not compliant · **and the
+  methods `UNMEASURED`, 1 arm gap (`approve_merge`) — and the capstone's verdict on the **tool count** is **NOT 27/40** (**40 live MCP tools against an approved 27** — the approved target is **28** since #15540; that measurement is dated 2026-11-20 and is not re-derived here, `docs/evidence/11609-surface-capstone/`), so the surface is not compliant · **and the
   product works: onboarding, writing, search**.
 - **Demonstration:** session A states a fact, session B contradicts it, the contradiction is **surfaced automatically**.
 - **Destination (not this release):** a service that stays responsive as tenants and corpus grow, with the expensive work
