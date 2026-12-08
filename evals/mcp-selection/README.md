@@ -168,4 +168,3 @@ and not even "counting": it is **one door, in one cluster, absorbing two neighbo
 
 `tortoise_choices` is the 28th tool (#15540). Read the cluster row, not the deduped miss
 list — the list cannot attribute a miss to a run.
-
