@@ -2922,8 +2922,8 @@ class _ScriptedDoor:
 
     `_StubDoor` answers every name with one payload, which cannot express a branch that
     calls the SAME name more than once — and `delete_knowledge`'s follow-up drives
-    `tortoise_delete` three times (alias preview, doomed preview, confirmed) and then
-    reads the node back.
+    `tortoise_delete_knowledge` three times (failing preview, doomed preview, confirmed)
+    and then reads the node back through `tortoise_get_entity`.
     """
 
     def __init__(self, script: dict[str, list], *, default=None):
@@ -2986,11 +2986,16 @@ def test_delete_knowledge_verifies_the_read_back_its_note_claims():
     assert row.status == probe.FAIL, (
         f"an error envelope was read as proof the node is gone: {row.note}")
 
-    # (d) the follow-up may not MASK a FAIL the approved-name row recorded — the alias
-    #     preview answers no `preview`/`confirmation`, so that row's own check fails and
-    #     the (successful) confirm arm must not overwrite it
+    # (d) the follow-up may not MASK a FAIL the approved-name row recorded — the PREVIEW
+    #     arm answers no `preview`/`confirmation`, so that row's own check fails and the
+    #     (successful) confirm arm must not overwrite it.
+    #     ⛔ Keyed on `tortoise_delete_knowledge`, the door the row drives. It was left on
+    #     the retired `tortoise_delete` alias, which the probe no longer calls: the queue
+    #     was never consumed, the row failed at the PREVIEW check, and the confirm branch
+    #     this sub-test exists for was never reached — so the masking regression it names
+    #     could be reintroduced with this test green (measured: mutant survived).
     door = _ScriptedDoor({
-        "tortoise_delete": [{"id": "claim-1"}, preview, confirmed],
+        "tortoise_delete_knowledge": [{"id": "claim-1"}, preview, confirmed],
         "tortoise_create_entity": [made],
         "tortoise_get_entity": [{}],
     }, default={})

@@ -166,8 +166,11 @@ NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
     #                                 is live too (driven now)
     # The mechanism stays (a future name may genuinely have no same-named door), but the
     # MECHANISM IS NOT THE EVIDENCE: `tests/test_13036_capstone_v2.py::
-    # test_the_no_live_door_table_is_bound_to_the_registry` now binds every entry to
-    # TOOL_REGISTRY, so a stale absence reds instead of publishing a false MISSING.
+    # test_every_approved_name_has_its_own_live_door` binds every entry to TOOL_REGISTRY —
+    # declaring a LIVE door absent reds, and naming a substitute that is not live reds.
+    # At this head the table is empty, so the assertion that bites TODAY is that test's
+    # other half: `tortoise_<name>` must be live for every approved name, unless the table
+    # declares a substitute (measured: an approved name with no door reds).
 }
 
 #: Live doors whose registry row says `http_policy=False`: the tenant transport refuses
@@ -683,12 +686,12 @@ def _tool_request(approved: str, door: str, s: dict):
                        and bool(p.get("confirmation")),
                        f"no preview+token: {_shape_of(p)}"),
         ),
-        # ── the approved names served under a DIFFERENT live door ────────────
-        # Their rows are the evidence for the SPLIT/RULING notes in `NO_LIVE_DOOR`:
-        # the capability is measured, the approved spelling is not. `poll_events` used
+        # ── bespoke request shapes for doors whose arguments differ from the seed's ids ──
+        # These rows are DRIVEN on their own approved door (`live = f"tortoise_{approved}"`,
+        # since `NO_LIVE_DOOR` is empty); only the ARGUMENTS are bespoke. `poll_events` used
         # to sit here driving the RETIRED shim `tortoise_events_poll`; `tortoise_poll_events`
         # is live and its registry row says the shim "retires FORWARD into this name", so
-        # that row is its own door now and no longer belongs in this group.
+        # that row is its own door now.
         "poll_events": (
             {},
             lambda p: (isinstance(p, dict) and bool(p.get("events")),
