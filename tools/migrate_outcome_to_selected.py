@@ -59,6 +59,14 @@ unreadable graph, a selection this run TRIED to migrate and could not resolve, a
 empty ``outcome``, a decision with no ``endedAt`` (the date is never invented), or
 a ``deprecated`` decision a selection would make impossible to call off. Every row
 that sets 1 keeps its ``outcome``; 2 = usage.
+
+⚠️ ONE CONCURRENCY RESIDUAL, STATED RATHER THAN HIDDEN. The delete asserts the
+value it erases, so a row whose ``outcome`` moved between the resolution and the
+delete keeps the NEWER value — and this run does not re-read it, so it exits 0
+while a row still carrying ``outcome`` remains. That row is untouched, not lost:
+the next run's ``_plan`` migrates it. Making the run notice would need a second
+read pass; the trade is stated here so the contract above is not read as covering
+it.
 """
 from __future__ import annotations
 
@@ -96,9 +104,12 @@ _OUT_OF_SCOPE = "out_of_scope"
 #: into a state `update_entity` rejects while this run reports success.
 #: ``archived``/``retracted`` are ``deprecated``'s declared synonyms
 #: (`lifecycle_vocabulary.LIFECYCLE_STATUS_SYNONYMS`).
-#: ⛔ NOT ``superseded``: the same guard KEEPS a superseded decision's selection
-#: ("leave it concluded and SUPERSEDE it, which keeps the choice"), which is
-#: exactly what this migration records — so that row migrates like any other.
+#: ⛔ NOT ``superseded``, and the two doors DISAGREE about that word: `live.py`'s
+#: guard is `deprecated` only ("leave it concluded and SUPERSEDE it, which keeps
+#: the choice"), while `sdk.create_edge('selectedIn')` refuses a `superseded`
+#: decision outright. This migration writes the edge by raw Cypher because the
+#: supersession happened AFTER the choice, which is exactly the state the SDK door
+#: calls impossible — a divergence to rule on, not one to resolve here.
 _UNCALLABLE_OFF = frozenset({"deprecated", "archived", "retracted"})
 
 
@@ -151,28 +162,33 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
             continue
         if outcome in (None, ""):
             report.append((did, outcome, "empty `outcome` — neither a selection "
-                                        "nor the `none` literal", ended_at,
+                                        "nor the `none` literal — set it to the "
+                                        "option's `id`, or to `none` if the "
+                                        "decision chose nothing", ended_at,
                            _NEEDS_CALLER))
             continue
         _word = status.strip().lower() if isinstance(status, str) else ""
         if _word in _UNCALLABLE_OFF and ended_at:
             # Migrating this row is what makes it unwritable: the selection is
             # the state `update_entity` refuses to call off afterwards.
-            # ⛔ The repair is NOT "set a field" — the fields are fine, the STATUS
-            # is what a caller must rule on. It is named HERE because this row
-            # prints under the needs-a-caller header, whose generic instruction
-            # would otherwise send the operator to a field with nothing wrong.
+            # ⛔ The repair KEEPS `endedAt`: clearing it only moves the row to the
+            # `no endedAt` report (this run migrates a CONCLUDED row), so "reopen
+            # it" alone dead-ends. `status='live'` + the existing `endedAt` is the
+            # table's legal concluded row, and the run migrates it.
             report.append((did, outcome,
                            f"status {_word!r} — recording a selection would make "
-                           f"this decision one that cannot be CALLED OFF — reopen "
-                           f"it (`status='live'`, clear `endedAt`) and re-run, or "
-                           f"record the choice yourself and drop `outcome`",
+                           f"this decision one that cannot be CALLED OFF — set "
+                           f"`status='live'` and KEEP `endedAt` (the concluded "
+                           f"row), then re-run; or record the choice yourself, "
+                           f"which needs the reopened row (`endedAt` cleared), "
+                           f"and drop `outcome`",
                            ended_at, _NEEDS_CALLER))
             continue
         if not ended_at:
             # Never invent the decision date: report it and let a caller decide.
-            report.append((did, outcome, "no endedAt — not concluded", ended_at,
-                           _NEEDS_CALLER))
+            report.append((did, outcome, "no endedAt — not concluded — set the "
+                                        "decision's `endedAt`, then re-run",
+                           ended_at, _NEEDS_CALLER))
             continue
         migrate.append((did, outcome))
     return migrate, report
@@ -269,7 +285,9 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
             # statement: an ingest re-record of the same Event id in that seam
             # writes a NEWER `outcome`, and an identity-only `REMOVE` erased it
             # (no edge named it, exit 0). A value that moved is a record this run
-            # never migrated, so it is left in place for the next run.
+            # never migrated, so it is left in place for the next run — and this
+            # run does NOT re-read it, so the exit code cannot see it (the module
+            # docstring states that residual rather than claiming 0 covers it).
             graph.query(
                 "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did) "
                 "AND d.outcome = $oid "
@@ -319,8 +337,9 @@ def _print_report(report: list[tuple]) -> None:
     """
     fixable = [row for row in report if row[4] == _NEEDS_CALLER]
     if fixable:
-        print("⛔ these rows still carry `outcome` AND need a caller — set the "
-              "field they name, then re-run (they are not silently dropped):")
+        print("⛔ these rows still carry `outcome` AND need a caller — apply the "
+              "repair each row names, then re-run (they are not silently "
+              "dropped):")
         for did, outcome, why, _ended, _cls in fixable:
             print(f"    {did}: {why} (outcome={outcome!r})")
     by_design = [row for row in report if row[4] == _BY_DESIGN]

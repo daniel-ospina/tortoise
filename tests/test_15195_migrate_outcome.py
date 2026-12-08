@@ -296,12 +296,18 @@ def test_a_deprecated_row_is_REPORTED_and_not_turned_into_an_uncallable_off_row(
 
     ⛔ `superseded` is NOT this class: the same guard KEEPS a superseded
     decision's selection, which is precisely what the migration records.
+
+    The SECOND half pins the repair the row names: `status='live'` with
+    `endedAt` KEPT is the table's legal concluded row, and the re-run migrates it.
+    (Clearing `endedAt` instead — the obvious reading of "reopen it" — only moves
+    the row to the `no endedAt` report, because this run migrates a CONCLUDED
+    row.)
     """
     option = sdk.create_entity("object", "postgres")["node"]["id"]
     eid = _decision_with_legacy_outcome(sdk, "Decision-called-off", option)
-    sdk._get_proj().g.query(
-        "MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
-        "SET e.status = 'deprecated'", params={"e": eid})
+    g = sdk._get_proj().g
+    g.query("MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+            "SET e.status = 'deprecated'", params={"e": eid})
 
     assert main(["--graph", "test"], sdk=sdk) == 1, (
         "the run reported success while leaving a row it turned into one the "
@@ -314,6 +320,15 @@ def test_a_deprecated_row_is_REPORTED_and_not_turned_into_an_uncallable_off_row(
         "refused to migrate it")
     out = capsys.readouterr().out
     assert "need a caller" in out and "CALLED OFF" in out
+
+    # the repair the report names, performed: the concluded row keeps its date
+    g.query("MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+            "SET e.status = 'live'", params={"e": eid})
+    assert main(["--graph", "test"], sdk=sdk) == 0, (
+        "the named repair dead-ends — a `live` decision with its `endedAt` kept "
+        "is the concluded row this run migrates")
+    assert _selected_in(sdk, eid) == 1
+    assert "outcome" not in _props(sdk, eid)
 
 
 def test_the_graph_flag_reaches_the_client(monkeypatch):

@@ -271,5 +271,5 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
         "m1": module._OUT_OF_SCOPE,
         "d4": module._NEEDS_CALLER,
     }, report
-    assert all(row[2] for row in report), (
-        "a reported row with no reason cannot be acted on")
+    assert not ({row[0] for row in report} & {did for did, _ in migrate}), (
+        "a row cannot be both migrated and reported")
