@@ -138,8 +138,9 @@ arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target
 neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way, **82 → 81**.
 
 > **Every name here is a target, not a description of today.** **39** of the 40 method rows already
-> exist as live public methods (`uv run python tools/sdk_surface.py --check` → 39; row 1, `Tortoise`,
-> is the class itself, declared in `tortoise/__all__.py`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
+> exist as live public methods — among them `create_entity`, `get_entity`, `approve_merge` and `close`
+> (`uv run python tools/sdk_surface.py --check` → 39; row 1, `Tortoise`, is the class itself,
+> declared in `tortoise/__all__.py`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
 > The **SDK** half of the old→new mapping is **generated on demand** — `uv run python
 > tools/sdk_rename_table.py` prints the Phase 0.3b table (`vision-mcp-sdk-surface.md` §Phase table: 0.3
 > owns the *MCP* table, 0.3b the SDK per-method pair) — and its `.md` is deliberately NOT committed
