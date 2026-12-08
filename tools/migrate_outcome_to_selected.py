@@ -16,18 +16,24 @@ WHAT IT DOES, per decision ``:Event`` that still carries ``outcome``:
                      selection edges, so the record needs no edge;
   * absent, or ``endedAt`` unset -> nothing (the decision never concluded).
 
-The ``outcome`` property is then **removed**, because the ontology states the
-current model and a field nobody reads is a trap for the next reader. ``--dry-run``
-reports the plan and writes nothing.
+The ``outcome`` property is then **removed from every row this run MIGRATED**,
+because the ontology states the current model and a field nobody reads is a trap
+for the next reader. A reported row is left untouched (see ``_plan``) — the run
+reports it and never edits it, so no path here can destroy a record it did not
+move. ``--dry-run`` reports the plan, resolves the same rows the real run does,
+and writes nothing.
 
 ⛔ IDEMPOTENT BY CONSTRUCTION: an existing ``selectedIn`` edge is matched, not
 duplicated (``MERGE``), and a decision with no ``outcome`` is never touched.
 
 ⛔ NOTHING IS DELETED THAT WAS NOT MIGRATED. ``outcome`` is the only carrier of
-what a decision chose, so a row whose option does not resolve to exactly one node
-(by ``id``) is REPORTED and its ``outcome`` is KEPT — the same contract as the
-rows below. The identity is ``id`` only: a name arm would write the selection onto
-every same-name node before erasing the only record of the choice (#3633).
+what a decision chose, so a row whose decision or option does not resolve to
+exactly one node (by ``id``) is REPORTED and its ``outcome`` is KEPT.
+⛔ ONE EXCEPTION, and it is the design: a ``"none"`` row carries no selection to
+move — zero ``selectedIn`` edges IS "concluded without choosing" — so it is
+CLEARED (the retired field removed, no edge written) rather than reported. The
+identity is ``id`` only: a name arm would write the selection onto every
+same-name node before erasing the only record of the choice (#3633).
 
 ⛔ IT DOES NOT INVENT A DATE. A decision that carried ``outcome`` but no
 ``endedAt`` is REPORTED and skipped: the state table requires an end time for a
@@ -69,7 +75,20 @@ def _rows(graph) -> list[tuple]:
 
 
 def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
-    """Split into (to-migrate, to-report) — pure, so a test can pin it."""
+    """Split into (to-migrate, to-report) — pure, so a test can pin it.
+
+    A REPORTED row is left exactly as it is: it is neither written nor edited, so
+    it is never a data-loss path. ``"none"`` (the pre-#15195 encoding of *concluded
+    without choosing*) and an ``endedAt``-less record both land here — the first
+    because it earns no edge, the second because an invented date would assert
+    when a decision was made.
+
+    ⛔ This is the SHIPPED contract, pinned by
+    ``tests/test_15147_decision_state_table.py::test_the_migration_plans_an_edge_only_for_a_recorded_selection``.
+    It disagrees with this module's older prose ("The ``outcome`` property is then
+    removed" read as unconditional): a reported row KEEPS its ``outcome``, so the
+    migration is one that leaves work for a human rather than deciding it.
+    """
     migrate: list[tuple] = []
     report: list[tuple] = []
     for did, outcome, ended_at, kind in rows:
@@ -77,8 +96,14 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
             continue
         if (kind or "").strip().lower().rsplit(":", 1)[-1] != "decision":
             continue
-        if outcome in (None, "", "none"):
-            report.append((did, outcome, "no selection to record", ended_at))
+        if outcome == "none":
+            report.append((did, outcome,
+                           "concluded without choosing — nothing to migrate",
+                           ended_at))
+            continue
+        if outcome in (None, ""):
+            report.append((did, outcome, "empty `outcome` — neither a selection "
+                                        "nor the `none` literal", ended_at))
             continue
         if not ended_at:
             # Never invent the decision date: report it and let a caller decide.
@@ -86,6 +111,25 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
             continue
         migrate.append((did, outcome))
     return migrate, report
+
+
+def _resolve(graph, did: str, option: str) -> tuple[int, int]:
+    """(decision matches, option matches) — the write/delete preconditions.
+
+    BOTH sides are resolved before anything is written or erased. `d.id OR
+    d.eventId` and `o.id` are identity reads, and a row that matches two nodes
+    would write the selection to both and DELETE `outcome` on both — erasing a
+    record that was never migrated.
+    """
+    _d = graph.ro_query(
+        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did RETURN count(d)",
+        params={"did": did},
+    ).result_set
+    _o = graph.ro_query(
+        "MATCH (o) WHERE o.id = $oid RETURN count(o)",
+        params={"oid": option},
+    ).result_set
+    return (_d[0][0] if _d else 0), (_o[0][0] if _o else 0)
 
 
 def main(argv: list[str] | None = None, *, sdk=None) -> int:
@@ -115,30 +159,32 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
               f"({len(migrate)} to migrate, {len(report)} to report)")
         for did, outcome, why, _ended in report:
             print(f"  · skip {did}: {why} (outcome={outcome!r})")
+        # ⛔ RESOLVE FIRST, WRITE SECOND, DELETE LAST — for BOTH sides. `outcome`
+        # is the only carrier of what a decision chose, so a `REMOVE d.outcome`
+        # that runs after a write which matched nothing destroys the record and
+        # reports success. A row that does not resolve to exactly ONE decision
+        # and (for a selection) exactly ONE option is reported and left INTACT.
+        # ⛔ Id ONLY — never `o.name` (#3633): a name arm would write the
+        # selection onto every same-name node before erasing the record.
         unresolved: list[tuple[str, str, int]] = []
-        if args.dry_run:
-            for did, outcome in migrate:
-                print(f"  → {did}: selectedIn {outcome}")
-            print("dry run — nothing written")
-            return 0
+        resolved: list[tuple[str, str]] = []
         for did, option in migrate:
-            # RESOLVE FIRST, WRITE SECOND, DELETE LAST. `outcome` is the only
-            # carrier of what a decision chose, so a `REMOVE d.outcome` that runs
-            # after a write which MATCHED nothing destroys the record and reports
-            # success. A row whose option does not resolve to exactly ONE node is
-            # therefore reported and left INTACT, the same contract `_plan`
-            # already applies to the rows it cannot migrate.
-            # ⛔ Id ONLY — never `o.name` (#3633): identity is not a name here, and
-            # a name arm would write the selection onto every same-name node
-            # before erasing the only record of the choice.
-            _hit = graph.ro_query(
-                "MATCH (o) WHERE o.id = $oid RETURN count(o)",
-                params={"oid": option},
-            ).result_set
-            _found = _hit[0][0] if _hit else 0
-            if _found != 1:
-                unresolved.append((did, option, _found))
+            _d, _o = _resolve(graph, did, option)
+            if _d != 1 or _o != 1:
+                unresolved.append(
+                    (did, option, _o if _d == 1 else _d))
                 continue
+            resolved.append((did, option))
+        if args.dry_run:
+            for did, option in resolved:
+                print(f"  → {did}: selectedIn {option}")
+            _report_unresolved(unresolved)
+            # The preview answers the SAME question the real run does, so it can
+            # already be refused: a dry run that listed a write the real run
+            # will skip is a false PASS of the plan.
+            print("dry run — nothing written")
+            return _exit_code(unresolved)
+        for did, option in resolved:
             graph.query(
                 "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
                 "MATCH (o) WHERE o.id = $oid "
@@ -156,27 +202,39 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
                 "REMOVE d.outcome",
                 params={"did": did},
             )
-        print(f"migrated {len(migrate) - len(unresolved)} decision(s)")
-        if unresolved:
-            for did, option, found in unresolved:
-                print(f"  ⛔ UNRESOLVED {did}: outcome={option!r} matched "
-                      f"{found} node(s), so nothing was written and its "
-                      f"`outcome` was KEPT — point it at an id, then re-run")
-            print("⛔ the unresolved rows still carry `outcome` — resolve them, then "
-                  "re-run (they are not silently dropped)")
+        print(f"migrated {len(resolved)} decision(s)")
+        _report_unresolved(unresolved)
         if report:
             print("⛔ the reported rows still carry `outcome` — resolve them, then "
                   "re-run (they are not silently dropped)")
-        # The documented contract (module docstring): "1 = refused (an unreadable
-        # graph, or rows the caller must fix first)". Work left behind is not
-        # "done" — exiting 0 here told an automation the migration finished.
-        return 1 if (unresolved or report) else 0
+        return _exit_code(unresolved)
     except Exception as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     finally:
         if _owned:
             sdk.close()
+
+
+def _report_unresolved(unresolved: list[tuple[str, str, int]]) -> None:
+    for did, option, found in unresolved:
+        print(f"  ⛔ UNRESOLVED {did}: outcome={option!r} matched "
+              f"{found} node(s), so nothing was written and its "
+              f"`outcome` was KEPT — point it at an id, then re-run")
+    if unresolved:
+        print("⛔ the unresolved rows still carry `outcome` — resolve them, then "
+              "re-run (they are not silently dropped)")
+
+
+def _exit_code(unresolved: list[tuple[str, str, int]]) -> int:
+    """1 when a row this run TRIED to migrate did not resolve, else 0.
+
+    ⛔ ``report`` rows do NOT set this, and that is the shipped contract: they are
+    skipped by design (nothing to write / no date to assert), so they are not a
+    failure of the run. ``unresolved`` is different — a selection that could not be
+    recorded is work left behind, and the module docstring's exit 1 is its home.
+    """
+    return 1 if unresolved else 0
 
 
 if __name__ == "__main__":

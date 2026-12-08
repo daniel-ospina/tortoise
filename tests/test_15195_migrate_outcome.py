@@ -77,6 +77,11 @@ def _selected_in(sdk, eid):
 
 
 def test_a_resolved_option_is_migrated_and_only_then_is_outcome_removed(sdk, capsys):
+    """The happy path — it pins the seam and the ORDER, not the data-loss guard.
+
+    ⛔ Non-discriminating by construction: an id-valued `outcome` resolved under
+    the old write too. The two cases below are the ones that red on pre-fix code.
+    """
     option = sdk.create_entity("object", "postgres")["node"]["id"]
     eid = _decision_with_legacy_outcome(sdk, "Decision-real", option)
 
@@ -119,3 +124,47 @@ def test_a_name_is_not_an_option_identity(sdk):
         "a name matched an option — the selection was written onto a node the "
         "record never identified")
     assert _props(sdk, eid).get("outcome") == "postgres"
+
+
+def test_a_none_row_is_REPORTED_and_left_intact_without_failing_the_run(
+        sdk, capsys):
+    """The `"none"` sentinel — the SHIPPED contract, and the exit-code boundary.
+
+    `"none"` is *concluded without choosing*: zero `selectedIn` edges IS that
+    record, so there is nothing to write. It is REPORTED and left alone (pinned at
+    `tests/test_15147_decision_state_table.py:255`), which means it does not set
+    the exit code: a run whose only leftover is this row exits 0, because there is
+    nothing for a caller to fix.
+
+    ⛔ The module docstring's older "The `outcome` property is then removed" read
+    as unconditional and contradicts that pin; the docstring now says the field is
+    removed from the rows this run MIGRATED, which is what the code does.
+    """
+    eid = _decision_with_legacy_outcome(sdk, "Decision-none", "none")
+
+    assert main(["--graph", "test"], sdk=sdk) == 0, (
+        "a reported row is skipped by design — it must not fail the run")
+    assert _props(sdk, eid).get("outcome") == "none", (
+        "a row the run did not migrate was edited — that is the data-loss class")
+    assert _selected_in(sdk, eid) == 0, (
+        "a selection edge was invented for a decision that chose nothing")
+    assert "concluded without choosing" in capsys.readouterr().out
+
+
+def test_the_dry_run_resolves_and_refuses_like_the_real_run(sdk, capsys):
+    """A preview must not promise a write the real run will skip.
+
+    `--dry-run` is what an operator approves the change from, so a plan listing an
+    unresolvable row as a migration — and exiting 0 while the real run exits 1 — is
+    a false PASS of the plan itself.
+    """
+    eid = _decision_with_legacy_outcome(sdk, "Decision-preview", "no-such-id")
+
+    assert main(["--graph", "test", "--dry-run"], sdk=sdk) == 1
+    out = capsys.readouterr().out
+    assert "UNRESOLVED" in out, "the dry run did not report the unresolvable row"
+    assert "selectedIn no-such-id" not in out, (
+        "the dry run promised a write the real run will not make")
+    # nothing was written, and the row is untouched, as a dry run must leave it
+    assert _props(sdk, eid).get("outcome") == "no-such-id"
+    assert _selected_in(sdk, eid) == 0

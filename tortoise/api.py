@@ -3210,9 +3210,10 @@ class EventAPI:
         fourth door cannot be wired with half of it. Since #13100 (S7) the rule
         is the LIFECYCLE VOCABULARY plus, for a ``decision`` event, the state
         table: ``draft`` / ``live`` / ``deprecated`` / ``superseded`` are
-        accepted (the reversal of #13100, #15147), and a finished ``live``
-        decision must carry an outcome while a ``deprecated`` one never does. A
-        thing that has not happened yet may still be a PLAN
+        accepted (the reversal of #13100, #15147), and a decision's state is
+        ``(status, endedAt)`` — what it SELECTED is its ``selectedIn`` edges
+        (#15195), zero or more, so "concluded without choosing" is an ordinary
+        record. A thing that has not happened yet may still be a PLAN
         (``tortoise/planned_occurrence.py``).
 
         ⛔ This door is not "internal": `EventAPI` is a shipped public class,
