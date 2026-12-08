@@ -543,6 +543,112 @@ def test_uninstall_keeps_the_credential_when_there_is_no_entry_to_remove(
         "config still references it")
 
 
+def test_a_secret_is_never_left_wider_than_0600(tmp_path):
+    """An EXISTING `.env` at 0644 must be REPAIRED when a key is written into it.
+
+    The 0600 default only covered files this installer CREATES; a `.env` a user
+    (or an earlier release of this installer) left at 0644 kept that mode while a
+    live `tt_` key was written into it. Tightening only — a deliberate 0400 stays.
+    """
+    env_file = _hermes_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("OPENAI_API_KEY=sk-unrelated\n")
+    env_file.chmod(0o644)
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tt_live_key_123"], _env())
+    assert r.returncode == 0, r.stderr
+    assert "tt_live_key_123" in env_file.read_text()
+    assert "OPENAI_API_KEY=sk-unrelated" in env_file.read_text(), (
+        "the unrelated credential in the same file must survive")
+    assert env_file.stat().st_mode & 0o077 == 0, (
+        f"a live key was written into a world-readable file "
+        f"({env_file.stat().st_mode & 0o777:o})")
+
+
+def test_a_symlinked_config_is_written_through_not_replaced(tmp_path):
+    """A dotfiles-managed `config.yaml` must stay a symlink.
+
+    `os.replace` onto a symlinked path detaches the link and leaves the real
+    source stale, so the user's next edit of their dotfiles source stops
+    reaching Hermes.
+    """
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    source = dotfiles / "config.yaml"
+    source.write_text("model: hermes-3\n")
+    _hermes_home().mkdir(parents=True, exist_ok=True)
+    link = _hermes_home() / "config.yaml"
+    link.symlink_to(source)
+
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 0, r.stderr
+    assert link.is_symlink(), "the user's dotfiles link was replaced by a file"
+    assert "tortoise:" in source.read_text(), (
+        "the entry landed somewhere other than the file the link names")
+
+
+def test_a_crlf_config_keeps_its_line_endings(tmp_path):
+    """The edit is a LINE edit: the rest of a CRLF file must not be restyled."""
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    original = "model: hermes-4\r\nmcp_servers:\r\n  filesystem:\r\n    command: npx\r\n"
+    config.write_bytes(original.encode())
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 0, r.stderr
+    text = config.read_bytes().decode()
+    assert "tortoise:" in text
+    others = [ln for ln in text.splitlines(keepends=True)
+              if "tortoise" not in ln and not ln.startswith("    #")]
+    assert all(ln.endswith("\r\n") for ln in others), (
+        f"the install restyled the user's own lines: {others!r}")
+
+
+def test_uninstall_dry_run_does_not_report_applied_removals(tmp_path):
+    """A dry run speaks in the WOULD tense for BOTH halves, and removes nothing."""
+    _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+          "tt_live_key_123"], _env())
+    before_config = _config_text()
+    before_env = (_hermes_home() / ".env").read_text()
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall",
+              "--dry-run"], _env())
+    assert r.returncode == 0, r.stderr
+    assert "removed mcp_servers.tortoise" not in r.stdout, r.stdout
+    assert "removed MCP_TORTOISE_API_KEY" not in r.stdout, r.stdout
+    assert "[dry-run] would remove" in r.stdout
+    assert _config_text() == before_config
+    assert (_hermes_home() / ".env").read_text() == before_env
+
+
+def test_install_dry_run_refuses_what_the_real_run_refuses(tmp_path):
+    """A prediction that disagrees with the real run is a false PASS."""
+    foreign = _hermes_home() / "plugins" / "tortoise-volunteer"
+    foreign.mkdir(parents=True, exist_ok=True)
+    (foreign / "__init__.py").write_text("not ours\n")
+    dry = _run(["install", "hermes", "--dir", str(tmp_path), "--dry-run"], _env())
+    real = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert dry.returncode == real.returncode == 1, (dry.returncode, real.returncode)
+    assert "refusing to overwrite" in dry.stderr
+
+
+def test_uninstall_finds_the_entry_when_only_the_entry_is_left(tmp_path):
+    """`record off` removes the plugin and KEEPS the entry — that entry is what
+    `--uninstall` exists to remove, so it counts as something to remove."""
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    r = _run(["record", "on", "--harness", "hermes"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert _run(["record", "off", "--harness", "hermes"], _env(),
+                cwd=str(tmp_path)).returncode == 0
+    assert "tortoise:" in config.read_text()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(elsewhere))
+    assert r.returncode == 0, r.stderr
+    assert "No hermes registration at" not in r.stdout, r.stdout
+    assert "tortoise:" not in config.read_text(), (
+        "the entry survived an uninstall that reported success")
+
+
 def test_uninstall_leaves_a_sibling_comment_in_place(tmp_path):
     """A comment at OUR entry's indentation belongs to a SIBLING server.
 

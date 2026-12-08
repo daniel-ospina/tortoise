@@ -81,6 +81,7 @@ __all__ = [
     "PLUGIN_DIRNAME",
     "MergeResult",
     "config_path",
+    "entry_present",
     "env_path",
     "hermes_home",
     "install_mcp_entry",
@@ -291,6 +292,13 @@ def _rest_is_empty(rest: str) -> bool:
     return without_comment.strip() == ""
 
 
+def _line_terminator(text: str) -> str:
+    """The document's dominant line ending, so an edit does not restyle the file."""
+    crlf = text.count("\r\n")
+    lf = text.count("\n") - crlf
+    return "\r\n" if crlf > lf else "\n"
+
+
 def _entry_lines(child_indent: int, *, bearer: bool) -> list[str]:
     pad = " " * child_indent
     key_pad = " " * (child_indent + 2)
@@ -414,13 +422,23 @@ def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeRes
                 "the Hermes config writes mcp_servers in flow style "
                 f"({lines[index].strip()!r}), which a line merge cannot extend "
                 "safely — add the tortoise entry to it by hand."))
+    # ⛔ THE DOCUMENT'S OWN LINE ENDING IS PART OF "LEAVE THE REST ALONE".
+    # `_read` preserves CRLF, so a block spliced in with bare `\n` would rewrite
+    # only our lines while every other line keeps `\r\n` — a mixed-ending file
+    # where the user had a consistent one. Our block is emitted in the file's
+    # dominant terminator instead.
+    terminator = _line_terminator(text)
+    if index is not None:
         child = _child_indent(lines, index, parent_indent=0)
-        added = _entry_lines(child, bearer=bearer)
+        added = [line.replace("\n", terminator)
+                 for line in _entry_lines(child, bearer=bearer)]
         new_lines = [*lines[:index + 1], *added, *lines[index + 1:]]
     else:
         if lines and lines[-1].strip():
-            lines.append("\n")
-        added = ["mcp_servers:\n", *_entry_lines(2, bearer=bearer)]
+            lines.append(terminator)
+        added = [f"mcp_servers:{terminator}", *(
+            line.replace("\n", terminator)
+            for line in _entry_lines(2, bearer=bearer))]
         new_lines = lines + added
 
     new_text = "".join(new_lines)
@@ -479,6 +497,20 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
         if len(line) - len(line.lstrip()) <= child:
             break  # left mcp_servers' block without meeting our key
     if start is None:
+        # ⛔ "NO ENTRY" AND "AN ENTRY IN A FORM WE CANNOT INVERT" ARE DIFFERENT
+        # ANSWERS. The flow style this module refuses to rewrite falls straight
+        # through the scan above, and the old message told the user the config
+        # held no entry while the config plainly held one.
+        try:
+            present = ((_load(text).get("mcp_servers") or {}).get(
+                MCP_SERVER_NAME) is not None)
+        except ValueError:
+            present = False
+        if present:
+            return text, MergeResult(actions=(
+                "the tortoise entry in the Hermes config is written in a form "
+                "this verb cannot invert (it is not a block mapping under "
+                "mcp_servers) — nothing was removed; remove it by hand",))
         return text, MergeResult(actions=(
             f"the Hermes config has no mcp_servers.{MCP_SERVER_NAME} entry — "
             "nothing to remove",))
@@ -531,8 +563,13 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
 
 
 def _read(path: Path) -> tuple[str, str | None]:
+    # ``newline=""`` keeps the file's OWN terminators: the default universal-
+    # newline mode translates CRLF to LF on read, so one install rewrote every
+    # line of a CRLF ``config.yaml`` — the whole file changing, not just our
+    # block, against this module's line-edit contract.
     try:
-        return path.read_text(encoding="utf-8"), None
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read(), None
     except FileNotFoundError:
         return "", None
     except OSError as exc:
@@ -547,23 +584,43 @@ def _write(path: Path, text: str, *, mode: int | None = None) -> None:
     SECRET must pass ``0o600`` (``~/.hermes/.env`` holds the API key, and a
     0644 file there is readable by every local user on a 0755-``$HOME`` host).
     An EXISTING file keeps its own mode, because the user may have set it
-    deliberately.
+    deliberately — EXCEPT when the caller is writing a secret: a secret is never
+    left wider than ``mode``, so a stale 0644 ``.env`` (every one this installer
+    created before the 0600 fix) is REPAIRED on the next write instead of being
+    preserved at world-readable. Tightening only, never widening: a deliberate
+    0400 survives.
+
+    A SYMLINKED config is followed, not replaced: ``os.replace`` detaches the
+    link and leaves the dotfiles source stale, so the resolved leaf is the write
+    target while the link stays a link (the same rule this command applies when
+    it REFUSES a symlinked plugin directory).
     """
     import tempfile
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    target = path
+    if path.is_symlink():
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            # A dangling link: nothing to follow, and clobbering it is the one
+            # thing we must not do.
+            raise OSError(
+                f"{path} is a symlink that cannot be resolved") from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
     file_mode = 0
     try:
-        file_mode = path.stat().st_mode & 0o777
+        file_mode = target.stat().st_mode & 0o777
     except OSError:
         file_mode = mode if mode is not None else 0o644
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".",
+    if mode is not None and file_mode and (file_mode & 0o077):
+        file_mode = min(file_mode, mode)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".",
                                suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
         os.chmod(tmp, file_mode or 0o644)
-        os.replace(tmp, path)
+        os.replace(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -611,13 +668,20 @@ def remove_env_text(text: str, key: str) -> tuple[str, MergeResult]:
 def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
                       api_key: str | None = None,
                       dry_run: bool = False) -> MergeResult:
-    """Merge the entry into the user's Hermes config (and ``.env`` for bearer).
+    """Merge the entry into the user's Hermes config, and store the credential.
 
-    ``api_key`` is written to ``~/.hermes/.env`` and referenced by a
-    ``${VAR}`` header, never placed in ``config.yaml``. A value that is not a
-    Tortoise key is REFUSED rather than written: this installer knows the
-    ``tt_`` family (``tortoise/auth.py``), and a stray secret in a config file is
-    the leak the env-indirection exists to prevent.
+    ⛔ THE TWO HALVES ARE INDEPENDENT CREDENTIALS, and the docstring used to
+    describe them as one ("… and ``.env`` for bearer", ``api_key`` "referenced by
+    a ``${VAR}`` header"): the `.env` line is the CAPTURE credential, which the
+    plugin reads directly, so it is written on the OAuth path too — gating it on
+    the config entry's shape left capture silently inactive on the DEFAULT
+    install while reporting success. `api_key` is written to ``~/.hermes/.env``
+    and never into ``config.yaml``; whether the ENTRY interpolates
+    ``${MCP_TORTOISE_API_KEY}`` is decided by the entry in force, and changes
+    only the wording. A value that is not a Tortoise key is REFUSED rather than
+    written: this installer knows the ``tt_`` family (``tortoise/auth.py``), and
+    a stray secret in a config file is the leak the env-indirection exists to
+    prevent.
     """
     path = config_path(home)
     text, read_error = _read(path)
@@ -710,9 +774,28 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     return MergeResult(changed=changed, actions=tuple(actions))
 
 
+def entry_present(*, home: str | os.PathLike[str] | None = None) -> bool:
+    """Whether the config carries an ``mcp_servers.tortoise`` entry of ANY form.
+
+    Read from the PARSED document, never from the line scanner: the flow style
+    (``mcp_servers: {tortoise: {…}}``) is a real entry this module refuses to
+    EDIT, and a caller asking "is there something to disconnect?" must not
+    answer "no" because it cannot rewrite it. Unreadable or invalid YAML is
+    "not present" — the caller's next step reports the refusal.
+    """
+    text, read_error = _read(config_path(home))
+    if read_error:
+        return False
+    try:
+        data = _load(text)
+    except ValueError:
+        return False
+    servers = data.get("mcp_servers")
+    return isinstance(servers, dict) and servers.get(MCP_SERVER_NAME) is not None
+
+
 def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
                      dry_run: bool = False) -> MergeResult:
-    """Remove our entry (and our ``.env`` line) — never a foreign one."""
     path = config_path(home)
     text, read_error = _read(path)
     if read_error:
@@ -736,24 +819,44 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         if env_result.ok:
             env_changed = env_result.changed
             env_actions = env_result.actions
-            if env_changed and not dry_run:
-                _write(env_file, new_env)
 
-    actions: list[str] = list(result.actions)
-    if result.changed and not dry_run:
-        _write(path, new_text)
-    if env_changed:
-        actions.extend(env_actions)
-    changed = result.changed or env_changed
-    if dry_run and changed:
+    actions: list[str] = []
+    if dry_run:
         # A dry run reports what WOULD happen, so the applied-tense actions the
         # real path returns are replaced rather than prefixed: leaving them in
         # tells the user the entry and the `.env` line were removed, and they
-        # were not (nothing above wrote anything).
-        actions = []
+        # were not (nothing below writes anything).
         if result.changed:
             actions.append(
                 f"[dry-run] would remove mcp_servers.{MCP_SERVER_NAME} from {path}")
+        else:
+            actions.extend(result.actions)
         if env_changed:
             actions.append(f"[dry-run] would remove {BEARER_ENV_VAR} from {env_file}")
-    return MergeResult(changed=changed, actions=tuple(actions))
+        return MergeResult(changed=result.changed or env_changed,
+                           actions=tuple(actions))
+
+    # ⛔ THE CONFIG REFERENCE GOES FIRST, THEN THE SECRET IT POINTS AT — the
+    # install half's failure contract, in the same order: a `.env` removed while
+    # the config still interpolates `${MCP_TORTOISE_API_KEY}` is a 401 nobody can
+    # see. Each write is its own refusal naming the file that failed, never a
+    # traceback (a read-only state dir used to escape as `PermissionError` on a
+    # temp filename that no longer existed, after the plugin was already gone).
+    if result.changed:
+        try:
+            _write(path, new_text)
+        except OSError as exc:
+            return MergeResult(refusal=(
+                f"{path} could not be written ({exc}) — nothing was removed"))
+        actions.extend(result.actions)
+    if env_changed:
+        try:
+            _write(env_file, new_env)
+        except OSError as exc:
+            return MergeResult(
+                changed=bool(actions), actions=tuple(actions),
+                refusal=(f"{env_file} could not be written ({exc}) — the config "
+                         "entry is gone but the credential is still there"))
+        actions.extend(env_actions)
+    return MergeResult(changed=result.changed or env_changed,
+                       actions=tuple(actions))

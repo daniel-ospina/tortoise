@@ -7473,8 +7473,8 @@ def _cmd_record(args) -> int:
         from tortoise.capture_install import hermes_plugin_dir
         scope_phrase = (
             f" in {hermes_plugin_dir(Path.home())} (a project-local copy "
-            "that `tortoise install hermes --dir …` wrote is separate; "
-            "`tortoise install hermes --uninstall` removes every copy)")
+            "that `tortoise install hermes --dir …` wrote is separate — "
+            "re-run this with the same `--dir` to remove that one too)")
     else:
         scope_phrase = " on this machine"
 
@@ -8085,13 +8085,21 @@ def _install_read_hook_impl(args) -> int:
     # `install hermes --uninstall` from any directory other than the one it was
     # installed from printed `nothing to remove` at rc 0 while the GLOBAL plugin
     # and the `mcp_servers.tortoise` entry it wrote both survived (measured).
+    # ⛔ AND THE CONFIG ENTRY IS A THIRD TARGET (re-review, P1): `record off`
+    # removes the plugin and deliberately leaves the entry, so after
+    # `record on` → `record off` there is no plugin anywhere and the entry is
+    # the ONLY thing left to disconnect — a plugin-only test answered "nothing to
+    # remove" over the entry whose own marker line says `--uninstall` removes it.
     extra_targets: tuple[Path, ...] = ()
+    entry_left = False
     if uninstall and harness == "hermes":
         from tortoise import hermes_config as _hermes_extra
         extra_targets = (_hermes_extra.plugin_root(),)
-    if uninstall and not target.exists() and not (
-            legacy_target is not None and legacy_target.exists()) and not any(
-                extra.exists() for extra in extra_targets):
+        entry_left = _hermes_extra.entry_present()
+    if (uninstall and not target.exists()
+            and not (legacy_target is not None and legacy_target.exists())
+            and not entry_left
+            and not any(extra.exists() for extra in extra_targets)):
         print(f"No {harness} registration at {target} — nothing to remove.")
         return 0
 
@@ -8651,6 +8659,16 @@ def _install_read_hook_impl(args) -> int:
         if dry:
             print("[dry-run] would write:")
             for label, target_path in targets:
+                # ⛔ THE PREDICTION MUST EQUAL THE REAL RUN (the rule this
+                # function states for its uninstall arm, applied to the install
+                # arm too — re-review, P2): the ownership refusal used to be
+                # evaluated only in the write loop below, so a dry run over a
+                # foreign `tortoise-volunteer` directory predicted success at
+                # rc 0 and the real run refused at rc 1.
+                refusal = _plan(target_path)
+                if refusal:
+                    print(refusal, file=_sys.stderr)
+                    return 1
                 print(f"  {target_path}  ({label})")
                 for name in sorted(bundled):
                     print(f"    {name}")
