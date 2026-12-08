@@ -3056,6 +3056,24 @@ def test_an_undeclared_error_is_a_FAIL_never_a_documented_refusal():
         "a DECLARED refusal was demoted — the declaration IS the row's answer")
 
 
+def test_a_history_answer_of_absent_is_not_a_pass():
+    """`get_historical_knowledge` must READ THE SEEDED CLAIM BACK, not merely answer.
+
+    The seed's claim IS live, so `status: "absent"` is the SDK's own "missing point /
+    empty chain" answer — it reads nothing back, and the probe's definition of PASS is
+    "answered, seeded content readable back". The check accepted `absent` once, which
+    would have let a range/date regression that returned `absent` for everything keep
+    `answered: 24/28` and an empty `problems`. This is that guard's detector.
+    """
+    probe = _probe_module()
+    door = _StubDoor({"status": "absent", "found": False, "point_id": "claim-1"})
+    rows = {r.approved: r for r in probe.probe_tools(door, _PROBE_SEED)}
+    row = rows["get_historical_knowledge"]
+    assert row.status == probe.FAIL, (
+        "an `absent` answer to a live seeded claim read "
+        f"{row.status} — the row would publish PASS on a read that returned nothing")
+
+
 def test_every_approved_name_has_its_own_live_door():
     """`NO_LIVE_DOOR` is the ONE hand-typed input that can publish a MISSING row.
 
