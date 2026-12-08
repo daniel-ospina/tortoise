@@ -1023,7 +1023,7 @@ def test_every_harness_the_wizard_hands_the_installer_is_accepted():
     for m in re.finditer(
             r"^export const HARNESS_(?:SKILLLESS|SKILLS_IN_PROMPT|"
             r"SKILLS_IN_STEPS) = \[([^\]]*)\]", harnesses, re.M):
-        suppressed.update(re.findall(r"'([\w-]+)'", m.group(1)))
+        suppressed |= set(re.findall(r"'([\w-]+)'", m.group(1)))
 
     rendered = families - suppressed
     assert rendered, "every family is suppressed; parse is stale"

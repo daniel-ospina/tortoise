@@ -263,7 +263,7 @@ def _entry_is_ours(entry: object) -> bool:
 def _describe_entry(entry: object) -> str:
     """One line naming what is at the key, so a refusal says what it FOUND."""
     if not isinstance(entry, dict):
-        return f"a {type(entry).__name__} ({entry!r})"
+        return _describe_shape(entry)
     bits: list[str] = []
     if isinstance(entry.get("url"), str):
         bits.append(f"url {entry['url']!r}")
@@ -277,6 +277,32 @@ def _describe_entry(entry: object) -> str:
 
 
 # ── text helpers ──────────────────────────────────────────────────────────
+
+
+def _describe_shape(value: object) -> str:
+    """A shape a refusal can say out loud: ``an int (5)``, ``a list of 1 item``.
+
+    ⛔ The template used to be ``a {type} ({value!r})``, which rendered
+    ``a int (5)`` — the refusal was right and its grammar was not. The article
+    follows the type name's FIRST LETTER (see :func:`_article`), and a container
+    names its CARDINALITY instead of dumping its whole repr into a sentence (a
+    200-item list printed in full buries the refusal it is part of).
+    """
+    name = type(value).__name__
+    # A YAML sequence or a ``!!set`` are the only containers that reach here:
+    # ``_describe_entry`` returns before this for a mapping (it formats the entry
+    # itself), and YAML yields no tuples. Naming only the reachable shapes keeps
+    # the branch honest instead of listing Python types the caller cannot pass.
+    if isinstance(value, (list, set)):
+        count = len(value)
+        return (f"{_article(name)} {name} of {count} "
+                f"item{'' if count == 1 else 's'}")
+    return f"{_article(name)} {name} ({value!r})"
+
+
+def _article(word: str) -> str:
+    """``a``/``an`` by the word's first letter — ``an int``, ``a list``."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
 
 
 def _child_indent(lines: list[str], index: int, *, parent_indent: int) -> int:
@@ -437,13 +463,28 @@ def _load(text: str):
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:  # a user file we must never clobber
-        raise ValueError(f"it is not valid YAML ({exc.__class__.__name__}: "
-                         f"{exc})") from exc
+        # ⛔ ONE LINE, NO PARENTHESES, OWNED HERE. Every caller wraps this text in
+        # its own `(…)`, and PyYAML's message is itself multi-line (a caret, a
+        # `<unicode string>` location, a blank final line) — spliced verbatim it
+        # produced eight lines of stderr whose closing parenthesis landed after
+        # the caret, in BOTH the merge and the removal arms.
+        #
+        # ⛔ AND THE SUMMARY IS THE PROBLEM, NOT THE FIRST LINE OF THE DUMP. For
+        # every `MarkedYAMLError` that carries a context, line 1 is the CONTEXT
+        # clause — `while scanning for the next token`, `while scanning a quoted
+        # scalar` — so a first-line summary named nothing that was wrong. The
+        # `problem` attribute is always the defect itself, on one line:
+        # `found character '\t' that cannot start any token`,
+        # `expected ',' or '}', but got '<stream end>'`.
+        problem = getattr(exc, "problem", None)
+        first = (problem or (str(exc).splitlines() or [""])[0]).strip()
+        raise ValueError(
+            f"it is not valid YAML — {exc.__class__.__name__}: {first}") from exc
     if data is None:
         return {}
     if not isinstance(data, dict):
         raise ValueError(
-            f"its top level is a {type(data).__name__}, not a mapping")
+            f"its top level is {_describe_shape(data)}, not a mapping")
     return data
 
 
@@ -462,9 +503,11 @@ def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeRes
     try:
         data = _load(text)
     except ValueError as exc:
+        # The remedy is the fix THIS document needs: a file that does not parse
+        # needs its YAML repaired, not an entry added under a key nobody can read.
         return text, MergeResult(refusal=(
-            f"the Hermes config could not be merged: {exc}. Refusing to touch "
-            f"it — add {MCP_SERVER_NAME!r} under mcp_servers by hand."))
+            f"the Hermes config could not be merged: {exc}. Fix the file and "
+            "re-run."))
 
     servers = data.get("mcp_servers")
     if servers is not None and not isinstance(servers, dict):
@@ -572,27 +615,75 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
     # the plugin was already deleted. (The merge arm has always done this; the
     # removal arm did not.)
     try:
-        servers_seen = _load(text).get("mcp_servers")
-    except ValueError:
+        document = _load(text)
+        servers_seen = document.get("mcp_servers")
+        parse_error = None
+    except ValueError as exc:
+        # ⛔ THE ERROR IS KEPT, NOT THROWN AWAY. `servers_seen = None` for a
+        # document that failed to parse is indistinguishable from a document with
+        # no `mcp_servers` key, and the arms below then answered "the config has
+        # no mcp_servers key — nothing to remove" (visible key) or "no
+        # mcp_servers.tortoise entry — nothing to remove" (invisible key) at rc 0
+        # over a file with our entry in it, leaving the whole tool surface
+        # connected behind a clean exit.
+        document = {}
         servers_seen = None
+        parse_error = exc
     if servers_seen is not None and not isinstance(servers_seen, dict):
         return text, MergeResult(refusal=(
             'the Hermes config has an "mcp_servers" key that is not a mapping '
-            f"({_describe_entry(servers_seen)}) — refusing to edit it; remove "
-            "the tortoise entry by hand."))
+            f"({_describe_entry(servers_seen)}) — refusing to edit it; make "
+            "mcp_servers a mapping, or delete the key, by hand."))
+    # ⛔ HOISTED ABOVE BOTH SCAN ARMS: an unparseable document is ONE state, and
+    # a refusal placed inside `index is None` covered only the key the line scan
+    # cannot see. The visible-key form (`mcp_servers: {tortoise: {…` truncated)
+    # reached the block scan, missed our entry line, and still answered "no entry
+    # — nothing to remove" at rc 0 over a config holding it.
+    if parse_error is not None:
+        # ⛔ THE REMEDY IS THE FIX THIS DOCUMENT NEEDS, NOT AN ENTRY THAT MAY NOT
+        # EXIST: a file that fails to parse for an unrelated reason (`a: [1,`)
+        # cannot support "remove the tortoise entry by hand" — that is the same
+        # advice-at-a-state-that-does-not-hold defect the quoted-key arm closes.
+        # ⛔ AND THE EXCEPTION IS ALREADY ONE LINE (see `_load`): PyYAML's dump is
+        # multi-line with a caret and a `<unicode string>` location, and splicing
+        # it in produced eight lines of stderr with the refusal's own closing
+        # parenthesis stranded after the caret.
+        return text, MergeResult(refusal=(
+            f"the Hermes config could not be read ({parse_error}) — fix it and "
+            "re-run; if an "
+            f"mcp_servers.{MCP_SERVER_NAME} entry is still there, remove it by "
+            "hand."))
     index = _mcp_servers_line(lines)
     if index is None:
         # \u26d4 THE KEY CAN BE PRESENT AND STILL BE INVISIBLE TO THE LINE SCAN (a
         # quoted `"mcp_servers":`, a BOM on line 1). Answering "there is no key"
         # about a config that plainly has one is the same false verdict this
         # module refuses elsewhere — say the form is one this verb cannot invert.
-        if servers_seen is not None:
-            return text, MergeResult(actions=(
+        if servers_seen is not None and (servers_seen.get(MCP_SERVER_NAME)
+                                         is not None):
+            # A refusal, like the flow-style arm below: an entry this verb
+            # declined to remove is a FAILED uninstall, not a completed one.
+            # ⛔ GATED ON OUR ENTRY, NOT ON THE KEY. `servers_seen` is the PARSED
+            # document and this arm only runs when it is a mapping, so it already
+            # knows whether our key is there: refusing on "the key is present"
+            # alone turned an uninstall over a config holding NONE of ours (a
+            # quoted key with only foreign servers, a BOM) into rc 1 with advice
+            # to remove an entry that does not exist.
+            return text, MergeResult(refusal=(
                 "the Hermes config's mcp_servers key is not written in a form "
                 "this verb can invert (it is present, but not matched at column "
-                "0) — nothing was removed; remove the tortoise entry by hand",))
+                "0) — the entry was not removed; remove the tortoise entry by "
+                "hand."))
+        if servers_seen is None:
+            return text, MergeResult(actions=(
+                "the Hermes config has no mcp_servers key — nothing to remove",))
+        # The key IS there (the parse succeeded) and it does not carry our entry:
+        # nothing of ours to remove, and no reason to refuse. The sentence names
+        # the ENTRY, because "there is no key" about a config that plainly has one
+        # is the false verdict this whole arm exists to end.
         return text, MergeResult(actions=(
-            "the Hermes config has no mcp_servers key — nothing to remove",))
+            f"the Hermes config has no mcp_servers.{MCP_SERVER_NAME} entry — "
+            "nothing to remove",))
     child = _child_indent(lines, index, parent_indent=0)
     entry_re = re.compile(rf"^[ \t]{{{child}}}{re.escape(MCP_SERVER_NAME)}[ \t]*:")
     start = None
@@ -621,21 +712,25 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
         present = (servers_seen is not None
                    and servers_seen.get(MCP_SERVER_NAME) is not None)
         if present:
-            return text, MergeResult(actions=(
+            # ⛔ A REFUSAL, NOT A NOTE. The message was honest and the exit code
+            # was not: `--uninstall` printed the sentence and exited 0, so a
+            # script reading only the status believed Tortoise was disconnected
+            # while the tool surface was intact. The merge arm already refuses
+            # (→ rc 1) on the identical condition, so the two arms of one verb
+            # must not disagree about it.
+            return text, MergeResult(refusal=(
                 "the tortoise entry in the Hermes config is written in a form "
                 "this verb cannot invert (it is not a block mapping under "
-                "mcp_servers) — nothing was removed; remove it by hand",))
+                "mcp_servers) — the entry was not removed; remove it by hand."))
         return text, MergeResult(actions=(
             f"the Hermes config has no mcp_servers.{MCP_SERVER_NAME} entry — "
             "nothing to remove",))
 
-    try:
-        data = _load(text)
-    except ValueError as exc:
-        return text, MergeResult(refusal=(
-            f"the Hermes config could not be read ({exc}) — refusing to edit "
-            "it; remove the tortoise entry by hand."))
-    parsed = (data.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
+    # ⛔ ONE PARSE, NOT TWO. `parse_error` is `None` by the time control reaches
+    # here, so `_load` over the same text cannot raise — a second guarded parse
+    # left a refusal that was unreachable, carrying the very advice-at-a-
+    # nonexistent-state wording this diff removed from the arm above.
+    parsed = (document.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
     if not _entry_is_ours(parsed):
         return text, MergeResult(refusal=(
             f'the Hermes config\'s mcp_servers.{MCP_SERVER_NAME} entry is not '
@@ -698,7 +793,19 @@ def _read(path: Path) -> tuple[str, str | None]:
     except FileNotFoundError:
         return "", None
     except OSError as exc:
-        return "", f"{path} could not be read ({exc}) — refusing to touch it"
+        return "", (f"{path} could not be read ({exc}) — refusing to touch it; "
+                     "fix the file and re-run")
+    # ⛔ NON-UTF-8 IS A READ FAILURE, NOT A TRACEBACK. `UnicodeDecodeError` is a
+    # `ValueError`, so it escaped every `except OSError` here: a non-UTF-8
+    # `config.yaml` produced `Install failed: UnicodeDecodeError: …` with no file
+    # named, and a non-UTF-8 `.env` removed the plugin, left the entry, and
+    # reported the same codec string — a half-uninstall as an interpreter
+    # exception, against this module's "never a traceback" contract. Fail CLOSED
+    # (a refusal, not "no entry"): undecodable bytes prove nothing about what the
+    # file holds. The plugin's own reader guards this since the same review.
+    except UnicodeDecodeError as exc:
+        return "", (f"{path} could not be read (not UTF-8: {exc}) — refusing to "
+                     "touch it; re-save the file as UTF-8 and re-run")
 
 
 def _write(path: Path, text: str, *, mode: int | None = None) -> None:
@@ -873,7 +980,8 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             except OSError as exc:
                 return MergeResult(refusal=(
                     f"{env_file} could not be written ({exc}) — refusing to "
-                    "leave a half-written Hermes install"))
+                    "leave a half-written Hermes install; fix the file and "
+                    "re-run"))
         if result.changed:
             try:
                 _write(path, new_text)
@@ -989,23 +1097,52 @@ def _tighten_secret_mode(path: Path) -> int | None:
 
 
 def entry_present(*, home: str | os.PathLike[str] | None = None) -> bool:
-    """Whether the config carries an ``mcp_servers.tortoise`` entry of ANY form.
+    """Whether the config may carry an ``mcp_servers.tortoise`` entry of ANY form.
 
     Read from the PARSED document, never from the line scanner: the flow style
     (``mcp_servers: {tortoise: {…}}``) is a real entry this module refuses to
     EDIT, and a caller asking "is there something to disconnect?" must not
-    answer "no" because it cannot rewrite it. Unreadable or invalid YAML is
-    "not present" — the caller's next step reports the refusal.
+    answer "no" because it cannot rewrite it.
+
+    ⛔ UNREADABLE / INVALID YAML IS **TRUE**, NOT FALSE ("unknown", and this is a
+    fail-closed gate). Its only caller is `install hermes --uninstall`'s "is there
+    anything to remove?" short-circuit, which runs BEFORE :func:`remove_mcp_entry`
+    — so answering False here exited 0 with `No hermes registration … nothing to
+    remove` over a config whose line 2 is a `tortoise` entry, and the refusal that
+    :func:`remove_config_text` raises for exactly this document was never reached:
+    the tool surface stayed connected behind a clean status. True lets the next
+    step answer, which is the whole point of the sentence above.
     """
     text, read_error = _read(config_path(home))
     if read_error:
-        return False
+        return True
     try:
         data = _load(text)
     except ValueError:
-        return False
+        return True
     servers = data.get("mcp_servers")
     return isinstance(servers, dict) and servers.get(MCP_SERVER_NAME) is not None
+
+
+def _credential_left_behind(reason: str, env_file: Path,
+                            *, dry_run: bool) -> str:
+    """The partial-result sentence for a `.env` this run could not read.
+
+    ⛔ ONE REMEDY, AND THE ONE THAT WORKS. `_read`'s own refusal ends with
+    "re-save the file as UTF-8 and re-run" — a DEAD END here, because the config
+    entry has already been removed: the re-run short-circuits at "nothing to
+    remove" and the credential is never touched. So this arm takes the reason
+    from that refusal (everything before the dash) and states the only action
+    that finishes the job, in the mood the run is in.
+    """
+    head = reason.split(" — ")[0]
+    delete = f"delete {BEARER_ENV_VAR} from {env_file} by hand"
+    if dry_run:
+        return (f"{head} — the config entry would be removed but the credential "
+                f"could not be cleaned up, because that file cannot be read; "
+                f"{delete}")
+    return (f"{head} — the config entry was removed but the credential was not; "
+            f"{delete} (a re-run will not: the entry is already gone)")
 
 
 def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
@@ -1023,10 +1160,10 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     env_changed = False
     env_actions: tuple[str, ...] = ()
     # ⛔ THE CREDENTIAL IS REMOVED ONLY WHEN WE REMOVED THE ENTRY THAT USES IT.
-    # `remove_config_text` reports `changed=False` when the entry is absent —
-    # including the flow-style form this module refuses to invert — and deleting
-    # `MCP_TORTOISE_API_KEY` on that path leaves a `Bearer ${…}` reference in a
-    # config we did not touch: an uninstall that breaks a working file and
+    # `remove_config_text` reports `changed=False` when the entry is absent (and
+    # REFUSES, returning above, for a form it cannot invert), and deleting
+    # `MCP_TORTOISE_API_KEY` on the absent path leaves a `Bearer ${…}` reference
+    # in a config we did not touch: an uninstall that breaks a working file and
     # reports itself as removing nothing.
     if result.changed and not env_read_error:
         new_env, env_result = remove_env_text(env_text, BEARER_ENV_VAR)
@@ -1035,6 +1172,11 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             env_actions = env_result.actions
 
     actions: list[str] = []
+    # An UNREADABLE `.env` with an entry we are about to remove is a partial
+    # result, and the DRY RUN must predict it: this datum is in hand at prediction
+    # time, and every sibling arm of this command is held to "the prediction must
+    # equal the real run" — including the exit status.
+    env_left_behind = env_read_error if (env_read_error and result.changed) else None
     if dry_run:
         # A dry run reports what WOULD happen, so the applied-tense actions the
         # real path returns are replaced rather than prefixed: leaving them in
@@ -1047,8 +1189,11 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             actions.extend(result.actions)
         if env_changed:
             actions.append(f"[dry-run] would remove {BEARER_ENV_VAR} from {env_file}")
-        return MergeResult(changed=result.changed or env_changed,
-                           actions=tuple(actions))
+        return MergeResult(
+            changed=result.changed or env_changed, actions=tuple(actions),
+            refusal=(_credential_left_behind(env_left_behind, env_file,
+                                             dry_run=True)
+                     if env_left_behind else None))
 
     # ⛔ THE CONFIG REFERENCE GOES FIRST, THEN THE SECRET IT POINTS AT — the
     # install half's failure contract, in the same order: a `.env` removed while
@@ -1061,14 +1206,29 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             _write(path, new_text)
         except OSError as exc:
             return MergeResult(refusal=(
-                f"{path} could not be written ({exc}) — nothing was removed"))
-    # ⛔ THE "NOTHING TO REMOVE" / "CANNOT INVERT" SENTENCE MUST REACH THE REAL
-    # RUN TOO. Only the `changed` arm populated `actions`, so the flow-style and
-    # no-entry arms were SILENT over a config the run had just declined to touch
-    # — a silent exit 0 is indistinguishable from a failed removal — while the
-    # DRY run printed the sentence. One document, two answers: the exact
-    # dry-run/real disagreement this command forbids.
+                f"{path} could not be written ({exc}) — the config entry was "
+                "not removed"))
+    # ⛔ THE "NOTHING TO REMOVE" SENTENCE MUST REACH THE REAL RUN TOO. Only the
+    # `changed` arm populated `actions`, so the no-entry arm was SILENT over a
+    # config the run had just declined to touch — a silent exit 0 is
+    # indistinguishable from a failed removal — while the DRY run printed the
+    # sentence. One document, two answers: the exact dry-run/real disagreement
+    # this command forbids. (The two "cannot invert" arms RETURN EARLIER: they
+    # are refusals, because an entry this verb declined to remove is a failed
+    # uninstall — the `if not result.ok` above carries them out at rc 1.)
     actions.extend(result.actions)
+    # ⛔ AN UNREADABLE CREDENTIAL FILE IS A PARTIAL RESULT, NOT A SILENT ONE. The
+    # `.env` read error was dropped on the floor (`and not env_read_error`
+    # skipped the removal and said nothing) — which BECAME reachable when
+    # `_read` stopped raising on non-UTF-8 bytes: the entry went, the live
+    # `MCP_TORTOISE_API_KEY` stayed, and the user was told only that the entry
+    # was removed. This is the same partial-result rule the write-failure arm
+    # below follows: say what landed and what did not.
+    if env_left_behind:
+        return MergeResult(
+            changed=True, actions=tuple(actions),
+            refusal=_credential_left_behind(env_left_behind, env_file,
+                                            dry_run=False))
     if env_changed:
         try:
             _write(env_file, new_env)

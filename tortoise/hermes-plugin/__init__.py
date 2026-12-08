@@ -401,11 +401,20 @@ def _read_env_file(path: Path) -> dict[str, str]:
     Hermes loads this file into the process environment, so reading it here
     covers the bearer install form with no extra credential store. Values may be
     quoted; ``export`` prefixes are tolerated.
+
+    ⛔ UNREADABLE INCLUDES NON-UTF-8. The read guarded ``OSError`` only, so a
+    ``.env`` holding raw bytes raised ``UnicodeDecodeError`` (a ``ValueError``)
+    straight out of ``_capture_config`` and into the session teardown — capture
+    stops with nothing filed. That arm was reachable only through the FILE key
+    before, and the ambient-key path now reads this file to word its divergence
+    warning, so a file the run does not even need for its credential could switch
+    capture off. No credential is the fail-open answer (INACTIVE), never an
+    exception into the host.
     """
     values: dict[str, str] = {}
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return values
     for line in text.splitlines():
         stripped = line.strip()
@@ -430,12 +439,38 @@ def _capture_config() -> tuple[str, str] | None:
     from the ambient environment. A poisoned env must not be able to redirect a
     stored credential, and every conversation with it, to another host — the
     co-source rule the Pi seam records (``resolveConfig``, #2369 D1.1).
+
+    ⛔ THE ENV KEY IS A DELIBERATE OVERRIDE, AND A DIVERGENCE FROM THE INSTALLED
+    ONE IS LOUD. It used to be silent: `tortoise install hermes --api-key` ROTATES
+    ``MCP_TORTOISE_API_KEY`` in ``.env``, and a ``TORTOISE_API_KEY`` left exported
+    in the launching shell then kept posting with the REVOKED key — a 401 visible
+    only in a log warning, on the product's own documented rotate path. Env still
+    wins (an explicit export is the operator's own instruction), but the loser is
+    named, exactly as it is when the two ``.env`` names disagree.
     """
     env_key = os.environ.get("TORTOISE_API_KEY", "").strip()
+    stored = _read_env_file(hermes_home() / ".env")
+    written = stored.get("MCP_TORTOISE_API_KEY", "").strip()
+    handwritten = stored.get("TORTOISE_API_KEY", "").strip()
     if env_key:
+        if written and written != env_key:
+            # ⛔ THE REMEDY NAMES BOTH SOURCES, because the VALUE cannot tell them
+            # apart: `TORTOISE_API_KEY` reaches `os.environ` either from the
+            # launching SHELL or from the `.env` Hermes loads into the
+            # environment, and value-equality is exactly the case where the
+            # choice matters — the file line re-exports whatever the shell had.
+            # Naming one source was therefore wrong half the time ("unset it"
+            # changed nothing with the line present; "remove the line" changed
+            # nothing with the export present), and this arm returns before the
+            # sibling `.env`-divergence warning whose remedy IS right.
+            logger.warning(
+                "Hermes capture is using TORTOISE_API_KEY, which differs from "
+                "MCP_TORTOISE_API_KEY in the Hermes .env (the key `tortoise "
+                "install hermes --api-key` manages). Unset TORTOISE_API_KEY in "
+                "the shell that launched Hermes, and remove any "
+                "TORTOISE_API_KEY line from the Hermes .env.")
         url = os.environ.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL
         return url.rstrip("/"), env_key
-    stored = _read_env_file(hermes_home() / ".env")
     # ⛔ BOTH NAMES, and the one the product WRITES is checked FIRST:
     # `tortoise install hermes --api-key tt_…` stores the key through
     # `hermes_config.merge_env_text(..., BEARER_ENV_VAR, ...)`, i.e. as
@@ -448,8 +483,6 @@ def _capture_config() -> tuple[str, str] | None:
     # had just ROTATED, so the documented rotate path left capture posting with
     # a revoked key — a 401 visible only in a log warning. The installer-managed
     # name therefore wins, and a divergence is made LOUD rather than silent.
-    written = stored.get("MCP_TORTOISE_API_KEY", "").strip()
-    handwritten = stored.get("TORTOISE_API_KEY", "").strip()
     if written and handwritten and written != handwritten:
         logger.warning(
             "Hermes .env sets both TORTOISE_API_KEY and MCP_TORTOISE_API_KEY "

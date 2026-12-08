@@ -38,6 +38,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import logging
 import os
 import shlex
 import sqlite3
@@ -515,36 +516,91 @@ def test_the_bearer_credential_file_is_private(tmp_path):
         "must not be group/world accessible")
 
 
-def test_uninstall_keeps_the_credential_when_there_is_no_entry_to_remove(
+def test_uninstall_keeps_the_credential_when_the_entry_cannot_be_removed(
         tmp_path):
-    """An uninstall that removed NOTHING must not delete the credential.
+    """An uninstall over a form it cannot invert must not delete the credential.
 
-    The entry can be absent while the `.env` line is present (it was removed by
-    hand, or it is the flow-style form this module refuses to invert). Deleting
-    `MCP_TORTOISE_API_KEY` then leaves a `Bearer ${MCP_TORTOISE_API_KEY}`
-    reference dangling in a config the run did not touch, and reports it as a
-    removal — an uninstall that breaks a working file and claims it changed
-    nothing.
+    ⛔ THE NAME USED TO SAY "when there is no entry to remove", which this test
+    has not exercised since the flow-style arm became a refusal: this config DOES
+    carry a `tortoise` entry, in the flow style the module refuses to rewrite. The
+    absent-entry case is its own test below, and it is the one that returns 0.
+
+    Deleting `MCP_TORTOISE_API_KEY` on a refusal leaves a `Bearer
+    ${MCP_TORTOISE_API_KEY}` reference dangling in a config the run did not
+    touch, and reports it as a removal — an uninstall that breaks a working file
+    and claims it changed nothing.
     """
     config = _hermes_home() / "config.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
     # The flow style our merge REFUSES to invert, carrying our header.
-    config.write_text(
-        "mcp_servers: {tortoise: {url: 'https://api.premiselabs.co/mcp', "
-        "headers: {Authorization: 'Bearer ${MCP_TORTOISE_API_KEY}'}}}\n")
+    body = ("mcp_servers: {tortoise: {url: 'https://api.premiselabs.co/mcp', "
+            "headers: {Authorization: 'Bearer ${MCP_TORTOISE_API_KEY}'}}}\n")
+    config.write_text(body)
     (_hermes_home() / ".env").write_text("MCP_TORTOISE_API_KEY=tt_live_key_123\n")
     r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
              _env())
-    assert r.returncode == 0, r.stderr
+    # ⛔ rc=1: an entry this verb DECLINED to remove is a FAILED uninstall. The
+    # sentence was honest here and the status was not — a script reading only the
+    # exit code believed Tortoise was disconnected while the tools were intact.
+    # The merge arm already refuses on this condition, so the two arms agree.
+    assert r.returncode == 1, r.stdout + r.stderr
     # ⛔ THE SENTENCE MUST BE THE CONFIG'S, not the plugin's: `"nothing to
     # remove"` also matches the per-target line `… nothing to remove there`, so
     # the weaker assertion passed while the real run printed NOTHING about the
     # config at all (the flow-style arm used to be silent at rc 0).
-    assert "cannot invert" in r.stdout, r.stdout
+    assert "cannot invert" in r.stderr, r.stdout + r.stderr
+    # ⛔ SCOPED TO THE ENTRY, because this run DID remove things: the CLI deletes
+    # the plugin copies before it reaches the config, so "nothing was removed" was
+    # false in the very run that printed it.
+    assert "the entry was not removed" in r.stderr, r.stdout + r.stderr
+    assert "nothing was removed" not in r.stderr, r.stdout + r.stderr
     assert (_hermes_home() / ".env").read_text() == (
         "MCP_TORTOISE_API_KEY=tt_live_key_123\n"), (
         "the credential was deleted from a run that removed no entry — the "
         "config still references it")
+    # ⛔ AND THE CONFIG IS BYTE-IDENTICAL, which nothing else here asserts: a
+    # regression that wrote a partially-stripped config on this arm would leave
+    # every assertion above green. "Refuse" means "touch nothing" only if it is
+    # measured.
+    assert config.read_text() == body, (
+        "a refusal edited the config it declined to invert")
+
+
+def test_uninstall_is_a_clean_no_op_over_a_config_with_no_entry_of_ours(
+        tmp_path):
+    """The OTHER side of the same rule: our entry ABSENT is a clean rc 0.
+
+    ⛔ A refusal is for an entry this verb DECLINED to remove, not for a config
+    that holds none of ours: gating the cannot-invert refusal on "the
+    `mcp_servers` key is present" made an uninstall over a quoted key carrying
+    only FOREIGN servers exit 1 and advise removing an entry that does not exist.
+    Nothing is ours here, so the run removes the plugin, keeps the credential (the
+    config may still reference it) and exits 0.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    # A REAL install first (plugin + entry), so the uninstall below gets past the
+    # CLI's "nothing registered at all" short-circuit and actually reaches the
+    # CONFIG arm this test is about.
+    installed = _run(["record", "on", "--harness", "hermes"], _env(),
+                     cwd=str(tmp_path))
+    assert installed.returncode == 0, installed.stderr
+    body = ('"mcp_servers":\n  filesystem:\n    command: npx\n')
+    config.write_text(body)  # our entry removed BY HAND; a foreign key remains
+    (_hermes_home() / ".env").write_text("MCP_TORTOISE_API_KEY=tt_live_key_123\n")
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no mcp_servers.tortoise entry" in r.stdout, r.stdout + r.stderr
+    # ⛔ THE DISTINGUISHING TEXT, NOT "cannot invert": the arm this pins (a
+    # refusal gated on "the mcp_servers key is present") words itself "is not
+    # written in a form this verb CAN invert", so a negative assertion on
+    # "cannot invert" stayed true while that arm refired.
+    assert "not matched at column 0" not in r.stderr, r.stdout + r.stderr
+    assert "is not written in a form" not in r.stderr, r.stdout + r.stderr
+    assert config.read_text() == body, "a foreign-only config must not be edited"
+    assert (_hermes_home() / ".env").read_text() == (
+        "MCP_TORTOISE_API_KEY=tt_live_key_123\n"), (
+        "the credential was deleted from a run that removed no entry")
 
 
 def test_a_secret_is_never_left_wider_than_0600(tmp_path):
@@ -819,6 +875,233 @@ def test_a_non_mapping_mcp_servers_is_a_refusal_not_a_traceback(tmp_path):
         assert text == body, body
         assert result.refusal, (body, result.actions)
         assert "not a mapping" in result.refusal, result.refusal
+    # ⛔ THE SENTENCE MUST BE GRAMMATICAL. The template was
+    # `a {type} ({value!r})`, so the refusal read "… is not a mapping (a int
+    # (5))" — right about the shape, wrong about the English, in the one line a
+    # user has to read to understand why their uninstall refused.
+    _, int_result = hermes_config.remove_config_text("mcp_servers: 5\n")
+    assert "a int" not in int_result.refusal, int_result.refusal
+    assert "an int (5)" in int_result.refusal, int_result.refusal
+    _, list_result = hermes_config.remove_config_text(
+        "mcp_servers:\n  - tortoise\n")
+    assert "a list of 1 item" in list_result.refusal, list_result.refusal
+
+
+def test_an_unparseable_config_is_a_refusal_not_a_no_op():
+    """A document PyYAML cannot read is NOT the same answer as "no key".
+
+    ⛔ The parse error was discarded (`servers_seen = None`), which is the same
+    value a document with no `mcp_servers` key produces — so a QUOTED key (which
+    the line scan cannot see) over a document that does not parse answered "the
+    config has no mcp_servers key — nothing to remove" and exited 0, leaving the
+    tortoise entry, and therefore the whole tool surface, connected behind a clean
+    status. The visible-key path already refused on this condition; now both do.
+    """
+    from tortoise import hermes_config
+
+    body = '"mcp_servers":\n  tortoise: {url: "https://api.premiselabs.co/mcp"\n'
+    text, result = hermes_config.remove_config_text(body)
+    assert text == body, "a document that does not parse must not be edited"
+    assert result.refusal, result.actions
+    assert "could not be read" in result.refusal, result.refusal
+    assert "no mcp_servers key" not in (result.refusal or ""), result.refusal
+    # ⛔ THE OTHER SHAPE, WHICH IS THE ONE THAT REPRODUCED: the key IS matched at
+    # column 0 here, so the refusal has to sit ABOVE the block scan — placed inside
+    # `index is None` it covered only the key the line scan cannot see, and this
+    # form reached the scan, missed our entry line, and answered "no entry —
+    # nothing to remove" at rc 0 over a config holding it.
+    visible = 'mcp_servers: {tortoise: {url: "https://x.example/mcp"}\n'
+    text, result = hermes_config.remove_config_text(visible)
+    assert text == visible, "a document that does not parse must not be edited"
+    assert result.refusal, result.actions
+    assert "could not be read" in result.refusal, result.refusal
+
+
+def test_a_yaml_refusal_names_the_problem_on_one_line():
+    """The user has to be told what is WRONG, on one line, in both arms.
+
+    ⛔ Two defects, one line of output. PyYAML's dump is multi-line (a caret, a
+    `<unicode string>` location, a blank final line), so splicing it in stranded
+    the refusal's own closing parenthesis after a caret; and its FIRST line is the
+    CONTEXT clause for every `MarkedYAMLError` that carries one (`while scanning
+    for the next token`), so a first-line summary named nothing that was wrong.
+    The `problem` attribute is the defect itself.
+    """
+    from tortoise import hermes_config
+
+    # A tab-indented config: the classic YAML mistake, and a ScannerError whose
+    # first line is a context clause.
+    body = "mcp_servers:\n\ttortoise:\n\t\turl: x\n"
+    for label, fn in (("remove", hermes_config.remove_config_text),
+                      ("merge", hermes_config.merge_config_text)):
+        _, result = fn(body)
+        assert result.refusal, (label, result.actions)
+        refusal = result.refusal
+        assert "\n" not in refusal, (label, refusal)
+        assert "it is not valid YAML" in refusal, (label, refusal)
+        assert "ScannerError" in refusal, (label, refusal)
+        assert "cannot start any token" in refusal, (
+            f"{label}: the refusal must name the DEFECT, not the context clause",
+            refusal)
+        assert "while scanning" not in refusal, (label, refusal)
+
+
+def test_uninstall_over_an_unparseable_config_is_not_a_clean_no_op(tmp_path):
+    """The same document through the CLI: rc 1, not "nothing to remove".
+
+    ⛔ `entry_present()` answered False for a document that does not parse, and
+    `--uninstall`'s "is there anything to remove?" short-circuit runs BEFORE
+    `remove_mcp_entry` — so this config exited 0 with `No hermes registration …
+    nothing to remove` while line 2 of it is a `tortoise` entry, and the refusal
+    the module raises for exactly this document was never reached. The tool
+    surface stayed connected behind a clean status. The unit test above pins the
+    text function; THIS pins the gate that was answering first.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    body = '"mcp_servers":\n  tortoise: {url: "https://api.premiselabs.co/mcp"\n'
+    config.write_text(body)
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "No hermes registration" not in r.stdout, r.stdout
+    assert "could not be read" in r.stderr, r.stdout + r.stderr
+    assert config.read_text() == body, "an unparseable document must not be edited"
+    # And the visible-key shape of the same document, which the short-circuit's
+    # fail-closed predicate must ALSO carry through to the refusal.
+    visible = 'mcp_servers: {tortoise: {url: "https://x.example/mcp"}\n'
+    config.write_text(visible)
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "could not be read" in r.stderr, r.stdout + r.stderr
+    assert config.read_text() == visible
+
+
+def test_a_non_utf8_file_is_a_named_refusal_not_a_traceback(tmp_path):
+    """`UnicodeDecodeError` is a `ValueError` — it escaped every `except OSError`.
+
+    Measured before the fix: a non-UTF-8 `config.yaml` produced `Install failed:
+    UnicodeDecodeError: …` with NO file named (the user cannot tell which of
+    `config.yaml`/`.env` to fix), and a non-UTF-8 `.env` removed the plugin, left
+    the entry, and reported the same codec string — a half-uninstall as an
+    interpreter exception, against this module's "never a traceback" contract.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    # A real install first, so the uninstall reaches BOTH halves.
+    assert _run(["record", "on", "--harness", "hermes"], _env(),
+                cwd=str(tmp_path)).returncode == 0
+    entry = config.read_text(encoding="utf-8")
+
+    # (a) the CONFIG: a refusal naming the file, nothing edited.
+    config.write_bytes(entry.encode() + b"  # \xff\xfe\n")
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "UnicodeDecodeError" not in r.stderr, r.stdout + r.stderr
+    assert str(config) in r.stderr and "not UTF-8" in r.stderr, r.stderr
+
+    # (b) the `.env`: the entry IS removed, the credential cannot be read, and the
+    # run says BOTH — a partial result, never a silent one.
+    config.write_text(entry)
+    (_hermes_home() / ".env").write_bytes(b"MCP_TORTOISE_API_KEY=tt_x\xff\xfe\n")
+    # ⛔ THE PREDICTION EQUALS THE REAL RUN, status included: the deciding datum
+    # (an unreadable `.env`) is in hand at prediction time, and the dry run used
+    # to print only "would remove the entry" at rc 0 over a state the real run
+    # refuses at rc 1.
+    dry = _run(["install", "hermes", "--uninstall", "--dry-run"], _env(),
+               cwd=str(tmp_path))
+    assert dry.returncode == 1, dry.stdout + dry.stderr
+    assert "MCP_TORTOISE_API_KEY" in dry.stderr, dry.stdout + dry.stderr
+    assert config.read_text() == entry, "a dry run edited the config"
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "UnicodeDecodeError" not in r.stderr, r.stdout + r.stderr
+    assert "the config entry was removed but the credential was not" in r.stderr, (
+        r.stderr)
+    assert "MCP_TORTOISE_API_KEY" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert "tortoise:" not in config.read_text(), (
+        "the entry must still be removed; only the credential is unreadable")
+    # ⛔ AND THE REMEDY IS NOT A DEAD END: `_read`'s own next step ("re-save and
+    # re-run") cannot finish this job — the entry is gone, so a re-run
+    # short-circuits and the credential is never touched. Only the by-hand step
+    # can, and it is the one this arm states.
+    assert "re-save the file as UTF-8 and re-run" not in r.stderr, r.stderr
+    assert "a re-run will not" in r.stderr, r.stderr
+
+
+def test_record_on_names_the_half_that_landed_when_the_entry_refuses(tmp_path):
+    """A refused `record on` installs the plugin and said only "Refusing".
+
+    The plugin files are written BEFORE the MCP entry is merged, so a foreign
+    entry leaves a HALF-installed seam: capture in place, no tools at all. The
+    old sentence reported one word (`Refusing: …`) about a verb that had in fact
+    written half of itself — the user cannot tell what is on disk or what the
+    next step is from that.
+
+    ⛔ AND THE MOOD IS THE RUN'S. `--dry-run` writes nothing, so the same
+    sentence must not claim the half IS installed — measured, the dry run over
+    this config reported "IS installed" with no plugin directory on disk.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "mcp_servers:\n"
+        "  tortoise:\n"
+        "    url: \"https://someone-else.example/mcp\"\n")
+    # The DRY RUN comes FIRST: it must leave the plugin directory absent, and a
+    # real run above it would have created the very directory this asserts on.
+    dry = _run(["record", "on", "--harness", "hermes", "--dry-run"], _env(),
+               cwd=str(tmp_path))
+    assert dry.returncode == 1, dry.stdout + dry.stderr
+    assert "capture half WOULD be installed" in dry.stderr, dry.stderr
+    assert "capture half IS installed" not in dry.stderr, dry.stderr
+    assert "TOOLS would not be" in dry.stderr, dry.stderr
+    assert not (_hermes_home() / "plugins" / "tortoise-volunteer").exists(), (
+        "a dry run wrote the plugin it said it would write")
+
+    r = _run(["record", "on", "--harness", "hermes"], _env(),
+             cwd=str(tmp_path))
+    assert r.returncode == 1, r.stderr
+    assert "capture half IS installed" in r.stderr, r.stdout + r.stderr
+    assert "TOOLS are not" in r.stderr, r.stdout + r.stderr
+    assert "NOT fully installed" in r.stderr, r.stdout + r.stderr
+    # The half it claims to have written is really there, and the entry it says
+    # is missing is really missing. A message that names a state must BE that
+    # state.
+    assert (_hermes_home() / "plugins" / "tortoise-volunteer"
+            / "__init__.py").exists(), "the plugin half was not written"
+    assert "someone-else.example" in config.read_text(), (
+        "the foreign entry must be left exactly as the user wrote it")
+    # ⛔ NO DEAD-END REMEDY: this refusal is a FOREIGN entry, and
+    # `install hermes --uninstall` refuses it too — so the sentence must not
+    # send the user there. It names the remedy the refusal itself states
+    # ("Rename or remove it, then re-run").
+    assert "--uninstall" not in r.stderr, r.stdout + r.stderr
+
+
+def test_the_half_install_refusal_composes_into_two_sentences(tmp_path):
+    """The composed error must not FUSE the refusal and its own clause.
+
+    Six `install_mcp_entry` refusal arms carry no sentence terminator (the write
+    failures and the `_read` failure), so interpolating one produced `… refusing
+    to touch it The seam is NOT fully installed` — two sentences run together at
+    the exact seam the message exists to explain. The terminator is normalised at
+    the composition site so a NEW arm cannot reintroduce it, and each arm carries
+    its own next step so the composed message does not stutter either.
+    """
+    from tortoise import capture_install
+
+    # An unreadable config: a DIRECTORY where `config.yaml` belongs. This is one
+    # of the terminator-less arms (`… refusing to touch it`).
+    (_hermes_home() / "config.yaml").mkdir(parents=True)
+    result = capture_install._install_hermes(tmp_path, dry_run=False)
+    assert result.error, "an unreadable config must refuse"
+    assert "refusing to touch it; fix the file and re-run." in result.error, (
+        result.error)
+    assert " The seam is NOT fully installed." in result.error, result.error
+    assert "it The seam" not in result.error, result.error
+    # ⛔ AND ONE NEXT STEP, NOT TWO: the refusal carries the run's own instruction,
+    # so the tail must not repeat it (`… then re-run. … then re-run.`).
+    assert result.error.count("re-run") == 1, result.error
 
 
 def test_uninstall_reports_a_mcp_servers_key_it_cannot_see(tmp_path):
@@ -834,9 +1117,11 @@ def test_uninstall_reports_a_mcp_servers_key_it_cannot_see(tmp_path):
             "    auth: oauth\n")
     config.write_text(body)
     r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
-    assert r.returncode == 0, r.stderr
+    # The same cannot-invert rule as the flow-style arm: declined removal is a
+    # refusal, so the status is non-zero rather than a clean 0.
+    assert r.returncode == 1, r.stdout + r.stderr
     assert "no mcp_servers key" not in r.stdout, r.stdout
-    assert "not written in a form" in r.stdout, r.stdout
+    assert "not written in a form" in r.stderr, r.stdout + r.stderr
     assert config.read_text() == body, "a form we cannot invert must not be edited"
 
 
@@ -1948,7 +2233,7 @@ def test_capture_is_fail_open_without_a_credential(tmp_path, monkeypatch):
     assert posted == [], "no credential means capture is INACTIVE, not an error"
 
 
-def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
+def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
     """The `.env` credential is the one the PRODUCT writes.
 
     ⛔ Not a hand-written name (review, stage 2): this test used to spell
@@ -2023,6 +2308,84 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     module._FILED.clear()
     module.on_session_end(session_id="sess-capture")
     assert posted[-1][1] == "tt_env_wins"
+
+    # ⛔ AN AMBIENT KEY STILL WINS — AND THE DIVERGENCE IS LOUD. It was silent:
+    # `install hermes --api-key` ROTATES `MCP_TORTOISE_API_KEY` in `.env`, and a
+    # `TORTOISE_API_KEY` left exported in the launching shell kept posting with
+    # the REVOKED key — a 401 visible only in a log warning, on the product's own
+    # documented rotate path. Env precedence is the operator's override and stays
+    # (the assertion above pins it); what must not stay is the silence.
+    hermes_config.env_path().write_text("MCP_TORTOISE_API_KEY=tt_rotated\n")
+    caplog.set_level(logging.WARNING)
+    caplog.clear()
+    url, env_sourced_key = module._capture_config()
+    assert env_sourced_key == "tt_env_wins", env_sourced_key
+    # ⛔ THE VALUE, NOT A PREFIX: this test deletes `TORTOISE_API_URL` at the top,
+    # so the only reachable answer is the module default — `startswith("https://")`
+    # could not fail for anything this test is about.
+    assert url == "https://api.premiselabs.co", url
+    warnings = [r.getMessage() for r in caplog.records]
+    # ⛔ THE PHRASE, NOT TWO SUBSTRINGS OF ONE NAME: `"TORTOISE_API_KEY"` is a
+    # substring of `"MCP_TORTOISE_API_KEY"`, so the old conjunct reduced to "some
+    # warning mentions the installed variable" and could not fail for the content
+    # regression it exists to catch — a message naming ONLY the installed name
+    # leaves the user unsetting the wrong one.
+    assert any("using TORTOISE_API_KEY, which differs from" in m
+               for m in warnings), (
+        "an ambient key that beats the installer-rotated `.env` key must SAY so, "
+        "and say WHICH key is in force: the rotate path otherwise posts with a "
+        f"revoked key in silence. warnings={warnings}")
+    # ⛔ AND THE REMEDY MUST NAME BOTH SOURCES, because the VALUE cannot tell them
+    # apart: `TORTOISE_API_KEY` reaches `os.environ` from the launching shell OR
+    # from the `.env` Hermes re-exports — and this generator sets it in the shell
+    # while the file carries the SAME value, which is exactly the case where
+    # naming one source is wrong half the time.
+    assert any("Unset TORTOISE_API_KEY in the shell" in m
+               and "remove any TORTOISE_API_KEY line" in m
+               for m in warnings), (
+        "the remedy must name the shell export AND the .env line: either alone "
+        f"can leave the stale key in force. warnings={warnings}")
+    hermes_config.env_path().write_text(
+        "TORTOISE_API_KEY=tt_env_wins\nMCP_TORTOISE_API_KEY=tt_rotated\n")
+    # ⛔ THE SIBLING ARM IS ONLY REACHABLE WITH NO AMBIENT KEY, which is why the
+    # assertion below it has to clear the variable first: with it set, the branch
+    # above returns before the `.env`-vs-`.env` comparison ever runs, and the
+    # ambient message already contains the phrase — so the assertion passed over
+    # an arm nothing had exercised.
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    caplog.clear()
+    assert module._capture_config() is not None
+    warnings = [r.getMessage() for r in caplog.records]
+    assert any("sets both TORTOISE_API_KEY and MCP_TORTOISE_API_KEY" in m
+               and "Remove the TORTOISE_API_KEY line" in m
+               for m in warnings), (
+        "with no ambient key, the TWO `.env` names disagreeing is its own arm and "
+        f"its own remedy. warnings={warnings}")
+
+
+def test_a_non_utf8_env_file_cannot_disable_capture(tmp_path, monkeypatch):
+    """An unreadable `.env` is INACTIVE, never an exception into the host.
+
+    ⛔ THE FINDING THIS CLOSES: reading `.env` to word the ambient-key divergence
+    warning moved that read onto a path that previously never touched the file,
+    and `_read_env_file` guarded ``OSError`` only — so a `.env` holding raw bytes
+    raised ``UnicodeDecodeError`` out of ``_capture_config`` and into the session
+    teardown, where it is swallowed as "capture failed" and capture simply stops.
+    The seam's contract is FAIL-OPEN (no credential ⇒ INACTIVE), so an unreadable
+    file may never take the session's capture down with it — and it must not take
+    an AMBIENT key down either, which does not need the file at all.
+    """
+    module = _install_and_load(tmp_path, monkeypatch)
+    (_hermes_home() / ".env").write_bytes(
+        b"MCP_TORTOISE_API_KEY=tt_x\xff\xfe\n")
+    # No ambient key: no readable credential ⇒ INACTIVE, and no exception.
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    assert module._capture_config() is None
+    # An ambient key is a credential the run does NOT need this file for.
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_ambient_ok")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    url, key = module._capture_config()
+    assert (url, key) == ("https://api.example.test", "tt_ambient_ok")
 
 
 def test_capture_turn_cap_matches_the_server_handler_cap(tmp_path, monkeypatch):

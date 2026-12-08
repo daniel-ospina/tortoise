@@ -3727,8 +3727,45 @@ def _install_hermes(home: Path, *, dry_run: bool) -> InstallResult:
     actions.extend(entry.actions)
     changed = changed or entry.changed
     if not entry.ok:
-        return InstallResult(harness, changed=changed, actions=tuple(actions),
-                             error=f"Refusing: {entry.refusal}")
+        # ⛔ NAME THE HALF THAT LANDED — AND NAME IT IN THE MOOD THE RUN IS IN.
+        # "Refusing: <reason>" alone described a verb that refused everything,
+        # when the plugin files above were already written: a HALF-installed seam
+        # whose `record on` reported one word about an unrelated-sounding refusal.
+        # The sentence is keyed on `dry_run` because a dry run writes NOTHING and
+        # reporting "IS installed" there is the same defect inverted — a message
+        # that names a state must BE that state.
+        if dry_run:
+            halves = ("the capture half WOULD be installed, but the Tortoise "
+                      "TOOLS would not be: "
+                      f"mcp_servers.{hermes_config.MCP_SERVER_NAME} would not be "
+                      "written")
+        else:
+            halves = ("the capture half IS installed, but the Tortoise TOOLS "
+                      "are not: "
+                      f"mcp_servers.{hermes_config.MCP_SERVER_NAME} was not "
+                      "written")
+        # ⛔ NO COMMAND AS THE REMEDY. The common trigger of this arm is a foreign
+        # `mcp_servers.tortoise` entry, which `install hermes --uninstall` REFUSES
+        # as well (`_entry_is_ours`) — naming it sent the user to a command that
+        # cannot clear the blocker and re-fails identically. The refusal in
+        # `entry.refusal` already names what this particular one needs.
+        # ⛔ AND IT IS COMPOSED, NOT CONCATENATED: six refusal arms in
+        # `hermes_config` (the write failures AND the `_read` failure) carried no
+        # sentence terminator, so `f"{refusal} The seam …"` produced `…
+        # half-written Hermes install The seam is NOT fully installed` — two
+        # sentences fused at the exact seam this message exists to explain.
+        # Normalised here rather than in six literals, so a NEW arm cannot
+        # reintroduce it.
+        refusal = entry.refusal.rstrip()
+        if not refusal.endswith((".", "!", "?")):
+            refusal += "."
+        # ⛔ AND NO SECOND INSTRUCTION: each `install_mcp_entry` refusal carries
+        # this run's own next step ("Rename or remove it, then re-run", "fix the
+        # file and re-run"), so appending one made the message stutter — "… then
+        # re-run. The seam is NOT fully installed; … then re-run."
+        return InstallResult(
+            harness, changed=changed, actions=tuple(actions),
+            error=(f"{halves} — {refusal} The seam is NOT fully installed."))
 
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
