@@ -14,7 +14,12 @@ WHAT IT DOES, per decision ``:Event`` that still carries ``outcome``:
                      option was necessarily weighed);
   * the literal ``"none"`` -> nothing. "Concluded without choosing" is zero
                      selection edges, so the record needs no edge;
-  * absent, or ``endedAt`` unset -> nothing (the decision never concluded).
+  * absent, or ``endedAt`` unset -> nothing (the decision never concluded);
+  * a ``deprecated`` decision -> nothing, REPORTED. The selection is what the
+                     write door refuses to call off (`live.py`: "a decision
+                     that chose cannot be CALLED OFF"), so migrating one of
+                     these rows would move it into a state `update_entity`
+                     rejects while this run reported success.
 
 The ``outcome`` property is then **removed from every row this run MIGRATED**,
 because the ontology states the current model and a field nobody reads is a trap
@@ -32,6 +37,12 @@ exactly one node (by ``id``) is REPORTED and its ``outcome`` is KEPT. Identity i
 ``id`` only: a name arm would write the selection onto every same-name node
 before erasing the only record of the choice (#3633).
 
+The delete also asserts the VALUE it erases (``AND d.outcome = $oid``), not just
+the node: a newer ``outcome`` written between the resolution and the delete — an
+ingest re-record of the same Event ``id``, the ordinary ``_upsert_event`` path —
+is a record this run never moved, so it is left in place (with no ``selectedIn``
+edge naming it, the next run migrates it properly) instead of being erased.
+
 ⛔ IT DOES NOT INVENT A DATE. A decision that carried ``outcome`` but no
 ``endedAt`` is REPORTED and skipped: the state table requires an end time for a
 concluded record, and guessing one would assert when a decision was made.
@@ -41,10 +52,13 @@ USAGE
     uv run python tools/migrate_outcome_to_selected.py --graph <name>
 
 Exit codes: 0 = done, or every remaining row was skipped BY DESIGN (a ``"none"``
-row — concluded without choosing, which is complete as it stands); 1 = refused, or
-work left for a caller: an unreadable graph, a selection this run TRIED to migrate
-and could not resolve, an empty ``outcome``, or a decision with no ``endedAt`` (the
-date is never invented). Every row that sets 1 keeps its ``outcome``; 2 = usage.
+row — concluded without choosing, which is complete as it stands) or is OUT OF
+SCOPE (not a decision ``:Event``, which this migration has no opinion on —
+counted and named, never written); 1 = refused, or work left for a caller: an
+unreadable graph, a selection this run TRIED to migrate and could not resolve, an
+empty ``outcome``, a decision with no ``endedAt`` (the date is never invented), or
+a ``deprecated`` decision a selection would make impossible to call off. Every row
+that sets 1 keeps its ``outcome``; 2 = usage.
 """
 from __future__ import annotations
 
@@ -66,8 +80,26 @@ import argparse
 
 _SELECTABLE = (
     "MATCH (d:Event) WHERE d.outcome IS NOT NULL "
-    "RETURN coalesce(d.id, d.eventId), d.outcome, d.endedAt, d.eventKind"
+    "RETURN coalesce(d.id, d.eventId), d.outcome, d.endedAt, d.eventKind, "
+    "d.status"
 )
+
+#: The classes a REPORTED row can belong to. CARRIED, never re-derived from the
+#: row's prose: `_exit_code` reads the same field, so rewording a reason cannot
+#: turn a row a caller must fix into a success.
+_NEEDS_CALLER = "needs_caller"
+_BY_DESIGN = "by_design"
+_OUT_OF_SCOPE = "out_of_scope"
+
+#: The stored words that make a selection unwritable. `live.py` refuses to CALL
+#: OFF a decision that already SELECTED, so migrating one of these rows moves it
+#: into a state `update_entity` rejects while this run reports success.
+#: ``archived``/``retracted`` are ``deprecated``'s declared synonyms
+#: (`lifecycle_vocabulary.LIFECYCLE_STATUS_SYNONYMS`).
+#: ⛔ NOT ``superseded``: the same guard KEEPS a superseded decision's selection
+#: ("leave it concluded and SUPERSEDE it, which keeps the choice"), which is
+#: exactly what this migration records — so that row migrates like any other.
+_UNCALLABLE_OFF = frozenset({"deprecated", "archived", "retracted"})
 
 
 def _rows(graph) -> list[tuple]:
@@ -78,10 +110,19 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
     """Split into (to-migrate, to-report) — pure, so a test can pin it.
 
     A REPORTED row is left exactly as it is: it is neither written nor edited, so
-    it is never a data-loss path. ``"none"`` (the pre-#15195 encoding of *concluded
-    without choosing*) and an ``endedAt``-less record both land here — the first
-    because it earns no edge, the second because an invented date would assert
-    when a decision was made.
+    it is never a data-loss path. Three classes land here, and they do NOT share
+    a repair (each row carries its class, not just a reason string):
+
+    * ``_BY_DESIGN`` — ``"none"``, the pre-#15195 encoding of *concluded without
+      choosing*. Zero ``selectedIn`` edges IS the record, so nothing is wrong;
+    * ``_NEEDS_CALLER`` — an empty ``outcome``, a decision with no ``endedAt`` (an
+      invented date would assert when a decision was made), and a ``deprecated``
+      decision a selection would make impossible to call off. The run cannot
+      complete these, so they set the exit code;
+    * ``_OUT_OF_SCOPE`` — a row that is not a decision ``:Event``, or that
+      carries no ``id``/``eventId`` to resolve. Counted and named rather than
+      dropped: a header that reports ``0`` rows while ``outcome`` is set on the
+      graph is a false PASS of the plan.
 
     ⛔ This is the SHIPPED contract, pinned by
     ``tests/test_15147_decision_state_table.py::test_the_migration_plans_an_edge_only_for_a_recorded_selection``.
@@ -91,23 +132,47 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
     """
     migrate: list[tuple] = []
     report: list[tuple] = []
-    for did, outcome, ended_at, kind in rows:
+    for did, outcome, ended_at, kind, status in rows:
         if not isinstance(did, str) or not did:
+            report.append((did, outcome,
+                           "no `id`/`eventId` to resolve the decision by",
+                           ended_at, _OUT_OF_SCOPE))
             continue
         if (kind or "").strip().lower().rsplit(":", 1)[-1] != "decision":
+            report.append((did, outcome,
+                           f"`eventKind` {kind!r} is not a decision — this "
+                           f"migration has no opinion on it",
+                           ended_at, _OUT_OF_SCOPE))
             continue
         if outcome == "none":
             report.append((did, outcome,
                            "concluded without choosing — nothing to migrate",
-                           ended_at))
+                           ended_at, _BY_DESIGN))
             continue
         if outcome in (None, ""):
             report.append((did, outcome, "empty `outcome` — neither a selection "
-                                        "nor the `none` literal", ended_at))
+                                        "nor the `none` literal", ended_at,
+                           _NEEDS_CALLER))
+            continue
+        _word = status.strip().lower() if isinstance(status, str) else ""
+        if _word in _UNCALLABLE_OFF and ended_at:
+            # Migrating this row is what makes it unwritable: the selection is
+            # the state `update_entity` refuses to call off afterwards.
+            # ⛔ The repair is NOT "set a field" — the fields are fine, the STATUS
+            # is what a caller must rule on. It is named HERE because this row
+            # prints under the needs-a-caller header, whose generic instruction
+            # would otherwise send the operator to a field with nothing wrong.
+            report.append((did, outcome,
+                           f"status {_word!r} — recording a selection would make "
+                           f"this decision one that cannot be CALLED OFF — reopen "
+                           f"it (`status='live'`, clear `endedAt`) and re-run, or "
+                           f"record the choice yourself and drop `outcome`",
+                           ended_at, _NEEDS_CALLER))
             continue
         if not ended_at:
             # Never invent the decision date: report it and let a caller decide.
-            report.append((did, outcome, "no endedAt — not concluded", ended_at))
+            report.append((did, outcome, "no endedAt — not concluded", ended_at,
+                           _NEEDS_CALLER))
             continue
         migrate.append((did, outcome))
     return migrate, report
@@ -157,8 +222,6 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
         migrate, report = _plan(_rows(graph))
         print(f"outcome rows: {len(migrate) + len(report)} "
               f"({len(migrate)} to migrate, {len(report)} to report)")
-        for did, outcome, why, _ended in report:
-            print(f"  · skip {did}: {why} (outcome={outcome!r})")
         # ⛔ RESOLVE FIRST, WRITE SECOND, DELETE LAST — for BOTH sides. `outcome`
         # is the only carrier of what a decision chose, so a `REMOVE d.outcome`
         # that runs after a write which matched nothing destroys the record and
@@ -201,10 +264,17 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
                 "MERGE (o)-[:consideredIn]->(d)",
                 params={"did": did, "oid": option},
             )
+            # ⛔ The DELETE asserts the VALUE it erases, not just the identity.
+            # `_resolve` proved the node existed, but this is a SEPARATE
+            # statement: an ingest re-record of the same Event id in that seam
+            # writes a NEWER `outcome`, and an identity-only `REMOVE` erased it
+            # (no edge named it, exit 0). A value that moved is a record this run
+            # never migrated, so it is left in place for the next run.
             graph.query(
-                "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+                "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did) "
+                "AND d.outcome = $oid "
                 "REMOVE d.outcome",
-                params={"did": did},
+                params={"did": did, "oid": option},
             )
         print(f"migrated {len(resolved)} decision(s)")
         _report_unresolved(unresolved)
@@ -239,23 +309,33 @@ def _report_unresolved(unresolved: list[tuple[str, str, int, int]]) -> None:
 
 
 def _print_report(report: list[tuple]) -> None:
-    """The two classes of skipped row, told apart — they do NOT have the same repair.
+    """Every reported row, ONCE, under the class that decides its repair.
 
     ⛔ A run cannot both say "nothing to fix" and "set the field, then re-run" for
     the same row. ``none`` needs no action (zero ``selectedIn`` edges IS the
-    record); an empty value or a missing ``endedAt`` needs a caller, and it also
-    sets the exit code.
+    record); an empty value, a missing ``endedAt`` or a ``deprecated`` row needs a
+    caller, and it also sets the exit code. The class is CARRIED on the row, so
+    this pass and ``_exit_code`` cannot disagree about which is which.
     """
-    fixable = [row for row in report if row[2].startswith(("no endedAt", "empty"))]
+    fixable = [row for row in report if row[4] == _NEEDS_CALLER]
     if fixable:
         print("⛔ these rows still carry `outcome` AND need a caller — set the "
               "field they name, then re-run (they are not silently dropped):")
-        for did, outcome, why, _ended in fixable:
+        for did, outcome, why, _ended, _cls in fixable:
             print(f"    {did}: {why} (outcome={outcome!r})")
-    by_design = len(report) - len(fixable)
+    by_design = [row for row in report if row[4] == _BY_DESIGN]
     if by_design:
-        print(f"· {by_design} row(s) skipped by design (concluded without "
-              "choosing / not a decision row) — left intact, nothing to fix")
+        for did, outcome, why, _ended, _cls in by_design:
+            print(f"  · skip {did}: {why} (outcome={outcome!r})")
+        print(f"· {len(by_design)} row(s) skipped by design (concluded without "
+              "choosing) — left intact, nothing to fix")
+    out_of_scope = [row for row in report if row[4] == _OUT_OF_SCOPE]
+    if out_of_scope:
+        for did, outcome, why, _ended, _cls in out_of_scope:
+            print(f"  · out of scope {did!r}: {why} (outcome={outcome!r})")
+        print(f"· {len(out_of_scope)} row(s) OUT OF SCOPE (not a decision "
+              "`:Event`, or carrying no `id`/`eventId`) — counted and named, "
+              "never written")
 
 
 def _exit_code(unresolved: list[tuple[str, str, int, int]],
@@ -263,11 +343,13 @@ def _exit_code(unresolved: list[tuple[str, str, int, int]],
     """1 when a row needs a caller, else 0.
 
     Rows that need one: a selection that could not be resolved, an empty
-    ``outcome``, and a decision with no ``endedAt`` (the date is never invented).
-    ⛔ A ``"none"`` row does NOT — it is complete as it stands.
+    ``outcome``, a decision with no ``endedAt`` (the date is never invented), and
+    a ``deprecated`` decision a selection would make impossible to call off.
+    ⛔ A ``"none"`` row does NOT — it is complete as it stands — and neither does
+    an out-of-scope row: fixing one is not this tool's job.
     """
-    fixable = [row for row in report if row[2].startswith(("no endedAt", "empty"))]
-    return 1 if (unresolved or fixable) else 0
+    return 1 if (unresolved or any(row[4] == _NEEDS_CALLER
+                                   for row in report)) else 0
 
 
 if __name__ == "__main__":

@@ -1524,7 +1524,7 @@ class EventAPI:
 
         # ⛔ READ ONLY WHEN THE RECORD DECLARES LIFECYCLE STATE, and the gate is
         # load-bearing in BOTH directions:
-        #   • a record that declares none of `status`/`endedAt` cannot
+        #   • a record that declares none of `status`/`outdated`/`endedAt` cannot
         #     move the row, so the merge cannot refuse anything a declared-only
         #     judgement would accept — and skipping the read there keeps a
         #     RE-RECORD of a legacy illegal row (ingest re-runs `_upsert_event` on

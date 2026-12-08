@@ -24505,11 +24505,19 @@ class TortoiseSDK:
                 params={"sid": from_id, "did": to_id},
             ).result_set
             if not _in_menu:
-                self._create_edge("consideredIn", from_id, to_id)
-                _selection_echo["added_to_menu"] = {
-                    "relation": "consideredIn",
-                    "basis": "a selected option was necessarily weighed",
-                }
+                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
+                # `created: False` (no raise) when it cannot resolve an
+                # endpoint, and its resolver is WIDER than the `s.id = $sid`
+                # probe above (`id|eventId|url` for the source) — so an
+                # unconditional echo could report `added_to_menu` beside
+                # `edge.created: False`, a supplied meaning that is a fiction
+                # (AX rule 1).
+                _supplied = self._create_edge("consideredIn", from_id, to_id)
+                if _supplied.get("created"):
+                    _selection_echo["added_to_menu"] = {
+                        "relation": "consideredIn",
+                        "basis": "a selected option was necessarily weighed",
+                    }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
         if _selection_echo and isinstance(_res, dict):

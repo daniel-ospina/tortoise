@@ -131,10 +131,10 @@ def test_a_none_row_is_REPORTED_and_left_intact_without_failing_the_run(
     """The `"none"` sentinel — the SHIPPED contract, and the exit-code boundary.
 
     `"none"` is *concluded without choosing*: zero `selectedIn` edges IS that
-    record, so there is nothing to write. It is REPORTED and left alone (pinned at
-    `tests/test_15147_decision_state_table.py:255`), which means it does not set
-    the exit code: a run whose only leftover is this row exits 0, because there is
-    nothing for a caller to fix.
+    record, so there is nothing to write. It is REPORTED and left alone (pinned by
+    `test_15147_decision_state_table.py::test_the_migration_plans_an_edge_only_for_a_recorded_selection`),
+    which means it does not set the exit code: a run whose only leftover is this row
+    exits 0, because there is nothing for a caller to fix.
 
     ⛔ The module docstring's older "The `outcome` property is then removed" read
     as unconditional and contradicts that pin; the docstring now says the field is
@@ -239,6 +239,81 @@ def test_a_row_that_needs_a_caller_EXITS_1_and_keeps_its_outcome(sdk, capsys):
     assert _props(sdk, eid).get("outcome") == option, (
         "the row's only record of the choice was erased instead of reported")
     assert _selected_in(sdk, eid) == 0
+
+
+def test_a_value_written_between_the_resolve_and_the_delete_is_NOT_erased(
+        sdk, monkeypatch, capsys):
+    """The `REMOVE` asserts the VALUE it erases, not just the node's identity.
+
+    `_resolve` proves the node and the option exist, and then the write and the
+    delete are SEPARATE statements. A concurrent writer in that seam — the
+    ordinary `_upsert_event` re-record of the same Event id — leaves a NEWER
+    `outcome` naming an option this run never migrated; an identity-only `REMOVE`
+    erased it and exited 0, which is the narrower copy of the defect this file
+    exists for. The value clause leaves the newer record in place, so the next run
+    migrates it properly.
+    """
+    import tools.migrate_outcome_to_selected as tool
+
+    older = sdk.create_entity("object", "postgres")["node"]["id"]
+    newer = sdk.create_entity("object", "mysql")["node"]["id"]
+    eid = _decision_with_legacy_outcome(sdk, "Decision-race", older)
+    g = sdk._get_proj().g
+    real_resolve = tool._resolve
+    injected = {"done": False}
+
+    def racing_resolve(graph, did, option):
+        found = real_resolve(graph, did, option)
+        if not injected["done"]:
+            # the concurrent write, landed exactly in the seam
+            g.query("MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+                    "SET e.outcome = $o", params={"e": eid, "o": newer})
+            injected["done"] = True
+        return found
+
+    monkeypatch.setattr(tool, "_resolve", racing_resolve)
+
+    assert main(["--graph", "test"], sdk=sdk) == 0
+    assert injected["done"], "the fixture did not land the concurrent write"
+    assert _props(sdk, eid).get("outcome") == newer, (
+        "a value written between the resolution and the delete was erased — the "
+        "REMOVE matched by identity only, so the newer record has no edge "
+        "naming it")
+    assert _selected_in(sdk, eid) == 1, (
+        "the older selection edge the run DID migrate is missing")
+
+
+def test_a_deprecated_row_is_REPORTED_and_not_turned_into_an_uncallable_off_row(
+        sdk, capsys):
+    """Recording a selection on a `deprecated` decision is what makes it unwritable.
+
+    `live.py` refuses to call off a decision that already SELECTED, so migrating a
+    row that is ALREADY called off (`status='deprecated'`, `endedAt` set, a named
+    `outcome`) converts a row the write door accepted into one it refuses — and
+    reported `migrated 1 decision(s)` with exit 0. It is REPORTED, keeps its
+    `outcome`, and sets exit 1, which is the tool's pattern for "a caller must
+    rule on this".
+
+    ⛔ `superseded` is NOT this class: the same guard KEEPS a superseded
+    decision's selection, which is precisely what the migration records.
+    """
+    option = sdk.create_entity("object", "postgres")["node"]["id"]
+    eid = _decision_with_legacy_outcome(sdk, "Decision-called-off", option)
+    sdk._get_proj().g.query(
+        "MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+        "SET e.status = 'deprecated'", params={"e": eid})
+
+    assert main(["--graph", "test"], sdk=sdk) == 1, (
+        "the run reported success while leaving a row it turned into one the "
+        "write door REFUSES")
+    assert _selected_in(sdk, eid) == 0, (
+        "a selection was recorded on a called-off decision, so `update_entity` "
+        "now refuses to touch the row")
+    assert _props(sdk, eid).get("outcome") == option, (
+        "the only record of what this decision chose was erased by a run that "
+        "refused to migrate it")
+    out = capsys.readouterr().out
+    assert "need a caller" in out and "CALLED OFF" in out
 
 
 def test_the_graph_flag_reaches_the_client(monkeypatch):

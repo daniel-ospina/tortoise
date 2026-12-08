@@ -251,6 +251,25 @@ class TestTheRoleIsDerived:
         # …and the supplied option is not read as passed over
         assert derived["roles"][stranger] == "selected", derived
 
+    def test_the_menu_echo_is_not_reported_when_the_edge_was_NOT_written(self, sdk):
+        """⛔ AX rule 1: a supplied meaning must not be a fiction.
+
+        `create_edge` returns `created: False` (no raise) when it cannot resolve an
+        endpoint, and its resolver is WIDER than the `s.id = $sid` probe that
+        decides the menu edge is missing (`id|eventId|url` for the source). So an
+        echo written unconditionally reports `added_to_menu` beside
+        `created: False` — claiming a menu edge was supplied when none was written.
+        """
+        client, _journal = sdk
+        ids = _menu_world(client)
+
+        result = client.link_entities("selectedIn", "no-such-object-anywhere",
+                                      ids["decision"])
+
+        assert result["created"] is False, result
+        assert "added_to_menu" not in result, (
+            "the reply claims a menu edge was supplied, but none was written")
+
     def test_a_SELECTION_with_no_menu_edge_is_still_REPORTED_by_the_read(self, sdk):
         """⛔ The read keeps its distinct state, so rule 2's "do not flatten" holds.
 

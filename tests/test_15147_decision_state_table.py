@@ -235,7 +235,13 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
     """⛔ Which rows migrate, which are reported — the pure half of the script.
 
     `"none"` is "concluded without choosing", so it earns NO edge; a record with
-    an option but no `endedAt` is REPORTED rather than given an invented date.
+    an option but no `endedAt` is REPORTED rather than given an invented date; a
+    `deprecated` record is REPORTED because recording a selection is what makes it
+    one the write door refuses to call off; and a `superseded` one MIGRATES — the
+    same door keeps a superseded decision's selection, so there is nothing to
+    refuse. A row that is not a decision `:Event` is OUT OF SCOPE: counted and
+    named, never planned for a write (and never in the by-design bucket, which
+    means "complete as it stands").
     """
     import importlib.util
     from pathlib import Path
@@ -247,14 +253,23 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
     spec.loader.exec_module(module)
 
     rows = [
-        ("d1", "opt-a", "2026-01-01T00:00:00Z", "decision"),   # migrate
-        ("d2", "none", "2026-01-01T00:00:00Z", "decision"),    # chose nothing
-        ("d3", "opt-b", None, "decision"),                     # no date: report
-        ("m1", "opt-c", "2026-01-01T00:00:00Z", "meeting"),    # not a decision
+        ("d1", "opt-a", "2026-01-01T00:00:00Z", "decision", "live"),   # migrate
+        ("d2", "none", "2026-01-01T00:00:00Z", "decision", "live"),    # chose nothing
+        ("d3", "opt-b", None, "decision", "live"),                     # no date: report
+        ("m1", "opt-c", "2026-01-01T00:00:00Z", "meeting", "live"),    # not a decision
+        # called off already: a selection would make it a row the door REFUSES
+        ("d4", "opt-d", "2026-01-01T00:00:00Z", "decision", "deprecated"),
+        # replaced, which KEEPS the choice — so it migrates like any other
+        ("d5", "opt-e", "2026-01-01T00:00:00Z", "decision", "superseded"),
     ]
     migrate, report = module._plan(rows)
 
-    assert migrate == [("d1", "opt-a")], migrate
-    assert {did for did, *_ in report} == {"d2", "d3"}, report
-    assert all(did not in {"m1"} for did, *_ in report), (
-        "a non-decision Event is out of scope entirely")
+    assert migrate == [("d1", "opt-a"), ("d5", "opt-e")], migrate
+    assert {row[0]: row[4] for row in report} == {
+        "d2": module._BY_DESIGN,
+        "d3": module._NEEDS_CALLER,
+        "m1": module._OUT_OF_SCOPE,
+        "d4": module._NEEDS_CALLER,
+    }, report
+    assert all(row[2] for row in report), (
+        "a reported row with no reason cannot be acted on")
