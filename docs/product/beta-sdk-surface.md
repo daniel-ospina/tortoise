@@ -137,7 +137,8 @@ because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on t
 switches it retires were not target tools — and #15195 (2026-12-07) added the choice-set door
 `tortoise_choices`, which has no SDK twin at all (it is served by the private `_choice_set_write`
 seam, so no public method is minted) and is therefore declared in the MCP-only table below. The
-**served** surface moved the other way, **82 → 81**.
+**served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head it is
+**110 = 28 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 28`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **22** have neither — no target name matches a served name verbatim.
