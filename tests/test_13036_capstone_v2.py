@@ -911,6 +911,12 @@ _DRIVEN_BY_TEST = (
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
     "tortoise_mine_knowledge_from_session",
+    # #15195 / #15540: the 28th door. DRIVEN, not UNDRIVEN — this fixture has no event
+    # log armed, so the write is REFUSED with its two remedies named
+    # (`TestWritesAreReadableBack::test_choices_refuses_a_set_it_could_not_survive_a_rebuild`).
+    # `evals/mcp-surface/cases.py` carries the same refusal as its V2 payload case, so the
+    # two surfaces of the same measurement cannot drift.
+    "tortoise_choices",
 )
 
 
@@ -1630,6 +1636,30 @@ class TestWritesAreReadableBack:
         status, got = door.call("tortoise_get_entity",
                                 {"id": out["decision_id"], "type": "point"})
         assert got.get("id") == out["decision_id"], got
+
+    def test_choices_refuses_a_set_it_could_not_survive_a_rebuild(self, seeded):
+        """The choice-set door's contract on THIS fixture: refuse, never write unjournaled.
+
+        `tortoise_choices` (the 28th door, owner ruling 2026-12-07, landed by #15540)
+        is a WRITE path whose set is reconstructed by folding its journal — so a build
+        with no event log armed must REFUSE. That is why the success arm is not
+        reachable here (it is measured in `tests/test_15195_choice_sets.py` against a
+        lane whose SDK carries an event log), and it is why this tool is DRIVEN rather
+        than `UNDRIVEN`: it is called over the transport and its answer is asserted.
+
+        Asserting the whole receipt, not just `ok is False`: a door that refused for an
+        unrelated reason (a bad `word`, a missing member) would pass a bare falsey check.
+        """
+        door, s, _ = seeded
+        status, out = door.call(
+            "tortoise_choices",
+            {"operation": "add", "word": "competesWith", "members": [s["claim"]]},
+        )
+        assert status == 200, out
+        assert out.get("ok") is False, out
+        receipt = out.get("receipt") or ""
+        assert receipt.startswith("journal unavailable:"), out
+        assert "TORTOISE_EVENT_LOG_BASE_DIR" in receipt, out
 
     def test_record_decision_records_against_a_real_approver(self, seeded):
         """`artifact_id` must name a real artifact (the seeded Object) — the
@@ -2690,8 +2720,22 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
     assert "yield" in str(exc.value), exc.value
 
     # (b) the two documents disagree about the count
+    # ⛔ The mutation is DERIVED from the count the documents currently state, never
+    # typed: a literal (`**MCP: 27 tools**`) went vacuous the moment the owner's
+    # 2026-12-07 ruling took the target 27 -> 28 — the replace matched nothing, both
+    # documents still agreed, and the arm passed while proving nothing (#15537). The
+    # `assert` below is what makes that failure mode impossible: the mutation must
+    # have applied.
+    from tools.mcp_surface_approval import mcp_target_count
+
+    live = mcp_target_count()
+    stated = f"**MCP: {live} tools**"
+    assert stated in beta_text, (
+        f"the beta doc no longer states the live count as {stated!r} — the disagreement "
+        "mutation would be a NO-OP and this arm would pass vacuously"
+    )
     b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+                 beta=beta_text.replace(stated, f"**MCP: {live + 1} tools**"))
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value

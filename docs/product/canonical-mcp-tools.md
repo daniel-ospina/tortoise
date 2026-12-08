@@ -78,7 +78,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count is 27** (it was 26), because the two retired
+moves the other way: that ruling took the **MCP target count to 27** (it was 26), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -288,7 +288,7 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 `RETIRED_USE_INSTEAD` (#3883), not deleted — a caller still resolves them and is handed the
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
-is not done here. The end state of the epic is still **27 advertised tools**, but that is reached by
+is not done here. The end state of that consolidation **was 27 advertised tools** — **28** since the 2026-12-07 ruling registered the choice-set door (`#15540`) — reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.
@@ -790,6 +790,13 @@ in the registry and never read).
 is what raises `high_water_counts.tools` 27 → 28. ⛔ Recording the approval is not the same as
 executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
 absent from the baseline on purpose until it.
+
+**That change landed (#15540), so the count below is the LIVE one.** The **MCP target count is 28**
+(27 at the #3540 ruling, 26 before that), and the merged list gains `tortoise_choices` — the one
+registration in this whole chain that ADDS an advertised door without retiring another. The number
+is stated in the present tense on purpose: `tools/mcp_surface_approval.py::mcp_target_count()` reads
+THIS sentence and `beta-sdk-surface.md`'s `**MCP: N tools**` line and refuses when the two disagree,
+so a target that moves must move in both documents.
 
 **Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
 the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —

@@ -16,8 +16,8 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > baseline-gate + receipt patterns. **Feeds:** W7-b (#2106) comparison-table
 > fill (rows drafted in `w7a-comparison-rows-for-2106.md`).
 >
-> **Anti-gaming note:** every number below is derived from the committed
-> runner report (`w7a-500q.report.json`) via the committed computation
+> **Anti-gaming note:** every number below is derived from the runner report
+> (`w7a-500q.report.json`) via the committed computation
 > (`tools/longmem_eval/w7_publish.py`, tested in
 > `tests/test_w7_publish.py`). The receipt is machine-built and validated —
 > no hand-authored numbers, no n=1 smoke substitute, no variant mixed into
@@ -32,6 +32,16 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > belong to the recorded judge, and a `pass` from any non-official judge or
 > from any non-completed run — on **every** `run_status`, so a hand-written
 > receipt cannot claim either by declaring itself `failed`/`skipped` (`#8486`).
+>
+> ⛔ **Corrected 2026-12-08 (#15537):** the anti-gaming note above said each number
+> is derived from "the **committed** runner report" — present tense — while the RUN
+> STATUS block below says those three artifacts are **not committed**, and they are
+> not: this directory holds `run-report.md` and `gate-evidence.json` only. The
+> *computation* and the *protocol* are committed today; the report it reads arrives
+> WITH the executed run, so no number in this file can currently be derived from a
+> committed report and none is claimed to be. `PENDING` stays `PENDING` in every
+> metric cell until that run lands. (Same correction, same day, applied to
+> `w7a-comparison-rows-for-2106.md`, whose handoff had asserted the same thing.)
 >
 > **RUN STATUS (this commit): PENDING — full-run NOT executed.** The 9-step
 > run_protocol gates 1–4 (corpus seal, answer-key manifest, dataset_audit
