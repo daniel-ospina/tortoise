@@ -163,6 +163,13 @@ export const HARNESS_CAPTURE_SEAM = {
   cursor: 'tortoise/cursor-hooks/session-end.sh',
   pi: 'tortoise/pi-hooks/tortoise-capture.ts',
   openclaw: 'tortoise/openclaw-plugin/index.mjs',
+  // #15545 stage 2: Hermes' seam is a native Python PLUGIN — the directory the
+  // installer copies (`plugin.yaml` + this entry module) registers both halves:
+  // `pre_llm_call` for recall and `on_session_end` / `on_session_finalize` for
+  // capture. The declared artifact is the ENTRY MODULE, the file Hermes imports
+  // and the one the version contract grades — the same relation OpenClaw's
+  // entry file has above.
+  hermes: 'tortoise/hermes-plugin/__init__.py',
 }
 
 const CAPTURE_SEAM_HARNESSES = new Set(Object.keys(HARNESS_CAPTURE_SEAM))
@@ -193,6 +200,11 @@ export const HARNESS_CAPTURE_SUPPORT = {
   // extension — the installer writes it and nothing auto-registers), so the
   // seam is registered in the map and the per-machine gate does not apply.
   openclaw: CAPTURE_SEAM_HARNESSES.has('openclaw'),
+  // #15545 stage 2: DERIVED from the seam, like every other entry here — the
+  // plugin registers `on_session_end` and files with `harness=hermes`, so the
+  // block-4 gate, the status strip and the checkmark all follow without a
+  // per-harness UI branch.
+  hermes: CAPTURE_SEAM_HARNESSES.has('hermes'),
   chatgpt: false,        // #1701: cloud-hosted — no server-visible filing signal
 }
 
@@ -206,6 +218,12 @@ export const HARNESS_CAPTURE_REQUIRES_OPT_IN = {
   codex: true,
   cursor: true,
   pi: false,
+  // #15545 stage 2: installing the plugin IS the opt-in (the same class as Pi's
+  // extension and OpenClaw's plugin): it reads no TORTOISE_CAPTURE, so the
+  // shipped capture step can never silently do nothing. The Organization's
+  // Agent-sessions switch still governs — the server answers 409 while it is
+  // off, and the plugin honours that.
+  hermes: false,
 }
 
 const CURSOR_MCP_CONFIG_ENV = {
@@ -318,6 +336,9 @@ export const HARNESS_NAMES = {
   codex: 'Codex',
   cursor: 'Cursor',
   pi: 'Pi',
+  // #15545 stage 3: Hermes (Nous Research) — a local, config-writing agent
+  // whose seam is a native Python plugin in `~/.hermes/plugins/`.
+  hermes: 'Hermes',
   chatgpt: 'ChatGPT',
 }
 
@@ -518,6 +539,34 @@ tortoise install cursor
 # editor is the supported capture surface for this seam; a cloud-agent chat
 # has no sessionEnd to hook.`
 
+// #15545 stage 2: the Hermes capture-INSTALL step — the native Python plugin
+// that files each session from `on_session_end` / `on_session_finalize`. Shared
+// by the Settings mount's collapsed manual-install disclosure and the wizard's
+// capture step, so the two surfaces cannot drift (the same sharing rule the
+// Pi/Codex/Cursor constants above follow).
+// `optIn: false` because installing the plugin IS the opt-in: it reads no
+// `TORTOISE_CAPTURE`, exactly like Pi's extension and OpenClaw's plugin.
+export const HERMES_CAPTURE_INSTALL = `${captureInstallNote({
+  heading: 'Session capture for Hermes (#15545)',
+  optIn: false,
+})}
+# The plugin registers pre_llm_call (recall) and on_session_end plus
+# on_session_finalize (capture). Hermes documents both session hooks as
+# firing at the end of a conversation and at CLI/gateway teardown; neither
+# carries the conversation, so the plugin reads the turns from
+# $HERMES_HOME/state.db (the same store tortoise sessions import reads).
+# The seam is the plugin entry module, tortoise/hermes-plugin/__init__.py, which
+# the installer copies beside plugin.yaml into
+# $HERMES_HOME/plugins/tortoise-volunteer/.
+# Install it with the product's own seam installer (it writes the plugin,
+# merges the mcp_servers.tortoise entry and refuses a directory it cannot
+# prove it wrote):
+tortoise record on --harness hermes
+# Stop recording later without disconnecting the tools:
+tortoise record off --harness hermes
+# Backfill past Hermes sessions with (a separate, consent-gated path):
+tortoise sessions import --harness hermes --file <state.db>`
+
 // ⛔ REFERENCE-ONLY COPY (#3802). `HARNESS_INSTALL` — together with
 // `HARNESS_STEPS`, `HARNESS_SKILLS`, `HARNESS_PERSIST`, `HARNESS_SKILLLESS`,
 // `HARNESS_SKILLS_IN_PROMPT` and `HARNESS_SKILLS_IN_STEPS` — has ZERO live
@@ -621,6 +670,21 @@ ${PI_CAPTURE_INSTALL}
   // below are the fallback for a machine where the CLI is unavailable. There
   // is deliberately NO capture copy in HARNESS_CAPTURE_INSTALL: the plugin is
   // both halves, so no per-machine opt-in sentence applies (#3661).
+  // #2120: OpenClaw — reference-only (this map is reachable only from the
+  // archived LEGACY_WIZARD_ARCHIVED render; see the reachability note above).
+  // The live install path is `tortoise install openclaw`, which copies the
+  // whole plugin directory and enables it in openclaw.json; the manual steps
+  // below are the fallback for a machine where the CLI is unavailable. There
+  // is deliberately NO capture copy in HARNESS_CAPTURE_INSTALL: the plugin is
+  // both halves, so no per-machine opt-in sentence applies (#3661).
+  // #15545 stage 3: Hermes — reference-only, same reachability rule. The live
+  // path is the agent prompt (wizardPromptText) over the shipped installer;
+  // this copy exists so the A0 rollback render still has a body for the leaf
+  // instead of throwing on `HARNESS_INSTALL['hermes'](key)`.
+  hermes: (key) =>
+    `tortoise install hermes${key ? ` --api-key ${key}` : ''}
+
+${HERMES_CAPTURE_INSTALL}`,
   openclaw: () =>
     `# OpenClaw has no shell-hook surface — the seam is a native plugin.
 # Preferred: install it with the product (writes the plugin AND enables it):
@@ -745,6 +809,8 @@ chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hoo
   codex: CODEX_CAPTURE_INSTALL,
   // #3819: the Cursor sessionEnd capture hook — same sharing rule.
   cursor: CURSOR_CAPTURE_INSTALL,
+  // #15545 stage 2: the Hermes plugin — same sharing rule.
+  hermes: HERMES_CAPTURE_INSTALL,
 }
 
 // #3661: the claude-web filing paragraph, extracted so the gated-off branch is
@@ -833,7 +899,7 @@ export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
 export const HARNESS_PERSIST = (key) =>
   `# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=${key}`
 
-export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'chatgpt']
+export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'hermes', 'chatgpt']
 
 // ── #2912: the wizard's TWO-LEVEL harness chooser ─────────────────────────
 // The connect step used to render 6 flat tabs (Claude Code / Claude Desktop /
@@ -882,6 +948,10 @@ export const HARNESS_FAMILIES = Object.freeze([
   }),
   Object.freeze({ id: 'cursor', name: 'Cursor', surfaces: Object.freeze([]) }),
   Object.freeze({ id: 'pi', name: 'Pi', surfaces: Object.freeze([]) }),
+  // #15545 stage 3: Hermes is a single-surface harness (one CLI/gateway agent
+  // with one plugin path) — the same shape as Cursor/Pi, so the family id IS
+  // the leaf id and no surface level is rendered for it.
+  Object.freeze({ id: 'hermes', name: 'Hermes', surfaces: Object.freeze([]) }),
   // #9660 owner ruling: ChatGPT is a first-class journey (single-choice family).
   Object.freeze({ id: 'chatgpt', name: 'ChatGPT', surfaces: Object.freeze([]) }),
 ])
@@ -1023,7 +1093,7 @@ export function analyticsHarnessOf(leaf) {
 // These exports are ADDITIVE — the legacy HARNESS_* exports stay (the ARCHIVED
 // #1643 wizard render + Memory-sources capture rows depend on them; A0 rollback
 // path).
-export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi']
+export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi', 'hermes']
 
 // #14907 BLOCK 4's visibility gate — the REAL recorder map the spec names
 // ("Block 4's visibility is driven by the real recorder map, so OpenClaw later
@@ -1051,6 +1121,10 @@ export const HARNESS_RECORDER = Object.freeze({
   codexDesktop: 'codex',
   cursor: 'cursor',
   pi: 'pi',
+  // #15545 stage 2: the Hermes plugin's `on_session_end` / `on_session_finalize`
+  // file the session with `harness=hermes`, so the leaf's install puts a real
+  // recorder on the machine and block 4's switch is honest.
+  hermes: 'hermes',
 })
 
 export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']

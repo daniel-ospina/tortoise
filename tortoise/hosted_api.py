@@ -44504,6 +44504,13 @@ class OnboardingStateConflictError(RuntimeError):
 # SessionRequest harness Literal (both surfaces share one value set).
 _HARNESS_ANALYTICS_VALUES = {
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+    # #15545 stage 3: Hermes now ships a LIVE chooser row (HARNESS_FAMILIES /
+    # HARNESS_ORDER / HARNESS_NAMES), so its copy beacons must be attributable
+    # — the set exists to be exactly the wizard's attributable leaf population.
+    # This is the analytics enum only; the SessionRequest literal (which mints
+    # a receipt key per member) already carried `hermes` from #2121, so no new
+    # receipt key is minted and no vocabulary decision is reopened.
+    "hermes",
 }
 # "setup" (welcome page one-click setup prompt) added alongside the #529
 # "config"/"prompt" copy-attribution sections — see welcome.html copySetupPrompt.

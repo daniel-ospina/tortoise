@@ -2995,7 +2995,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
         ("wizard step", step_line(harnesses, "confirm Connect Tortoise in the dialog")),
         ("docs row", span(docs, "chatgpt.com/settings/plugins-settings", "</li>")),
         ("served document",
-         span(skill, "#1701 — ChatGPT is a 7th harness",
+         span(skill, "#1701 — ChatGPT is an 8th harness",
               "installing the three reusable skills")),
     ]
     for label, block in blocks:
