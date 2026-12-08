@@ -235,11 +235,16 @@ test('#3513: the sr-only announcement derives its count from WIZARD_STEPS — "o
   assert.equal(wizardStepAnnouncement(3, {}), 'Step 4 of 5: Additional data sources')
   assert.equal(wizardStepAnnouncement(4, { connected: true }), "Step 5 of 5: You're all set")
   // the announcement and the visible <h1> share one derivation, so they cannot
-  // drift (the #2912 rule); the done-step overrides still apply here.
-  // #14907: the not-connected arm names the ACTION and the harness it happens in.
-  assert.equal(wizardStepAnnouncement(4, { paused: true }), 'Step 5 of 5: Finish connecting')
-  assert.equal(wizardStepAnnouncement(4, { harnessName: 'Claude Code' }),
-    'Step 5 of 5: Finish connecting in Claude Code')
+  // drift (the #2912 rule).
+  // #14907 wave 3 (DECISION 12): the last page is a SUCCESS SCREEN, so the step-5
+  // announcement is one string in every self-fork state. The previous arms
+  // ("Finish connecting" / "Finish connecting in Claude Code") are deleted with
+  // the page's connection report — the connection is now stated, warned about
+  // and re-checked on the HARNESS step.
+  assert.equal(wizardStepAnnouncement(4, { paused: true }), "Step 5 of 5: You're all set")
+  assert.equal(wizardStepAnnouncement(4, { connected: false }), "Step 5 of 5: You're all set")
+  // the build fork still states its own outstanding action (it has no harness page)
+  assert.equal(wizardStepAnnouncement(4, { buildFork: true }), 'Step 5 of 5: Finish connecting in your app')
 })
 
 test('#2912 + #3428: wizardStageLabel names the stage, with org-holding and not-connected overrides', () => {
@@ -259,30 +264,27 @@ test('#2912 + #3428: wizardStageLabel names the stage, with org-holding and not-
   // other steps are unaffected by hasOrg (the header used to leak the receipt
   // "Your Organization" above every later step)
   assert.equal(wizardStageLabel(2, { hasOrg: true }), WIZARD_STEPS[2].label)
-  // ⛔ #14907 (owner direction): the observation phrases are DELETED. The
-  // not-connected <h1> names the outstanding ACTION (and, when the connect step
-  // really offered one, the harness it happens in) instead of reporting an
-  // internal fact in internal words. `paused` no longer selects a string — it
-  // stays in the signature because both call sites pass it — so the paused,
-  // unpaused and fork arms all read the same heading.
-  assert.equal(wizardStageLabel(4, { paused: true }), 'Finish connecting')
-  assert.equal(wizardStageLabel(4), 'Finish connecting')
-  assert.equal(wizardStageLabel(4, { connected: false }), 'Finish connecting')
+  // ⛔ #14907 (owner direction): the observation phrases are DELETED, and #14907
+  // WAVE 3 (DECISION 12) deletes the not-connected arm with them: the last page
+  // is a success screen whose heading is one string whether or not a connection
+  // was observed, because the connection is now reported (and warned about) on
+  // the harness step. `paused` and `connected` therefore select NOTHING here —
+  // both stay in the signature because both call sites pass them.
+  assert.equal(wizardStageLabel(4, { paused: true }), "You're all set")
+  assert.equal(wizardStageLabel(4), "You're all set")
+  assert.equal(wizardStageLabel(4, { connected: false }), "You're all set")
   assert.equal(wizardStageLabel(4, { connected: true }), "You're all set")
-  // the harness name is the caller's `harnessPickEstablished`-gated value, so a
-  // branch that never offered the picker passes null and the suffix is dropped
-  // rather than naming a harness the user never saw.
-  assert.equal(wizardStageLabel(4, { harnessName: 'Claude Code' }), 'Finish connecting in Claude Code')
-  assert.equal(wizardStageLabel(4, { harnessName: null }), 'Finish connecting')
-  // the build fork never offers a harness (its step 2 is the SDK call), so it
-  // gets its own suffix instead of naming an agent it does not have.
+  // the build fork never offers a harness (its step 2 is the SDK call) and has no
+  // harness page to move the connection check to, so it keeps its own heading in
+  // both states instead of claiming an agent takes over.
   assert.equal(wizardStageLabel(4, { buildFork: true }), 'Finish connecting in your app')
-  assert.equal(wizardStageLabel(4, { buildFork: true, harnessName: 'Claude Code' }),
+  assert.equal(wizardStageLabel(4, { buildFork: true, connected: false }),
     'Finish connecting in your app')
-  // `connected` outranks the build fork; `paused` selects nothing, so it cannot
-  // override anything (asserted below).
+  // A build-fork Organization WITH a connection still reads the success heading:
+  // `connected` outranks `buildFork` (#3428 review cycle 6), because that page IS
+  // the build fork's one report of the observation — its body says "Connected /
+  // keep calling the SDK", which a "Finish connecting" heading would contradict.
   assert.equal(wizardStageLabel(4, { buildFork: true, connected: true }), "You're all set")
-  assert.equal(wizardStageLabel(4, { connected: true, paused: true }), "You're all set")
   // `paused` changes nothing anywhere — both readings agree (#14907 deleted the
   // paused phrase; the option stays for call shape, pinned below).
   assert.equal(wizardStageLabel(2, { paused: true }), WIZARD_STEPS[2].label)
@@ -334,10 +336,15 @@ test('#3725: the done-step lede is suppressed on the BUILD fork (its body says k
   // the self fork still renders the step's own sub (the suppression is
   // fork-scoped, not a blanket delete of the done-step lede).
   assert.equal(wizardStepSub(4, { connected: true, buildFork: false }), WIZARD_STEPS[4].sub)
-  // and the build fork WITHOUT a connection is suppressed by the connection
-  // arm exactly as the self fork is (both are null; the body carries the state).
+  // the build fork WITHOUT a connection is suppressed (the body carries the state).
   assert.equal(wizardStepSub(4, { connected: false, buildFork: true }), null)
-  assert.equal(wizardStepSub(4, { connected: false, buildFork: false }), null)
+  // ⛔ #14907 wave 3: the SELF fork's not-connected arm is NOT suppressed any
+  // more. The lede is the success screen's one line ("Try giving this prompt to
+  // your agent") — it reports nothing about the connection, so there is nothing
+  // for `connected` to withhold. Suppressing it here would have left the success
+  // screen with a heading and no sentence.
+  assert.equal(wizardStepSub(4, { connected: false, buildFork: false }), WIZARD_STEPS[4].sub)
+  assert.equal(wizardStepSub(4, { buildFork: false }), WIZARD_STEPS[4].sub)
 })
 
 test('#3725: wizardStepSub carries every pre-existing head-lede arm', () => {
@@ -348,12 +355,18 @@ test('#3725: wizardStepSub carries every pre-existing head-lede arm', () => {
   // step 0 is suppressed only for an org-holding account (read-only summary).
   assert.equal(wizardStepSub(0, { hasOrg: true }), null)
   assert.equal(wizardStepSub(0, { hasOrg: false }), WIZARD_STEPS[0].sub)
-  // #3428: no observed connection ⇒ no lede, on EITHER fork, and the default
-  // is the honest one (a caller that forgets `connected` understates).
-  assert.equal(wizardStepSub(4), null)
-  assert.equal(wizardStepSub(4, { connected: false }), null)
+  // #14907 wave 3: the self-fork done lede is the success screen's one line and
+  // renders in BOTH connection states (it claims nothing about the connection).
+  assert.equal(wizardStepSub(4), WIZARD_STEPS[4].sub)
+  assert.equal(wizardStepSub(4, { connected: false }), WIZARD_STEPS[4].sub)
   assert.equal(wizardStepSub(4, { connected: true }), WIZARD_STEPS[4].sub,
     'buildFork defaults false — a self-fork caller keeps the step sub')
+  // the build fork is the ONE suppressed arm (buildFork is a done-step-only
+  // override, so it suppresses in both connection states).
+  // (`connected` still selects the build fork's HEADING — see wizardStageLabel —
+  // but no longer its lede: the suppression is about the "your agent" subject.)
+  assert.equal(wizardStepSub(4, { connected: true, buildFork: true }), null)
+  assert.equal(wizardStepSub(4, { connected: false, buildFork: true }), null)
   // hasOrg is a step-0-only override; connected/buildFork are done-step-only, so
   // neither leaks into another step's lede (the #2912 leak class).
   assert.equal(wizardStepSub(2, { connected: true, buildFork: true }), WIZARD_STEPS[2].sub)
@@ -366,11 +379,11 @@ test('#3725: wizardStepSub carries every pre-existing head-lede arm', () => {
 
 test('#3725: the build-fork suppression does not leave the step-3 lede empty without a reason', () => {
   // The rule is "the body already says it", not "suppress on the build fork".
-  // The self-fork connected screen has no such body (its body is the capture
-  // claim + the harness hand-back), so it keeps the lede; only the build fork
-  // — whose body closes with "Keep calling the SDK from your app." — is
-  // suppressed. Pinned together so a future edit that nulls BOTH (blanking the
-  // self-fork header) or NEITHER (restoring the contradiction) reds here.
+  // The self-fork screen (now the success screen: a prompt and one control) has
+  // no such body, so it keeps the lede; only the build fork — whose body closes
+  // with "Keep calling the SDK from your app." — is suppressed. Pinned together
+  // so a future edit that nulls BOTH (blanking the self-fork header) or NEITHER
+  // (restoring the contradiction) reds here.
   assert.notEqual(wizardStepSub(4, { connected: true, buildFork: false }), null)
   assert.equal(wizardStepSub(4, { connected: true, buildFork: true }), null)
 })

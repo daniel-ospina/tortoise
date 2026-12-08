@@ -13,6 +13,7 @@ import {
   captureErrorForHarness,
   captureStatusForHarness,
   captureStatusLabelForHarness,
+  harnessConnectionEvidence,
   lastErrorForHarness,
 } from './captureStatus.js'
 import { HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
@@ -365,4 +366,43 @@ test('#3700: the state words stay PLAIN — no harness attribution is baked into
   assert.equal(captureStatusLabelForHarness(st, 'cursor'), 'No sessions yet')
   assert.equal(captureStatusLabelForHarness(null, 'claude'), 'Off')
   assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'Off')
+})
+
+// ── #14907 wave 3: the per-harness CONNECTION evidence ─────────────────────
+// One predicate answers "has this harness ever reached Tortoise?" for the harness
+// step's status strip, its checkmarks and its advance warning. The invariants
+// below are the ones a wrong implementation would violate silently.
+test('#14907 w3: connection evidence is per harness, from the probe or the receipt', () => {
+  assert.equal(harnessConnectionEvidence({ install_probe_claude: true }, 'claude'), true)
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_claude: true }, 'claude'), true)
+  // ⛔ reading the ORGANIZATION's edge would credit the clicked harness — the
+  // claim #14918 spent eleven cycles deleting.
+  assert.equal(harnessConnectionEvidence({ completed_steps: ['harness-connected'] }, 'claude'), false,
+    'the org-wide harness-connected edge is not per-harness evidence')
+  // ⛔ another harness's evidence is not this harness's
+  assert.equal(harnessConnectionEvidence({ install_probe_codex: true }, 'claude'), false,
+    'one harness is never inferred from another')
+  // ⛔ recording OFF must not deny a connection: this is a different question from
+  // `captureStatusForHarness`, which starts at the recording switch.
+  assert.equal(harnessConnectionEvidence({ session_recording: false, install_probe_claude: true }, 'claude'), true,
+    'a connected harness that turned recording off is still connected')
+})
+
+test('#14907 w3: the LEAF resolves to its recorder seam (no codexDesktop key exists)', () => {
+  // The server writes `session_capture_receipt_codex`, never `…_codexDesktop`.
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_codex: true }, 'codexDesktop'), true)
+  assert.equal(harnessConnectionEvidence({ install_probe_codex: true }, 'codexDesktop'), true)
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_codex: true }, 'codex'), true)
+})
+
+test('#14907 w3: a leaf with no recorder has no evidence, whatever the projection says', () => {
+  // The teach-human leaves cannot file a probe or a receipt, so a key named after
+  // one is not evidence — and must not be read as if it were.
+  for (const leaf of ['claude-desktop', 'claude-web', 'chatgpt']) {
+    assert.equal(harnessConnectionEvidence({ [`install_probe_${leaf}`]: true }, leaf), false,
+      `${leaf} has no recorder: no evidence can exist for it`)
+    assert.equal(harnessConnectionEvidence({}, leaf), false)
+  }
+  assert.equal(harnessConnectionEvidence(null, 'claude'), false)
+  assert.equal(harnessConnectionEvidence({ install_probe_claude: true }, null), false)
 })

@@ -151,8 +151,11 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
   const surfaces = ariaModalSurfaces()
   // #2577's four (3 in main.jsx + ReauthDialog in profile.jsx) plus #8670's six.
   // A new dialog that declares modality lands here and must be wired + pinned.
-  assert.equal(surfaces.length, 10,
-    `expected 10 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670), found ${surfaces.length}: `
+  // #14907 wave 3: 10 → 11 — the wizard's advance warning is the eleventh
+  // aria-modal surface, and it lands here as a counted, wired dialog rather than
+  // as a new pattern.
+  assert.equal(surfaces.length, 11,
+    `expected 11 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + the #14907 advance warning), found ${surfaces.length}: `
     + surfaces.map((s) => `${s.file}@${s.index}`).join(', '))
   const files = [...new Set(surfaces.map((s) => s.file))].sort()
   assert.deepEqual(files, ['accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
@@ -471,9 +474,47 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
     ['captured-session delete', 'rememberFocusedTrigger(sessionDeleteRestoreRef)'],
     ['key-create', 'rememberFocusedTrigger(keyModalRestoreRef)'],
     ['graph delete', 'rememberFocusedTrigger(graphDeleteRestoreRef)'],
+    // #14907 wave 3 (code-review P2): the advance-warning modal claimed #2392's
+    // full set in its comment while implementing only inert + containment +
+    // focus-INTO, so every stay-put close dropped focus on <body>. Its restore is
+    // captured at the OPENING gesture and run from the containment effect's
+    // cleanup (release first), which the source-order pin below also grades.
+    ['advance warning (#14907 w3)', 'rememberFocusedTrigger(wizardAdvanceRestoreRef)'],
   ]) {
     assert.ok(mainJsx.includes(needle), `${name}: the opening gesture must capture the restore target`)
   }
+  // The advance-warning modal's restore: captured at the OPENING gesture and run
+  // from the containment effect's cleanup, with the inert release FIRST (focusing a
+  // node inside an inert subtree is a no-op — the defect the three inline dialogs
+  // had). "Continue anyway" needs nothing here: it advances a step, and the
+  // step-announcement effect declared earlier owns focus on every step change. A
+  // fallback written here was measured as dead code against a build of the pre-fix
+  // commit and removed rather than left looking load-bearing.
+  // ⛔ Grade the ORDER and the FALLBACK, not the formatting: an earlier version of
+  // this pin matched the cleanup's exact single-line spelling, so a semantically
+  // identical reformat reded it (measured by review). What must hold is: release
+  // first, restore second, and a landing when there is no trigger to restore to.
+  // ⛔ ANCHOR BY THE DEP LIST, never by the first `applyBackgroundInert` in the file:
+  // that literal opens TEN effects, and `indexOf` resolves to the first (a
+  // different dialog ~3,800 lines above), which made the slice 226 KB and let the
+  // `wizardCardRef.current.focus()` assertion be satisfied by the step-announcement
+  // effect instead of this fallback — so deleting the fallback left the pin GREEN
+  // (measured by mutation in review). `lastIndexOf` bounded by this effect's own dep
+  // list is the only anchor that identifies THIS cleanup.
+  const depAt = mainJsx.indexOf('}, [wizardAdvanceWarnArmed])')
+  assert.notEqual(depAt, -1, 'the advance warning\'s containment effect moved — re-derive this pin')
+  const cleanupAt = mainJsx.lastIndexOf('const release = applyBackgroundInert(el, document)', depAt)
+  assert.notEqual(cleanupAt, -1, 'the advance warning\'s release moved — re-derive this pin')
+  const cleanup = mainJsx.slice(cleanupAt, depAt + 1)
+  const releaseSeq = /return \(\) => \{[\s\S]{0,120}?release\(\)[\s\S]{0,80}?restoreFocus\(wizardAdvanceRestoreRef\)/
+  assert.match(cleanup, releaseSeq,
+    'advance warning (#14907 w3): the inert background must be released BEFORE the focus restore')
+  assert.doesNotMatch(cleanup,
+    /restoreFocus\(wizardAdvanceRestoreRef\)[\s\S]{0,40}?release\(\)/,
+    'and never the other way round — focusing a node inside an inert subtree is a no-op')
+  assert.match(cleanup, /wizardCardRef\.current\.focus\(\)/,
+    'the restore needs a LANDING when the opening gesture captured nothing (a browser that '
+    + 'does not focus a button on mouse click), or a stay-put close drops focus on <body>')
 })
 
 test('#8670: existing Escape / busy wiring is preserved on every wired dialog', () => {
@@ -493,7 +534,10 @@ test('#8670: existing Escape / busy wiring is preserved on every wired dialog', 
     /e\.key === 'Escape'/, 'integration coming-soon: Escape handler preserved')
   // …and the modals still announce themselves as modal: an inert-trapped dialog
   // that stopped claiming modality would be a silent a11y regression.
-  assert.equal(count(mainJsx, 'aria-modal="true"'), 7)
+  // #14907 wave 3: 7 → 8 (the wizard's advance warning).
+  assert.equal(count(mainJsx, 'aria-modal="true"'), 8)
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),
+    /e\.key === 'Escape'/, '#14907 advance warning: Escape closes it (and does NOT advance)')
   assert.equal(count(profileJsx, 'aria-modal="true"'), 1)
 })
 
