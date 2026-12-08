@@ -3493,22 +3493,27 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # `mode='hybrid'`, and that on the enumeration arms it is the ONLY ended-rows switch
     # BECAUSE those arms refuse `scope=`. A claim nothing can redden is worse than an
     # absent one, because the next reader takes the green as evidence.
-    assert "`mode='hybrid'`" in label, (
-        "the label states the synonymy without naming the ONE arm where the "
-        f"replacement exists, so it now reads as true on every mode: {label!r}")
-    # `beside` is the load-bearing word: the arm names must sit in the SAME SENTENCE as
-    # the exclusivity claim, so the assertion is sentence-scoped rather than file-scoped.
-    # A file-wide `in` would pass on a label that names the arms somewhere else entirely
-    # and still asserts exclusivity for all of them.
-    # ⛔ MEASURED, and the first cut of this assertion was WRONG: splitting on "; " only
-    # let a mutant pass that moved the arm names into a PERIOD-separated follow-on
-    # sentence ("it is the ONLY ended-rows switch … . Those arms are `full_text` and
-    # `tag`.") — the claim kept its segment and the assertion stayed green, which is the
-    # same mislabelled-claim defect this pin exists to close, committed by the pin. The
-    # split is therefore on BOTH sentence terminators.
+    #
+    # ⛔ EVERY ASSERTION BELOW IS SENTENCE-SCOPED, and both times that was learned by
+    # MEASUREMENT rather than by reading:
+    #   * the first cut of the arm clause split on `"; "`, which let a mutant pass that
+    #     moved the arm names into a PERIOD-separated follow-on sentence;
+    #   * the first cut of THIS clause was a label-wide `in`, which let a mutant pass
+    #     that KEPT the token in a trailing parenthetical ("(`mode='hybrid'` is
+    #     unaffected.)") while widening the synonymy back to "same read everywhere" —
+    #     re-creating the exact pre-round defect the sentence exists to prevent.
+    # So the label is split on both sentence terminators once, and each claim is
+    # required in ITS OWN sentence rather than anywhere in the label.
+    sentences = re.split(r"(?<=[.;])\s+", label)
+    synonymy_sentence = next((part for part in sentences if "DEPRECATED" in part), "")
+    assert synonymy_sentence, (
+        f"the label no longer makes the deprecation/synonymy claim: {label!r}")
+    assert "`mode='hybrid'`" in synonymy_sentence, (
+        "the sentence that calls `include_retracted` a deprecated spelling does not "
+        "name the ONE arm where the replacement exists, so it reads as true on every "
+        f"mode: {synonymy_sentence!r}")
     claim_sentence = next(
-        (part for part in re.split(r"(?<=[.;])\s+", label)
-         if "ONLY ended-rows switch" in part), "")
+        (part for part in sentences if "ONLY ended-rows switch" in part), "")
     assert claim_sentence, (
         f"the label no longer makes the arm-scoped exclusivity claim: {label!r}")
     for arm in ("full_text", "tag"):
@@ -3523,6 +3528,15 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # refuse `scope=`" is a fact about code rather than prose. If an arm ever GROWS
     # `scope`, this reddens and the label must be re-argued instead of left claiming a
     # refusal that no longer happens.
+    #
+    # ⛔ EVERY EXIT IS ATTRIBUTABLE (#15583 review round 2, P2 — measured). The first cut
+    # was `with pytest.raises(ValueError)` around a bare `__new__` instance, and deleting
+    # the drop-guard's `scope` entry reddened it as
+    # `AttributeError: 'TortoiseSDK' object has no attribute '_proj'` — the call walked
+    # into the arm body. The test DID redden, so it was not a false PASS, but it reddened
+    # through an UNRELATED row, and the two messages below were unreachable on the very
+    # mutation they describe. A catch that lands on the wrong row is not a proof
+    # (AGENTS.md mutation-attribution rule 2), so the exits are separated here.
     from tortoise.state_intent import SCOPE_ALL
 
     real = TortoiseSDK.__new__(TortoiseSDK)
@@ -3530,11 +3544,24 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         assert "scope" not in TortoiseSDK.SEARCH_ARM_ARGUMENTS[arm], (
             f"mode={arm!r} now applies `scope`, so the label's claim that it is the "
             f"ONLY ended-rows switch there no longer describes the arm")
-        with pytest.raises(ValueError) as refused:
+        try:
             real.search_knowledge(None, mode=arm, scope=SCOPE_ALL)
-        assert "cannot be applied on mode" in str(refused.value), (
-            f"mode={arm!r} did not refuse `scope='all'`, so the label's stated REASON "
-            f"for its exclusivity is false: {refused.value}")
+        except ValueError as refused:
+            assert "cannot be applied on mode" in str(refused), (
+                f"mode={arm!r} refused `scope='all'` with a different error, so the "
+                f"label's stated REASON for its exclusivity is not what code does: "
+                f"{refused}")
+        except AttributeError as walked:
+            # The un-stubbed `__new__` instance has no collaborators, so a refusal that
+            # is GONE is observed as the arm body being entered. Named, not swallowed.
+            raise AssertionError(
+                f"mode={arm!r} walked into the arm body instead of refusing "
+                f"`scope='all'` — the drop-guard no longer refuses it, so the label's "
+                f"stated REASON is false: {walked}") from walked
+        else:
+            raise AssertionError(
+                f"mode={arm!r} SERVED `scope='all'` instead of refusing it, so the "
+                f"label's stated REASON for its exclusivity is false")
 
 
 def test_an_explicit_current_says_which_read_it_forced(monkeypatch):
