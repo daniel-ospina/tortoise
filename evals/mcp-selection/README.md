@@ -36,10 +36,13 @@ artifact), so the file must say for itself that it is not a measurement: it carr
 `"complete": false` and the per-condition `gaps`, and the exit is non-zero. No model call —
 the `pi` transport is faked on `PATH` — so it is safe on every PR.
 
-⛔ **The suppression applies to the TEXT table only.** `--json > r.json` still carries the
-scored numbers, so on that path the `"complete": false` flag and its `"gaps"` are the guard:
-a consumer that reads `conditions` without checking `complete` is quoting a non-measurement.
-The gate asserts the flag on the misaligned transport.
+⛔ **The suppression applies to the TEXT table only, and only to a PARTIAL run.** `--json >
+r.json` still carries the scored numbers for a partial / misaligned / drifted reply, so on that
+path the `"complete": false` flag and its `"gaps"` are the guard: a consumer that reads
+`conditions` without checking `complete` is quoting a non-measurement. A **hard transport
+failure** is a different shape — it exits 1 with `⛔ TRANSPORT FAILED` on stderr and writes
+**nothing** to stdout, so `r.json` is an EMPTY file there, not a `complete: false` report. The
+gate asserts both shapes.
 
 ## The four comparisons
 
@@ -161,9 +164,10 @@ What the table does **not** cover, stated because each is a limit of the reading
   of foreign context; three real servers add ~14.5K, so the 93%/92% "our share" is an **upper
   bound** (nearer 27% in a real setup). This eval measures count because count is what we can
   change.
-- **One failure is not a selection failure at all:** a run answered
-  `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the model
-  completed our verb-only name into a plausible noun. Recorded, not counted as a cluster miss.
+- **One failure is not a selection failure at all:** a run (in the earlier, pre-plan-change
+  cut — it is NOT one of the three recorded above) answered `tortoise_approve_merge_candidate`,
+  a name that is neither live nor retired — the model completed our verb-only name into a
+  plausible noun. Kept as an observation, not counted as a cluster miss.
 - **n=38, three runs, one model.** A 1–2 wording difference is noise; only a difference that
   holds across all three runs is read as one.
 

@@ -440,8 +440,12 @@ def render(report: dict) -> str:
                     seen.add((m["want"], m["got"], m["query"]))
                     misses.append(m)
     if misses:
-        out += ["", f"misses ({len(misses)} distinct, deduped across conditions):"]
-        out += [f"  want {m['want']:38s} got {m['got']!s:38s} <- {m['query'][:56]}" for m in misses[:16]]
+        # A list that states a total and prints a prefix must SAY it is short, or a reader
+        # quotes 16 as the count.
+        shown = misses[:16]
+        more = "" if len(shown) == len(misses) else f", showing the first {len(shown)}"
+        out += ["", f"misses ({len(misses)} distinct, deduped across conditions{more}):"]
+        out += [f"  want {m['want']:38s} got {m['got']!s:38s} <- {m['query'][:56]}" for m in shown]
     return "\n".join(out)
 
 
