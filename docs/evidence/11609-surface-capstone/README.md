@@ -2,7 +2,7 @@
 title: "MCP/SDK surface capstone — #13036 (the 27/40 verification)"
 type: evidence
 domain: platform
-doc_status: live
+doc_status: superseded
 created: 2026-11-20
 subjects.team: epistemic-team
 aboutSubjects: Tortoise memory graph
@@ -13,6 +13,16 @@ aboutObjects: "#13036, #11609, epic #4282, docs/product/canonical-mcp-tools.md, 
 
 **Measured at `fe4381ae65`** (this branch; `origin/main` was `a296e6741e` when the
 lane started). Every row below carries the command that produced it.
+
+> ⛔ **A POINT-IN-TIME MEASUREMENT, not a live claim.** The approved MCP target was **27**
+> at `fe4381ae65` and is **28** since the owner's 2026-12-07 amendment
+> (`docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07": "**the target grows
+> 27 → 28**", adding `tortoise_choices`), which #15540 registered. The counts below —
+> *"an approved 27"*, `22/27` in the transcript — therefore describe the head they were
+> taken at, not today's surface. The live target is read from the canonical doc by
+> `tools/surface-target-check.py`; re-run `tools/surface_capstone_probe.py` to table the
+> 28-door surface. This file is `superseded` for that reason: nothing re-derives it, so a
+> count quoted from it is a past state.
 
 ## Verdict, in one line
 
