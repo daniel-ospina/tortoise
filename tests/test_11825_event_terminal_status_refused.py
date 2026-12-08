@@ -2056,10 +2056,12 @@ class TestTheGuardDoesNotOverBlock:
     ``status='superseded'`` is refused on the KNOWLEDGE labels — ``:Point``,
     ``:Object``, ``:Subject`` (ONTOLOGY §4.3: the word names its successor) — so
     the `superseded` control names its partner. ⚠️ An ``:Event`` is EXEMPT: #15147
-    governs its lifecycle, where `superseded` + `endedAt` is a legal row (measured;
-    this test class's fixtures are knowledge labels only). The #11825 question is
-    unchanged: the label still takes a terminal status, it is only the partnerless
-    spelling that stopped landing.
+    governs its lifecycle, where `superseded` + `endedAt` is a legal row
+    (`tortoise/sdk.py::_assert_supersession_names_a_successor` carries no Event
+    arm; the exemption is visible in this class too —
+    `test_a_legacy_terminal_event_can_still_be_repaired` writes `deprecated` on a
+    deployment `:Event`). The #11825 question is unchanged: the label still takes a
+    terminal status, it is only the partnerless spelling that stopped landing.
     """
 
     def test_a_point_still_takes_a_terminal_status(self, sdk):
