@@ -448,10 +448,11 @@ def _capture_config() -> tuple[str, str] | None:
 
     ⛔ THE INSTALLER DOES NOT ROTATE — DO NOT "FIX" THE COMMENT TO SAY IT DOES.
     ``hermes_config.merge_env_text`` never replaces an existing line ("silently
-    rotating a token is not this installer's call"), so a divergence comes from a
-    key that was REPLACED BY HAND (or from an export the operator changed), never
-    from ``install hermes --api-key``: that verb writes the managed name when it
-    is ABSENT and refuses an existing different value.
+    rotating a token is not this installer's call"), so a divergence is never one
+    this installer ROTATED: either the key was replaced BY HAND (or the export
+    changed), or the installer ADDED the managed name beside an older
+    hand-written line — it refuses an existing different value for the key it
+    manages, and never rewrites any line.
     """
     env_key = os.environ.get("TORTOISE_API_KEY", "").strip()
     stored = _read_env_file(hermes_home() / ".env")
