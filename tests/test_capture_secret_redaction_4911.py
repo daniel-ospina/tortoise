@@ -1809,6 +1809,12 @@ _LEAK_WINDOW = 8
 _NON_SECRET_PREFIXES = {
     "session_": "opaque session identifier (uuid4 hex, truncated to 12)",
     "g_": "graph identifier (uuid4 hex truncated to 16, or a sha256 digest)",
+    # #15356: the quotable reference a tenant-facing refusal answers with, so a
+    # report quoting it can be matched to the server-side log line carrying the
+    # foreign fault's text (`hosted_api._error_ref`). It names a failure, never
+    # grants access, and it is deliberately short and non-secret — declaring it
+    # here is what keeps "every minted prefix is RULED or DECLARED" true.
+    "err_": "refusal support reference (uuid4 hex, truncated to 12) — not a secret",
 }
 
 def _new_token_body() -> str:

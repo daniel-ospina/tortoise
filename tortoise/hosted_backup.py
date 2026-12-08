@@ -165,6 +165,37 @@ class RestoreVerificationError(RuntimeError):
     storage/DB failures so the API can map it to 4xx, not 503."""
 
 
+class StorageUnavailable(RuntimeError):
+    """A FOREIGN storage fault — a boto/S3/R2 transport failure.
+
+    The message INTERPOLATES the caught exception and a storage identifier
+    (object key, prefix, bucket), so it describes our storage layout and must
+    never reach a tenant-facing body (#15356).
+
+    ⛔ It is deliberately NOT used for the graph-copy/swap arms
+    (`Restore swap failed … verified temp graph … intact`): those stay plain
+    ``RuntimeError`` so the SAFETY statement they carry is relayed to the
+    customer, with the foreign text removed from the message instead.
+
+    This module raises two very different populations as ``RuntimeError``, and
+    they need opposite treatment at an API boundary:
+
+    * **this class** — a foreign fault, text is the leak: genericise the detail
+      and keep the full text server-side under a quotable reference.
+    * **a plain ``RuntimeError``** — CURATED by this layer (`TORTOISE_BACKUP_KEY`
+      / `R2_*` / `TORTOISE_BACKUP_STORAGE` missing, the fork-wedged restore
+      safety state). Those name no tenant data and are the operator's ONLY
+      remedy, so a boundary must RELAY them.
+
+    Uniformly genericising ``RuntimeError`` was the regression this subtype
+    exists to prevent: a self-hoster with no `R2_*` set was told
+    "Backup failed (err_…)" instead of which variables to set.
+    Distinct-from-``RuntimeError`` is what makes the two separable at the seam;
+    it is still a ``RuntimeError``, so every existing ``except RuntimeError``
+    keeps catching it.
+    """
+
+
 # ── key + encryption (AES-256-GCM) ───────────────────────────────────────────
 
 
@@ -189,8 +220,14 @@ def _get_backup_key() -> bytes:
         # malformed key is still secret material, and this message can reach
         # logs / /status.graph_failures. Fingerprint only (secret_store contract).
         got = hashlib.sha256(raw.strip().encode()).hexdigest()[:8]
+        # #15356 round-3 P2: no `{e}`. This is a plain `RuntimeError`, and the
+        # tenant-facing `backups_create` arm RELAYS that population (it is the
+        # curated one there), so an interpolated binary-decode error would ride
+        # into a response body — the one place the new invariant was not
+        # literally true. The fingerprint already identifies the key, and the
+        # cause travels via `from e` for the boundary's `exc_info=True` log.
         raise RuntimeError(
-            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...): {e}"
+            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...)"
         ) from e
     if len(key) != _AES_KEY_SIZE:
         raise RuntimeError(
@@ -1828,10 +1865,17 @@ class R2Storage:
 
     def upload(self, key: str, data: bytes, content_type: str | None = None) -> None:
         kwargs = {"ContentType": content_type} if content_type else {}
+        # #15356 review round 9 P2: the CLIENT is resolved OUTSIDE the guarded
+        # region. `_s3()`'s own failures are CURATED ("boto3 not installed —
+        # install with: pip install 'tortoise[backups]'"), and that sentence is
+        # a self-hoster's only remedy — wrapping it as `StorageUnavailable`
+        # would genericise it at the tenant-facing route. A genuine transport
+        # fault still lands in the `except` below and becomes the FOREIGN type.
+        s3 = self._s3()
         try:
-            self._s3().put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
+            s3.put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
         except Exception as e:
-            raise RuntimeError(f"R2 upload failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
 
     def create_if_not_exists(self, key: str, data: bytes) -> bool:
         """Create ``key`` ONLY if it does not exist (S3 ``IfNoneMatch='*'``).
@@ -1843,8 +1887,9 @@ class R2Storage:
         Fallback (HEAD-check) applies if the store rejects conditional writes:
         the dedup authority must never silently degrade to unconditional puts.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().put_object(
+            s3.put_object(
                 Bucket=self._bucket, Key=key, Body=data, IfNoneMatch="*"
             )
             return True
@@ -1868,35 +1913,37 @@ class R2Storage:
             # existence. An ambiguous HEAD (object missing, read failed) must
             # RAISE — a blind-put would weaken the dedup linearization point.
             try:
-                self._s3().head_object(Bucket=self._bucket, Key=key)
+                s3.head_object(Bucket=self._bucket, Key=key)
                 return False  # exists → not created
             except Exception:
                 pass
-            raise RuntimeError(
+            raise StorageUnavailable(
                 f"R2 create_if_not_exists could not confirm absence for {key}: {e}"
             ) from e
 
     def download(self, key: str) -> bytes:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            resp = self._s3().get_object(Bucket=self._bucket, Key=key)
+            resp = s3.get_object(Bucket=self._bucket, Key=key)
             return resp["Body"].read()
         except Exception as e:
             # Normalize missing-object to KeyError so the pipeline's clean
             # "Backup object not found" ValueError is uniform across stores.
             if _is_no_such_key_error(e):
                 raise KeyError(key) from e
-            raise RuntimeError(f"R2 download failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 download failed for {key}: {e}") from e
 
     def list(self, prefix: str) -> list[str]:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
             keys: list[str] = []
-            paginator = self._s3().get_paginator("list_objects_v2")
+            paginator = s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
                 for obj in page.get("Contents", []):
                     keys.append(obj["Key"])
             return keys
         except Exception as e:
-            raise RuntimeError(f"R2 list failed for {prefix}: {e}") from e
+            raise StorageUnavailable(f"R2 list failed for {prefix}: {e}") from e
 
     def head_bucket(self) -> None:
         """Bucket-scoped HEAD — the reachability tier's own probe (#8422).
@@ -1912,16 +1959,19 @@ class R2Storage:
         a verdict: ``backup_watcher`` treats "returned" as the only positive
         evidence and files the unlistable tier on it.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().head_bucket(Bucket=self._bucket)
+            s3.head_bucket(Bucket=self._bucket)
         except Exception as e:
-            raise RuntimeError(f"R2 head_bucket failed for {self._bucket}: {e}") from e
+            raise StorageUnavailable(
+                f"R2 head_bucket failed for {self._bucket}: {e}") from e
 
     def delete(self, key: str) -> None:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().delete_object(Bucket=self._bucket, Key=key)
+            s3.delete_object(Bucket=self._bucket, Key=key)
         except Exception as e:
-            raise RuntimeError(f"R2 delete failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 delete failed for {key}: {e}") from e
 
 
 class MemoryStorage:
@@ -2527,10 +2577,17 @@ def create_backup(
         coverage = verify_ledger(storage, ledger)
     except Exception as e:
         _delete_backup_objects(storage, backup_id)
+        # #15356: this class carries a curated message and is NOT relayed — the
+        # tenant-facing `backups_create` handler has a dedicated
+        # `except BackupVerificationError` arm that genericises it behind an
+        # `err_` reference (the ledger's coverage text names object keys, so it
+        # is carved out of that handler's relay). The foreign text is kept out
+        # of the MESSAGE anyway, as defence in depth: the text that IS logged
+        # (with `exc_info=True`, and via `from e`) never needs to be in a
+        # message an arm could later be reordered to relay.
         raise BackupVerificationError(
             f"backup {backup_id}: read-back verification could not complete "
-            f"({type(e).__name__}: {e}) — refusing to report a backup whose "
-            "coverage was never read back"
+            "— refusing to report a backup whose coverage was never read back"
         ) from e
     if not coverage.ok:
         _delete_backup_objects(storage, backup_id)
@@ -3825,17 +3882,22 @@ def _restore_into_temp_verify_swap(
                 "fork-free promotion failed for %s — temp graph %s intact",
                 live_name, temp_name,
             )
+            # #15356 review P1: the SAFETY statement ("verified temp graph …
+            # intact") is the customer's whole remedy before a retry, so it
+            # stays relayed — but the foreign exception's text is NOT
+            # interpolated into it. The `logger.exception` above carries it.
             raise RuntimeError(
                 f"Restore swap failed (fork slot wedged; fork-free promotion "
-                f"failed) — verified temp graph {temp_name} intact: {promo_exc}"
+                f"failed) — verified temp graph {temp_name} intact"
             ) from promo_exc
     except Exception as e:
         logger.exception(
             "GRAPH.COPY temp→live failed for %s — temp graph %s intact",
             live_name, temp_name,
         )
+        # #15356 review P1: keep the safety statement, drop the foreign text.
         raise RuntimeError(
-            f"Restore swap failed — verified temp graph {temp_name} intact: {e}"
+            f"Restore swap failed — verified temp graph {temp_name} intact"
         ) from e
     # #3154: audit the swapped graph BEFORE declaring success — GRAPH.COPY is
     # the corrupting step, and a silently dead `n.is_operator = false` on the
