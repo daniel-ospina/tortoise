@@ -536,7 +536,11 @@ def test_uninstall_keeps_the_credential_when_there_is_no_entry_to_remove(
     r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
              _env())
     assert r.returncode == 0, r.stderr
-    assert "nothing to remove" in r.stdout
+    # ⛔ THE SENTENCE MUST BE THE CONFIG'S, not the plugin's: `"nothing to
+    # remove"` also matches the per-target line `… nothing to remove there`, so
+    # the weaker assertion passed while the real run printed NOTHING about the
+    # config at all (the flow-style arm used to be silent at rc 0).
+    assert "cannot invert" in r.stdout, r.stdout
     assert (_hermes_home() / ".env").read_text() == (
         "MCP_TORTOISE_API_KEY=tt_live_key_123\n"), (
         "the credential was deleted from a run that removed no entry — the "
@@ -647,6 +651,64 @@ def test_uninstall_finds_the_entry_when_only_the_entry_is_left(tmp_path):
     assert "No hermes registration at" not in r.stdout, r.stdout
     assert "tortoise:" not in config.read_text(), (
         "the entry survived an uninstall that reported success")
+
+
+def test_uninstall_removes_an_entry_that_is_not_the_first_child(tmp_path):
+    """Our entry is not always the FIRST child of `mcp_servers`.
+
+    This installer inserts at the top, but `hermes mcp add` appends and the
+    module's own remediation text tells the user to add the entry by hand — and
+    the scan broke out at the first SIBLING (`<= child`), so any entry after
+    another server was never found and the uninstall exited 0 over it.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "mcp_servers:\n"
+        "  filesystem:\n"
+        "    command: npx\n"
+        "  tortoise:\n"
+        "    url: \"https://api.premiselabs.co/mcp\"\n"
+        "    auth: oauth\n")
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 0, r.stderr
+    text = config.read_text()
+    assert "tortoise:" not in text, (
+        "an entry that was not the first child was left in place at rc 0")
+    assert "filesystem:" in text and "npx" in text, "the sibling server was lost"
+
+
+def test_merge_refuses_to_shadow_a_mcp_servers_key_it_cannot_see(tmp_path):
+    """A quoted `"mcp_servers":` parses fine but the line scan cannot see it.
+
+    Appending a second `mcp_servers:` key is YAML last-wins: the user's servers
+    vanish from the effective config and the pre-write read-back still passes.
+    """
+    from tortoise import hermes_config
+
+    text = '"mcp_servers":\n  filesystem:\n    command: npx\n'
+    new, result = hermes_config.merge_config_text(text)
+    assert result.refusal, "a second mcp_servers key was appended over the user's"
+    assert new == text
+    assert "filesystem" in result.refusal or "not written in a form" in result.refusal
+
+
+def test_an_idempotent_reinstall_still_tightens_a_loose_secret(tmp_path):
+    """The re-run is the COMMON path: same key, no write — and the mode stayed 0644.
+
+    Every `.env` this installer created before the 0600 fix is in exactly that
+    state, so the repair has to happen where nothing is written.
+    """
+    env_file = _hermes_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("MCP_TORTOISE_API_KEY=tt_same_key\n")
+    env_file.chmod(0o644)
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tt_same_key"], _env())
+    assert r.returncode == 0, r.stderr
+    assert env_file.stat().st_mode & 0o077 == 0, (
+        f"an idempotent re-run left the live key at "
+        f"{env_file.stat().st_mode & 0o777:o}")
 
 
 def test_uninstall_leaves_a_sibling_comment_in_place(tmp_path):

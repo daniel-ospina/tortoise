@@ -7471,10 +7471,17 @@ def _cmd_record(args) -> int:
                         " (other checkouts keep their own recorder)")
     elif harness == "hermes":
         from tortoise.capture_install import hermes_plugin_dir
+        # ⛔ THE REMEDY MUST BE A COMMAND THAT WORKS. `--dir` is IGNORED by this
+        # HOME-scoped seam (see the no-op arm below, same rule), so "re-run this
+        # with the same --dir" was an instruction that provably could not remove
+        # the copy it named — measured: the project recorder stayed armed after
+        # the user followed it. The verb that owns every copy is `install
+        # hermes`, and it is the verb whose own marker line promises the removal.
+        _root = hermes_plugin_dir(Path.home())
         scope_phrase = (
-            f" in {hermes_plugin_dir(Path.home())} (a project-local copy "
-            "that `tortoise install hermes --dir …` wrote is separate — "
-            "re-run this with the same `--dir` to remove that one too)")
+            f" in {_root} (a project-local copy that `tortoise install hermes "
+            "--dir <project>` wrote is separate — remove it with `tortoise "
+            "install hermes --dir <project> --uninstall`)")
     else:
         scope_phrase = " on this machine"
 

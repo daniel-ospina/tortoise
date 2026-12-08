@@ -414,6 +414,18 @@ def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeRes
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     index = _mcp_servers_line(lines)
+    if index is None and servers is not None:
+        # ⛔ THE PARSED DOCUMENT ALREADY SAID THE KEY IS THERE, so the LINE scan
+        # failing to see it (a quoted `"mcp_servers":`, a BOM on line 1) must be
+        # a REFUSAL, never a second key appended at the end: YAML is last-wins, so
+        # the duplicate shadows every server the user had and the pre-write
+        # read-back still passes (it sees OUR entry). Measured: appending over a
+        # quoted key dropped `filesystem` from the effective config.
+        return text, MergeResult(refusal=(
+            "the Hermes config's mcp_servers key is not written in a form this "
+            f"line merge can see ({_describe_entry(servers)} present, key not "
+            f"matched at column 0) — refusing to add a second mcp_servers key; "
+            f"add the {MCP_SERVER_NAME!r} entry by hand."))
     if index is not None:
         m = _TOP_KEY.match(lines[index].rstrip("\n"))
         rest = m.group("rest") if m else ""
@@ -494,7 +506,14 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if len(line) - len(line.lstrip()) <= child:
+        if len(line) - len(line.lstrip()) < child:
+            # STRICTLY less than the block indent: a SIBLING at `child` is still
+            # inside `mcp_servers`, and breaking on it (`<=`) made this scan
+            # unable to see an entry that is not the FIRST child — every entry
+            # this installer writes is first, but `hermes mcp add` appends, and
+            # this module's own remediation text tells the user to add ours by
+            # hand. Measured: an entry written after `filesystem:` was never
+            # removed, and the uninstall exited 0 over it.
             break  # left mcp_servers' block without meeting our key
     if start is None:
         # ⛔ "NO ENTRY" AND "AN ENTRY IN A FORM WE CANNOT INVERT" ARE DIFFERENT
@@ -753,6 +772,19 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
                     "a half-written Hermes install"))
             actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
 
+    if not dry_run and api_key is not None and not write_env:
+        # ⛔ THE IDEMPOTENT RE-RUN IS THE COMMON PATH, and it was the one path
+        # that could still leave a live key world-readable: when the key is
+        # already in `.env` with the same value nothing is WRITTEN, so the 0600
+        # repair never ran — the population the mode fix exists for (every
+        # `.env` this installer created at 0644 before it) stayed 0644 forever.
+        # Tightening only: a deliberate 0400 is left alone.
+        tightened = _tighten_secret_mode(env_file)
+        if tightened is not None:
+            actions.append(
+                f"{env_file} held {BEARER_ENV_VAR} at {tightened:o} — it is "
+                "now 600 (a credential file must not be group/world readable)")
+
     if write_env:
         if dry_run:
             actions.append(f"[dry-run] would set {BEARER_ENV_VAR} in {env_file}")
@@ -772,6 +804,31 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             "only; run `tortoise install hermes --uninstall` first to switch "
             "the MCP entry to the bearer form")
     return MergeResult(changed=changed, actions=tuple(actions))
+
+
+def _tighten_secret_mode(path: Path) -> int | None:
+    """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
+
+    ``None`` when there is nothing to do (no file, already tight, or a file that
+    does not carry the credential). Tightening only — a deliberate 0400 stays.
+    """
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        return None
+    if not mode & 0o077:
+        return None
+    try:
+        text, _ = _read(path)
+    except OSError:
+        return None
+    if BEARER_ENV_VAR not in text:
+        return None
+    try:
+        os.chmod(path, mode & ~0o077)
+    except OSError:
+        return None
+    return mode
 
 
 def entry_present(*, home: str | os.PathLike[str] | None = None) -> bool:
@@ -848,7 +905,13 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         except OSError as exc:
             return MergeResult(refusal=(
                 f"{path} could not be written ({exc}) — nothing was removed"))
-        actions.extend(result.actions)
+    # ⛔ THE "NOTHING TO REMOVE" / "CANNOT INVERT" SENTENCE MUST REACH THE REAL
+    # RUN TOO. Only the `changed` arm populated `actions`, so the flow-style and
+    # no-entry arms were SILENT over a config the run had just declined to touch
+    # — a silent exit 0 is indistinguishable from a failed removal — while the
+    # DRY run printed the sentence. One document, two answers: the exact
+    # dry-run/real disagreement this command forbids.
+    actions.extend(result.actions)
     if env_changed:
         try:
             _write(env_file, new_env)

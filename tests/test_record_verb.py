@@ -802,7 +802,10 @@ def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):
     assert "no longer records Tortoise sessions on this machine" not in off.stdout, (
         "the HOME root is not the whole machine: `install hermes --dir` writes "
         "a second copy this verb does not touch")
-    assert "re-run this with the same `--dir` to remove that one too" in off.stdout
+    # ⛔ The remedy must be a command that WORKS: `--dir` is ignored by this
+    # HOME-scoped seam, so "re-run this with the same --dir" removed nothing
+    # (measured). The verb that owns every copy is `install hermes`.
+    assert "install hermes --dir <project> --uninstall" in off.stdout
     # The same scope on the positive claim, for the same reason.
     on = run("record", "on", "--harness", "hermes")
     assert on.returncode == 0, on.stderr
