@@ -278,7 +278,8 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > none (the ruling above: no warning that names nothing). Their capabilities survive on
 > SDK/REST where one exists — `GET /v1/packs` and `POST /v1/packs/manifests` for the two pack
 > tools — and the live surface is **68** MCP tools after this batch (`surface_manifest.py
-> check` is the live count; the target is 27, and batches 2+ are the containers).
+> check` is the live count; the target **was** 27 at that ruling — 28 since #15195, 2026-12-07 — and
+> batches 2+ are the containers).
 
 **What this does NOT authorise — stated because the answer was broader than the question.** The
 **18** existing `RETIRED_USE_INSTEAD` forward entries are a *different population*: every one of them
@@ -289,7 +290,8 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 `RETIRED_USE_INSTEAD` (#3883), not deleted — a caller still resolves them and is handed the
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
-is not done here. The end state of the epic is still **27 advertised tools**, but that is reached by
+is not done here. The end state of the epic **was** 27 advertised tools at that ruling — 28 since #15195
+(2026-12-07) — but that was reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.

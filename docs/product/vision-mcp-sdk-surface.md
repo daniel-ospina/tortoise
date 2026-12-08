@@ -203,8 +203,9 @@ both halves — an archived name is neither advertised nor a shim — so the pop
 112 -> 110:
 **28 live + 82 retired shims = 110 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives.
-(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, so the
-advertised half is the owner's approved **28** — the target, reached.) Every
+(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here — **28 → 27**
+advertised, **109** served — and the approved 28th door, #15195's `tortoise_choices`, took the
+advertised half back to the owner's approved **28** — the target, reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in
