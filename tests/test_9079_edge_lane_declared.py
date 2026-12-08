@@ -859,21 +859,18 @@ def test_the_lane_states_its_carrier_per_relation():
                if structural_edge_carrier(rel)}
     assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
                        & _VALID_ABOUT_EDGE_PREDICATES), (
-        "only the about* family among this lane's write set is snapshot-carried "
-        "(the endpoint Point's `aboutEntities`, which "
-        "`entities._upsert_point_edges` resurrects). The two sides are "
-        "`lane & DERIVABLE_STRUCTURAL_RELS` and `lane & "
-        "_VALID_ABOUT_EDGE_PREDICATES`, so a disagreement has FOUR possible "
-        "inputs: `lane & DERIVABLE`="
-        f"{sorted(carried)}, `lane & about*`="
+        "only the about* family among this lane's write set is snapshot-carried, "
+        "and this disagrees. It compares THREE product inputs — "
+        "`DERIVABLE_STRUCTURAL_RELS` (what replay resurrects) and the two mints' "
+        "allow-lists that make up the lane's write set — so the cause is whichever "
+        "of them moved; this message reports the datum rather than guessing, "
+        "because every guess is one more sentence to keep true: "
+        f"lane&DERIVABLE={sorted(carried)}, "
+        "lane&about*="
         f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}, "
-        "snapshot-only="
-        f"{sorted(carried - (STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES))} "
-        "(either `DERIVABLE_STRUCTURAL_RELS` was widened OR the about mint's "
-        "allow-list was narrowed), about-only="
-        f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)} "
-        "(`DERIVABLE_STRUCTURAL_RELS` was narrowed, so replay stopped "
-        "resurrecting that about edge)"
+        f"snapshot-only={sorted(carried - (STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES))}, "
+        "about-only="
+        f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)}"
     )
 
     assert structural_edge_record_carrier("IMPL") is None, (
