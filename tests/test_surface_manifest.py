@@ -5703,18 +5703,28 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # nothing about the change. What THIS test is for is its own docstring: the two
     # instruments must measure the SAME surface. Two things it is NOT:
     #   * `manifest["counts"]` is a FREEZE OF WHAT EXISTS, not the approval — its own header
-    #     says so. The manifest carries no target FIELD: `read_approval` copies only the
-    #     canonical doc's `approval_*` fields into it (`tools/surface_manifest.py`), and the
-    #     OVERRIDES line it emits quotes the target as a POINTER to that doc, never as the
+    #     says so. The manifest carries no APPROVED-target field: `read_approval` copies only
+    #     the canonical doc's `approval_*` fields into it (`tools/surface_manifest.py`), and
+    #     the OVERRIDES line it emits quotes the target as a POINTER to that doc, never as the
     #     manifest's own datum — which is why the doc, not this file, is the source of truth.
-    #     That pointer cannot be left behind, either: every copy of the figure is graded
-    #     EQUAL to the doc's parsed target by
-    #     `test_the_overrides_marker_names_the_same_target_in_every_copy`, so a re-cut moves
-    #     the copies WITH the doc rather than after it;
+    #     The one target-COUPLED number it does carry is the `high_water_counts` GROWTH PIN,
+    #     which `cut` carries forward rather than derives; the canonical doc requires it be
+    #     raised explicitly in the change that lands a door, so a re-cut cannot raise it
+    #     silently;
     #   * compliance with the target is `tools/surface-target-check.py`, which reads the
     #     canonical doc's PARSED target (`the MCP target count is 28` after the 2026-12-07
     #     amendment), and `test_the_compliance_check_is_GREEN_at_the_reached_target` grades
     #     that instrument.
+    #
+    # Nor does a re-cut emit a stale copy of the figure silently: the copies in the marker's
+    # three graded homes — including `MANIFEST_HEADER`, the constant `cut` re-emits — are
+    # graded EQUAL to the doc's parsed target by
+    # `test_the_overrides_marker_names_the_same_target_in_every_copy`, so moving the doc REDS
+    # that test until the header is edited with it. "Three graded homes" is the honest scope,
+    # not "every copy": the census is `_MARKER_FILES`, and a FOURTH copy in
+    # `tools/mcp_surface_approval.py` states the same target and is not in that tuple, so it
+    # is ungraded. Named here so the next reader is not reassured by a claim this file cannot
+    # make.
     assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
