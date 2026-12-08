@@ -2415,13 +2415,15 @@ STORE_CLAUSE_PATTERNS = (re.compile(r"\.embedding\s*=(?!\s*NULL)"),)
 #: `no-live-vector` declaration AND still name every needle it excuses, so the table cannot outlive
 #: the shape it exempts in either direction.
 #:
-#: ⚠️ Residual, stated rather than implied — this is narrower than a `continue`, not a proof. The row
-#: compares NEEDLE NAMES, so a row excuses every OCCURRENCE of the needles it names: a second, real
-#: store spelled in the same body's own idiom would be invisible if it happened to reuse a name the
-#: row already excuses (`tortoise/vector_write.py` renders the clause as
-#: `f"{alias}.{EMBEDDING_PROPERTY} = CASE WHEN … THEN vecf32(…)"`, which matches neither marker nor
-#: `/\.embedding\s*=/`). And nothing forbids a future row naming a PATTERN-shaped needle, which would
-#: excuse every direct store in that body. Both are why the assertion message asks for the reason the
+#: ⚠️ Residual, stated rather than implied — this is narrower than a `continue`, not a proof, and
+#: the narrow part is NOT the guard's detection. The row compares NEEDLE NAMES, so it excuses every
+#: OCCURRENCE of the names it lists: `tortoise/vector_write.py`'s `set_embedding_clause` renders
+#: `f"{alias}.{EMBEDDING_PROPERTY} = CASE WHEN … THEN vecf32(…)"`, whose SOURCE hits the `vecf32(`
+#: marker (measured) and misses `/\.embedding\s*=/` only because the property name is a `{…}`
+#: placeholder. So a second, real store spelled in that body's own idiom would be invisible not
+#: because the guard cannot see the shape, but because the row already excuses the needle it matches
+#: — and nothing forbids a future row naming a PATTERN-shaped needle, which would excuse every direct
+#: store in that body. Both are why the assertion message asks for the reason the
 #: needle is RENDERED rather than executed: the row is a reviewed claim about a named shape, not a
 #: place to park a writer.
 NO_STORE_EXEMPTIONS: dict[str, tuple[tuple[str, ...], str]] = {

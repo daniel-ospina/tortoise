@@ -268,7 +268,10 @@ def test_an_unwritable_temp_directory_is_a_refusal_not_a_traceback(clean_env, mo
 
     A full or unwritable `TMPDIR` therefore escaped as a raw traceback — the class this file closes
     for `read_store` (`RecursionError`), `_unlink_store` (`OSError`) and a NUL-bearing key
-    (`ValueError`). Nothing has been minted when this fails, so the refusal must KEEP nothing.
+    (`ValueError`). Nothing has been minted when this fails, so there is nothing for the refusal to
+    keep — and the assertions below therefore stop at the ERROR SURFACE, since an absence check at
+    this seam would pass vacuously (`mkdtemp` is what raises). Where keeping-vs-discarding is
+    observable is the stranded-mint arm below.
     """
     def explode(*_args, **_kwargs):
         raise PermissionError("TMPDIR is not writable or full (ENOSPC)")

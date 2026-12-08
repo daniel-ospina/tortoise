@@ -188,11 +188,15 @@ AMBIENT_GRAPH_NAMES = (
 #: the same drift reason as the record names. `SUPABASE_ANON_KEY` is deliberately NOT here, and the
 #: reason is NOT that it is safe to leak: it is not, by construct, the thing this scrub exists to
 #: withhold. It grants nothing beyond what the anon client already may do (only Row Level Security
-#: bounds it), so an experiment inheriting one cannot address this tenant's data on its own — and,
-#: since `SUPABASE_URL` above IS scrubbed, a child with the key and no URL cannot reach a backend at
-#: all. Scrubbing it would close nothing here while breaking a child that legitimately loads the
-#: public config once the URL is restored by a stated choice. (⚠️ Do NOT justify this by calling it
-#: "the public half every browser holds": that claim is stale in this repo — `tortoise/consent_token.py`
+#: bounds it), so an experiment inheriting one cannot address this tenant's data on its own.
+#: Scrubbing it would close nothing here while breaking a child that legitimately loads the
+#: public config once the URL is restored by a stated choice. ⚠️ Do NOT read the `SUPABASE_URL` scrub
+#: above as a fence around the project, and never as "no URL, no backend": `tortoise/session_auth.py`
+#: resolves `SUPABASE_URL` with a HARDCODED production default and fetches the project's JWKS from it,
+#: so a child with no URL still names this backend through that path (server-side token
+#: verification, not a data path — but the address is not withheld, which is the whole claim the scrub
+#: makes). (⚠️ Do NOT justify the anon key's inclusion by calling it "the public half every browser
+#: holds": that claim is stale in this repo — `tortoise/consent_token.py`
 #: records that `#3524` §9 step 4 deleted the only page that ever embedded it and this app does not
 #: ship it at all.)
 AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
