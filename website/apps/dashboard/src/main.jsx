@@ -4399,6 +4399,17 @@ function claimIntentInFlight() {
   // #2392 a11y: the trigger the dialog must return focus to. Declared beside the
   // refs above for the same TDZ reason the effect is.
   const wizardAdvanceRestoreRef = React.useRef(null)
+  // ⛔ The FALLBACK destination when the dialog's trigger no longer exists:
+  // "Continue anyway" advances a step AND closes the dialog in ONE commit, so the
+  // advance button the dialog would return to is unmounted by the same render —
+  // `restoreFocus` refuses a detached target (by design) and the user was left on
+  // `<body>` (measured: `activeElement` was `BODY` after that path). The step
+  // heading is where a step change should land anyway, so it takes focus only when
+  // the trigger cannot. It is found by CLASS rather than through a ref: the wizard
+  // renderer is rendered by source-extracting JSX probes that must stub every free
+  // variable, and one more ref there is a tax on tests for no gain. The h1 carries
+  // `tabIndex={-1}` in the markup so the programmatic focus is legal and it stays
+  // out of the Tab order either way.
   // #14907 wave 3: the advance warning is a real modal — the background goes
   // inert, focus moves into it, and on close it goes BACK to the trigger
   // (#2392's set: `applyBackgroundInert` + `containTabFocus` + Escape + restore).
@@ -4422,7 +4433,19 @@ function claimIntentInFlight() {
     const release = applyBackgroundInert(el, document)
     if (typeof el.focus === 'function'
       && !(el.contains && el.contains(document.activeElement))) el.focus()
-    return () => { release(); restoreFocus(wizardAdvanceRestoreRef) }
+    return () => {
+      release()
+      // Restore to the opening trigger; if the close also CHANGED STEP ("Continue
+      // anyway") that trigger is gone and the guard returns null, so fall through to
+      // the new step's heading rather than leaving focus on `<body>`.
+      if (!restoreFocus(wizardAdvanceRestoreRef)) {
+        const heading = document.querySelector('.welcome-title')
+        if (heading) {
+          heading.setAttribute('tabindex', '-1')
+          heading.focus()
+        }
+      }
+    }
   }, [wizardAdvanceWarnArmed])
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
@@ -10529,7 +10552,7 @@ function claimIntentInFlight() {
                   {welcomeHasOrg && shownOrgName && (
                     <p className="welcome-eyebrow">{shownOrgName}</p>
                   )}
-                  <h1 className="welcome-title">
+                  <h1 className="welcome-title" tabIndex={-1}>
                     {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork })}
                   </h1>
                   {(() => {

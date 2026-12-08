@@ -92,11 +92,16 @@ function maskCode(src) {
 // welcome <h1> would be a second user-visible heading, so its absence is a
 // failure, not a skip.
 function extractH1(source) {
-  const open = '<h1 className="welcome-title">'
-  const count = source.split(open).length - 1
-  assert.equal(count, 1,
-    `main.jsx must carry exactly ONE <h1 className="welcome-title"> (found ${count})`)
-  const start = source.indexOf(open)
+  // ⛔ The opening tag is matched by CLASS with attributes tolerated: #14907 gave
+  // the heading a `ref` + `tabIndex={-1}` so the advance-warning dialog can land
+  // focus on it when its own trigger has unmounted, and a literal-tag match turned
+  // that into "found 0" — a pin reddening on a design change it never meant to
+  // grade. What this probe needs is the ONE welcome <h1> and its rendered body.
+  const open = /<h1\b[^>]*className="welcome-title"[^>]*>/
+  const matches = [...source.matchAll(new RegExp(open.source, 'g'))]
+  assert.equal(matches.length, 1,
+    `main.jsx must carry exactly ONE <h1 className="welcome-title"> (found ${matches.length})`)
+  const start = matches[0].index
   const close = source.indexOf('</h1>', start)
   assert.notEqual(close, -1, 'the welcome <h1> must be closed')
   return source.slice(start, close + '</h1>'.length)
@@ -470,7 +475,11 @@ test('#3728 falsifiability: dropping welcomeHasOrg from the real deps goes red',
 })
 
 test('#5820: the extractors fail LOUD rather than passing vacuously', async () => {
-  assert.throws(() => extractH1(mainJsxSrc.replace('<h1 className="welcome-title">', '<h1 className="wrong-title">')),
+  // The mutation targets the CLASS, not a literal opening tag: the tag carries a
+  // `ref` + `tabIndex={-1}` since #14907 gave the dialog a fallback focus target,
+  // and a whole-tag "replace" silently became a no-op — the extractor was never
+  // asked the question, so the falsifiability check passed vacuously.
+  assert.throws(() => extractH1(mainJsxSrc.replace('className="welcome-title"', 'className="wrong-title"')),
     /exactly ONE <h1 className="welcome-title">/)
   assert.throws(() => extractAnnouncementPrefix(mainJsxSrc.replace('setWizardStepAnnounce(', 'setWizardStepAnnounceMissing(')),
     /exactly once/)

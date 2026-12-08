@@ -604,23 +604,32 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // the button: anything there joins the accessible NAME, which renamed the control
   // "Claude — connected" and broke four Playwright journeys that locate it by
   // `name="Claude", exact=True` (measured: 4 failed, 49 passed on a real preview).
-  // The shape is a described-by sibling: one sr-only node per tick, and an
-  // `aria-describedby` that names it.
+  // ⛔ AND THE LOCATION IS THE ASSERTION, not the existence: a mutation that moved
+  // the sr-only node back inside the button left every assertion below green (found
+  // in review), because presence and placement are two different facts. So the
+  // described-by node's offset is compared against the opening tag of the button it
+  // describes — a sibling precedes it.
   const describedBy = connect.match(/aria-describedby=\{seen \? `harness-seen-(?:family|surface)-\$\{[^}]+\}` : undefined\}/g) || []
   assert.equal(describedBy.length, 2,
     'both evidence ticks must describe themselves through aria-describedby — a decorative '
     + 'checkmark with no text is invisible to assistive tech')
-  const srCompanions = connect.match(/<span className="sr-only" id=\{`harness-seen-(?:family|surface)-/g) || []
-  assert.equal(srCompanions.length, 2,
-    'each aria-describedby target must exist — one sr-only node per ticked row')
-  // ⛔ The `aria-describedby` shape is deliberate: text placed INSIDE the button
-  // becomes part of the accessible NAME (measured: it renamed the control
-  // "Claude — connected" and broke four e2e journeys that locate it by
-  // `name="Claude", exact=True`). The e2e suite is the guard for that class; here
-  // the assertion is that the tick itself stays aria-hidden and the state rides a
-  // description, not the label.
-  assert.equal((connect.match(/aria-describedby=\{seen \?/g) || []).length, 2,
-    'the state must ride aria-describedby on both rows — never the button label')
+  for (const [idPattern, className] of [
+    [/<span className="sr-only" id=\{`harness-seen-family-/, "'harness-family'"],
+    [/<span className="sr-only" id=\{`harness-seen-surface-/, "'harness-surface'"],
+  ]) {
+    const companion = connect.search(idPattern)
+    assert.notEqual(companion, -1, `the ${className} row's aria-describedby target must exist`)
+    // the opening tag of the row that FOLLOWS it, and the end of that tag
+    const buttonAt = connect.indexOf(`className={'${className.slice(1, -1)}'`, companion)
+    assert.notEqual(buttonAt, -1, `${className}: the row's className moved — re-derive this pin`)
+    const buttonOpen = connect.lastIndexOf('<button', buttonAt)
+    const buttonClose = connect.indexOf('>', buttonAt)
+    assert.ok(buttonOpen > companion,
+      `${className}: the text alternative must be a SIBLING BEFORE the button, not its child — '
+      + 'text inside the button joins the accessible NAME (this is the regression that renamed '
+      + 'the control "Claude — connected" and failed four e2e journeys)`)
+    assert.ok(buttonClose > buttonAt, `${className}: the button tag does not close — re-derive this pin`)
+  }
   assert.doesNotMatch(connect, /<span className="sr-only" aria-hidden/,
     'the companion must NOT be aria-hidden — that restores the defect it exists to fix')
   assert.equal((connect.match(/harnessConnectionEvidence\(onboarding, (id|sf\.id)\)/g) || []).length, 2,
@@ -851,7 +860,7 @@ test('#2912: the org eyebrow renders only when an org exists AND its name is kno
                      'welcome head')
   assert.match(head, /\{welcomeHasOrg && shownOrgName && \(\s*<p className="welcome-eyebrow">\{shownOrgName\}<\/p>/,
     'the eyebrow is gated on welcomeHasOrg && shownOrgName')
-  assert.match(head, /<h1 className="welcome-title">/,
+  assert.match(head, /<h1 className="welcome-title"[^>]*>\s*\{wizardStageLabel\(/,
     'the stage label is the h1 (the eyebrow is not the headline)')
   // #3428 (lane B3, review cycle 1 P1-1): the step-3 lede is suppressed on the
   // SAME derived flag the <h1> uses. Keying it on `effectivelyPaused` left the

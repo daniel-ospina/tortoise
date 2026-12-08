@@ -2479,6 +2479,20 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     expect(page.get_by_role("dialog")).to_be_visible(timeout=10_000)
     page.get_by_role("dialog").get_by_role("button", name="Continue anyway").click()
     expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    # ⛔ #2392 a11y, measured in the browser: dismissing the warning must leave focus
+    # SOMEWHERE meaningful. "Continue anyway" advances a step and closes the dialog in
+    # one commit, so the advance button this dialog would normally return focus to is
+    # already unmounted — `restoreFocus` refuses a detached target (by design) and the
+    # pre-fix end state was `<body>` (measured by review: `activeElement` was
+    # `BODY:Tortoise…`). Two landings are acceptable and both are real: the dialog's
+    # containment releases onto the wizard region it already owns
+    # (`wizardCardRef`, `tabIndex={-1}`), and the dialog's own cleanup falls back to
+    # the step heading. What must NOT happen is `<body>`.
+    focused_after = page.evaluate(
+        "() => document.activeElement ? (document.activeElement.className || document.activeElement.tagName) : ''")
+    assert focused_after and focused_after not in ('BODY', 'HTML'), (
+        "dismissing the advance warning must not drop focus on <body> — the wizard "
+        f"region or its heading must own it (got {focused_after!r})")
 
     # (3) NO dialog once the harness has been observed. The projection carries a
     # per-harness install probe, which is the evidence this page is allowed to
