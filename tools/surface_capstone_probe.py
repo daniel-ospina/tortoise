@@ -143,7 +143,7 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
-    "check_connection", "graph_set_recording", "manage_sources",
+    "check_connection", "graph_set_recording", "manage_sources", "choices",
 )
 
 #: Why an approved name has no same-named live door, and the live door that carries the
@@ -153,7 +153,7 @@ NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
     "get_historical_knowledge": (
         "",
         "NO LIVE DOOR — approved (beta row 7) and implemented on the SDK, but no MCP "
-        "tool binds it at this head. Owner: #13036 (the MCP half of the 27-tool "
+        "tool binds it at this head. Owner: #13036 (the MCP half of the approved "
         "surface is not finished).",
     ),
     "poll_events": (
@@ -650,6 +650,17 @@ def _tool_request(approved: str, door: str, s: dict):
              "predicate": "produces"},
             lambda p: (isinstance(p, dict) and (p.get("edge") or {}).get("relation") == "produces",
                        f"no typed edge receipt: {_shape_of(p)}"),
+        ),
+        # ── the 28th approved door (#15195 / the 2026-12-07 amendment) ────────
+        # `tortoise_choices` answers `{"ok": bool, "receipt": str}`
+        # (`tortoise/choice_sets.py::_set_write`), or `{"error": …}` on a schema
+        # error. `operation` DEFAULTS to `add`, so the probe must not omit it and
+        # silently retire something.
+        "choices": (
+            {"operation": "add", "word": "partner", "members": [s["claim"]]},
+            lambda p: (isinstance(p, dict) and p.get("ok") is True
+                       and bool(p.get("receipt")),
+                       f"no choice-set receipt: {_shape_of(p)}"),
         ),
     }
     return R[approved]

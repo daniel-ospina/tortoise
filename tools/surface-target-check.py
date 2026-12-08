@@ -119,7 +119,7 @@ def _frontmatter(path: Path) -> dict:
 # amendment that moved only the canonical `MCP target count` look ambiguous
 # (`len(mcp_numbers) != 1`) and refuse a correctly-readable target. `[\s*]*` lets a phrase
 # span a markdown bold boundary and a line wrap.
-# The canonical doc states it as `the MCP target count is 27` AND as `the MCP target
+# The canonical doc states it as `the MCP target count is 28` AND as `the MCP target
 # was 26 at that ruling`; the single optional-chain pattern matches the PRESENT-TENSE form
 # and must not match the historical one — hence `is`, never `was`. It must NEVER be `beta target`,
 # which names the beta list's OWN count rather than the MCP target's — the two can move

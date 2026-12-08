@@ -3379,7 +3379,7 @@ def test_no_per_row_comment_quotes_a_stale_surface_count():
     )
 
     # Everything AFTER the header: the header is exempt BY DESIGN, because it quotes the
-    # owner's approved TARGET (27 MCP tools / 40 methods, read from
+    # owner's approved TARGET (28 MCP tools / 40 methods, read from
     # `docs/product/canonical-mcp-tools.md`), which is deliberately not this tree's count.
     body = MANIFEST.read_text(encoding="utf-8").split("manifest_version:", 1)[1]
     stale = _stale_surface_count_claims(body, live)
@@ -5690,7 +5690,13 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
     # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
     # 28 − 1 = the approved 27.
-    assert live["mcp"] == manifest["counts"]["tools"] == 27
+    # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
+    # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
+    # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so
+    # this is a target ADDITION: +1 with no retirement and no SDK movement, because it is
+    # served by the SDK's private `_choice_set_write` seam and the public count stays 39.
+    # The approved target is 28.
+    assert live["mcp"] == manifest["counts"]["tools"] == 28
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
@@ -5756,7 +5762,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(27, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
+    "not red". `(28, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:
@@ -5769,15 +5775,17 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     tc = _load_target_check()
     live = tc.live_surface()
     targets = tc.read_targets()
-    assert (targets["mcp"], targets["sdk"]) == (27, 40), (
-        "#3540 ruling B added the consolidated source-management tool: 26 -> 27")
+    assert (targets["mcp"], targets["sdk"]) == (28, 40), (
+        "#3540 ruling B added the consolidated source-management tool (26 -> 27) and "
+        "#15195 added the choice-set door (27 -> 28)")
     # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
     # equality on the REAL instrument rather than an inequality pinning a RED. It still
     # reds on drift in either direction, which is what keeps the migration from silently
     # reopening.
-    assert (live["mcp"], live["sdk_declared"]) == (27, 40), (
+    assert (live["mcp"], live["sdk_declared"]) == (28, 40), (
         f"the live surface is {live['mcp']} MCP / {live['sdk_declared']} SDK, not the "
-        "approved 27 / 40 — the target was reached in #14919, so a move away from it is "
+        "approved 28 / 40 — the target was reached in #14919 for the SDK half and completed "
+        "by #15540's 28th door for the MCP half, so a move away from it is "
         "either a surface change that needs Daniel's approval, or a drift this pins")
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5807,7 +5815,7 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=29, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5859,7 +5867,7 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
 def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch, capsys
 ):
-    """The fixture is the migrated surface: 27 tools, 40 methods → exit 0.
+    """The fixture is the migrated surface: 28 tools, 40 methods → exit 0.
 
     `live_surface` is the seam, so the test does not have to delete 56 tools to prove
     the green path (which the task explicitly forbids anyway).
@@ -5868,7 +5876,7 @@ def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=27, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
