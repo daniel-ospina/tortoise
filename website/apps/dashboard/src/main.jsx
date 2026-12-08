@@ -2206,8 +2206,12 @@ function claimIntentInFlight() {
   // Both defects are the same mistake: upgrading an Organization-scope observation
   // into a per-harness claim. A sentence about what the ORGANIZATION observed must
   // not carry a per-harness subject, so this page states it plainly and the name
-  // stays where a pick is actually established (the done step's heading, gated on
-  // `harnessPickEstablished`).
+  // stays where a pick is actually established — the harness step's own group
+  // heading (`harnessDisplayName(leaf)`), which renders only for a ticked leaf.
+  // ⛔ #14907 wave 3 (code-review P2): this used to say "the done step's heading,
+  // gated on `harnessPickEstablished`". The done step names NOTHING now
+  // (DECISION 12), so that pointer sent the next reader to a heading this PR
+  // deleted.
   // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
   // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
   // the picker's own nav AND the Data-sources step's own Skip were DELETED by
@@ -9556,10 +9560,15 @@ function claimIntentInFlight() {
   // mint-cap remedy). Since #14907 `wizardHarness` starts as `null` on both, a
   // harness name there would be one the branch never offered — the same defect
   // class the build fork was fixed for ("names a harness the branch never
-  // offered") — and `harnessPickEstablished` is the gate that keeps the done
-  // step from naming anything. A pick is ESTABLISHED when a harness was
-  // actually picked and neither arm that replaces the chooser is rendering —
-  // the derivation is `!isBuildFork && !capNotice && !!wizardHarness` (above).
+  // offered") — and `harnessPickEstablished` is what decides whether the
+  // Organization-wide MemorySources control is told which harness it acts for
+  // (`wizardHarness={harnessPickEstablished ? wizardHarness : null}`). A pick is
+  // ESTABLISHED when a harness was actually picked and neither arm that replaces
+  // the chooser is rendering — the derivation is
+  // `!isBuildFork && !capNotice && !!wizardHarness` (above).
+  // ⛔ #14907 wave 3 (code-review P2): this used to say the derivation keeps the
+  // DONE step from naming anything. The done step names nothing at all now
+  // (DECISION 12), so that sentence described a consumer this PR deleted.
   // ⛔ #14918 review cycle 13: this used to read "only when a self fork was
   // chosen or persisted", which is the rule #14907 DELETED — the `'unsure'`
   // fork lands on the done step with `wizardFork === ''` and reaches the picker
@@ -11179,12 +11188,13 @@ function claimIntentInFlight() {
                             </p>
                           </>
                         ) : (
-                          // review cycle 6 (item 1): the stall notice below renders
-                          // on THIS screen too — it keys on the poll, not on the
-                          // fork — so the build arm's standing promise must soften
-                          // exactly as the self arm's does. Two sentences on one
-                          // screen cannot both be true (cycle 5 keyed only the
-                          // self arm).
+                          // review cycle 6 (item 1), rewritten in wave 3: the stall
+                          // notice below is now THIS arm's own (`!serverHarnessConnected
+                          // && isBuildFork`) — it keys on the poll AND the fork, because
+                          // the self arm makes no live-update promise left to soften.
+                          // So the two sentences must agree: a screen that carries the
+                          // notice cannot claim the connection simply shows up on its
+                          // own when the poll has stalled.
                           <p className="dim" style={{ lineHeight: 1.6 }}>
                             Your project's graph is set up, but we can't tell it's connected yet — Tortoise
                             marks a project connected when a write arrives through its agent tools or

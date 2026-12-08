@@ -2389,8 +2389,13 @@ def test_done_page_names_no_harness_and_offers_no_remedy(page: Page) -> None:
     removes the 'which one?' question there". So the surviving contract is the
     one all three shared: NO harness name, NO remedy, no Setup-guide pointer, on
     the forks and roles where those arms were reachable. The path-independence is
-    the point — the same page for the unsure fork, a member, and an owner who
-    just hit the cap."""
+    the point — the same page for the unsure fork and for a member.
+
+    ⛔ code-review P2: the docstring used to promise a THIRD arm ("an owner who
+    just hit the cap") that was never implemented and whose test
+    (`test_wizard_mint_cap_done_step_drops_the_fresh_key_clause`) was deleted with
+    no replacement. Two arms are what exists; the page being state-independent is
+    why the third adds nothing."""
     # (a) the 'unsure' fork: the connect step's chooser never renders at all.
     _seed_cookie(page, "u-w3-unsure")
     _wire(page, role="owner")  # GET unmocked → nothing connected
@@ -2428,9 +2433,20 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
         the only party that can see the tools, the config and the error.
     ⛔ And it must NOT appear when a connection HAS been seen for the harness
     (`harnessConnectionEvidence` — a per-harness install probe or capture receipt,
-    never the Organization-wide edge), which the second half asserts."""
+    never the Organization-wide edge), which the second half asserts.
+
+    ⛔ AND IT MUST NOT APPEAR OVER A PROJECTION WE NEVER READ (code-review P1).
+    This half used to run with the onboarding GET unmocked, i.e. with `onboarding`
+    null — and warning there was the DEFECT, not the expectation: `latest` is null
+    on first arrival and on the refresh's failure path, so every leaf reads "no
+    evidence" and every Continue claimed "we haven't seen <H> call Tortoise yet"
+    from our own missing data. The production fix advances silently in that state;
+    the warning's own premise needs a projection that was READ and says nothing is
+    observed for the harness, which is what this serves now."""
     _seed_cookie(page, "u-w3-warn")
-    _wire(page, role="owner")  # GET unmocked → nothing connected
+    _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "session_recording": True})
     _walk_to_connect(page)  # picks Claude Code (a recorder harness)
     page.get_by_role("button", name="Done — continue to data sources").click()
 
@@ -2467,8 +2483,10 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     _walk_to_connect(page)
     page.get_by_role("button", name="Done — continue to data sources").click()
     expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
-    assert page.get_by_role("dialog").count() == 0, \
-        "#14907: a harness the server HAS seen must never be warned about"
+    # ⛔ code-review P2: WAIT for the absence, never sample it — this file's own
+    # helper says so, and a `.count()` read can win the race against a dialog that
+    # is about to mount.
+    expect(page.get_by_role("dialog")).to_have_count(0)
 
 def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -> None:
     """#14907 WAVE 3 (DECISION 12): the live status strip under the numbered blocks.

@@ -15,6 +15,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+// #14907 wave 3 (code-review P2): the status strip's containment is a TREE fact
+// (the strip lives inside `renderHarnessGroup`), so it is read from the parsed
+// module rather than from a file-wide text match that cannot fail for its reason.
+import { parseModule } from './wizardRenderedCopy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -184,7 +188,14 @@ test('#14907 w3: the connect page states the PER-HARNESS observation, and it nam
   // rather than what makes it false. The guard it protected stays deleted:
   // `connectionObtainedThisVisit` existed only to license a name taken from the
   // org-wide edge.
-  const captionFrom = statusRegionAt(mainJsx.indexOf('wizardStep === 2'))
+  // ⛔ code-review P2: the anchor is the STRIP's own class, not `mainJsx.indexOf(
+  // 'wizardStep === 2')`. That page-wide offset happened to sit before the strip
+  // only because the old rationale comment mentioned the expression; deleting the
+  // comment (this same review) moved the first occurrence past the strip and made
+  // this pin report "the live region vanished" over a region that is present.
+  // The strip is unique — the test above pins exactly one — so its class is the
+  // stable locator.
+  const captionFrom = statusRegionAt(mainJsx.indexOf('className="harness-connect-status"'))
   assert.notEqual(captionFrom, -1, 'the live region vanished from the connect step — re-derive this pin')
   const caption = mainJsx.slice(captionFrom, mainJsx.indexOf('</div>', captionFrom))
   assert.match(caption, /harnessSeenLine\(displayName\)/,
@@ -313,7 +324,54 @@ test('#14907 w3: the status strip names the harness, prints nothing before a pic
     'the strip requires a READ — nothing prints over an unread projection')
   assert.match(mainJsx, /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>/,
     'and it only exists inside a group, i.e. for a ticked harness — no pick, no group, no strip')
-  assert.match(strip, /<div role="status">/, 'the line is a live region (a transition into it is announced)')
+  // ⛔ code-review P2: the text pin above cannot FAIL for the reason it names —
+  // `renderHarnessGroup` is called from inside the group div, so the strip's own
+  // offsets sit EARLIER in the file than the map. Assert the containment that is
+  // actually true, on the node: the strip lives inside `renderHarnessGroup` (so a
+  // group's leaf is its subject), and exactly ONE strip exists file-wide (a second
+  // one placed above the map, or the strip hoisted out of the group, reds here).
+  assert.equal((mainJsx.match(/className="harness-connect-status"/g) || []).length, 1,
+    'exactly ONE status strip — a second one is how the strip comes back outside the group')
+  {
+    const ast = parseModule(mainJsx)
+    const parents = new Map()
+    const stack = [[ast, null]]
+    let stripNode = null
+    while (stack.length) {
+      const [node, parent] = stack.pop()
+      if (!node || typeof node.type !== 'string') continue
+      parents.set(node, parent)
+      if (node.type === 'JSXElement' && (node.openingElement.attributes || []).some((a) =>
+        a.type === 'JSXAttribute' && a.name && a.name.name === 'className'
+        && a.value && a.value.type === 'StringLiteral'
+        && a.value.value === 'harness-connect-status')) stripNode = node
+      for (const key of Object.keys(node)) {
+        if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue
+        const v = node[key]
+        if (Array.isArray(v)) v.forEach((c) => stack.push([c, node]))
+        else if (v && typeof v.type === 'string') stack.push([v, node])
+      }
+    }
+    assert.ok(stripNode, 'the strip must be a JSX element carrying the class this file pins')
+    const chain = []
+    for (let p = parents.get(stripNode); p; p = parents.get(p)) chain.push(p)
+    assert.ok(
+      chain.some((n) => n.type === 'FunctionDeclaration' && n.id && n.id.name === 'renderHarnessGroup'),
+      'the strip must live INSIDE `renderHarnessGroup(leaf)` — that function is the group, so its '
+      + 'leaf is the strip\'s subject; a strip hoisted out of it is a claim not tied to any pick')
+  }
+  // ⛔ code-review P2: the bare `<div role="status">` regex pins ONE spelling, so a
+  // correct a11y improvement (`aria-live="polite"` alongside the role) redded with a
+  // message that misdiagnosed it as "the region vanished". Tolerate attributes.
+  assert.match(strip, /<div\b[^>]*\brole="status"/,
+    'the line is a live region (a transition into it is announced)')
+  // …and the JSX half of the hide-vector detector that went with the old arm: the
+  // region must not be made unreachable or unpainted from the element itself. Only
+  // the CSS half survived (asserted below), so re-assert the attributes here.
+  const regionTag = (strip.match(/<div\b[^>]*\brole="status"[^>]*>/i) || [''])[0]
+  assert.doesNotMatch(regionTag, /\binert\b|\bhidden\b|aria-hidden|\bstyle=|\bkey=/i,
+    'the live region must not carry a hide vector (inert/hidden/aria-hidden/style/key) — '
+    + `got ${regionTag}`)
   assert.match(strip, /harnessConnectionEvidence\(onboarding, leaf\)/,
     'the line reads the PER-HARNESS evidence for the picked leaf (never the org-wide edge)')
   // (2) the control
@@ -398,16 +456,23 @@ test('#14918 c20 / #14907 w3: per-harness evidence is read through the RECORDER 
   // (DECISION 12), and the same evidence is now read by the harness step's status
   // strip / checkmarks / advance warning through ONE predicate,
   // `harnessConnectionEvidence`. The PROPERTY is unchanged and is what this pin
-  // asserts — resolve the leaf to its seam, with the leaf as fallback so every
-  // leaf that IS its own seam is unchanged — so the pin follows the reader
-  // instead of being deleted with the call site.
+  // asserts — resolve the leaf to its recorder SEAM — so the pin follows the
+  // reader instead of being deleted with the call site.
   //
-  // Falsifiable both ways: passing the leaf straight in reds this (nothing may
-  // build a state key from a bare leaf), and dropping the `|| harness` fallback
-  // reds the first assertion.
+  // ⛔ code-review P2: this block used to say the predicate resolves the leaf "with
+  // the leaf as FALLBACK", and that "dropping the `|| harness` fallback reds the
+  // first assertion". Neither was true: the implementation has NO fallback
+  // (`if (!seam) return false`), and `/const seam = HARNESS_RECORDER\[harness\]/`
+  // is a PREFIX of either shape, so it could not have seen one appear or go. The
+  // ABSENCE is the behaviour, and it is what is graded now — a leaf with no
+  // recorder reads no evidence at all, rather than silently reading a key the
+  // server never writes.
   const status = readFileSync(join(here, 'captureStatus.js'), 'utf8')
   assert.match(status, /const seam = HARNESS_RECORDER\[harness\]/,
     'the evidence predicate must resolve through the recorder map')
+  assert.doesNotMatch(status, /HARNESS_RECORDER\[harness\][^\n]*\|\|\s*harness/,
+    'there is NO `|| harness` fallback — a leaf without a recorder must read no evidence '
+    + 'rather than fall back to a key nothing writes')
   assert.match(status, /if \(!seam\) return false/,
     'and refuse a harness with no recorder — the teach-human leaves have no evidence to read')
   assert.match(status, /state\[`install_probe_\$\{seam\}`\] \|\| state\[`session_capture_receipt_\$\{seam\}`\]/,

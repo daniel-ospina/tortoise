@@ -354,13 +354,27 @@ def test_front_door_reaches_signup_in_a_clean_browser(page: Page) -> None:
 
 # ── 2. the honest negative, on the wizard's final screen ────────────────────
 def test_no_surface_claims_a_connection_before_the_server_observed_one(page: Page) -> None:
-    """Assertion 3, negative direction. The wizard's final screen is the
-    surface a just-finished user sees; with no server-observed edge it must
-    state the observation, never a connection — and the WHOLE page must carry
-    no connected claim (not just the two nodes this test reads)."""
+    """Assertion 3, negative direction. With no server-observed edge no surface may
+    claim a connection — and the honest negative must be stated where the product
+    states it.
+
+    ⛔ #14907 WAVE 3 (DECISION 12) moved that statement: the wizard's last page is
+    now a SUCCESS screen that carries no connection claim at all (DECISION 12: "the
+    done step no longer names a harness at all"), and the per-harness observation
+    lives in the harness step's status strip (`harnessNotSeenLine`). So the walk
+    asserts the negative AT THE STRIP, then that the final screen adds no claim —
+    \"went silent\" is not the same as \"stopped lying\", and only the second
+    assertion was ever the safety property."""
     _seed_ship_session(page, "u-ship-neg")
     _wire(page, role="owner", onboarding_projection=UNOBSERVED_PROJECTION)
     _walk_to_connect(page)
+    # (a) the honest negative, at the surface that now carries it. Nothing was
+    #     observed for Claude Code, so the strip must state the observation — and
+    #     must NOT claim a connection.
+    strip = page.locator(".harness-connect-status")
+    expect(strip).to_contain_text("We haven't seen", timeout=20_000)
+    assert claims_connection(strip.inner_text()) is False, \
+        "the harness step's status strip claimed a connection with nothing observed"
     # #14907: the walk PICKS Claude Code now (nothing is pre-selected), so the
     # leaf renders the restart/verify block and its advance reads "Done — continue
     # to data sources"; that advance is also the connect step's only forward
@@ -369,13 +383,14 @@ def test_no_surface_claims_a_connection_before_the_server_observed_one(page: Pag
     _advance_connect_to_data_sources(page)
     _skip_data_sources_to_done(page)
 
-    ui = read_connection_surface(page)
-    assert ui == NOT_CONNECTED, (
-        f"the final screen resolved to {ui!r}, not the honest negative "
-        "(ABSENT here means the walk reached no decidable surface)")
+    # (b) …and the success page adds no claim of its own. It states no connection
+    #     fact (DECISION 12), which is a different thing from claiming one: ABSENT
+    #     is the honest reading of a page about the NEXT step.
     assert claims_connection(page.inner_text("body")) is False, \
         "a connection claim leaked onto the page with nothing observed"
-    verdict = judge(ui, UNOBSERVED_PROJECTION)
+    assert read_connection_surface(page) != CONNECTED, \
+        "the final screen must not resolve to a connected claim"
+    verdict = judge(NOT_CONNECTED, UNOBSERVED_PROJECTION)
     assert verdict.ok, f"#3806 assertion 3 (negative): {verdict.detail}"
 
 

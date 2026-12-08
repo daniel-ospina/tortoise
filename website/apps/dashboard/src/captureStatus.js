@@ -256,7 +256,11 @@ export function captureActionForHarness(state, harness) {
 // the server writes `session_capture_receipt_codex`, never
 // `session_capture_receipt_codexDesktop`, so asking with the leaf would read a
 // key nothing writes — the defect that froze the old done screen for that leaf.
-// `|| harness` keeps every leaf that IS its own seam unchanged.
+// ⛔ code-review P2: there is NO `|| harness` fallback, and there must not be.
+// A leaf that IS its own seam is an entry in `HARNESS_RECORDER`, so the map
+// lookup already returns it; a leaf with no entry returns `false` rather than
+// reading a key the server never writes. (The comment here used to describe a
+// fallback the code does not have.)
 export function harnessConnectionEvidence(state, harness) {
   if (!state || !harness) return false
   const seam = HARNESS_RECORDER[harness]
@@ -264,6 +268,16 @@ export function harnessConnectionEvidence(state, harness) {
   return Boolean(state[`install_probe_${seam}`] || state[`session_capture_receipt_${seam}`])
 }
 
+// ⚠️ #14907 wave 3 (code-review P2): NO PRODUCT CALLER — DECISION 12 deleted the
+// done screen's capture-claim sentence, which was the only one. It is recorded
+// rather than silently left behind because the PR's own rule is the opposite
+// ("leaving it behind is how a deleted claim gets re-asserted by the next
+// reader"): deleting it also kills `HARNESS_CAPTURE_SUPPORT`'s last non-test
+// reader and the two derivation pins that iterate it
+// (`harnesses.test.js` #14918 c19/c20), so the removal is a small refactor in its
+// own right rather than a line deletion — filed as a follow-up instead of being
+// done inside this capped PR. Until then it is DEAD CODE kept alive by its tests,
+// and nothing may treat it as a live claim.
 export function captureClaimForHarness(state, harness) {
   if (!HARNESS_CAPTURE_SUPPORT[harness]) return 'none'
   const status = captureStatusForHarness(state, harness)

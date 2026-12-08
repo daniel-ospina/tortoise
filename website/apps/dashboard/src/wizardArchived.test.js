@@ -1728,8 +1728,11 @@ const COPY_READ_CENSUS = Object.freeze({
   // live read: the advance warning's population filter (only a leaf whose install
   // writes a recorder can ever have evidence). #14907 wave 3 adds a fourth: the
   // page-level `recordingBlockLeaf` derivation, which picks the ONE group allowed
-  // to render the Organization-wide switch.
-  HARNESS_RECORDER: [4, 0],
+  // to render the Organization-wide switch. The fifth (code-review P2) is the
+  // status strip's Re-check control, which now renders only where a recorder
+  // exists — the control was offered on the three teach-human leaves, whose line
+  // it could never change.
+  HARNESS_RECORDER: [5, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],

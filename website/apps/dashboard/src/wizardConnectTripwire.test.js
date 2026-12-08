@@ -1136,7 +1136,7 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   assert.match(mainJsx, /label=\{COPY_PROMPT_LABEL\}/, 'the one control is labelled from the constant')
 })
 
-test('#3428/#2937: the done step names a harness ONLY when the connect step offered the picker', () => {
+test('#14907/#14918: the pick-established gate requires a real PICK — no fork term, no default', () => {
   // review cycle 3 (P1-A): the 'unsure' fork answer advances to the done step
   // (index 4 since #3513) without
   // ever rendering step 2's chooser, and the capped owner/admin re-entry
@@ -1248,7 +1248,9 @@ test('#14907 w3: the not-connected remedy is DELETED from the last page, with th
   // name a control / promise a mint the user cannot get". The surfaces that
   // still make a setup promise keep their own derivations —
   // `wizardKeyAffordance` (the connect step's own mint-vs-paste arm, pinned
-  // above) and the Setup guide card's `guideCanResume` predicate.
+  // above) and `setupGuide`'s `active` status (`main.jsx`, the Settings card).
+  // ⛔ code-review P2: this used to cite `guideCanResume`, which exists nowhere in
+  // `main.jsx` — the surviving predicate is the inline `g.status === 'active'`.
   const src = stripBlockAndWholeLineComments(mainJsx)
   for (const gone of [
     /doneSetupRemedy/,
