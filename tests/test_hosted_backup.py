@@ -29,6 +29,7 @@ from tortoise.hosted_backup import (
     MemoryStorage,
     R2Storage,
     RestoreVerificationError,
+    StorageUnavailable,
     create_backup,
     decrypt_backup,
     dump_graph,
@@ -1559,8 +1560,15 @@ def test_r2storage_download_missing_key_normalized(monkeypatch):
 
 
 def test_r2storage_non_missing_error_not_swallowed(monkeypatch):
-    """Only NoSuchKey is normalized — other S3 errors surface as RuntimeError
-    (the pipeline's 503 mapping), never as a silent empty result."""
+    """Only NoSuchKey is normalized — other S3 errors surface rather than as a
+    silent empty result.
+
+    #15356 round-3 P2: this asserts the FOREIGN type specifically, not
+    `RuntimeError`. `StorageUnavailable` subclasses `RuntimeError`, so the
+    looser assertion passed either way. (The CLASSIFICATION itself is pinned
+    botocore-free by
+    ``test_r2storage_transport_fault_raises_the_foreign_type`` — this test
+    skips wherever boto3 is absent, which includes CI.) """
     pytest.importorskip("botocore.exceptions")
     from botocore.exceptions import ClientError
 
@@ -1570,8 +1578,37 @@ def test_r2storage_non_missing_error_not_swallowed(monkeypatch):
         raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetObject")
 
     monkeypatch.setattr(type(fake), "get_object", _access_denied)
-    with pytest.raises(RuntimeError, match="R2 download failed"):
+    with pytest.raises(StorageUnavailable, match="R2 download failed"):
         store.download("backups/x/dump.enc")
+
+
+def test_r2storage_transport_fault_raises_the_foreign_type(monkeypatch):
+    """A transport fault leaves ``R2Storage`` as ``StorageUnavailable``.
+
+    #15356 round-3 P2: the whole split rests on this classification. The
+    tenant-facing backups handlers GENERICISE ``StorageUnavailable`` and
+    RELAY a plain ``RuntimeError`` (which is the curated population there), so
+    reverting a transport site to ``raise RuntimeError`` would put the object
+    key and the bucket straight into a response body — and every pin would
+    stay green, because a subclass satisfies ``pytest.raises(RuntimeError)``.
+
+    Deliberately botocore-FREE. ``_s3()`` is the only place boto3 enters, so
+    stubbing it drives the REAL ``upload`` body (including its own
+    ``except Exception`` wrap) with no boto3 installed — which matters because
+    CI installs ``.[test]``, where boto3 is absent and the boto3-based sibling
+    above SKIPS. A pin that never runs is not a pin.
+    """
+    store = R2Storage(endpoint_url="https://r2.invalid", access_key_id="ak",
+                      secret_access_key="sk", bucket="acme-prod-backups")
+
+    class _Denied:
+        def put_object(self, **_kwargs):
+            raise RuntimeError(
+                "An error occurred (AccessDenied) — s3://acme-prod-backups")
+
+    monkeypatch.setattr(store, "_s3", lambda: _Denied())
+    with pytest.raises(StorageUnavailable, match="R2 upload failed"):
+        store.upload("backups/team-001/dump.enc", b"x")
 
 
 def test_r2storage_requires_config(monkeypatch):

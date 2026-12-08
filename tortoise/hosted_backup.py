@@ -220,8 +220,14 @@ def _get_backup_key() -> bytes:
         # malformed key is still secret material, and this message can reach
         # logs / /status.graph_failures. Fingerprint only (secret_store contract).
         got = hashlib.sha256(raw.strip().encode()).hexdigest()[:8]
+        # #15356 round-3 P2: no `{e}`. This is a plain `RuntimeError`, and the
+        # tenant-facing `backups_create` arm RELAYS that population (it is the
+        # curated one there), so an interpolated binary-decode error would ride
+        # into a response body — the one place the new invariant was not
+        # literally true. The fingerprint already identifies the key, and the
+        # cause travels via `from e` for the boundary's `exc_info=True` log.
         raise RuntimeError(
-            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...): {e}"
+            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...)"
         ) from e
     if len(key) != _AES_KEY_SIZE:
         raise RuntimeError(

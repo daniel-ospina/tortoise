@@ -40066,19 +40066,22 @@ async def import_org(org_id: str, request: Request,
                 await _quarantine_import(
                     request, org_id, user, sha256=sha, reason=str(e)
                 )
-                # #15356: `RuntimeError` here is a generic builtin raised by the
-                # swap machinery, not one of our contract types, and the message
-                # is a server-side fault the customer cannot act on — log it,
-                # never echo it.
-                ref = _error_ref()
-                _logger.error(
-                    "import swap failure: team=%s ref=%s error=%s",
-                    org_id, ref, e, exc_info=True)
+                # #15356 round-3 P1: this arm RELAYS, exactly like
+                # `/backups/restore` — which reaches the SAME
+                # `_restore_into_temp_verify_swap` seam and answers
+                # `detail=f"Restore failed: {e}"`. The population here is
+                # CURATED by our own layer and its text IS the customer's
+                # remedy: `RestoreCopyTimeoutError` says the server-side copy
+                # may still be running, names the intact temp graph and states
+                # the live graph was NOT restored; the swap arms carry the same
+                # safety statement. No arm on THIS path interpolates a foreign
+                # exception — the pack-apply arm below does, and is separately
+                # genericised. Genericising this one dropped the retry-safety
+                # statement on `/import` while `/backups/restore` kept it, so
+                # the two routes described the same failure differently.
                 raise HTTPException(
                     status_code=503,
-                    detail=(f"Import failed ({ref}) — the server could not "
-                            "complete the swap; quote the reference if you "
-                            "report this.")) from None
+                    detail=f"Import failed: {e}") from e
 
             # Rebuild indexes on the swapped graph (best-effort — a rebuild
             # failure must not fail an already-durable import).
