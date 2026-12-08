@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-S15563-1796739607-p126760-79fe6db0",
+  "_sha": "86c5c736a96f8168f0e67252eccf6662745ac7b9",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "exit_code": null,
+  "heartbeat_at": 1796750734,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-S15563-1796739607-p126760-79fe6db0",
+  "lease_until": 1796772934,
+  "pid": 126760,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796739607,
+  "state": "RUNNING",
+  "tag": "S15563",
+  "worktree": "/home/cmux/.worktrees/S15563"
+}
