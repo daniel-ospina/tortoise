@@ -278,7 +278,7 @@ designer); report the held-out result as **gating**.
 | **7** | per-shape labels | parser-tagged `step/approval/role/rule/decision` steering one shared prompt | permitted by the ruling; nothing emits these labels yet |
 | **8** | container-kind context | a modular paragraph keyed on document / chat log / agent session | **permitted but sequenced last** — and possibly the wrong instrument if signal-to-noise is the real axis |
 
-#### ⛔ Arm 1's premise has already been measured — TWICE, and it was not a win for bypassing the summariser
+### ⛔ Arm 1's premise has already been measured — TWICE, and it was not a win for bypassing the summariser
 
 This configuration is in the repo's measured history. `#7947`, **pre-registered 2026-10-10**, ran two arms
 differing in exactly one value — `story = compile_stories(chunk_stories)` (**narrative**) vs
