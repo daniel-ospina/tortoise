@@ -70,9 +70,12 @@ lines carry the departure, on #15147 and on #13100:
    `tests/test_15147_decision_state_table.py` pins the pure predicate and every row;
    this file pins the DOORS.
 5. **no over-block.** A `:Point` / `:Subject` / `:Object` still takes a terminal status,
-   `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact
-   carrying `endedAt` is left alone — the table is the DECISION model, not a rule for
-   every Event.
+   `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact is
+   left alone — the table is the DECISION model, not a rule for every Event. That last
+   one is pinned in `tests/test_15147_decision_state_table.py`
+   (`test_a_ORDINARY_ended_fact_is_not_held_to_the_decision_table`, which is the
+   stronger shape: `endedAt` with NO word, where this file's deleted control used a
+   legal row and would have stayed green under a table that leaked onto every Event).
 
 ⛔ Every refusal test here goes RED if the guard is removed: the write is ACCEPTED at the
 parent head. The tests that flipped under #15147 (a lifecycle word on an Event is now
@@ -125,7 +128,7 @@ from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 #:   in ONE call render as the same word and ask for different ones; a `str`
 #:   subclass whose content and `__str__` differ is exactly that shape.
 #: * `decision state refused` — the #15147 state table, reached through the same
-#:   predicate (a legal `(status, endedAt)` pair with no row).
+#:   predicate (a `(status, endedAt)` pair with no row).
 #:
 #: All of them are correct answers to the question these tests ask, and none may be
 #: weakened: the assertion is the STATE (nothing stored, nothing journalled), so

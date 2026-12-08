@@ -860,10 +860,13 @@ def test_the_lane_states_its_carrier_per_relation():
     assert carried == (STRUCTURAL_EDGE_LANE_PREDICATES
                        & _VALID_ABOUT_EDGE_PREDICATES), (
         "only the about* family among this lane's write set is snapshot-carried "
-        "(`aboutEntities` / the `extractedFrom` prop, which "
-        "`entities._upsert_point_edges` resurrects). A non-about predicate "
-        "claiming `endpoint-snapshot` means `DERIVABLE_STRUCTURAL_RELS` was "
-        f"widened and replay's own claim moved with it: {sorted(carried)}"
+        "(the endpoint Point's `aboutEntities`, which "
+        "`entities._upsert_point_edges` resurrects). An EXTRA member means "
+        "`DERIVABLE_STRUCTURAL_RELS` was WIDENED and replay's claim moved with it; "
+        "a MISSING one means it was NARROWED, so replay stopped resurrecting an "
+        f"about edge: carried={sorted(carried)} "
+        "expected="
+        f"{sorted(STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES)}"
     )
 
     assert structural_edge_record_carrier("IMPL") is None, (
