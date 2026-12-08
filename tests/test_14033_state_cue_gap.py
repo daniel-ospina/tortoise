@@ -3489,10 +3489,63 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         f"the served `scope` is not the approved closed set: {served['scope']!r}")
     assert served["scope"]["default"] == "current", (
         f"the served default is {served['scope'].get('default')!r}, not `current`")
-    assert "DEPRECATED" in served["include_retracted"]["description"], (
+    label = served["include_retracted"]["description"]
+    assert "DEPRECATED" in label, (
         "`include_retracted` is served with no deprecation label (decision cond. 2)")
-    assert "all" in served["include_retracted"]["description"], (
+    assert "all" in label, (
         "the deprecation note does not say WHICH value it is a synonym of")
+
+    # ⛔ AND THE CLAIM IS SCOPED TO ARMS, SO THE SCOPE MUST BE PINNED (#15583 review,
+    # P2 — measured). Both assertions above are satisfied by the FALSE pre-round
+    # wording ("… same read, kept for a deprecation window; prefer `scope=`."), so the
+    # sentence this round corrected had no assertion that could fail: reverting the fix
+    # changed no result. The label now claims something BEHAVIOURAL — that
+    # `include_retracted` is the deprecated spelling of `scope='all'` only in
+    # `mode='hybrid'`, and that on the enumeration arms it is the ONLY ended-rows switch
+    # BECAUSE those arms refuse `scope=`. A claim nothing can redden is worse than an
+    # absent one, because the next reader takes the green as evidence.
+    assert "`mode='hybrid'`" in label, (
+        "the label states the synonymy without naming the ONE arm where the "
+        f"replacement exists, so it now reads as true on every mode: {label!r}")
+    # `beside` is the load-bearing word: the arm names must sit in the SAME SENTENCE as
+    # the exclusivity claim, so the assertion is sentence-scoped rather than file-scoped.
+    # A file-wide `in` would pass on a label that names the arms somewhere else entirely
+    # and still asserts exclusivity for all of them.
+    # ⛔ MEASURED, and the first cut of this assertion was WRONG: splitting on "; " only
+    # let a mutant pass that moved the arm names into a PERIOD-separated follow-on
+    # sentence ("it is the ONLY ended-rows switch … . Those arms are `full_text` and
+    # `tag`.") — the claim kept its segment and the assertion stayed green, which is the
+    # same mislabelled-claim defect this pin exists to close, committed by the pin. The
+    # split is therefore on BOTH sentence terminators.
+    claim_sentence = next(
+        (part for part in re.split(r"(?<=[.;])\s+", label)
+         if "ONLY ended-rows switch" in part), "")
+    assert claim_sentence, (
+        f"the label no longer makes the arm-scoped exclusivity claim: {label!r}")
+    for arm in ("full_text", "tag"):
+        assert f"`{arm}`" in claim_sentence, (
+            f"the exclusivity claim does not NAME `{arm}`, so a caller on that arm "
+            f"cannot tell whether the claim covers it: {claim_sentence!r}")
+
+    # ⛔ THE BEHAVIOURAL HALF, on the REAL guard — the door's stub never raises, so
+    # asserting this through `ms` would read as "served" and silently retire the half
+    # that matters. Measured at this head: `scope` is in `SEARCH_ARM_ARGUMENTS` for
+    # `hybrid` and ABSENT for both enumeration arms, so the label's "because those arms
+    # refuse `scope=`" is a fact about code rather than prose. If an arm ever GROWS
+    # `scope`, this reddens and the label must be re-argued instead of left claiming a
+    # refusal that no longer happens.
+    from tortoise.state_intent import SCOPE_ALL
+
+    real = TortoiseSDK.__new__(TortoiseSDK)
+    for arm in ("full_text", "tag"):
+        assert "scope" not in TortoiseSDK.SEARCH_ARM_ARGUMENTS[arm], (
+            f"mode={arm!r} now applies `scope`, so the label's claim that it is the "
+            f"ONLY ended-rows switch there no longer describes the arm")
+        with pytest.raises(ValueError) as refused:
+            real.search_knowledge(None, mode=arm, scope=SCOPE_ALL)
+        assert "cannot be applied on mode" in str(refused.value), (
+            f"mode={arm!r} did not refuse `scope='all'`, so the label's stated REASON "
+            f"for its exclusivity is false: {refused.value}")
 
 
 def test_an_explicit_current_says_which_read_it_forced(monkeypatch):

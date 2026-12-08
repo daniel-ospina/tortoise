@@ -241,3 +241,166 @@ def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     assert prose["hits"] == as_obj["hits"] == 1, "the door was not credited in both shapes"
     assert prose["arg_hits"] == 0, f"a prose `args` echo was credited as an argument hit: {prose}"
     assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"
+
+
+def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
+    """The non-vacuity arms are PINNED, not merely observed green (#15595 review P2).
+
+    `check()` returning `[]` on today's tree proves the guard PASSES. It does not prove the
+    guard can FAIL, and every arm here is reachable only through `shorten()`'s behaviour — so
+    deleting an arm, or deriving the manual set from the SHORTENED text (which has no `⛔` left,
+    so the set is empty by construction), would leave this whole file green. That is the "an
+    instrument that cannot report a miss is not a measurement" rule this file already applies to
+    `--batch` and `arg_hits`, so it is applied here too.
+
+    ⛔ Driven by mutating `run.shorten`, never the shipped descriptions: the point is the
+    GUARD's reachability, and mutating product text to prove it would red the table itself.
+    """
+    # 0. THE PRECONDITION FIRST. Every mutation below presumes a door carries a ⛔ manual; the
+    #    guard now asserts that itself, and this pins the assertion rather than assuming it —
+    #    a surface with zero manuals is the direction #15563 travels, and under a manual set
+    #    derived from the shortened text `check()` goes back to returning `[]` (measured,
+    #    #15595 review cycle 2). A list comprehension plus a message, not `next(...)`, so the
+    #    zero case FAILS rather than raising `StopIteration` with no explanation.
+    _moved, manuals, _ml, _ms = _module()._variant_reach()
+    assert manuals, (
+        "no door carries a ⛔ manual on the shipped surface — the 'left the manual in place' "
+        "arm is vacuously empty, so the mutations below cannot prove it is reachable")
+
+    # 1. A projection that cuts NOTHING. Both arms must fire — and they are separate claims:
+    #    "no door moved" and "a door carrying a ⛔ manual was not moved".
+    ident = _module()
+    monkeypatch.setattr(ident, "shorten", lambda d: d.strip())
+    bad = ident.check()
+    assert any("removes nothing from any door" in b for b in bad), bad
+    assert any("left the ⛔ manual in place" in b for b in bad), bad
+
+    # 2. The manual arm must fire ALONE when a ⛔-bearing door stops being cut while other
+    #    doors still move. This is the case a corpus-level ratio cannot see — the other doors
+    #    carry the number — so it has to be proven independently reachable.
+    one_manual = _module()
+    manual_texts = [d for d in one_manual.live_descriptions().values()
+                    if one_manual._MANUAL.search(d)]
+    assert manual_texts, "no ⛔-bearing description to stop cutting"
+    manual_text = manual_texts[0]
+    real = one_manual.shorten
+    monkeypatch.setattr(
+        one_manual, "shorten",
+        lambda d, _real=real, _manual=manual_text: d.strip() if d == _manual else _real(d))
+    bad_one = one_manual.check()
+    assert any("left the ⛔ manual in place" in b for b in bad_one), bad_one
+    assert not any("removes nothing from any door" in b for b in bad_one), (
+        f"the manual arm did not isolate — the empty-`moved` arm fired too: {bad_one}")
+
+    # 3. Doors that move, but barely: the SAME 95% materiality bound must still bite, so a
+    #    projection cannot pass by shaving one character off every door.
+    shave = _module()
+    monkeypatch.setattr(shave, "shorten", lambda d: d.strip()[:-1])
+    bad_shave = shave.check()
+    assert any("barely shrinks the doors it treats" in b for b in bad_shave), bad_shave
+
+    # 4. A surface carrying NO ⛔ manual at all — the state #15563's rewrite travels toward.
+    #    Drive the surface into it, because block 0 above only asserts a fact about TODAY's
+    #    doors and therefore passes even if the vacuity arm is deleted (measured, #15595 review
+    #    cycle 3). This block is what makes the arm itself load-bearing: removing the `if not
+    #    manuals:` arm leaves no message, so the assertion fails.
+    no_manual = _module()
+    stripped = {n: no_manual._MANUAL.split(d, maxsplit=1)[0].rstrip()
+                for n, d in no_manual.live_descriptions().items()}
+    monkeypatch.setattr(no_manual, "live_descriptions", lambda: dict(stripped))
+    bad_none = no_manual.check()
+    assert any("vacuously empty" in b for b in bad_none), (
+        f"a surface with no ⛔ manual left the vacuity arm silent: {bad_none}")
+    # It ISOLATES: stripping the manuals is not the same event as `shorten()` failing, so none
+    # of the three projection-arm messages may fire. ⛔ Asserted as "no projection-arm message",
+    # NOT as a global message count: a count of 1 held only incidentally — the four non-manual
+    # doors still shrank via `Returns {…}`, and a copy edit dropping those shapes would have
+    # made this a test about description copy that repairs by relaxing the number (#15595
+    # review cycle 4).
+    for other_arm in ("left the ⛔ manual in place", "removes nothing from any door",
+                      "barely shrinks the doors it treats"):
+        assert not any(other_arm in b for b in bad_none), (
+            f"the vacuity arm did not isolate — {other_arm!r} fired too: {bad_none}")
+
+    # 5. A FULLY AUTHORED short file means `build_catalogue` never calls `shorten()`, so the
+    #    projection's vacuity has no bearing on that run and must not refuse it. Measured
+    #    before this: a complete authored file on a zero-manual surface exited 1 with no table
+    #    (#15595 review cycle 4). Pinned here because it is the eval's stated end state —
+    #    `--short-file` is where lane E1's authored descriptions enter.
+    all_authored = _module()
+    stripped_all = {n: all_authored._MANUAL.split(d, maxsplit=1)[0].rstrip()
+                    for n, d in all_authored.live_descriptions().items()}
+    monkeypatch.setattr(all_authored, "live_descriptions", lambda: dict(stripped_all))
+    authored = {n: "authored short text" for n in stripped_all}
+    assert all_authored.check(24, authored) == [], (
+        "a fully authored short file was refused because the PROJECTION it does not use has no "
+        f"manual to cut: {all_authored.check(24, authored)}")
+    # ...and the projection's arms are still live for the doors it does resolve, so scoping did
+    # not switch them off wholesale.
+    assert all_authored.check(24, {}), "a zero-manual surface passed once NO file was authored"
+
+    # 6. The INTERIOR of the scoping, which block 5 above does not reach: block 5 pins the two
+    #    endpoints (no file, full file) and both interior mechanisms measured GREEN under it
+    #    (#15595 review cycle 5):
+    #      M5  `projection_used = not short`  — any file, however partial, disables all three
+    #                                            arms; suite green.
+    #      M6  `_variant_reach(short)` scoring authored doors — the reach line then claims the
+    #                                            projection resolves a door `--short-file` replaced.
+    #    Both are pinned here.
+    #
+    #    Pinning the ARMS: a PARTIAL file must not switch them off. The arms measure `shorten()`
+    #    over every door it can cut — `shorten()`'s integrity does not depend on what the file
+    #    authored — so on a zero-manual surface ONE authored door still leaves 27 resolved by the
+    #    projection and the vacuity arm must fire.
+    partial = _module()
+    monkeypatch.setattr(partial, "live_descriptions", lambda: dict(stripped_all))
+    one_door = {next(iter(stripped_all)): "authored short text"}
+    bad_partial = partial.check(24, one_door)
+    assert any("vacuously empty" in b for b in bad_partial), (
+        "a PARTIAL file switched the projection's arms off — they must gate while the projection "
+        f"still resolves a door: {bad_partial}")
+
+    #    Pinning the REACH LINE's scope: a door the file authored is NOT the projection's, so it
+    #    must not appear among the doors the reach derivation says the projection moved.
+    reach_mod = _module()
+    authored_moved = next(n for n, _, _ in reach_mod._variant_reach()[0])
+    scoped = reach_mod._variant_reach({authored_moved: "authored short text"})
+    assert authored_moved not in {n for n, _, _ in scoped[0]}, (
+        f"`_variant_reach(short)` still scored {authored_moved!r}, which `--short-file` authored")
+
+
+def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tmp_path):
+    """`--check` now loads `--short-file` first, so it refuses `--check --short-file <bad>`
+    with the tool's own exit 2 — before this it exited 0 while printing a reach for a
+    projection the run would not have used (#15595 review cycles 1 and 5). Driving by CLI
+    because the behaviour is the CLI's, not `check()`'s: `check()` takes the map, never a path.
+    """
+    proc = _run("--check", "--short-file", str(tmp_path / "missing.json"))
+    assert proc.returncode == 2, f"`--check` did not fail closed on an unreadable file: {proc}"
+    assert "--short-file unreadable" in proc.stderr and "Traceback" not in proc.stderr
+
+    # A VALID file is accepted, and the reach line names how many doors it authored — the
+    # reader must be able to tell the projection's share from the file's.
+    good = tmp_path / "short.json"
+    good.write_text(json.dumps({"tortoise_choices": "pick a tool"}))
+    ok = _run("--check", "--short-file", str(good))
+    assert ok.returncode == 0, ok.stderr
+    assert "1 door(s) authored by `--short-file`" in ok.stdout, ok.stdout
+    # ⛔ DERIVED, not literalled: a literalled `27/28` is exactly the shape this file forbids
+    # elsewhere (:72-76, :104-107) — it reds the day a 29th door lands and its cheapest repair
+    # is editing a constant. The surface grew to 28 in #15540, so that is a live treadmill.
+    doors = len(_module().live_descriptions())
+    assert f"resolves {doors - 1}/{doors} doors" in ok.stdout, ok.stdout
+
+    # And the ENDPOINT of that numerator: a file that authors EVERY door leaves the projection
+    # nothing to resolve, so `not projected` fires and there is no ratio to divide by. That arm
+    # was in `main()` with no assertion behind it (measured: `grep -rn "no reach to report"
+    # tests/` empty), so a regression there would have printed `0.0% — the ratio the 95% bound
+    # compares` — the plausible-looking wrong number this whole clause exists to stop — with the
+    # suite green. Also pins that the run still PASSES: authoring everything is a legitimate use.
+    every = tmp_path / "short-all.json"
+    every.write_text(json.dumps({n: "authored" for n in _module().live_descriptions()}))
+    all_auth = _run("--check", "--short-file", str(every))
+    assert all_auth.returncode == 0, all_auth.stderr
+    assert "resolves NO door" in all_auth.stdout, all_auth.stdout
+    assert "95% bound compares" not in all_auth.stdout, all_auth.stdout
