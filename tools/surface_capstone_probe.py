@@ -4,7 +4,7 @@
 WHAT THIS ANSWERS, AND WHY IT IS NOT `surface-target-check.py`
 =============================================================
 
-``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 27 of them?"*
+``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 28 of them?"*
 This tool answers the other half of the owner's criterion — *"so customers get the
 proper tools WORKING"* — by making **one real invocation per approved name** and
 recording what came back.
@@ -151,12 +151,6 @@ APPROVED_TOOLS: tuple[str, ...] = (
 #: capability instead. Each reason cites the record that settled it — a bare "missing"
 #: would be a finding without an owner, which this issue's step 3 forbids.
 NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
-    "get_historical_knowledge": (
-        "",
-        "NO LIVE DOOR — approved (beta row 7) and implemented on the SDK, but no MCP "
-        "tool binds it at this head. Owner: #13036 (the MCP half of the 27-tool "
-        "surface is not finished).",
-    ),
     "poll_events": (
         "tortoise_events_poll",
         "NAME MISMATCH — the capability IS live, under `tortoise_events_poll` (registry "
@@ -552,6 +546,19 @@ def _tool_request(approved: str, door: str, s: dict):
         "get_entity": (
             {"id": s["claim"], "type": "point"},
             has("id", s["claim"]),
+        ),
+        "get_historical_knowledge": (
+            # The door IS live (`tortoise_get_historical_knowledge`), so this row is
+            # DRIVEN. It used to sit in `NO_LIVE_DOOR` claiming "no MCP tool binds it at
+            # this head" — a stale assertion from before the door landed, which the
+            # suite's own `door.call("tortoise_get_historical_knowledge", …)` disproof
+            # had been sitting next to. A hand-typed absence is the same defect class as
+            # the hand-typed "22/27 answered" above: nothing read the registry.
+            {"point_id": s["claim"], "at_date": time.strftime("%Y-%m-%d", time.gmtime())},
+            lambda p: (isinstance(p, dict)
+                       and p.get("status") in {"found", "ambiguous", "absent"}
+                       and isinstance(p.get("found"), bool),
+                       f"status={((p or {}).get('status'))!r}"),
         ),
         "explore_connections": (
             {"node_id": s["claim"]},

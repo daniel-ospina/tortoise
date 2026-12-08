@@ -87,7 +87,7 @@ class TestRegistryEquivalence:
         `dream_health`) and adds itself — 81 − 5 + 1 = 77. `check_structure` is absorbed
         as a SECTION while its door stays live, because it is the one member carrying the
         #8482 wrap-envelope repair that a `-> Any` container cannot. The approved target
-        is 27 advertised tools; `tools/surface-target-check.py` is what measures the
+        is 28 advertised tools; `tools/surface-target-check.py` is what measures the
         distance to it, and this pin moves with every landed container batch.
 
         #4282 Phase 3.2 (main): the five `run_onboarding` tools

@@ -3379,7 +3379,7 @@ def test_no_per_row_comment_quotes_a_stale_surface_count():
     )
 
     # Everything AFTER the header: the header is exempt BY DESIGN, because it quotes the
-    # owner's approved TARGET (27 MCP tools / 40 methods, read from
+    # owner's approved TARGET (28 MCP tools / 40 methods, read from
     # `docs/product/canonical-mcp-tools.md`), which is deliberately not this tree's count.
     body = MANIFEST.read_text(encoding="utf-8").split("manifest_version:", 1)[1]
     stale = _stale_surface_count_claims(body, live)

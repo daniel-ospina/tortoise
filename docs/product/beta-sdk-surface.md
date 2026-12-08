@@ -138,9 +138,11 @@ neither of which was ever on this list — the two switches #3540 retires were n
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
-> The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
-Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
-*current* tool to its destination but does not name the target's replacing name.
+> The **SDK** half of the old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do
+> not look for it (`vision-mcp-sdk-surface.md` §Phase table: 0.3 owns the *MCP* table, 0.3b the SDK
+> per-method pair). The MCP half IS generated — `docs/product/mcp-rename-table.md`, kept current by
+> `tools/mcp_rename_table.py --check` — and `docs/product/bridge-table.md` maps every *current* tool to
+> its destination; neither names the SDK method's replacing name, which is exactly what 0.3b owes.
 
 ## Tenancy is not on the MCP
 

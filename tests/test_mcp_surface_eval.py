@@ -109,7 +109,7 @@ def test_the_tool_answers_what_its_contract_states(seeded, case):
 
 
 def test_every_live_tool_has_a_line():
-    """The accounting line: 27 tools in the registry, 27 lines in the table.
+    """The accounting line: 28 tools in the registry, 28 lines in the table.
 
     A tool added without a line fails HERE — the surface cannot grow past this
     row — and so does a line whose tool was renamed away."""
