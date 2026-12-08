@@ -118,19 +118,35 @@ class TestTheRiskAxis:
     def test_the_tiers_partition_the_served_set(self):
         """Every served entry lands in exactly ONE half, and every tier is exercised.
 
-        ⛔ Deliberately NOT a census. This arm used to pin `len(reading) == 55` and
-        `len(served()) == 109`, and the archaeology that satisfied it ran to ~55 lines of
-        "N -> M" — every approved act that touched the registry demanded a hand re-cut of
-        both numbers (the last one, #15540, reds `test (f)` on `main` for exactly that
-        reason). A register that must be EDITED to admit an approved door grades nothing
-        about the door: it records that somebody typed the new total. What cannot drift
-        is the relation, so the relation is what is graded here.
+        ⛔ Deliberately NOT a census, and HONEST about what that costs. This arm used to
+        pin `len(reading) == 55` and `len(served()) == 109`, behind ~53 lines of "N -> M"
+        re-cut archaeology; every approved act that touched the registry demanded a hand
+        retype of both numbers (#15540's 28th door is the live case, reds `test (f)` on
+        `main`). What that census bought was one thing only — a red when a door ARRIVES —
+        and it bought it at the price of a hand edit on every approved door.
 
-        The BY-NAME pins beside this one stay (write, destructive, admin, maintenance):
-        a tier is a judgment about what a CALLER perceives, and the by-name set is where
-        that judgment is recorded and reviewed. What went is the CENSUS — the two totals
-        that had to be retyped on every approved registry change without grading anything
-        about the change itself.
+        So be precise about which assertions here have teeth, because they are not equal:
+
+        * the partition (`| == all_names`, disjointness) is a CONSEQUENCE of `RISK_TIERS`
+          + `WRITE_RISK_TIERS` and `ToolDefinition.__post_init__`'s tier check. It can
+          only red by editing those constants — it does NOT notice a new or retiered
+          entry. Kept because it is free and it catches a constant that stops partitioning
+          (an unreachable-tier edit), not because it grades the registry;
+        * the non-vacuity pair only fires on a wholesale tier flip, same reason;
+        * `{e.risk} == set(RISK_TIERS)` is the ONE content-sensitive assertion left here: a
+          declared tier with nothing filed under it is a classification that never
+          happened;
+        * ARRIVAL is graded, by name against a frozen artifact rather than by a retyped
+          total: a new LIVE door reds `tests/test_surface_manifest.py` (`live == counts`)
+          and `surface-guard.py`'s growth pin, and a new RETIRED shim reds
+          `test_the_retired_block_matches_the_declaration` — so an arrival is not
+          ungraded, it is graded where it actually lands instead of in a total here.
+
+        What is genuinely no longer graded anywhere is the read population's SIZE as a
+        number. Stating it needs a name list (strictly worse than a count) or the count
+        again, so it is stated here instead of being implied: the tier JUDGMENTS stay
+        pinned by name (write / destructive / admin / maintenance) because a tier is a
+        claim about what a CALLER perceives, and that is the thing worth reviewing.
         """
         reading = {e.name for e in served() if e.risk in ("read", MAINTENANCE_TIER)}
         writing = {e.name for e in served() if e.risk in WRITE_RISK_TIERS}
@@ -213,10 +229,11 @@ class TestTheRiskAxis:
             "tortoise_mine_knowledge_from_session",
             "tortoise_manage_source_trust",
             # #15195/#15540: the choice-set door. Registered `destructive` — its `retire`
-            # arm ends memberships and DELETES the operators it recorded plus their
-            # mitigation history (`_retire` -> `_delete_operators` -> `sdk._delete_point`),
-            # so `destructiveHint: false` would have been a false hint on a deleting
-            # operation. `add`/`merge` are additive; the tool's tier is its strongest arm.
+            # arm ends memberships and DELETES the operator Points it recorded, reporting
+            # the distinct mitigations they carried as lost (`_retire` -> `_delete_operators`
+            # -> `sdk._delete_point`), so `destructiveHint: false` would have been a false
+            # hint on a deleting operation. `add`/`merge` are additive; the tool's tier is
+            # its strongest arm.
             # It SHIPPED `write` in #15540 and this pin's sibling
             # (`test_the_write_set_is_additive_only`) is what caught it — recorded here
             # because a tier is a judgment, not a census move.

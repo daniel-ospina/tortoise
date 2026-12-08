@@ -5697,7 +5697,11 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # nothing about the change. What THIS test is for is its own docstring: the two
     # instruments must measure the SAME surface. Two things it is NOT:
     #   * `manifest["counts"]` is a FREEZE OF WHAT EXISTS, not the approval — its own header
-    #     says so, and the manifest's OVERRIDES line still names the owner's 27;
+    #     says so. The manifest carries no target FIELD: `read_approval` copies only the
+    #     canonical doc's `approval_*` fields into it (`tools/surface_manifest.py`), and the
+    #     OVERRIDES line it emits quotes the target as a POINTER to that doc, never as the
+    #     manifest's own datum — which is why the doc, not this file, is the source of truth
+    #     (and why that quoted figure can lag the doc it points at);
     #   * compliance with the target is `tools/surface-target-check.py`, which reads the
     #     canonical doc. That check is RED at this head (`live 28 != approved target 27`)
     #     because the doc's PARSED target has not been re-cut yet — fixed by the open #15554,
