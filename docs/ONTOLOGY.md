@@ -1154,8 +1154,7 @@ occurrence, turn    # state-centric (2026-08-12): occurrence = generic extracted
 > and no outcome, whether called off or replaced before concluding. The word
 > cannot tell a concluded decision from an open one — both read `live`.
 >
-> **A decision's options are ordinary entities, never a kind** (see §5's Object
-> §2's rule that reasons never hang off the decision):
+> **A decision's options are ordinary entities, never a kind** (see §2's rule that reasons never hang off the decision):
 > an option is whatever entity plays that role, and a candidate that does not
 > exist yet is a `draft` entity. The role the entity played **in this decision**
 > — weighed, selected, passed over — is per-decision and is never a global flag
