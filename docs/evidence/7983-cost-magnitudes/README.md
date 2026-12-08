@@ -182,12 +182,14 @@ ratio     = cache line ÷ record disk line, in DOLLARS (the closed form's input)
 
 - **read paths the ledger cannot count** — a NAMED set, deliberately not claimed exhaustive (an
   exhaustive list would date the moment a reader is added): **`diary_read`, `session_context`,
-  `list_dedup_candidates`, `belief_timeline`** (caller-facing `RETURN properties(n)`
-  readers — FOUR names, and every one of them is a registered MCP tool (`tortoise_diary_read`,
-  `tortoise_session_context`, `tortoise_list_dedup_candidates`, `tortoise_belief_timeline`); several
-  return `Point.id`, so their rows WOULD be joinable and only the missing hook excludes them); **`list_sources`** (a `Source` projection
-  returning `url`/`sourceKind`/count — not a `properties(n)` reader, and the single most joinable row
-  shape of the set); `list_drafts` and `get_org_structure` were REMOVED from this collection by
+  `list_dedup_candidates`** (caller-facing `RETURN properties(n)` readers — three names, and
+  each is a registered MCP tool (`tortoise_diary_read`, `tortoise_session_context`,
+  `tortoise_list_dedup_candidates`), returning `Point.id`, so their rows WOULD be joinable and
+  only the missing hook excludes them); **`list_sources`** and **`belief_timeline`**
+  (TWO projections that hand back formatted entries rather than raw properties: `url`/`sourceKind`/count,
+  and decision entries with `content`/`validFrom`/`status`/`linked_by`/`related` and NO `id` — so a
+  hook on `belief_timeline` would record `unresolved` until the entry carries its point id; both are
+  registered MCP tools); `list_drafts` and `get_org_structure` were REMOVED from this collection by
   DELETING them (#4282, two of the 26 dead public SDK methods), so naming them would overstate the
   blind spot; **the state and traversal paths** (`traverse`, `recall_state`'s related-point/
   object readers, `get_historical_knowledge`); **a POOL read of the FTS funnel** — its internal pool
