@@ -392,7 +392,14 @@ class _StockGraph:
         self.raises_for = raises_for
         self.queries: list[tuple[str, str]] = []
 
-    def query(self, cypher, **kwargs):
+    def ro_query(self, cypher, **kwargs):
+        """The READ-ONLY verb, which is the only one the tool may use here.
+
+        ⛔ A fake exposing `query` alone would pass a tool that dispatched the
+        MINTING `GRAPH.QUERY` for a pure read, so this name IS the contract: the
+        census asks `ro_query`, and a regression to `query` raises
+        `AttributeError` here instead of silently going green.
+        """
         label = re.search(r"MATCH \(n:(\w+)\)", cypher).group(1)
         self.queries.append((label, cypher))
         # ⛔ THE CONTRACT IS ENFORCED BY THE FAKE, not by asserting the generated
