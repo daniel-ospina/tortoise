@@ -2053,15 +2053,24 @@ class TestTheGuardDoesNotOverBlock:
     """The Event guard is about :Events; it must not narrow the other labels.
 
     ⛔ #12592 narrowed ONE thing these cases touch: a bare
-    ``status='superseded'`` is refused on the KNOWLEDGE labels — ``:Point``,
-    ``:Object``, ``:Subject`` (ONTOLOGY §4.3: the word names its successor) — so
-    the `superseded` control names its partner. ⚠️ An ``:Event`` is EXEMPT: #15147
-    governs its lifecycle, where `superseded` + `endedAt` is a legal row
-    (`tortoise/sdk.py::_assert_supersession_names_a_successor` carries no Event
-    arm; the exemption is visible in this class too —
-    `test_a_legacy_terminal_event_can_still_be_repaired` writes `deprecated` on a
-    deployment `:Event`). The #11825 question is unchanged: the label still takes a
-    terminal status, it is only the partnerless spelling that stopped landing.
+    ``status='superseded'`` is refused on ``:Point``, ``:Object`` and ``:Subject``
+    — the three non-Event knowledge labels (ONTOLOGY §4.3: the word names its
+    successor) — so the `superseded` control names its partner. ⚠️ An ``:Event``
+    is EXEMPT: #15147 governs its lifecycle, where `superseded` + `endedAt` is a
+    legal row, and `tortoise/sdk.py::_assert_supersession_names_a_successor`
+    carries no Event arm.
+
+    The witness is in this class, and it is the bare word:
+    `test_a_lifecycle_word_is_ACCEPTED_on_an_event[superseded]` writes
+    `superseded` on a deployment `:Event` with no partner, and it LANDS. ⛔ NOT a
+    witness for this rule: `test_a_legacy_terminal_event_can_still_be_repaired`
+    writes `deprecated`, and the guard returns early for every word but
+    `superseded` (`sdk.py`, `if status_word is not None and status_word !=
+    _SUPERSEDED_STATUS: return`), so that case would pass byte-identically if the
+    guard grew an Event arm.
+
+    The #11825 question is unchanged: the label still takes a terminal status, it
+    is only the partnerless spelling that stopped landing.
     """
 
     def test_a_point_still_takes_a_terminal_status(self, sdk):
