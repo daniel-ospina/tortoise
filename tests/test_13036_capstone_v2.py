@@ -2670,6 +2670,7 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         CANONICAL_DOC,
         ApprovalUnreadable,
         load_approved_tools,
+        mcp_target_count,
     )
 
     beta_text = BETA_DOC.read_text(encoding="utf-8")
@@ -2689,9 +2690,17 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         load_approved_tools(beta=b, canonical=c)
     assert "yield" in str(exc.value), exc.value
 
-    # (b) the two documents disagree about the count
-    b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+    # (b) the two documents disagree about the count. ⛔ DERIVED, never a literal: this arm
+    # used to `replace("**MCP: 27 tools**", …)`, which silently became a NO-OP when the
+    # approved target moved to 28 — a red-arm that cannot manufacture the disagreement it
+    # asserts is worse than no arm, because it reads as coverage. The count is read from the
+    # same reader under test, and the mutation asserts it CHANGED the document.
+    stated = mcp_target_count()
+    moved = beta_text.replace(f"**MCP: {stated} tools**", f"**MCP: {stated + 1} tools**")
+    assert moved != beta_text, (
+        "the beta doc no longer states its MCP target in the `**MCP: N tools**` form this "
+        f"arm mutates (it states {stated})")
+    b, c = _docs("count-moved", beta=moved)
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value
