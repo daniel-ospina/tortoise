@@ -221,11 +221,19 @@ def storage_limits(tier: str) -> dict:
 def storage_dimensions() -> dict:
     """The two purchasable storage dimensions, keyed by DECLARED name (#11758).
 
-    Each entry carries the per-GB-month rate, the cost basis it is priced above,
-    the allowance key that names its per-tier included amount, and the scope
-    (``account`` — unlimited graphs, nothing per graph). Raises ``KeyError`` when
-    the artifact is missing a declared dimension, so the artifact cannot quietly
-    shrink the offer to one dimension.
+    Each entry carries the per-GB-month **sale** rate, the allowance key that
+    names its per-tier included amount, the customer-facing label and unit, and
+    the scope (``account`` — unlimited graphs, nothing per graph). Raises
+    ``KeyError`` when the artifact is missing a declared dimension, so the
+    artifact cannot quietly shrink the offer to one dimension.
+
+    ⛔ **WHAT IS NOT HERE, ON PURPOSE.** The COST BASIS this rate is priced
+    above, the MARGIN MULTIPLE and the COMPARABLES ANCHOR are internal business
+    material and live in the private company repo, not in a published artifact
+    (owner decision, #15536). This loader publishes the offer, not the economics
+    behind it; a caller that needs a cost basis must be given it, never read it
+    from here. See ``product/pricing.json``'s ``billing.storage._internal_basis``
+    and ``CONTRIBUTING.md``, "May this be committed to a public repo?".
     """
     data = _load()
     dims = data.get("billing", {}).get("storage", {}).get("dimensions", {})
