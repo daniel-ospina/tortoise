@@ -2476,15 +2476,28 @@ function claimIntentInFlight() {
 
   // ⛔ #14907 wave 3 (code-review P2, fourth round): the STOP condition follows the
   // evidence the surfaces display, not the Organization-wide edge. Keeping the
-  // org-wide guard left the ticks frozen for unticked rows AND the strip frozen for
-  // a SECOND ticked harness in any org that already carries `harness-connected` —
-  // every returning org — on the page whose whole point is several harnesses at
-  // once. It now polls while any recorder leaf the picker can draw a tick for has
-  // no evidence yet (the teach-human leaves have none to wait for, so they are
-  // excluded exactly as the strip's Re-check is).
-  const pickerRecorderLeaves = HARNESS_ORDER.filter((h) => Boolean(HARNESS_RECORDER[h]))
-  const anyPendingEvidence = wizardStep === 2 && !isBuildFork && !capNotice
-    && pickerRecorderLeaves.some((h) => !harnessConnectionEvidence(onboarding, h))
+  // org-wide guard left the strip frozen for a SECOND ticked harness in any org that
+  // already carries `harness-connected` — every returning org — on the page whose
+  // whole point is several harnesses at once. It now polls while any TICKED recorder
+  // leaf has no evidence yet (the teach-human leaves have none to wait for, so they
+  // are excluded exactly as the strip's Re-check is).
+  //
+  // ⛔ SCOPE, and why it is the TICKED set and not every recorder leaf (code-review
+  // P2, fifth round): widening the population made the stop condition
+  // UNSATISFIABLE — `install_probe_<h>` is only ever registered for claude and pi,
+  // so codex and cursor need a real capture receipt, which most users never produce;
+  // the page would then poll every 5 s from mount until the step is left (~720
+  // GETs/hour, with no backoff or in-flight guard — the defect the step-4 poll was
+  // already fixed for). The ticked set is the honest population because evidence
+  // only moves for a harness whose install the user is actually running; an unticked
+  // row's tick cannot change while they sit here. It also keeps the fix this
+  // narrowing exists FOR: ticking a second harness flips the derived value, the
+  // effect restarts, and that leaf's strip updates.
+  const pendingRecorderLeaves = (wizardStep === 2 && !isBuildFork && !capNotice)
+    ? wizardHarnesses.filter((h) => Boolean(HARNESS_RECORDER[h]))
+    : []
+  const anyPendingEvidence = pendingRecorderLeaves.some(
+    (h) => !harnessConnectionEvidence(onboarding, h))
   React.useEffect(() => {
     if (!(welcomeMode && authed) || wizardStep !== 2 || !anyPendingEvidence) return
     let active = true
@@ -2532,6 +2545,13 @@ function claimIntentInFlight() {
   // the branch did not offer" guarantee still holds: no picker, no
   // `wizardHarness`, no name.
   const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
+  // #14907 wave 3: is EVERY ticked leaf a key-less OAuth surface? Two readers — the
+  // connect step's lede and its advance label — and both must read the WHOLE set:
+  // with Claude Web ticked first and Cursor second, the PRIMARY pick alone told the
+  // user "no API key is needed" above a group that opens with "Get your API key"
+  // (code-review P2). Declared once, here, so the two cannot drift.
+  const allKeyless = wizardHarnesses.length > 0
+    && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
   // ⛔ #14907 WAVE 3: `doneHarnessName` and `doneHarnessHeadingName` lived here.
   // Both named a harness ON THE LAST PAGE (its body and its not-connected <h1>),
   // and both are deleted with that arm: the page names no harness at all now —
@@ -6819,8 +6839,10 @@ function claimIntentInFlight() {
   // P2: it takes the same busy flag as Re-check — the two are different triggers
   // for ONE server read, so letting both fly is the race that flag exists to stop.
   async function wizardAdvanceWarningRetry() {
-    setWizardAdvanceWarn(null)
+    // The guard runs BEFORE the close: closing first would dismiss the dialog on an
+    // arm that does nothing else, which reads as a dead button.
     if (wizardConnectBusy) return
+    setWizardAdvanceWarn(null)
     setWizardConnectBusy(true)
     await refreshOnboarding().catch(() => {})
     setWizardConnectBusy(false)
@@ -10618,10 +10640,8 @@ function claimIntentInFlight() {
                       // is needed" above a group that opens with "Get your API
                       // key" — the heading-vs-body contradiction class #2912/#3725
                       // exist to prevent.
-                      const allKeyless = wizardHarnesses.length > 0
-                        && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
                       if (!isBuildFork && allKeyless) {
-                        return <p className="welcome-lede">Add Tortoise as a custom connector — Claude signs in to Tortoise, so no API key is needed.</p>
+                        return <p className="welcome-lede">Add Tortoise as a custom connector — the connector signs in to Tortoise, so no API key is needed.</p>
                       }
                       if (!isOwnerAdmin) {
                         return <p className="welcome-lede">{isBuildFork
@@ -11002,11 +11022,8 @@ function claimIntentInFlight() {
                       const surfaces = activeFamily ? activeFamily.surfaces : []
                       // The advance label follows the PRIMARY pick (the first
                       // ticked), which is also the harness the later steps read —
-                      // but a MIXED selection (a key-less leaf plus a keyed one) must
-                      // not read as key-less: the group below asks for a key
-                      // (code-review P2).
-                      const primaryKeyless = wizardHarnesses.length > 0
-                        && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
+                      // …and a MIXED selection (a key-less leaf plus a keyed one)
+                      // must not read as key-less: the group below asks for a key.
                       return (
                         <div className="harness-connect">
                           <div className="harness-chooser">
@@ -11131,7 +11148,7 @@ function claimIntentInFlight() {
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
                             <div className="wizard-nav-actions">
                               <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness}>
-                                {wizardConnectBusy ? 'Checking…' : (primaryKeyless
+                                {wizardConnectBusy ? 'Checking…' : (allKeyless
                                   ? (HARNESS_CONTINUE_LABEL[wizardHarness] || "I've connected it — Continue →")
                                   /* #3232 HISTORY: the group USED to be keyed on the
                                      same derivation as the procedure split (`agentDriven2Step`),

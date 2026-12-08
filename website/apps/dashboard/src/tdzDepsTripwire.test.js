@@ -396,7 +396,7 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   // #14907: the harness page's live-connection poll (a separate, simpler effect
   // than the done step's stall/backoff one), and the announcement's deps.
   // ⛔ #14907 wave 3 (code-review P2): the harness page's poll now stops on its own
-  // SURFACE's fact (`anyPendingEvidence` — a ticked leaf with a recorder and no
+  // SURFACE's fact (`anyPendingEvidence` — any TICKED recorder leaf still without
   // evidence), not the Organization-wide edge: the strip it serves is per-harness,
   // so an org that already carries the edge left a SECOND ticked harness never
   // polling at all.

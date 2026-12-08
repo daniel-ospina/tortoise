@@ -2007,10 +2007,12 @@ test('#2865: the live connect step makes the two Claude leaves key-less OAuth', 
   // group that opens with "Get your API key". Same vocabulary, wider subject.
   assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(leaf\)/,
     'the live OAuth branch reads HARNESS_OAUTH (one vocabulary with harnesses.js)')
-  assert.match(connect,
-    /const primaryKeyless = wizardHarnesses\.length > 0\s*\n\s*&& wizardHarnesses\.every\(\(h\) => HARNESS_OAUTH\.includes\(h\)\)/,
-    'and the advance label reads the whole ticked set through the same list — a MIXED selection '
+  assert.match(stripComments(mainJsx),
+    /const allKeyless = wizardHarnesses\.length > 0\s*\n\s*&& wizardHarnesses\.every\(\(h\) => HARNESS_OAUTH\.includes\(h\)\)/,
+    'the key-less derivation reads the whole ticked set through the same list — a MIXED selection '
     + 'must not claim a key-less journey')
+  assert.match(connect, /\{wizardConnectBusy \? 'Checking…' : \(allKeyless/,
+    'and the advance label reads that ONE derivation (not a second, narrower copy of it)')
   // a key-less leaf opens on the CONNECTOR block — no "1 Get your API key"
   // step. #3218's numbered prompt block still follows it, so the arm is a
   // fragment wrapping (connector → prompt), never a key block.
@@ -2078,7 +2080,10 @@ test('#2865: the two Claude tabs are no longer hidden from members', () => {
   // the step-2 lede must not promise a key to a member on an OAuth leaf
   const lede = src.slice(src.indexOf('if (wizardStep === 2) {'),
                         src.indexOf('if (wizardStep === 2) {') + 2600)
-  const oauthLede = lede.indexOf('Claude signs in to Tortoise')
+  // #14907 wave 3 (code-review P2): the arm's population grew to every
+  // key-less selection (it was Claude-only when the copy named Claude), so the
+  // sentence is generic — a {chatgpt}-only selection must not read "Claude signs in".
+  const oauthLede = lede.indexOf('the connector signs in to Tortoise')
   const memberLede = lede.indexOf('Paste an API key to connect your agent.')
   assert.ok(oauthLede > -1, 'the OAuth leaves get their own lede')
   assert.ok(oauthLede < memberLede,

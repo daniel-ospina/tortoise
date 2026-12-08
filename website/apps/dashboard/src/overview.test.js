@@ -464,6 +464,16 @@ test('#4646 (F): both effects that consume the derivation list it as a dependenc
   // poll must re-run when the fact it displays changes), so the pin follows it.
   assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*anyPendingEvidence\s*\]/,
     'the connect poll must re-run when the evidence it displays changes')
+  // …and the GUARD and lifetime, not just the dep list. Without these, the exact
+  // line whose bug this fixes (`… || serverHarnessConnected) return`) could come
+  // back with every suite green — the deps array is identical either way
+  // (code-review P2, fifth round).
+  assert.match(code,
+    /if \(!\(welcomeMode && authed\) \|\| wizardStep !== 2 \|\| !anyPendingEvidence\) return/,
+    'the harness-page poll must stop on its own surface fact, not the org-wide edge')
+  assert.match(code, /wizardHarnessPageTick, 5000\)/, 'the pinned interval is 5 s')
+  assert.match(code, /active = false; clearInterval\(handle\)/,
+    'the effect must clear its own interval')
   const call = code.indexOf('setWizardStepAnnounce(')
   assert.notEqual(call, -1, 'the step-announcement effect must exist')
   const depsStart = code.indexOf('}, [', call)

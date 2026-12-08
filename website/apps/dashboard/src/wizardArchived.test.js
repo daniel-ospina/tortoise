@@ -1702,17 +1702,16 @@ const COPY_READ_CENSUS = Object.freeze({
   HARNESS_NAMES: [3, 1],
   // #14907 wave 3: 2 → 3 — `primaryKeyless` (the advance label, on the page's
   // primary pick) joins the group's `wizardKeyless`.
-  HARNESS_OAUTH: [3, 1],
+  // #14907 wave 3 (code-review P2): 3 → 2 — the key-less rule was a second,
+  // narrower derivation inside the connect arm (the primary pick) and is now ONE
+  // hoisted derivation read by both the lede and the advance label.
+  HARNESS_OAUTH: [2, 1],
   // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
   // to render them, and the legend under the list now asks
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
   // (a legend over a list with nothing to copy promises a control that is not
   // there). Both are live; nothing became reference-only.
-  // #14907 wave 3 (code-review P2, fourth round): 2 → 3 — the harness page's poll
-  // now derives the leaves it is waiting on from `HARNESS_ORDER` (the picker's own
-  // population) instead of stopping on the Organization-wide edge, which left the
-  // ticks frozen for unticked rows and the strip frozen for a second ticked harness.
-  HARNESS_ORDER: [3, 1],
+  HARNESS_ORDER: [2, 1],
   HARNESS_PERSIST: [0, 2],
   // #14907: the harness page renders block 4 ("Extract agent sessions into
   // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
@@ -1740,9 +1739,9 @@ const COPY_READ_CENSUS = Object.freeze({
   // exists — the control was offered on the three teach-human leaves, whose line
   // it could never change.
   // …and the sixth (code-review P2, same review) is the harness page's poll, whose
-  // stop condition now asks whether every TICKED recorder leaf has evidence instead
-  // of reading the Organization-wide edge — the strip it serves is per-harness, so
-  // the org-wide edge left a second ticked harness never polling at all.
+  // stop condition now asks whether any TICKED recorder leaf still lacks evidence
+  // instead of reading the Organization-wide edge — the strip it serves is
+  // per-harness, so the org-wide edge left a second ticked harness never polling.
   HARNESS_RECORDER: [6, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
