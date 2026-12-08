@@ -568,8 +568,10 @@ event, not an outage**, and it is a scheduling rule (§7's admission-control row
 matters if first touches *cluster*) rather than a reason to revisit the index decision. ⛔ **A cheap lever exists
 but is NOT recorded here as a property:** dropping the fulltext index *before* the dump moved the rebuild to a
 background build and took the bystander to **10.6 ms / 41.2 ms** on `12766`'s own (embedding-free) payload at
-**+27 %** whole-cycle cost (0.536 s vs 0.422 s; its §10 records the background build as *"not attributed"* and
-calls the mitigation *"a proposal, not a behaviour"*). It is **not measured on the payload this measurement
+**+27 %** whole-cycle cost **at 20 000 nodes** (0.536 s vs 0.422 s) — ⚠️ **and at 90 000 the same pair is
+1.603 s vs 1.654 s, a wash (−3 %)**, so the +27 % is a 20 000-node figure and quoting it as the general one
+would be the over-read this section refuses elsewhere. `12766`'s §10 records the background build as *"not attributed"* and
+calls the mitigation *"a proposal, not a behaviour"*. It is **not measured on the payload this measurement
 owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
 `restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),

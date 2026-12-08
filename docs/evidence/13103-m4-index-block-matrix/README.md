@@ -274,14 +274,14 @@ columns would render `—` and so would the PING one, while the arm exited 0 wit
 ⚠️ it is NOT that an empty set reads as `0.0`, which is `#12766`'s `Bystander.worst_ms` mechanism,
 not this harness's); or — **index
 arms only** — no bystander sample overlapped
-the restore window, which is the cell the verdict rests on; **or a baseline that carries no reading** —
-the per-arm `idle_baseline()` ran and its query probe collected nothing (or lost a sample: see below).
+the restore window, which is the cell the verdict rests on; **or the per-arm `idle_baseline()`
+collected no query sample, or lost one** — the baseline is a DENOMINATOR, so with none collected the
+elevation test has nothing to divide by, and with one LOST it can only be *understated*, which is the
+one direction that lets a gate pass that should not (§9 records the same two baseline refusals).
 ⚠️ The window refusal is **fail-closed for two
 different situations and the message names them**: an instrument that missed the block, and a
 restore **shorter than the 50 ms poll**, which is a valid harness measuring below its own resolution.
-No committed arm hits it (the smallest index-arm restore is 77 ms). **The baseline clause is in this
-list because the baseline is a DENOMINATOR** — without one the elevation test has nothing to divide
-by, and §9 records the same two baseline refusals.
+No committed arm hits it (the smallest index-arm restore is 77 ms).
 
 ⚠️ **Its sibling closes the PARTIAL case, which every other refusal above misses because they are
 all EMPTY-SET tests.** A probe that *raises* is never appended to the sample list (the `except` branch
@@ -327,16 +327,19 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   erroring, and buries the message carrying the failure count.
 - The elevation test reads `worst <= that arm's own idle` and blames *"the probe(s) that overlapped
   the window did not span the block (they finished before it began, began after it ended, or nothing
-  was rebuilt — the post-restore population check runs next)"* —
-  also **false** when the block's own sample was the one discarded. ✅ The message names **all three**,
+  was rebuilt —"* … —
+  also **false** when the block's own sample was the one discarded. ⚠️ **The quote stops there on
+  purpose**: long verbatim quotes of a message drift from the f-string that prints it, and every one
+  in this § is checked against the code. ✅ The message names **all three**,
   and the third is the one this record exists to catch: an arm whose RESTORE loses the index data
   comes back with **no rebuild**. ⚠️ **What its probe then reads depends on the size, and the record's
   own floor cells say so** — at **5 000** nodes the floor's restore is `18 ms`, well under the 50 ms
   poll, so the overlapping query can sit at the arm's idle and the elevation test fires; at
   **20 000** and **90 000** the floor *itself blocks* (`62.8 ms` and `237.4 ms` against a `2.4` /
   `3.6 ms` idle), so a floor-speed restore is still **26× / 66×** idle and the elevation test does
-  **not** fire — there the post-restore population check is the catcher, which
-  `assert_indexes_populated(..., "after restore")` names ("present and not populated"). So the third
+  **not** fire — there the post-restore population check is the catcher, and it speaks twice: `await_index`
+  refuses with "did not reach OPERATIONAL with N documents within …s", and
+  `assert_indexes_populated(..., "after restore")` names the other shape, "present and not populated". So the third
   cause is real at every size; **which gate catches it is not**. Of the two **probe** misses, the
   likelier at these sizes is the second: at a
   50 ms poll inside a 77 ms restore, an overlapping sample that began *after* the block ended is
@@ -446,9 +449,9 @@ refuses rather than printing `—` or a non-elevated block.
   block by construction, so the figure is the outage's **duration**, not a latency distribution, and
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
   now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples, on an arm
-  whose worst overlapping query is not above that arm's own idle baseline, on an arm whose **idle
-  baseline itself collected no query sample** (a missing baseline is not a disabled gate) or **lost a
-  QUERY sample to an exception** — ⚠️ the baseline is the **denominator** of every elevation test, so
+  whose worst overlapping query is not above that arm's own idle baseline, on a run whose **idle
+  baseline collected no query sample** at all (no denominator is not a disabled gate) or **lost one to
+  an exception** — ⚠️ the baseline is the **denominator** of every elevation test, so
   a partial loss there can only *understate* it, which is the one direction that makes a gate pass
   that should not — **or** on
   an arm that **lost** a QUERY sample to an exception (a partial set is not a reading either — §7:
