@@ -1,66 +1,98 @@
 // wizardPoll.test.js — the bounded-poll contract, driven on a fake clock.
 //
-// The properties here are BEHAVIOURAL on purpose. A previous round pinned the bound
-// with source substrings (`HARNESS_PAGE_POLL_MAX = 30`, the guard's text) and every
-// one of them stayed green while the cap check sat behind the in-flight guard and a
-// read that never settled froze the poll and made the cap unreachable. "≤ N reads
-// over time" is the property that makes the poll safe, and only a clock can state it.
+// These properties are BEHAVIOURAL on purpose. Earlier rounds pinned the bound with
+// source substrings and with caller-side bookkeeping; the substrings stayed green
+// over a cap that sat behind the in-flight guard, and the caller's shared settle
+// timer let a straggler release a newer read's slot. "≤ N reads over time, even when
+// every read hangs" is the property that makes the poll safe, and only a clock can
+// state it.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 
-// The page ticks on a fixed 5 s interval and asks the poller whether it may read.
-function run({ ms, neverSettles = false, settleAfterMs = 15000, max } = {}) {
-  const poller = makeBoundedPoller(max === undefined ? undefined : { max })
+// Drive the page's 5 s tick. `settle: 'never'` models a `fetch` that never answers
+// (nothing ever calls settle); `settle: 'late'` models a straggler that answers long
+// after it was abandoned.
+function run({ ms, settle = 'now', settleAfter, max } = {}) {
+  const poller = makeBoundedPoller({
+    ...(max === undefined ? {} : { max }),
+    ...(settleAfter === undefined ? {} : { settleAfter }),
+  })
   const reads = []
-  let inflightSince = null
+  const outstanding = []   // tokens not yet settled
+  let maxConcurrent = 0
   for (let t = 0; t <= ms; t += 5000) {
-    if (inflightSince !== null && t - inflightSince >= settleAfterMs) {
-      poller.settle()          // the caller's settle bound — a hung read is abandoned
-      inflightSince = null
+    if (settle === 'late') {
+      // A straggler answers 40 s after it started — well past the abandon window.
+      for (let i = outstanding.length - 1; i >= 0; i--) {
+        if (t - outstanding[i].at >= 40000) {
+          poller.settle(outstanding[i].token)
+          outstanding.splice(i, 1)
+        }
+      }
     }
-    if (!poller.tryStart(t)) continue
+    const token = poller.tryStart(t)
+    if (!token) continue
     reads.push(t)
-    if (!neverSettles) {
-      poller.settle()          // an ordinary read settles within the same tick
+    if (settle === 'now') {
+      poller.settle(token)
     } else {
-      inflightSince = t
+      outstanding.push({ token, at: t })
     }
+    maxConcurrent = Math.max(maxConcurrent, outstanding.length + (settle === 'now' ? 0 : 0))
   }
-  return reads
+  return { reads, maxConcurrent, poller }
 }
 
 test('#14907: the harness poll issues at most `max` reads, then goes silent', () => {
-  const reads = run({ ms: 60 * 60 * 1000 })   // a full hour parked on the step
+  const { reads, poller } = run({ ms: 60 * 60 * 1000 })   // a full hour on the step
   assert.equal(reads.length, HARNESS_POLL.max,
     `an hour on the step must be ${HARNESS_POLL.max} reads, not one per 5 s — got ${reads.length}`)
-  // …and the last one is a long way in, i.e. the gaps really grew.
+  assert.equal(poller.exhausted, true, 'and the window reports itself spent')
   assert.ok(reads[reads.length - 1] > 10 * 60 * 1000,
     `the backoff must stretch the window (last read at ${reads[reads.length - 1]} ms)`)
 })
 
 test('#14907: a read that never settles cannot freeze the poll — the cap still lands', () => {
-  // The measured failure: `inflight` stayed true forever, so the in-flight guard
-  // short-circuited before the cap check and the interval re-woke every 5 s for the
-  // rest of the visit with no read and no termination.
-  const reads = run({ ms: 60 * 60 * 1000, neverSettles: true })
+  // The measured failure mode from two rounds: `inflight` stayed true forever, so the
+  // in-flight guard short-circuited before the cap check and the poll never
+  // terminated. Here NOTHING ever settles: the module must abandon each read itself.
+  const { reads, poller } = run({ ms: 60 * 60 * 1000, settle: 'never' })
   assert.equal(reads.length, HARNESS_POLL.max,
-    'the caller abandons a hung read after its settle bound, so the window still spends')
+    'without a single settle the window must still spend — abandonment is the module\'s job')
+  assert.equal(poller.exhausted, true)
 })
 
-test('#14907: one read at a time — a second tick while a read is in flight is refused', () => {
+test('#14907: a straggler cannot release a newer read\'s slot', () => {
+  // Round 8's bug: one shared settle timer with no read identity let a read abandoned
+  // at 15 s (answering at 40 s) settle the slot of the read that started after it, so
+  // two reads ran at once and the abandonment bound was lost.
   const poller = makeBoundedPoller()
-  assert.equal(poller.tryStart(0), true, 'the first read starts')
-  assert.equal(poller.tryStart(0), false, 'a second read must not stack on the first')
-  poller.settle()
-  assert.equal(poller.tryStart(1000), false, 'and the gap still applies after it settles')
+  const first = poller.tryStart(0)
+  assert.ok(first > 0, 'the first read is admitted')
+  const second = poller.tryStart(20000)   // the first is abandoned at 15 s, slot frees
+  assert.ok(second > 0 && second !== first, 'a later read is admitted with its own token')
+  poller.settle(first)                    // the straggler answers now
+  assert.equal(poller.tryStart(22000), 0,
+    'the straggler must NOT free the live read\'s slot — a second read cannot start')
+  poller.settle(second)
+  assert.ok(poller.tryStart(80000) > 0, 'and once the OWNER settles, the next read is admitted')
+})
+
+test('#14907: one read at a time, and the gap still applies after it settles', () => {
+  const poller = makeBoundedPoller()
+  assert.ok(poller.tryStart(0) > 0, 'the first read starts')
+  assert.equal(poller.tryStart(0), 0, 'a second read must not stack on the first')
+  const t = poller.tryStart(1000)
+  assert.equal(t, 0, 'and the gap still applies after it settles')
 })
 
 test('#14907: every gap is at least the previous one, and never above the ceiling', () => {
   const poller = makeBoundedPoller()
   const at = []
   for (let t = 0; t < 10 * 60 * 1000 && !poller.exhausted; t += 1000) {
-    if (poller.tryStart(t)) { at.push(t); poller.settle() }
+    const token = poller.tryStart(t)
+    if (token) { at.push(t); poller.settle(token) }
   }
   const gaps = at.slice(1).map((t, i) => t - at[i])
   for (let i = 1; i < gaps.length; i++) {

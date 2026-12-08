@@ -2466,11 +2466,10 @@ function claimIntentInFlight() {
   // #3428/#2937: the declared-before-use ordering #2621's TDZ fix required is
   // gone with connectedOnceRef — `effectivelyPaused` now reads the projection
   // only, so there is no ref to hoist.
-  // #14907 wave 3: a hung read is ABANDONED after this long, so it cannot hold the
-  // poll's in-flight slot (the step-4 poll uses the same bound). Declared here, above
-  // the effect, because the effect's DEP ARRAY is evaluated during render — a const
-  // declared below it would be in its TDZ (#2426/#3728).
-  const HARNESS_POLL_SETTLE_MS = 15000
+  // #14907 wave 3: a stable selection key, so a new pick restarts the poll's bounded
+  // window. Declared here, above the effect, because the effect's DEP ARRAY is
+  // evaluated during render — a const declared below it would be in its TDZ
+  // (#2426/#3728), the white-screen class this file has hit before.
   // A stable selection key, so a new pick restarts the bounded window without the
   // effect depending on the array identity.
   const wizardHarnessesKey = wizardHarnesses.join(',')
@@ -2499,38 +2498,30 @@ function claimIntentInFlight() {
   //     in the page's INITIAL state, where nothing is picked yet.
   // So the effect runs whenever the picker is on screen, and its lifetime is BOUNDED
   // by the contract in `wizardPoll.js`: at most `HARNESS_POLL.max` reads, a growing
-  // gap between them, one read in flight at a time, and a SETTLE BOUND so a `fetch`
-  // that never answers cannot freeze the guard (the step-4 poll learned the same
-  // lesson: "a rejection must clear the in-flight guard, not freeze the poll"). The
-  // schedule's behaviour — "≤ N reads, then silence, even when a read hangs" — is
-  // unit-tested on a fake clock in wizardPoll.test.js rather than asserted as source
-  // text, which is how the previous round's cap sat behind the in-flight guard with
-  // every pin green.
+  // gap, one read in flight at a time, and an ABANDONMENT window for a `fetch` that
+  // never answers. The module owns that bound (it hands each read a token and
+  // abandons a stale one on the next tick), because two rounds of caller-side
+  // bookkeeping produced a cap that sat behind the in-flight guard and then a shared
+  // settle timer with no read identity. `wizardPoll.test.js` pins the behaviour on a
+  // fake clock — "≤ N reads, then silence, even when every read hangs" — which is the
+  // only statement of it that can fail.
   // A new PICK restarts the window (`wizardHarnessesKey` is a dep), so the strip a
-  // just-ticked harness mounts reads a projection at most one gap old instead of one
-  // up to the whole window old.
+  // just-ticked harness mounts reads a projection at most one gap old.
   React.useEffect(() => {
     if (!(welcomeMode && authed) || wizardStep !== 2 || isBuildFork || capNotice) return
     const poller = makeBoundedPoller()
     let active = true
     let handle = null
-    let settleTimer = null
     const wizardHarnessPageTick = () => {
       if (!active || document.hidden) return
       if (poller.exhausted) { if (handle) { clearInterval(handle); handle = null } return }
-      if (!poller.tryStart(Date.now())) return
-      settleTimer = setTimeout(() => poller.settle(), HARNESS_POLL_SETTLE_MS)
-      Promise.resolve(refreshOnboarding())
-        .catch(() => {})
-        .finally(() => { if (settleTimer) { clearTimeout(settleTimer); settleTimer = null } poller.settle() })
+      const token = poller.tryStart(Date.now())
+      if (!token) return
+      Promise.resolve(refreshOnboarding()).catch(() => {}).finally(() => poller.settle(token))
     }
     wizardHarnessPageTick()
     handle = setInterval(wizardHarnessPageTick, 5000)
-    return () => {
-      active = false
-      if (handle) clearInterval(handle)
-      if (settleTimer) clearTimeout(settleTimer)
-    }
+    return () => { active = false; if (handle) clearInterval(handle) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardStep, welcomeMode, authed, isBuildFork, capNotice, wizardHarnessesKey])
 

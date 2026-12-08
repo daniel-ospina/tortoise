@@ -2281,9 +2281,13 @@ def _arm_openers(text: str) -> int:
     """How many harness ARM OPENERS `text` holds.
 
     An opener is the condition AND its `? (` — the first arm's `{leaf === 'x' ? (`
-    or a continuation's `) : leaf === 'x' ? (` / `} : leaf === 'x' ? (`. Requiring the
-    `? (` is what keeps a card's own internal branch (`{leaf === 'x' && …}`, and a
-    nested `{leaf === 'x' ? … : null}`) from reading as a sibling arm.
+    or a continuation's `) : leaf === 'x' ? (` / `} : leaf === 'x' ? (`.
+
+    LIMIT, stated: requiring the `? (` keeps an in-card `{leaf === 'x' && …}` from
+    reading as a sibling arm, but it does NOT distinguish an in-card TERNARY
+    (`{leaf === 'x' ? (…) : null}`), which matches by shape. Today's card has no such
+    ternary (the file holds exactly two openers); if it grows one, the `== 1` bound in
+    `_chatgpt_block` is what protects the slice — this count is not a vetting step.
 
     ⛔ The FIRST version of this was the bare `leaf === '`, which matched those
     internal branches; the SECOND required a `}`/`)` immediately before `:`, which

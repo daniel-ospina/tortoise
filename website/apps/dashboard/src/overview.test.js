@@ -451,11 +451,13 @@ test('#4646 (F): the step announcement lists every label input it re-derives on'
   //
   // ⛔ The CONNECT poll is no longer in this pin (code-review P2, seventh round): it
   // consumes no derivation input at all any more — it runs whenever the PICKER is
-  // mounted and is bounded inside its own effect. Its guard, interval, cleanup and
-  // the BEHAVIOUR of its bound are pinned by `wizardPoll.test.js` on a fake clock
-  // ("≤ N reads, then silence, even when a read hangs"); asserting its source text
-  // here certified the arrangement, not the property, which is how a cap behind an
-  // in-flight guard stayed green.
+  // mounted and its lifetime is bounded by `wizardPoll.js`.
+  // SCOPE, stated exactly (eighth round): `wizardPoll.test.js` pins the SCHEDULE on a
+  // fake clock ("≤ N reads, then silence, even when every read hangs"). The EFFECT's
+  // wiring is deliberately NOT covered — `main.jsx` mounts the whole application at
+  // module scope and cannot be imported by a test, so the call site (`tryStart` →
+  // read → `settle(token)`) is reviewed, not executed. That is the same limit the
+  // rest of this file lives with; do not read these pins as proof of the wiring.
   //
   // #3728: the announcement half used to spell the WHOLE deps list as a regex,
   // and that frozen list WAS the buggy set — a MISSING dep cannot fail a
