@@ -4216,6 +4216,14 @@ def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):
     assert "keep the scope you named" in str(served_conflict), (
         f"a served family lost the second remedy that DOES work for it: "
         f"{served_conflict!r}")
+    # ⛔ AND ITS QUALIFIER IS PINNED (#15583 review round 7, P3 — measured): the
+    # assertion above stopped at the prefix, so reverting the clause that makes the
+    # remedy WORK on a `history` call carrying a `query` stayed GREEN — an unpinned
+    # claim beside a pinned one, which is the defect the literal label pin exists for.
+    assert "(with `query` and any ranking knob removed)" in str(served_conflict), (
+        f"the remedy stops at 'keep the scope you named' without naming what must go "
+        f"with it, so it sends the caller to a call the same read refuses: "
+        f"{served_conflict!r}")
 
     refused = ms.tortoise_search_knowledge(query=question, entity_type="event",
                                            scope=SCOPE_HISTORY)
