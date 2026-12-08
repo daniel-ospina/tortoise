@@ -1951,7 +1951,13 @@ def test_an_undelivered_timeout_names_the_bound_that_fired_not_the_cap():
     #: `cap`-1e-9 is the floor state in disguise only for a budget AT the cap; the
     #: sub-millisecond budget below drives the `_MIN_TIMEOUT_S` clamp, where the
     #: rendered bound must still be a number (never `0s`, which reads as no bound).
-    for budget in (cap / 2.5, cap - 0.01, cap, 0.0005):
+    #: ⛔ 0.4 / 0.2 are the SUB-SECOND band, and they are here because a single 0.1 s
+    #: display step rendered a real 0.4 s bound as "0.3s" — a 25% understatement of
+    #: the very number the sentence exists to report (#15588). `0.4` is also the
+    #: suite's own `_FAST_HANDSHAKE`, i.e. the band every other case in this file
+    #: drives. The proportional tolerance below is what makes the case falsifiable:
+    #: at 0.4 a 0.1 s step is 25% off, well past the 11% allowed.
+    for budget in (cap / 2.5, cap - 0.01, cap, 0.4, 0.2, 0.0005):
         message = _message(budget)
 
         rendered = re.search(r"bounded at (\d+(?:\.\d+)?)s by this bridge", message)
@@ -1973,8 +1979,10 @@ def test_an_undelivered_timeout_names_the_bound_that_fired_not_the_cap():
         # left" and "the clock is spent" became indistinguishable (#15544 review,
         # round 5).
         # Proportional tolerance: the display step is 0.1 s for seconds-scale bounds
-        # and 0.001 s below 0.1 s, so a fixed tolerance cannot see a sub-0.1 s bound
-        # being clamped to the floor (0.05 s rendered as "0.001s" is off by 80%).
+        # and 0.001 s below one second, so a fixed tolerance cannot see a sub-second
+        # bound being coarsened (0.4 s rendered as "0.3s" is 25% off — #15588) or a
+        # sub-0.1 s bound being clamped to the floor (0.05 s rendered as "0.001s" is
+        # off by 80%).
         expected_bound = min(budget, cap)
         assert abs(float(rendered.group(1)) - expected_bound) <= max(
             0.11 * expected_bound, 0.0015), (
@@ -2054,11 +2062,16 @@ def test_a_READ_timeout_names_the_read_bound_that_fired():
     # ⛔ The sub-cap budgets are BOTH in this loop because the rendered value is
     # floored: a read bound just under the margin (19.96 s) must not render as the
     # margin and contradict the remedy printed beside it (#15544 review, round 2).
+    # 0.4 / 0.2 pin the SUB-SECOND band: a flat 0.1 s display step reported a real
+    # 0.4 s read bound as "0.3s" (#15588), and the tolerance below FAILS at that
+    # error, which is the point of putting the band in the existing fidelity loop.
     for budget, cap_is_binding in (
         (mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT, True),
         (cap - 0.04, False),
         (cap, False),
         (cap / 5, False),
+        (0.4, False),
+        (0.2, False),
         (0.05, False),
     ):
         for response in (_MidStream(), _NoHeaders()):
@@ -2314,6 +2327,169 @@ def test_a_MALFORMED_event_still_counts_as_a_stream_that_sent_something():
     assert mcp_bridge._KEEPALIVES_ONLY not in message, (
         f"the keepalives-only sentence is printed for a stream that carried an event "
         f"payload: {message}")
+
+
+def test_a_MALFORMED_only_stream_still_hits_the_wall_clock():
+    """An unparseable stream must not be the one shape the clock is inert on.
+
+    The loop has three deadline checks and two of them sit on lines that carry NO
+    payload (a keepalive comment, or a blank line with no `data:` pending). The third
+    runs after ingestion — but the `except ValueError` branch `continue`d over it, so a
+    stream whose every event was malformed reached NO check at all. Each malformed line
+    also resets httpx's per-READ bound, so nothing bounded the loop: measured still
+    running at 6 s on a 0.2 s budget, and `forward()` is called from the sequential
+    stdin loop, so one such endpoint stalls the whole bridge session (#15587).
+
+    This stream sends malformed events ONLY — no keepalive, no payload-less blank line —
+    so only the parse-failure path can cut it. ⛔ Bounded in TIME (1 ms/iteration), not
+    by iteration count: a tight loop finishes BEFORE the budget on a fast host and the
+    case then reds for the wrong reason. Verified by mutation (drop the deadline check
+    from the `except ValueError` branch → this case FAILS).
+    """
+    from tortoise import mcp_bridge
+
+    class _MalformedOnly:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            import time
+
+            for _ in range(1_000):
+                yield "data: {not json"
+                yield ""
+                time.sleep(0.001)
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _MalformedOnly()
+
+    budget = 0.3
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+        f"a stream of unparseable events ran past the {budget:g}s budget without being "
+        f"cut by the clock: the parse-failure path skips the only check that can see "
+        f"it, and the loop is unbounded: {message}")
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, (
+        f"a stream that sent malformed payloads is reported as having sent only "
+        f"keepalives: {message}")
+    assert "may still be working" in message, (
+        f"the request WAS delivered, so the message must not read as a failure to "
+        f"deliver: {message}")
+
+
+def test_an_event_that_never_TERMINATES_still_hits_the_wall_clock():
+    """A stream that never closes its event must not be the clock's blind spot.
+
+    The comment on the `data:` branch says the event "is parsed at its closing blank
+    line, which is reached before any check below" — an assumption, not a law. With a
+    payload open and no terminator arriving, none of the three checks was reachable:
+    this branch skipped them, the next needs a payload-less line, and the third needs a
+    completed event. So the clock was inert and `data` grew without bound (measured:
+    2 000 data lines, returned after 2.18 s on a 0.3 s budget, reported as "no JSON-RPC
+    reply"). A second data line past the deadline now proves no terminator came (#15587).
+
+    ⛔ The deferral is worth exactly one line: a stream whose single data line lands past
+    the deadline still gets its blank line and its reply, which is why the assert below
+    is on `_EVENTS_WITHOUT_A_REPLY` rather than on an early cut.
+    """
+    from tortoise import mcp_bridge
+
+    class _Unterminated:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            import time
+
+            for _ in range(1_000):
+                yield "data: {not json"
+                time.sleep(0.001)
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _Unterminated()
+
+    budget = 0.3
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+        f"a stream of unterminated data lines ran past the {budget:g}s budget without "
+        f"being cut by the clock — every payload-carrying line skips the checks, and a "
+        f"server that never writes a blank line hangs the session: {message}")
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, (
+        f"a stream that sent payloads is reported as having sent only keepalives: "
+        f"{message}")
+
+
+def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
+    """The one-line deferral granted to a `data:` line must be real.
+
+    The clock check on the `data:` branch exists so a stream that never terminates an
+    event cannot run unbounded, and it is guarded by `data and`: the FIRST data line
+    past the deadline is still appended, so its closing blank line arrives, the event is
+    ingested and the reply is relayed. Without that guard the check fires on the first
+    data line and REPLACES a reply the server already sent with a timeout — the exact
+    "fabricate an error for an id the server answered" failure this module refuses
+    elsewhere. Nothing else pins the guard: dropping it leaves the unterminated-stream
+    case green, because an early cut raises the same `_BudgetExpired` clause (#15588
+    round 2). Verified by mutation (drop `data and` -> this case FAILS).
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    budget = 0.2
+
+    class _LateButAnswered:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            # The whole event lands AFTER the deadline: the read was slow, not the
+            # server absent. Both lines still arrive inside the httpx read bound.
+            time.sleep(budget + 0.05)
+            yield 'data: {"jsonrpc": "2.0", "id": 12, "result": {"ok": true}}'
+            yield ""
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _LateButAnswered()
+
+    frames = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+
+    assert [frame.get("id") for frame in frames] == [12], (
+        f"the reply was replaced by a fabricated error, or the frame set changed: "
+        f"{frames}")
+    assert "result" in frames[0] and "error" not in frames[0], (
+        f"a reply that arrived in one `data:` line just past the {budget:g}s deadline "
+        f"was thrown away for a timeout: the `data and` guard on the clock check is "
+        f"what stops that: {frames}")
 
 
 def test_a_BATCH_answered_in_part_never_denies_the_answer_it_relays():

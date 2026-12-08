@@ -381,22 +381,27 @@ def _bound_shown(bound: float, cap: float) -> float:
     cap"), or, worse, a bound just under the cap (9.999 s, i.e. the obvious way to
     configure "10 s") gets classified as cap-bound and is told the knob cannot raise
     a bound the knob does raise (#15544 review, round 2). So round DOWN below the
-    cap, and print the cap exactly when the cap is what bound it. The floor keeps
-    `math.floor` from rendering a sub-100 ms bound as "0s" — a value an operator
-    reads as a missing bound, in exactly the state a spent redirect hop produces
-    (`remaining` clamps at `_MIN_TIMEOUT_S`).
+    cap, and print the cap exactly when the cap is what bound it. The millisecond
+    step and the `_MIN_TIMEOUT_S` clamp below keep a spent redirect hop's remainder
+    — `remaining`, which clamps at `_MIN_TIMEOUT_S` — from rendering as "0s", a
+    value an operator reads as a missing bound.
+
+    ⛔ THE DISPLAY STEP IS NOT ONE VALUE. A tenth of a second is a fine step for a
+    bound of seconds and a 50%-error for a bound of tenths: `0.39997` — what a real
+    0.4 s handshake leg leaves, and the suite's own fast configuration — printed as
+    "0.3s", i.e. a bound httpx was never handed, in the one sentence whose whole job
+    is to name the bound that fired (#15588). Below a second the step is a
+    millisecond. Both steps FLOOR, so neither can render onto the cap.
     """
     if bound >= cap:
         return cap
-    floored = math.floor(bound * 10) / 10
-    if floored > 0:
-        return floored
-    # Sub-100 ms: keep three decimals, so 0.0499 s prints as "0.05" and only a bound
-    # that really reached the floor prints "0.001". Clamping the display to the floor
-    # made "0.09 s of clock left" and "the clock is spent" INDISTINGUISHABLE, and told
-    # an operator the floor had been hit for a bound 50–90x larger than it (#15544
-    # review, round 5).
-    return max(round(bound, 3), _MIN_TIMEOUT_S)
+    if bound >= 1.0:
+        return math.floor(bound * 10) / 10
+    # Sub-second: milliseconds, floored for the same reason as above (rounding UP
+    # could put a bound a hair under the cap onto the cap). `_MIN_TIMEOUT_S` keeps
+    # sub-millisecond remainders printable: a spent hop's 0.0005 s renders "0.001"
+    # and never "0s", which reads as no bound at all (#15544 review, round 5).
+    return max(math.floor(bound * 1000) / 1000, _MIN_TIMEOUT_S)
 
 
 def _phase_timeout(remaining: float, silence_cap: float | None = None) -> httpx.Timeout:
@@ -852,10 +857,11 @@ def _response_messages(
     28 s. A keepalive is not progress, so each leg carries a clock.
 
     Two rules keep the clock from destroying work it should deliver: a `data:`
-    line never triggers it (the event is parsed at its closing blank line, so a
-    reply that arrived in hand is returned rather than replaced by a timeout), and
-    what was already collected travels out on `_BudgetExpired`, so a timeout
-    answers only the ids the server did NOT answer.
+    line never triggers it ON ITS OWN — the event is parsed at its closing blank
+    line, so a reply that arrived in hand is returned rather than replaced by a
+    timeout, and a first data line past the deadline is still granted that
+    terminator — and what was already collected travels out on `_BudgetExpired`,
+    so a timeout answers only the ids the server did NOT answer.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -904,11 +910,26 @@ def _response_messages(
         for line in response.iter_lines():
             if line.strip():
                 if line.startswith("data:"):
-                    # A DATA line is never a deadline trigger: it may be the answer
-                    # itself, and discarding a reply that arrived in hand only to
-                    # report "the endpoint did not answer" is the worse error. The
+                    # A DATA line is not a deadline trigger on its own: it may be the
+                    # answer itself, and discarding a reply that arrived in hand only
+                    # to report "the endpoint did not answer" is the worse error. The
                     # event is parsed at its closing blank line, which is reached
                     # before any check below.
+                    #
+                    # ⛔ "PARSED at its closing blank line" is an assumption, and a
+                    # stream that never writes one used to break it: with a payload
+                    # already open and no terminator, NONE of the three checks below
+                    # was reachable (this branch skipped them, the next one needs a
+                    # payload-less line, the third a completed event) — so the clock
+                    # was inert AND `data` grew without bound (measured: 2000 data
+                    # lines, 2.18 s on a 0.3 s budget, answered as "no reply"). A
+                    # SECOND data line past the deadline proves no terminator
+                    # arrived, so the deferral is worth exactly one line: the first
+                    # data line past the deadline still gets to complete (#15587).
+                    if (data and deadline is not None
+                            and time.monotonic() > deadline):
+                        raise _BudgetExpired(
+                            messages, _silence_detail(events)) from None
                     data.append(line[len("data:"):].lstrip())
                     events += 1
                 elif deadline is not None and time.monotonic() > deadline:
@@ -942,6 +963,20 @@ def _response_messages(
             except ValueError:
                 _log(f"ignoring non-JSON event-stream payload: "
                      f"{redact(chunk, sent.key)[:120]}")
+                # ⛔ The clock is evaluated on THIS path too (#15587). This `continue`
+                # used to jump over the post-ingestion check below, and the two other
+                # checks sit on lines that carry NO payload — so a stream whose every
+                # event was unparseable reached NO wall-clock check at all, and each
+                # malformed line reset httpx's per-read bound: the loop ran unbounded
+                # (measured still running at 6 s on a 0.2 s budget). A parse failure is
+                # still traffic the stream SENT, so it is one more reason to look at
+                # the clock, never a reason to skip it.
+                if deadline is not None and time.monotonic() > deadline:
+                    # `from None`: the parse failure is handled (it is logged above)
+                    # and is not the CAUSE of the expiry — chaining it would hang a
+                    # "invalid JSON" traceback off a wall-clock timeout.
+                    raise _BudgetExpired(
+                        messages, _silence_detail(events)) from None
                 continue
             # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply
             # arrives as a list in ONE event, while the non-SSE path above already
