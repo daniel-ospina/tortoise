@@ -15,10 +15,11 @@ WHAT IT EXECUTES (never a source scan):
    top-of-stack click lands on (``document.elementFromPoint``), which is the
    #3781 overlay class a source scan cannot see.
 2. ``test_no_surface_claims_a_connection_before_the_server_observed_one`` —
-   the REAL built dashboard in a real browser, walked to the wizard's final
-   screen with the server projection recording NO ``harness-connected`` edge.
-   The screen must state the observed negative, and the instrument's ``judge``
-   must pass.
+   the REAL built dashboard in a real browser, walked with the server projection
+   recording NO ``harness-connected`` edge. DECISION 12 moved the statement: the
+   harness step's status strip must carry the per-harness negative, the wizard's
+   final screen must add NO claim of its own, and the instrument's ``judge`` must
+   pass with ``expected_surface=False``.
 3. ``test_reentry_card_never_claims_a_connection_before_the_first_memory`` —
    the pre-first-point surface a brand-new user actually sees (no Overview
    grid yet) makes no connection claim.

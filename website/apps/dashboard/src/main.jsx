@@ -6715,7 +6715,16 @@ function claimIntentInFlight() {
     // justify a blocking error is gone.
     await refreshOnboarding().catch(() => {})
     setWizardConnectBusy(false)
-    const selected = wizardHarnesses
+    // ⛔ #14907 wave 3 (code-review P2): only an arm that RENDERS the picker may
+    // name a harness. The fork answer is changeable while setup is open and
+    // `wizardHarnesses` is never cleared, so a tick made on the self arm survives
+    // into the build and mint-cap arms — where the page shows no picker and no
+    // harness at all — and the warning would say "We haven't seen Claude Code call
+    // Tortoise yet" with the harness-setup diagnosis prompt (server entry, key,
+    // restart), none of which a curl/SDK step has. Same defect class this file
+    // names elsewhere: "names a harness the branch never offered".
+    const pickerOnScreen = !isBuildFork && !capNotice
+    const selected = pickerOnScreen ? wizardHarnesses : []
     // The projection the refresh ABOVE applied, not the one this closure closed
     // over — see `onboardingLatestRef`.
     const latest = onboardingLatestRef.current || onboarding
@@ -10126,13 +10135,25 @@ function claimIntentInFlight() {
   // connect step exposes it behind "I already have a key — paste it instead"
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
+  //
+  // ⛔ #14907 wave 3 (code-review P2): this row is rendered PER GROUP, so with
+  // two keyed harnesses ticked it appears twice — the same `wizardShowPaste` flag
+  // opens both, and `id="wizard-paste-row"` is then duplicated (invalid HTML;
+  // `aria-controls` resolves to the first). Two fixes, both scoped so the row
+  // stays where the design puts it: Enter is resolved against THIS row
+  // (`currentTarget.parentElement`), never a document-wide `[data-paste-use]`,
+  // so it cannot click the other group's button. The duplicated ID and the
+  // doubled form are the residual — the real fix is a decision about whether the
+  // Organization-wide key is a per-group BLOCK at all (the same question block 4
+  // answers with `recordingBlockLeaf`), so it is recorded on #14907 rather than
+  // invented here.
   const wizardPasteRow = (
     <>
       <div id="wizard-paste-row" style={{ marginTop: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
         <input type="password" aria-label="Paste an API key" placeholder="Paste an API key (tt_…)"
           value={wizardDurablePaste}
           onChange={(e) => { setWizardDurablePaste(e.target.value); setWizardDurableError('') }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && wizardDurablePaste.trim()) { e.preventDefault(); document.querySelector('[data-paste-use]')?.click() } }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && wizardDurablePaste.trim()) { e.preventDefault(); e.currentTarget.parentElement.querySelector('[data-paste-use]')?.click() } }}
           style={{ flex: 1, minWidth: 0, padding: '0.5rem 0.65rem', background: 'var(--surface,#0d1a2d)', border: '1px solid var(--border,#1e293b)', borderRadius: 8, fontSize: 13, color: 'inherit' }} />
         <button data-paste-use type="button" className="ghost" disabled={!wizardDurablePaste.trim()}
           onClick={() => {

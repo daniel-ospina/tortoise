@@ -127,6 +127,11 @@ const DEP_NAMES = [
   'wizardHarnesses', 'onboarding', 'onboardingLatestRef',
   'HARNESS_RECORDER', 'harnessConnectionEvidence', 'harnessDisplayName',
   'setWizardAdvanceWarn',
+  // #14907 wave 3 (code-review P2): the warning may only name a harness on an arm
+  // that RENDERS the picker. The fork answer is changeable while setup is open, so
+  // a tick made on the self arm survives into the build and mint-cap arms; these
+  // two deps are what the handler reads to tell whether the picker is on screen.
+  'isBuildFork', 'capNotice',
 ]
 
 const SERVER_PAYLOAD = Object.freeze({
@@ -200,6 +205,8 @@ function environment(overrides = {}) {
     wizardHarnesses: ['claude'],
     onboarding: null,
     onboardingLatestRef: { current: null },
+    isBuildFork: false,
+    capNotice: '',
     HARNESS_RECORDER: { claude: 'claude', codex: 'codex', codexDesktop: 'codex', cursor: 'cursor', pi: 'pi' },
     harnessConnectionEvidence: () => true,
     harnessDisplayName: (h) => ({ claude: 'Claude Code', 'claude-web': 'Claude Web' }[h] || h),
@@ -464,6 +471,25 @@ test('#14907 w3: the decision reads the projection the refresh APPLIED, never th
   assert.equal(env.warnCalls.length, 1,
     'the applied projection is the one that decides — it is what the server just served')
   assert.deepEqual(env.stepCalls, [], 'and the stale closure does not advance the user')
+})
+
+test('#14907 w3: a stale tick on an arm that shows no picker is never warned about', async () => {
+  // ⛔ code-review P2: reachable today — tick Claude Code on step 2, press Back,
+  // switch the fork to "build an application on top", Continue: the build arm
+  // renders no picker and no harness, and `wizardHarnesses` is never cleared. The
+  // warning would name Claude Code and hand over the harness-setup diagnosis
+  // prompt (server entry / key / restart), none of which a curl step has.
+  for (const arm of [{ isBuildFork: true }, { capNotice: 'cap' }]) {
+    const env = environment({
+      harnessConnectionEvidence: realEvidence,
+      wizardHarnesses: ['claude'],
+      ...arm,
+    })
+    await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+    assert.deepEqual(env.warnCalls, [],
+      `no warning may name a harness on an arm that shows no picker (${JSON.stringify(arm)})`)
+    assert.deepEqual(env.stepCalls, [3], 'it just advances')
+  }
 })
 
 test('#14907 w3: no projection read means NO warning — advance silently', async () => {
