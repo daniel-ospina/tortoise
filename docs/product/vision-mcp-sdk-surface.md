@@ -127,15 +127,15 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 
 | | |
 |---|---|
-| Registry tools | **109** |
-| Absorbed into the 27 MCP targets | **109** |
+| Registry tools | **110** |
+| Absorbed into the 28 MCP targets | **110** |
 | Absorbed into a builder-only SDK method (not on the MCP) | **0** |
 | Tenancy (SDK/REST only) | **0** |
 | Retired | **0** |
-| MCP target tools | **27** |
+| MCP target tools | **28** |
 
-**The four bucket rows sum to 109.** (The last row is the target *surface*, not a bucket —
-27 targets received those 109 absorbed tools many-to-one, so it is not part of the sum.)
+**The four bucket rows sum to 110.** (The last row is the target *surface*, not a bucket —
+28 targets received those 110 absorbed tools many-to-one, so it is not part of the sum.)
 
 > ✅ **These bucket rows are the GENERATED split, not a hand cut.** They are read out of
 > `docs/product/bridge-table.md`'s headline by
