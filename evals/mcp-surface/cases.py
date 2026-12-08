@@ -22,6 +22,19 @@ reachable on a fresh graph (see `ARM_GAPS` in `tests/test_13036_capstone_v2.py`)
 
 CASES = [
     {
+        "tool": "tortoise_choices",
+        "args": {"operation": "add", "word": "competesWith", "members": ["@claim@"]},
+        "expect": {
+            "ok": False,
+            "receipt": "journal unavailable: this build cannot record the set's "
+                       "membership \u2014 no event log is armed, so nothing could "
+                       "survive a rebuild \u2014 arm the event log "
+                       "(`TORTOISE_EVENT_LOG_BASE_DIR`) or use a hosted graph, "
+                       "then retry",
+        },
+        "why": "§6.4/§9 `journal-less build`: this fixture's org SDK has NO event log armed, so the door REFUSES instead of writing a set that could not survive a rebuild — the third part names both remedies (arm `TORTOISE_EVENT_LOG_BASE_DIR`, or use a hosted graph). The success arm (`set created`) is not reachable on this seed for that reason, and is covered by `tests/test_15195_choice_sets.py` against a private lane whose SDK carries an event log (ARM_GAPS shape).",
+    },
+    {
         "tool": "tortoise_approve_merge",
         "args": {"candidate_id": "@claim@", "action": "reject"},
         "expect": {"error": "Point '@claim@' is not a dedup/temporal candidate"},
