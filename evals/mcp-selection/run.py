@@ -514,15 +514,23 @@ def main() -> int:
     if args.check:
         # The variant's REACH is printed beside the pass, so a reader can see how much of the
         # surface the long↔short comparison still covers instead of inferring it from a pass.
+        # ⛔ It is the PROVISIONAL projection's reach, and it says so: with `--short-file` the
+        # arm the run will use is the authored one, which this check never sees (it returns
+        # before the file is loaded), so printing the projection's numbers there would answer
+        # a question the reader did not ask (#15595 review).
         moved, manuals, moved_long, moved_short = _variant_reach()
         corpus_pairs = build_catalogue("long", False, {})
         corpus = sum(len(d) for _, d in corpus_pairs)
+        reach = (
+            f"the built-in projection moves {len(moved)}/{len(corpus_pairs)} doors "
+            f"({moved_short}/{moved_long} chars where it moves, "
+            f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
+            f"{corpus}-char corpus), {len(manuals)} door(s) carrying a ⛔ manual"
+            if args.short_file is None else
+            "`--short-file` replaces the projection, so this check reports no reach for it "
+            "(the projection's arms above are not the arm this run uses)")
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
-              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; "
-              f"the short variant moves {len(moved)}/{len(corpus_pairs)} doors "
-              f"({moved_short}/{moved_long} chars where it moves, "
-              f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
-              f"{corpus}-char corpus), {len(manuals)} door(s) carrying a ⛔ manual")
+              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
         return 0
     try:
         short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}

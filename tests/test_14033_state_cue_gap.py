@@ -305,6 +305,7 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     _arm = TortoiseSDK.__new__(TortoiseSDK)
     _arm._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     _arm.search_knowledge("what ended", mode="hybrid", include_retracted=True)
+    assert landed, "the hybrid arm was never called"
     assert landed[0].get("include_terminal") is True, (
         "`search_knowledge`'s hybrid arm no longer forwards `include_retracted` as "
         "`include_terminal`, so the note's claim that it silences the state route is "
@@ -2859,6 +2860,7 @@ def test_history_reaches_the_ended_population():
 
     sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_HISTORY)
 
+    assert landed, "the hybrid arm was never called"
     assert landed[0].get("ended_scope") is True, (
         f"scope='history' did not select the ended population "
         f"(ended_scope={landed[0].get('ended_scope')!r}) — the word would be accepted "
@@ -2879,6 +2881,7 @@ def test_all_includes_both():
 
     sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_ALL)
 
+    assert landed, "the hybrid arm was never called"
     assert landed[0].get("include_terminal") is True, (
         f"scope='all' did not include the ended rows "
         f"(include_terminal={landed[0].get('include_terminal')!r})")
@@ -2978,6 +2981,7 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     sdk = TortoiseSDK.__new__(TortoiseSDK)
     sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     sdk.search_knowledge("what ended", mode="hybrid", include_retracted=True)
+    assert landed, "the hybrid arm was never called"
     assert landed[0].get("include_terminal") is True, (
         "`include_retracted=True` no longer forwards as `include_terminal`, so it is "
         "not the same read as scope='all'")

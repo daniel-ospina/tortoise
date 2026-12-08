@@ -241,3 +241,47 @@ def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     assert prose["hits"] == as_obj["hits"] == 1, "the door was not credited in both shapes"
     assert prose["arg_hits"] == 0, f"a prose `args` echo was credited as an argument hit: {prose}"
     assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"
+
+
+def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
+    """The non-vacuity arms are PINNED, not merely observed green (#15595 review P2).
+
+    `check()` returning `[]` on today's tree proves the guard PASSES. It does not prove the
+    guard can FAIL, and the two new arms are both reachable only through `shorten()`'s
+    behaviour — so deleting an arm, or deriving the manual set from the SHORTENED text (which
+    makes the "left the manual in place" set permanently empty), would leave this whole file
+    green. That is the "an instrument that cannot report a miss is not a measurement" rule
+    this file already applies to `--batch` and `arg_hits`, so it is applied here too.
+
+    ⛔ Driven by mutating `run.shorten`, never the shipped descriptions: the point is the
+    GUARD's reachability, and mutating product text to prove it would red the table itself.
+    """
+    # 1. A projection that cuts NOTHING. Both arms must fire — and they are separate claims:
+    #    "no door moved" and "a door carrying a ⛔ manual was not moved".
+    ident = _module()
+    monkeypatch.setattr(ident, "shorten", lambda d: d.strip())
+    bad = ident.check()
+    assert any("removes nothing from any door" in b for b in bad), bad
+    assert any("left the ⛔ manual in place" in b for b in bad), bad
+
+    # 2. The manual arm must fire ALONE when a ⛔-bearing door stops being cut while other
+    #    doors still move. This is the case a corpus-level ratio cannot see — the other doors
+    #    carry the number — so it has to be proven independently reachable.
+    one_manual = _module()
+    manual_text = next(d for d in one_manual.live_descriptions().values()
+                       if one_manual._MANUAL.search(d))
+    real = one_manual.shorten
+    monkeypatch.setattr(
+        one_manual, "shorten",
+        lambda d, _real=real, _manual=manual_text: d.strip() if d == _manual else _real(d))
+    bad_one = one_manual.check()
+    assert any("left the ⛔ manual in place" in b for b in bad_one), bad_one
+    assert not any("removes nothing from any door" in b for b in bad_one), (
+        f"the manual arm did not isolate — the empty-`moved` arm fired too: {bad_one}")
+
+    # 3. Doors that move, but barely: the SAME 95% materiality bound must still bite, so a
+    #    projection cannot pass by shaving one character off every door.
+    shave = _module()
+    monkeypatch.setattr(shave, "shorten", lambda d: d.strip()[:-1])
+    bad_shave = shave.check()
+    assert any("barely shrinks the doors it treats" in b for b in bad_shave), bad_shave
