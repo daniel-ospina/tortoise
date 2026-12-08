@@ -4363,7 +4363,12 @@ class TestSessionList:
         # here" from a claim into a fact — a column ADDED to either handler
         # (the likely drift direction) reddens these lines.
         assert set(read) == set(detail) == set(SESSION_READ_FIELDS) | {
-            "actor_display", "turn_points", "extracted_points", "source"}
+            "actor_display", "turn_points", "extracted_points", "source",
+            # #15541: the capture diagnostic is DETAIL-only — served by the
+            # hosted by-id handler AND by the SDK read that mirrors it, and
+            # deliberately NOT by the list (`served`, asserted without it on the
+            # next line). It is in this union because both detail doors carry it.
+            "capture_diagnostics"}
         assert set(served) == set(SESSION_READ_FIELDS) | {"actor_display"}
         for field in SESSION_READ_FIELDS:
             # #3555: `extracted` is compared on ALL THREE surfaces now. It was
