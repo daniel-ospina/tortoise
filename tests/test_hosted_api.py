@@ -6481,6 +6481,30 @@ class TestBackupEndpoints:
         assert "R2_ACCOUNT_ID" in r.json()["detail"], r.text
         assert "err_" not in r.json()["detail"], r.text
 
+        # The THIRD population (review round 6 P1): `create_backup` raises
+        # `BackupVerificationError` — a plain `RuntimeError`, from
+        # `backup_ledger` — whose coverage text names the OBJECT KEYS it failed
+        # on. A relay arm that merely trusted "RuntimeError from our own layer
+        # is curated" echoed `backups/<org>/<graph>/…/dump.enc` straight back to
+        # the tenant, so the ledger fault gets its own arm and this row pins it.
+        from tortoise.backup_ledger import BackupVerificationError
+
+        def _ledger_fault(*_args, **_kwargs):
+            raise BackupVerificationError(
+                "backup team-001/default/20260101T000000Z_aaaa: destination "
+                "contradicts the ledger — coverage=failed; "
+                "objects=backups/team-001/default/20260101T000000Z_aaaa/dump.enc"
+                ":unreadable, backups/team-001/default/20260101T000000Z_aaaa/"
+                "ledger.json:unreadable. Uploaded objects rolled back.")
+
+        monkeypatch.setattr(_ha, "create_backup", _ledger_fault)
+        r = pro_client.post("/backups")
+        assert r.status_code == 503, r.text
+        ledger_detail = r.json()["detail"]
+        assert "backups/team-001" not in ledger_detail, ledger_detail
+        assert "dump.enc" not in ledger_detail, ledger_detail
+        assert re.search(r"err_[0-9a-f]{12}", ledger_detail), ledger_detail
+
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
         # pydantic v2 renders WITH the submitted value — on that route, the

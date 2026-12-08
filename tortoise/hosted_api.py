@@ -86,6 +86,9 @@ from tortoise.auth import (
     last_used_due,
     release_last_used,
 )
+from tortoise.backup_ledger import (  # #15356: a RuntimeError whose TEXT names object keys
+    BackupVerificationError,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -52498,9 +52501,30 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
             status_code=503,
             detail=(f"Backup failed ({ref}). Quote the reference if you "
                     "report this.")) from None
+    except BackupVerificationError as e:
+        # #15356 review P1: the ledger's coverage text names the OBJECT KEYS it
+        # failed on (`objects=backups/<org>/<graph>/…:unreadable`), so it
+        # describes our storage layout exactly like `StorageUnavailable` does —
+        # it must be logged, never echoed. Different module's fault, so a
+        # different arm; the RELAY below cannot be widened without re-opening
+        # this leak.
+        ref = _error_ref()
+        _logger.error(
+            "backup ledger verification failed: team=%s ref=%s error=%s",
+            org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     except RuntimeError as e:
-        # #15356 review P1: CURATED by our own layer (a missing `R2_*` / bad
-        # `TORTOISE_BACKUP_STORAGE`) — relayed, never genericised.
+        # #15356 review P1: NOT everything that reaches this arm is curated — the
+        # population spans `hosted_backup`'s own config text (a missing `R2_*` /
+        # bad `TORTOISE_BACKUP_STORAGE`), the restore STATE statements, and
+        # `RestoreCopyTimeoutError`. It is relayed because those name env var
+        # NAMES and graph names — never a bucket, an object key or a foreign
+        # fault's text. The ledger's coverage text (which DOES name object keys)
+        # is carved out above; a new `RuntimeError` subclass that describes our
+        # storage layout belongs in its own arm, not here.
         _logger.error("backup unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
@@ -52652,6 +52676,10 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
             # config are the customer's only remedy, so they are RELAYED. The
             # foreign text that used to ride along with them is no longer
             # interpolated (see `hosted_backup.py`'s swap arms).
+            # ⚠️ Deliberately NO `err_` reference here: these carry no foreign
+            # fault to correlate server-side, so a ref would point at nothing.
+            # That asymmetry with the arms above is intentional — do not
+            # "fix" it by genericising the operator's only remedy.
             _logger.error("restore unavailable (state): team=%s error=%s",
                           org_id, e, exc_info=True)
             raise HTTPException(
