@@ -52098,7 +52098,16 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"List rejected: {e}")  # noqa: B904
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup storage unavailable: {e}")  # noqa: B904
+        # #15356: `R2Storage` RE-RAISES a boto fault as `RuntimeError` with the
+        # key/prefix inside the message (`R2 list failed for backups/<org>/: …`),
+        # so this arm — not the generic one — is the production-reachable echo.
+        ref = _error_ref()
+        _logger.error("backup list failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup storage unavailable ({ref}). Quote the reference "
+                    "if you report this.")) from None
 
 
 def _registry_sdk() -> TortoiseSDK:
@@ -52454,7 +52463,15 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Backup rejected: {e}")  # noqa: B904
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup failed: {e}")  # noqa: B904
+        # #15356: the storage layer wraps a boto fault as `RuntimeError` with
+        # the object key inside it (`R2 upload failed for backups/<org>/…: …`).
+        ref = _error_ref()
+        _logger.error("backup failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     except Exception as e:
         ref = _error_ref()
         _logger.exception("backup failed for team %s ref=%s error=%s",
@@ -52587,7 +52604,15 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=400, detail=f"Restore rejected: {e}")  # noqa: B904
         except RuntimeError as e:
-            raise HTTPException(status_code=503, detail=f"Restore failed: {e}")  # noqa: B904
+            # #15356: `R2 download failed for {key}: …` arrives here — the
+            # bucket/key must be logged, never echoed.
+            ref = _error_ref()
+            _logger.error("restore failed (storage): team=%s ref=%s error=%s",
+                          org_id, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         except Exception as e:
             ref = _error_ref()
             _logger.exception("restore failed for team %s ref=%s error=%s",

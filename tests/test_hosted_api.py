@@ -6438,17 +6438,22 @@ class TestBackupEndpoints:
         """
         from tortoise import hosted_api as _ha
 
-        leaked = ("An error occurred (NoSuchBucket) when calling the HeadObject "
-                  "operation: s3://acme-prod-backups/team-001/dump.enc "
+        # The shape the seam ACTUALLY produces: `R2Storage` re-raises a boto
+        # fault as `RuntimeError` with the object key inside the message, so
+        # injecting an OSError here would exercise an arm a storage failure
+        # never reaches (review round 2 on #15356).
+        leaked = ("R2 upload failed for backups/team-001/20260101T000000Z_aaaa"
+                  "/dump.enc: An error occurred (AccessDenied) when calling "
+                  "the PutObject operation: s3://acme-prod-backups, "
                   "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE")
 
         def _storage_fault(*_args, **_kwargs):
-            raise OSError(leaked)
+            raise RuntimeError(leaked)
 
         monkeypatch.setattr(_ha, "create_backup", _storage_fault)
         with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
             r = pro_client.post("/backups")
-        assert r.status_code == 500, r.text
+        assert r.status_code == 503, r.text
         detail = r.json()["detail"]
         for marker in ("acme-prod-backups", "s3://", "AKIAIOSFODNN7EXAMPLE"):
             assert marker not in detail, detail
