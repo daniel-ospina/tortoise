@@ -886,7 +886,7 @@ _DRIVEN_BY_TEST = (
     "tortoise_manage_source_trust", "tortoise_register_source",
     "tortoise_poll_events", "tortoise_diary_read", "tortoise_search_sessions",
     "tortoise_suggest_entry_points", "tortoise_write_question",
-    "tortoise_record_decision", "tortoise_link_entities", "tortoise_choices",
+    "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
     # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164 / #15367): the
     # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
