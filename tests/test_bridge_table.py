@@ -320,10 +320,22 @@ def test_c1_blockers_are_exactly_the_targets_without_a_method() -> None:
     # suite stayed green. The independent oracle is the two docs that state the
     # same design fact.
     from tools.bridge_table import MCP_BACKING as _backing
-    assert _backing == {"graph_set_recording": "update_memory_graph"}, (
+    # Exact equality is kept ON PURPOSE: a THIRD override arriving without a doc would
+    # still red here. What changed is that a SECOND one is now recorded and authorised —
+    # the 2026-12-07 amendment's `choices` door is served by the SDK's PRIVATE
+    # `_choice_set_write` seam (tortoise/mcp_server.py:8210 dispatches to it), and
+    # docs/product/beta-sdk-surface.md's "MCP-only addition (no SDK twin)" table states
+    # exactly that. An explicit, documented addition is not the silent mutation this pin
+    # exists to stop.
+    assert _backing == {
+        "graph_set_recording": "update_memory_graph",
+        "choices": "_choice_set_write",
+    }, (
         f"MCP_BACKING is {_backing!r}; docs/product/beta-sdk-surface.md row 30 and "
-        "docs/product/canonical-mcp-tools.md:137 both state the override folds into "
-        "`update_memory_graph`"
+        "docs/product/canonical-mcp-tools.md:137 both state the `graph_set_recording` "
+        "override folds into `update_memory_graph`, and the 2026-12-07 amendment's "
+        "`choices` row (beta-sdk-surface.md's MCP-only addition table) states that door "
+        "is served by the private `_choice_set_write` seam"
     )
 
     expected = {t for t in targets if t not in defs}

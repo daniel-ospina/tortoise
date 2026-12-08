@@ -5690,7 +5690,14 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
     # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
     # 28 − 1 = the approved 27.
-    assert live["mcp"] == manifest["counts"]["tools"] == 27
+    # ⛔ #15540 (owner-approved, amendment recorded in docs/product/canonical-mcp-tools.md
+    # "Amended 2026-12-07"): the target moved BACK 27 -> 28. `tortoise_choices` is the ONE
+    # write door for the #15195 choice-set primitive, approved as a 28th target rather than
+    # an arm of an existing door (the amendment records why `link_entities` and
+    # `write_question` were both rejected as homes). So the pins below are 28, NOT a
+    # regression: the 27 was the PREVIOUS approval, and the previous approval has been
+    # superseded by a later one. Do not "fix" a red here by lowering the surface.
+    assert live["mcp"] == manifest["counts"]["tools"] == 28
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
@@ -5756,7 +5763,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(27, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
+    "not red". `(28, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:
@@ -5769,16 +5776,18 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     tc = _load_target_check()
     live = tc.live_surface()
     targets = tc.read_targets()
-    assert (targets["mcp"], targets["sdk"]) == (27, 40), (
-        "#3540 ruling B added the consolidated source-management tool: 26 -> 27")
+    assert (targets["mcp"], targets["sdk"]) == (28, 40), (
+        "#3540 ruling B added the consolidated source-management tool: 26 -> 27; the "
+        "2026-12-07 amendment approved the `choices` door: 27 -> 28")
     # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
     # equality on the REAL instrument rather than an inequality pinning a RED. It still
     # reds on drift in either direction, which is what keeps the migration from silently
     # reopening.
-    assert (live["mcp"], live["sdk_declared"]) == (27, 40), (
+    assert (live["mcp"], live["sdk_declared"]) == (28, 40), (
         f"the live surface is {live['mcp']} MCP / {live['sdk_declared']} SDK, not the "
-        "approved 27 / 40 — the target was reached in #14919, so a move away from it is "
-        "either a surface change that needs Daniel's approval, or a drift this pins")
+        "approved 28 / 40 — #14919 reached 27 and the 2026-12-07 amendment approved the "
+        "`choices` door at 28, so a move away from it is either a surface change that "
+        "needs Daniel's approval, or a drift this pins")
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
     assert rc == 0, out

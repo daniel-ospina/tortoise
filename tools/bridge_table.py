@@ -92,6 +92,16 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # Amended 2026-12-07 (owner ruling, relayed in PR #15519; the door itself
+    # landed in #15540): the ONE write door for the choice-set primitive of
+    # #15195, so the target grows 27 -> 28. It is a TARGET NAME, not an arm of
+    # an existing door, and the approval records why: overloading
+    # `link_entities` was rejected on the recorded #4282 shape (one door per
+    # question) and `write_question` keeps its own meaning (IMPL support edges)
+    # — the door's own description names both refusals. Its `MCP_BACKING` entry
+    # below is what makes its existence checkable: the door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam, so no 40th public method exists.
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -284,6 +294,11 @@ DESTINATION = {
     # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
+    # Amended 2026-12-07 (`docs/product/canonical-mcp-tools.md`): the approved
+    # 28th target door. It is its OWN destination — a live target, neither a
+    # retirement nor a forward-shim — following the same rule as every other
+    # container row above (`tortoise_write_question` -> `write_question`).
+    "tortoise_choices": "choices",
 }
 
 # Namespaces whose suffix must be a real method name. `tenancy:` = the tenancy block
@@ -296,7 +311,15 @@ NAMESPACES = ("tenancy:", "sdk:")
 # DELETES — reporting the target as implemented when the method is going away.
 # The override folds into `update_memory_graph`, so that is what the tool will
 # call, and that is what must exist for the target to be implementable.
-MCP_BACKING = {"graph_set_recording": "update_memory_graph"}
+MCP_BACKING = {
+    "graph_set_recording": "update_memory_graph",
+    # The 28th door (2026-12-07 amendment, landed in #15540) is served by the
+    # SDK's PRIVATE `_choice_set_write` seam (tortoise/mcp_server.py:8210), so
+    # the target's backing method has a different name — the same shape as the
+    # row above. Without this row Part C1 would report a FALSE finding ("no
+    # `def` on TortoiseSDK") against a door that is implemented.
+    "choices": "_choice_set_write",
+}
 
 # C1's one Finding column. A single constant so a test can pin the whole
 # section by equality: the section is headed "target tools with NO method",

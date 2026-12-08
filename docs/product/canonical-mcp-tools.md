@@ -78,7 +78,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count is 27** (it was 26), because the two retired
+moves the other way: the **MCP target count became 27** (from 26), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -801,5 +801,11 @@ door is served by the SDK's private `_choice_set_write` seam, so no 40th public 
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
 change that lands the door, with the reason recorded in the manifest, because a re-cut cannot raise
 that pin silently.
+
+**The MCP target count is 28** as of this amendment. The 27s earlier in this document are the
+HISTORICAL record of how the target got here (#14919 took it 28 → 27 by archiving
+`tortoise_ingest` after building its destination; this amendment puts an approved 28th door back),
+not a present-tense statement — and `tools/surface-target-check.py` reads the present tense only,
+which is why it parses the line above and not those.
 `approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
 records the amendment.

@@ -128,7 +128,7 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **110** today. **MCP: 27 tools** (26 at the 2026-09-21 ruling; 27 since #3540) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **110** today. **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since the 2026-12-07 amendment that approved the `choices` door) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
@@ -237,6 +237,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
+| `choices` | owner ruling 2026-12-07 (relayed in PR #15519; the door itself landed in #15540) — a target with NO public SDK twin: it is served by the private `_choice_set_write` seam, so no 40th public method was minted |
 
 ## Provisioning: primitives, and the credential carries the tenant
 
