@@ -12,10 +12,12 @@ since ruled on (dual track, per-stage attribution, steps 2/3 in scope, and the n
 
 **Two tracks, run cheaply and repeatedly.** A **LongMemEval subset** (10–50 questions) tells us we have not
 broken general long-term memory. A **business operating-model set** — which is what Tortoise is supposed to
-be good at, and which LongMemEval cannot measure — tells us whether the fix works. The cheapest, most
-decisive experiment comes first: **raw pieces for over-cap documents** (arm 1) — map over every piece, so
-an over-cap source stops showing the mapper **nothing at all**. Per the owner's 2026-12-07 ruling (§4.3) this
-is **the candidate fix**, not a curiosity, and **no prompt edit ships before it**.
+be good at, and which LongMemEval cannot measure — tells us whether the fix works. The experiment that comes
+**first** is the one that decides *where the loss is caused*: **raw pieces for over-cap documents** (arm 1) —
+map over every piece, so an over-cap source stops showing the mapper **nothing at all**. It is **not the cheapest
+arm**: §4.2 prices it at ≈7 / ≈62 / ≈11 S2 calls and it is the only arm that *increases* per-document token
+spend substantially. It is first because the owner's 2026-12-07 ruling (§4.3) makes it **the candidate fix** and
+puts **every prompt edit behind it**.
 
 ---
 
@@ -149,8 +151,11 @@ we recover?"* — the upper bound each stage could contribute. Without it, a nul
 distinguish *"the summary lost it"* from *"the mapper dropped what the summary kept"*, which is exactly the
 situation the scope doc was in.
 
-**⚠️ The raw-pieces arm (§6 arm 1) has only two stages.** Attribution must handle a variable stage count,
-and the report must say which shape it measured.
+**⚠️ Every arm has the same three stages — S1, S2, S4.** Under arm 1 the summariser **stays** (§6): the
+narrative is still produced and still reaches the mapper as an orientation layer, so an S1-borne loss can still
+surface as an S2 drop. Attribution must therefore record **S1 survival on arm 1 too**; recording only S2/S4 would
+attribute an S1 loss to the mapping stage — the misattribution §4 exists to prevent, on the one arm where §4.3
+says the summary's contribution is still live. The report must state which stages it actually recorded.
 
 **⚠️ A third deleter exists below S2.** `ANTI_ROUTINE_EXCLUSION` (`extractor_v2.py:439`, rendered into **both**
 S2 and S4) can remove an item the summary kept, and a granularity change does not touch it. The attribution
@@ -315,7 +320,7 @@ a 4.0 pp qualifier-loss gap where the `lost_evidence` gap is 2.2 pp).
 
 ---
 
-## 6. Arms — cheapest and most decisive first
+## 6. Arms — most decisive first, each priced
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
@@ -398,9 +403,12 @@ A quality win there has to be priced.
    only under compact would be reading the renderer, not the content.
 3. **Attribution recorded every run** (§4).
 4. **Cost and latency recorded every run** — `tools/longmem_eval/costing.py`.
-5. **Direction, then confirmation.** A promising arm is confirmed on the larger Track B set and then promoted
+5. **Arm 1 gates the prompt arms.** Per §4.3, **no prompt edit ships before arm 1 has run**: arms 2, 3, 4 and 6
+   are read *against* arm 1's result, not instead of it. A prompt arm that looks good on a tree where the raw is
+   still omitted may be compensating for the omission.
+6. **Direction, then confirmation.** A promising arm is confirmed on the larger Track B set and then promoted
    to Track A. **Promotion rule: a Track B winner that regresses the Track A subset does not ship.**
-6. **Every number reproducible** from a committed command plus its output.
+7. **Every number reproducible** from a committed command plus its output.
 
 ---
 
@@ -421,7 +429,8 @@ A quality win there has to be priced.
 3. **The MDE and tolerances** — set before the first run, not after.
 4. **Whether arm 1 changes the epic — it does.** By the owner's ruling (§4.3) arm 1 is **the candidate fix**: if
    raw reaching the mapper closes the loss, the cheap architectural change dominates every prompt edit, and the
-   prompt arms (2, 6, 7, 8) become a **secondary** optimisation. **No prompt edit ships before arm 1 runs.**
+   prompt arms — **2 (example de-bias), 3 (word swap), 4 (pack durable rule), 6 (keep-side kinds)** — become a
+   **secondary** optimisation. That is the ruling's own enumeration; **no prompt edit ships before arm 1 runs.**
 
    What arm 1 still **cannot** settle is narrower: it does not answer *"is the summariser the loss carrier"*,
    because the raw was already in the prompt in both #7947 arms (corpus under the cap). That question needs
