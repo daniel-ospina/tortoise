@@ -1293,6 +1293,86 @@ class TestWritesAreReadableBack:
         assert status == 200
         assert got.get("id") == new_id, got
 
+    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(
+            self, seeded, tmp_path, monkeypatch):
+        """#15195's 28th door: the receipt AND the browse read carry the set.
+
+        #15571 — the surface grew by this door (#15540, owner-approved) and the
+        V2 accounting row had no payload case for it, which is red on `main` and
+        therefore on every PR (`python-ci-gate` aggregates the matrix).
+
+        Two groups of assertions, because `ok: true` alone would be a status
+        assertion:
+          * the WRITE's receipt names the membership it created (2 members), the
+            WORD and the CHARGE the source bucket permits (hasPart -> impl), and
+            returns the set id;
+          * the READ (`graph_overview(section='choices', read='browse')`) lists a
+            ROW for that set id naming the source and the same member count —
+            i.e. the row is readable back through the door a caller actually uses.
+
+        ⛔ This CASE arms the journal the write requires; without one the door's
+        correct answer is the `journal unavailable` refusal, which asserts nothing
+        about a payload. It is armed here and not in `seeded` on purpose: see the
+        comment on the `setenv` below.
+        """
+        # ── arm the journal FOR THIS CASE ONLY ──────────────────────────────
+        # `tortoise_choices` REFUSES to write a set on a journal-less store by
+        # design (`choice_sets.set_write`: "journal unavailable … so nothing could
+        # survive a rebuild"), so a payload case needs one. It is armed HERE rather
+        # than in `seeded` because that fixture is SHARED — and sharing it cost
+        # exactly this: `tests/test_mcp_surface_eval.py` imports `seeded` and its
+        # `tortoise_choices` row asserts the journal-less REFUSAL
+        # (`evals/mcp-surface/cases.py`). A fixture-wide journal makes that refusal
+        # UNREACHABLE, so the row reds `anchor absent` instead — MEASURED on a
+        # pristine `main` + this PR's previous head, on
+        # `tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states`
+        # (the 28-row table): `1 failed, 27 passed`; and the whole 29-test file
+        # `29 passed` once the arming moved here.
+        #
+        # The MCP door's org SDK resolves its journal PER REQUEST from this variable
+        # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), and the
+        # fixture makes no request of its own (it seeds through the SDK directly), so
+        # setting it here still reaches the SDK this case drives.
+        monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices", {
+            "operation": "add",
+            "word": "hasPart",
+            "source": s["object"],
+            "members": [s["claim"], s["claim2"]],
+        })
+        assert status == 200, out
+        assert out.get("ok") is True, out
+        set_id = out.get("set_id")
+        assert set_id, out
+        receipt = out.get("receipt") or ""
+        # ⛔ ANCHORED, not a bare substring: the row count is the contract, the
+        # wording is not. `_receipt` renders the create clause as
+        # `{members} {_plural(members, 'member')}` (so `2 members` here), and the
+        # leading separator keeps a pluralisation rewording green while a
+        # MISCOUNT reds — a bare `2 member` also matched `12 members` (measured).
+        assert " · 2 member" in receipt, receipt
+        assert "hasPart" in receipt, receipt
+        assert "impl" in receipt, receipt
+
+        status, read = door.call("tortoise_graph_overview",
+                                 {"section": "choices", "read": "browse"})
+        assert status == 200, read
+        # ⛔ THE ROW, not the whole block: the read also appends a summary
+        # trailer (`1 set · 2 members across them`), so asserting the count on
+        # the joined text is satisfied by the trailer alone (measured).
+        row = next((ln for ln in (read.get("lines") or []) if set_id in ln), "")
+        assert row, (set_id, read)
+        assert "Widget" in row, row            # the SOURCE the set was minted from
+        assert "| 2 member" in row, row          # the row's own column separator
+        # ⛔ The WORD and CHARGE must be asserted from the ROW, not from the
+        # receipt: `_receipt` builds that clause from the CALL's locals, so a
+        # receipt-only assertion passes on a write whose stored record carries a
+        # different word (measured: emitting `competesWith` kept the receipt
+        # assertion green). The row is rendered from the fold, so it is the half
+        # that proves the permitted word/charge LANDED.
+        assert "| hasPart | impl |" in row, row
+
     def test_event_write_is_readable_back(self, seeded):
         door, _s, _ = seeded
         status, out = door.call("tortoise_create_entity",

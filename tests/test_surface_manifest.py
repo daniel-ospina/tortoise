@@ -5566,14 +5566,16 @@ def load_approved_tools():
 
     The docs state a COUNT; this is the list it must agree with, so a test can assert the
     identity instead of re-typing the number (the rot that #15540's 28th door exposed).
-    """
-    import importlib.util
 
-    path = ROOT / "tools" / "mcp_surface_approval.py"
-    spec = importlib.util.spec_from_file_location("mcp_surface_approval_for_counts", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.load_approved_tools()
+    Imported as a PACKAGE, the way `tests/test_13036_capstone_v2.py` and
+    `tools/surface_capstone_probe.py` already do. `spec_from_file_location` is this file's
+    convention for HYPHENATED filenames only (`surface-guard.py`,
+    `surface-target-check.py`); a second loader for an importable module would be a
+    mechanism nothing needs, and it would break on the first relative import the tool grows.
+    """
+    from tools.mcp_surface_approval import load_approved_tools as _names
+
+    return _names()
 
 
 def _load_target_check():
@@ -5790,7 +5792,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(27, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
+    "not red". the target is DERIVED (never re-typed): if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:
@@ -5810,7 +5812,11 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     assert targets["mcp"] == len(load_approved_tools()), (
         f"the docs state an MCP target of {targets['mcp']} but "
         f"{len(load_approved_tools())} tools are owner-approved")
-    assert targets["sdk"] == 40, "the SDK target moved away from the #14919-reached 40"
+    # ⛔ No literal on the SDK leg either. `read_targets` takes it from the DECLARATION
+    # (`tortoise/__all__.py`) and REFUSES when the beta doc disagrees, so the cross-check the
+    # literal `== 40` was providing already lives in the reader — a second copy here would
+    # only be retyped on every approved method, which is the rot this commit removes.
+    assert targets["sdk"] > 0, "the SDK target parsed as zero — the reader found no names"
     # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
     # equality on the REAL instrument rather than an inequality pinning a RED. It still
     # reds on drift in either direction, which is what keeps the migration from silently
@@ -5846,9 +5852,11 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     """
     tc = _load_target_check()
     target = tc.read_targets()
-    # One past the CURRENT target: the literal `28` here was one past the 27 it replaced,
-    # so an approved door would have turned this arm's OVER into an EQUAL — the label would
-    # stop being graded while the test stayed green.
+    # One past the CURRENT target. ⛔ The literal `28` here was one past the 27 it replaced,
+    # so an approved door turned this arm's OVER into an EQUAL — and, MEASURED rather than
+    # assumed, that reddens LOUDLY (`assert rc == 1` / `assert 0 == 1`, the tool printing OK
+    # and Δ +0). So the hazard was a stale fixture that fails noisily, not a silent pass; what
+    # deriving buys is that the arm keeps grading OVER TARGET instead of becoming a red.
     monkeypatch.setattr(
         tc,
         "live_surface",
@@ -5904,7 +5912,7 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
 def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch, capsys
 ):
-    """The fixture is the migrated surface: 27 tools, 40 methods → exit 0.
+    """The fixture is the migrated surface — the docs' own target → exit 0.
 
     `live_surface` is the seam, so the test does not have to delete 56 tools to prove
     the green path (which the task explicitly forbids anyway).
