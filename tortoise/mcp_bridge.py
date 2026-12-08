@@ -654,14 +654,13 @@ def _response_messages(
     """
     content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type != "text/event-stream":
-        # ⛔ RESIDUAL, stated rather than claimed away: the wall clock bounds the SSE
-        # body, not this one. `read()` is bounded only by httpx's per-read timeout,
-        # which every chunk resets — the same "a keepalive is not progress" argument
-        # applies to a body trickled faster than the bound. FastMCP only takes this
+        # The clock covers this path too. `read()` is bounded only by httpx's
+        # per-read timeout, which every chunk resets — the same "a keepalive is not
+        # progress" argument the SSE loop is built on — so a body trickled one byte
+        # at a time outlived a 1 s budget by 32 s (measured). FastMCP only takes this
         # path when JSON responses are enabled (`is_json_response_enabled` defaults
-        # off), so it is narrow; bounding it means iterating bytes here, which is a
-        # change of its own rather than a silent extra.
-        raw = response.read()
+        # off), but a self-hosted `TORTOISE_MCP_URL` may well enable it.
+        raw = _read_body(response, deadline, sent)
         # REDACT FIRST, then truncate: a cut that lands INSIDE the credential
         # leaves a fragment `str.replace` can no longer match, so redacting after
         # the slice leaks the value in parts.
@@ -702,32 +701,20 @@ def _response_messages(
                     # lines that carry NO payload — so the effective bound is the
                     # budget plus at most one keepalive interval, which is what the
                     # docs say.
+                    #
+                    # ⛔ ANY COMPLETE EVENT ALREADY BUFFERED IS PARSED FIRST. A
+                    # transport may split a chunk between a `data:` line and its
+                    # terminating blank line, and reporting that id as unanswered
+                    # while the reply sits in `data` is a false state a client will
+                    # retry — which re-executes a completed write.
+                    data = _flush_event(data, messages, pending, sent)
                     raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
                 continue
             if not data:
                 if deadline is not None and time.monotonic() > deadline:
                     raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
                 continue
-            chunk = "".join(data)
-            data = []
-            try:
-                message = json.loads(chunk)
-            except ValueError:
-                _log(f"ignoring non-JSON event-stream payload: "
-                     f"{redact(chunk, sent.key)[:120]}")
-                continue
-            # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply
-            # arrives as a list in ONE event, while the non-SSE path above already
-            # returns a flat list of messages. Appending the list would leave
-            # `messages` mixing shapes, and every consumer below — the no-reply
-            # guard, the `result` capture and `_emit` — reads per-message dicts.
-            # Appending made a batch close `pending` (the loop two lines down
-            # unwraps it) and then be declared "no JSON-RPC reply" with the answer
-            # in hand. One shape out.
-            messages.extend(message if isinstance(message, list) else [message])
-            for item in (message if isinstance(message, list) else [message]):
-                if isinstance(item, dict) and "id" in item:
-                    pending.discard(_id_key(item["id"]))
+            data = _flush_event(data, messages, pending, sent)
             if not pending:
                 break
             # ⛔ A stream that sends ONLY `data:` events — progress notifications, or
@@ -742,10 +729,65 @@ def _response_messages(
     except httpx.TimeoutException as exc:
         # The idle bound firing MID-STREAM: the events already collected are carried
         # out on the exception, because a timeout must never fabricate an error for
-        # an id the server answered (see `_BudgetExpired`).
+        # an id the server answered (see `_BudgetExpired`). The event still being
+        # BUFFERED is flushed too — a `data:` line whose blank line never arrived is
+        # still a reply the server sent.
+        data = _flush_event(data, messages, pending, sent)
         raise _BudgetExpired(
             messages, f"the response stream timed out ({redact(str(exc), sent.key)})") from exc
+    # EOF: an event the terminator never reached is still an answer.
+    _flush_event(data, messages, pending, sent)
     return messages, ""
+
+
+def _flush_event(
+    data: list[str], messages: list[Any], pending: set[str], sent: Connection,
+) -> list[str]:
+    """Parse one buffered SSE event into `messages`; return the empty buffer.
+
+    Split out so an event that HAS arrived is delivered whatever ends the read: its
+    terminating blank line, the deadline, a read timeout, or EOF.
+    """
+    chunk = "".join(data)
+    if not chunk:
+        return []
+    try:
+        message = json.loads(chunk)
+    except ValueError:
+        _log(f"ignoring non-JSON event-stream payload: {redact(chunk, sent.key)[:120]}")
+        return []
+    # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply arrives as a
+    # list in ONE event, while the non-SSE path above already returns a flat list of
+    # messages. Appending the list would leave `messages` mixing shapes, and every
+    # consumer — the no-reply guard, the `result` capture and `_emit` — reads
+    # per-message dicts. Appending made a batch close `pending` and then be declared
+    # "no JSON-RPC reply" with the answer in hand. One shape out.
+    messages.extend(message if isinstance(message, list) else [message])
+    for item in (message if isinstance(message, list) else [message]):
+        if isinstance(item, dict) and "id" in item:
+            pending.discard(_id_key(item["id"]))
+    return []
+
+
+def _read_body(
+    response: httpx.Response, deadline: float | None, sent: Connection,
+) -> bytes:
+    """The whole non-SSE body, read under the WALL CLOCK.
+
+    Chunk-by-chunk so the clock is consulted while the body arrives: a plain
+    `response.read()` re-arms httpx's per-read bound on every chunk, and a trickling
+    body therefore outlived the budget by an order of magnitude (measured). The
+    bytes already received are discarded rather than relayed — a partial JSON body
+    is not a reply, and `_BudgetExpired` carries no messages on this path.
+    """
+    chunks: list[bytes] = []
+    for chunk in response.iter_bytes():
+        chunks.append(chunk)
+        if deadline is not None and time.monotonic() > deadline:
+            raise _BudgetExpired(
+                [], f"the response body was still arriving after the budget "
+                    f"({sum(len(part) for part in chunks)} bytes read)")
+    return b"".join(chunks)
 
 
 def _refusal_message(status: int, body: str, sent: Connection) -> str:
@@ -1049,7 +1091,8 @@ def forward(
                     # is the only place a hop can happen: same-origin 307/308 is
                     # followed, everything else is refused without being sent.
                     text = redact(
-                        response.read().decode("utf-8", "replace"), connection.key)
+                        _read_body(response, deadline, connection).decode("utf-8", "replace"),
+                        connection.key)
                     target = _redirect_target(
                         url, response.headers.get("location", ""))
                     if target is None:
@@ -1083,7 +1126,8 @@ def forward(
                     continue
 
                 if response.status_code in _AUTH_STATUSES:
-                    rejected = response.read().decode("utf-8", "replace")
+                    rejected = _read_body(
+                        response, deadline, connection).decode("utf-8", "replace")
                     return _errors_for(
                         payload, -32001,
                         _refusal_message(response.status_code, rejected, connection),
@@ -1104,7 +1148,7 @@ def forward(
                     return _errors_for(
                         payload, -32603,
                         f"MCP endpoint returned HTTP {response.status_code}: "
-                        f"{redact(response.read().decode('utf-8', 'replace'), connection.key)[:400]}",
+                        f"{redact(_read_body(response, deadline, connection).decode('utf-8', 'replace'), connection.key)[:400]}",
                     )
 
                 messages, snippet = _response_messages(

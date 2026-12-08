@@ -301,6 +301,12 @@ class _Upstream:
         #: Answer the FIRST id of a batch and then stall with keepalives: the shape
         #: that shows whether a timeout keeps the replies it already received.
         self.answer_first_then_stall = False
+        #: Send a `data:` line WITHOUT its terminating blank line, then stall: an
+        #: event the bridge already holds must not be reported as unanswered.
+        self.unterminated_event = False
+        #: Send an `application/json` body ONE BYTE at a time, then stop — a body
+        #: that outlives the clock without an SSE frame to carry a keepalive.
+        self.trickle_json = False
 
     async def _answer_first_then_stall(self, request_id, send) -> None:
         """One id answered, the rest never — with keepalives, until `release`."""
@@ -318,6 +324,32 @@ class _Upstream:
                 await asyncio.sleep(0.1)
             await send({"type": "http.response.body", "body": b"",
                         "more_body": False})
+
+    async def _unterminated_event(self, request_id, send) -> None:
+        """A complete `data:` line and no terminating blank line, then silence."""
+        with contextlib.suppress(Exception):
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "more_body": True, "body": (
+                b"data: " + json.dumps({
+                    "jsonrpc": "2.0", "id": request_id,
+                    "result": {"tools": [{"name": "tortoise_search"}]},
+                }).encode() + b"\n")})          # NOTE: no blank line after it
+            while not self.release.is_set():
+                await asyncio.sleep(0.02)
+
+    async def _trickle_json(self, request_id, send) -> None:
+        """An `application/json` body one byte per 50 ms — a trickle, not a stall."""
+        raw = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {}}).encode()
+        with contextlib.suppress(Exception):
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            for byte in raw:
+                if self.release.is_set():
+                    break
+                await send({"type": "http.response.body", "more_body": True,
+                            "body": bytes([byte])})
+                await asyncio.sleep(0.05)
 
     async def _stall(self, send) -> None:
         """Answer nothing until `release`, optionally keeping the stream alive.
@@ -367,6 +399,12 @@ class _Upstream:
         method = payload.get("method") if isinstance(payload, dict) else None
         if self.answer_first_then_stall and isinstance(payload, list):
             await self._answer_first_then_stall(payload[0]["id"], send)
+            return
+        if self.unterminated_event:
+            await self._unterminated_event(payload.get("id"), send)
+            return
+        if self.trickle_json:
+            await self._trickle_json(payload.get("id"), send)
             return
         if self.slow_method and method == self.slow_method:
             await asyncio.sleep(self.slow_seconds)
@@ -2018,6 +2056,57 @@ def test_the_read_bound_reserves_the_diagnosis_margin():
     # than what is left: one silence window may not outlast the budget itself.
     small = mcp_bridge._MAX_PHASE_TIMEOUT_S
     assert mcp_bridge._phase_timeout(small).read == small
+
+
+def test_an_event_whose_terminator_never_arrives_is_still_delivered(
+    upstream, home, bridge_factory,
+):
+    """A transport may split a chunk between the `data:` line and its terminator.
+
+    The payload is already in the bridge's hands, so reporting that id as unanswered
+    ("the server may still be working on it") is a false state — and a client that
+    retries on it re-executes a completed write. The buffered event is parsed on
+    every way the read can end: its blank line, the deadline, a read timeout, EOF.
+    """
+    _, stub = upstream
+    stub.unterminated_event = True
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 51, "method": "tools/list"})
+        reply = bridge.read(timeout=10.0)
+
+        assert "error" not in reply, (
+            f"an event the bridge was holding was reported as unanswered: {reply}")
+        assert reply["id"] == 51 and "result" in reply, reply
+    finally:
+        stub.release.set()
+
+
+def test_a_NON_SSE_body_cannot_outlive_the_budget(upstream, home, bridge_factory):
+    """A JSON body has no keepalive, and httpx's read bound re-arms on every chunk.
+
+    A self-hosted `TORTOISE_MCP_URL` may enable JSON responses
+    (`is_json_response_enabled`), where the reply is one `application/json` body
+    rather than an event stream. Trickled one byte at a time, that body outlived a
+    1 s budget by 32 s (measured on this module's own `read()`), so the body is read
+    under the same clock as the stream.
+    """
+    _, stub = upstream
+    stub.trickle_json = True
+    bridge = _budgeted_bridge(bridge_factory)
+    started = time.monotonic()
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 61, "method": "tools/list"})
+        reply = bridge.read(timeout=15.0)
+        elapsed = time.monotonic() - started
+
+        assert "error" in reply, reply
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in reply["error"]["message"], (
+            reply)
+        assert elapsed < 3.0, (
+            f"a trickled body outlived the 0.4 s budget by {elapsed - 0.4:.1f}s")
+    finally:
+        stub.release.set()
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────
