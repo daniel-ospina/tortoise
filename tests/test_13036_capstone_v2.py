@@ -313,6 +313,15 @@ ARM_GAPS: dict[str, str] = {
         "ARM GAP — the `enable` arm requires a connected GitHub account and refuses "
         "by naming that (`GitHub not connected`). The `list` and `disable` arms are "
         "driven, and `disable` is read back through `list`.",
+    "tortoise_choices(add)":
+        "ARM GAP — the RECEIPT arm needs an ARMED event log: the `seeded` fixture builds "
+        "the tenant SDK from `TORTOISE_EVENT_LOG_BASE_DIR`, which this suite does not "
+        "set, so the door refuses rather than recording a set that could not survive a "
+        "rebuild (#15195). The refusal arm IS driven (and it is a real property: the "
+        "door must not write unjournaled membership edges); the receipt arm is measured "
+        "where a journal IS armed — `tools/surface_capstone_probe.py` arms one and gets "
+        "`dict{ok, receipt, set_id}`, and `tests/test_15195_choice_sets.py` drives the "
+        "seam below the door.",
 }
 
 #: Live tools whose DECLARED `http_policy` and OBSERVED tenant-HTTP behaviour

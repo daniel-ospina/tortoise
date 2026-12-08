@@ -24,8 +24,8 @@ they do — not pruned from the existing 110.
 > `pack_install`, `run_onboarding`, `manage_deployment`) were **settled on 2026-09-22** (recorded on
 > **#4282**) — see
 > §"The four open placements — settled". None of the four changes the count: they are all **off the
-> MCP target**, which is why the MCP **stayed at 26** for that ruling (it is **27** since #3540,
-> 2026-10-17 — see the current-target note below). See `vision-mcp-sdk-surface.md`
+> MCP target**, which is why the MCP **stayed at 26** for that ruling (it was **27** from #3540
+> until #15195 added the 28th door on 2026-12-07 — see the current-target note below). See `vision-mcp-sdk-surface.md`
 > §"Cross-artifact tensions".
 
 **This document is a PROPOSAL, and it is NOT the authority for the MCP target** (⛔). Where it

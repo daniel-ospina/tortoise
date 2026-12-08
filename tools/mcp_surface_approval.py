@@ -14,18 +14,23 @@ WHY THIS EXISTS (#13036 review F1)
     The probe's SDK half already refused at run time when its transcription and the
     declaration disagreed. This module is the MCP half of that symmetry.
 
-WHERE THE NAMES COME FROM — two sources, each with its own reason
+WHERE THE NAMES COME FROM — three inputs, each with its own reason
     1. `docs/product/beta-sdk-surface.md`, the **MCP twin** column of rows 1-40: the
        owner's beta surface. A row whose twin is `—` contributes NO name (the
        constructor, `close`, `write_knowledge_batch`, and the whole tenancy block); a
        row whose twin is a name contributes it, with a trailing parenthetical dropped
        (row 30's `graph_set_recording (recording only)` contributes
-       `graph_set_recording`). That is 26 of the 27.
+       `graph_set_recording`). That is 26 of the 28.
     2. `docs/product/canonical-mcp-tools.md`, the **#3540 amendment**:
        `tortoise_manage_sources` is the 27th, and it is deliberately NOT on the beta
        list — the amendment says the MCP target moved to 27 *because* that tool was
        added to the merged list. So the name is read from the amendment, not typed
        here.
+    3. The SAME doc's **#15195 amendment** (the 2026-12-07 ruling): the numbered tool
+       item `tortoise_choices` is the 28th — also name-only, served by the SDK's
+       private `_choice_set_write` seam, so it has no beta row either. Both amendments
+       are read by `_AMENDMENT_TOOL`, one pattern per ruling; a reworded amendment
+       makes the count check below REFUSE rather than yield a short list.
 
     Both docs must record the SAME MCP target count, and the number of names read must
     equal it. Otherwise this REFUSES: a silent short read is how a denominator shrinks
@@ -97,10 +102,10 @@ class ApprovalUnreadable(Exception):
 # it silently — the same redundancy `tools/surface-target-check.py` relies on. These are
 # the same two patterns, kept as its sibling copy (that file is not importable):
 #
-#   * canonical: `the MCP target count is 27` — PRESENT TENSE only (`is`, never `was`),
+#   * canonical: `the MCP target count is 28` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 27 tools**`.
+#   * beta: `**MCP: 28 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(

@@ -13,7 +13,7 @@ Three numbers, deliberately kept apart, because a single number has hidden a gap
 three times in this programme:
 
 * **declared** — `tortoise/__all__.py` (the owner's 40 SDK names) and
-  `docs/product/canonical-mcp-tools.md` (the owner's 27 MCP names);
+  `docs/product/canonical-mcp-tools.md` (the owner's 28 MCP names);
 * **shipped** — `TOOL_REGISTRY` names, and the public members of `TortoiseSDK`;
 * **answered** — *(this file)* the subset of the above that, CALLED, returned the
   documented shape with the seeded content readable out of it.
@@ -120,11 +120,12 @@ os.environ.pop("TORTOISE_DB_URI", None)
 # The approved surface — READ from the two documents that own it
 # ══════════════════════════════════════════════════════════════════════════
 
-#: The 27 approved MCP tools, transcribed from the two documents that own them —
+#: The 28 approved MCP tools, transcribed from the two documents that own them —
 #: `docs/product/beta-sdk-surface.md`'s **MCP twin** column (rows 3-27, row 30's
-#: `graph_set_recording`, row 40's `check_connection`) plus the #3540 amendment's
-#: `manage_sources`, which `docs/product/canonical-mcp-tools.md` records at 27
-#: (amended 2026-10-17). Rows are presented here in probe order; the BINDING is the
+#: `graph_set_recording`, row 40's `check_connection`) plus the two amendments'
+#: name-only additions (`manage_sources`, #3540; `choices`, #15195), which
+#: `docs/product/canonical-mcp-tools.md` records at 28 (amended 2026-12-07). Rows are
+#: presented here in probe order; the BINDING is the
 #: set, and it is enforced at run time below.
 #:
 #: ⛔ THIS TRANSCRIPTION IS GUARDED AT RUN TIME, NOT BY A TEST NAME THAT SOUNDS RIGHT.
@@ -305,7 +306,7 @@ def _refusal_verdict(approved: str, message: str) -> tuple[str, str]:
 
     ⛔ A REFUSAL IS A DECLARED ANSWER, NEVER A DEDUCTION FROM AN ERROR PAYLOAD (#14045
     review, finding 3). The tools leg read `elif _error_of(payload): status_word = REFUSED`
-    for any of the 27 approved names, and a `REFUSED` row is `partial` rather than
+    for any of the 28 approved names, and a `REFUSED` row is `partial` rather than
     `problems` — so an approved tool that started ERRORING was filed as "a documented
     refusal", kept its stale note, left the failure list, and the probe exited **0**. A
     regression then reads as a design decision, on the one figure this file exists to
@@ -360,6 +361,18 @@ def _seed(db: str):
     team = reg._org_create("capstone-probe-team")
     key = reg._apikey_create(team["id"], "capstone-probe")["api_key"]
     org = team["id"]
+
+    # ⛔ ARM THE JOURNAL, through the seam the DOOR reads. `tortoise_choices` refuses to
+    # record a set when no event log is armed (nothing could survive a rebuild), and the
+    # door builds its org SDK from `TORTOISE_EVENT_LOG_BASE_DIR` — NOT from the seed's
+    # `event_log_path`, which is a different object. A journal-less seed therefore made
+    # the 28th door answer a documented REFUSAL on every call, and counting that as
+    # "answered" reports a door that WROTE NOTHING as measured. `setdefault`, so an
+    # operator who already named a base dir keeps it. The dir lives in the probe's own
+    # temp tree, so no data dir is touched.
+    journal_base = os.path.join(os.path.dirname(os.path.abspath(db)), "journal")
+    os.makedirs(journal_base, exist_ok=True)
+    os.environ.setdefault("TORTOISE_EVENT_LOG_BASE_DIR", journal_base)
 
     sdk = TortoiseSDK(db_path=db, namespace=org)
     s: dict = {"org": org, "api_key": key}
@@ -639,17 +652,13 @@ def _tool_request(approved: str, door: str, s: dict):
         "choices": (
             {"operation": "add", "word": "partner", "source": s["claim"],
              "members": [s["object"]]},
-            # TWO answer arms, because both are the CONTRACT: a receipt, or the
-            # documented fail-closed refusal on a target with no event log armed
-            # (#15195: nothing could survive a rebuild). Accepting only `ok=True`
-            # would pin this probe to a host that arms a journal; accepting any
-            # refusal would measure nothing, so the refusal text must name the cause.
-            lambda p: (isinstance(p, dict) and (
-                (p.get("ok") is True and isinstance(p.get("receipt"), str)
-                 and bool(p["receipt"]))
-                or (p.get("ok") is False
-                    and "journal unavailable" in str(p.get("receipt") or ""))),
-                f"ok={p.get('ok')!r} receipt={str((p or {}).get('receipt'))[:240]!r}"),
+            # ONE arm: a receipt from a write that actually LANDED. The seed above arms an
+            # event log precisely so this is measurable; accepting the "journal
+            # unavailable" refusal here would count a door that wrote nothing as
+            # answered, which is the false PASS this check was written wrong to avoid.
+            lambda p: (isinstance(p, dict) and p.get("ok") is True
+                       and isinstance(p.get("receipt"), str) and bool(p["receipt"]),
+                       f"ok={p.get('ok')!r} receipt={str((p or {}).get('receipt'))[:240]!r}"),
         ),
         "delete_knowledge": (
             {"id": s["claim"], "dry_run": True},
