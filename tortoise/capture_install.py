@@ -3754,8 +3754,9 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
         removed: list[str] = []
         for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
             dst = plugin_dir / name
-            did = _remove_artifact(dst, shipped.get(name), dry_run=dry_run,
-                                  actions=actions)
+            did = _remove_artifact(
+                dst, shipped.get(name), dry_run=dry_run, actions=actions,
+                backup_to=hermes_backup_path(plugin_dir, name))
             changed = did or changed
             if did and not dry_run:
                 removed.append(name)
@@ -3794,7 +3795,16 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
         # and `--uninstall` refuses to delete it — while still stripping the MCP
         # entry. Measured: one import of the shipped plugin reproduces it.
         cache = plugin_dir / "__pycache__"
-        if plugin_dir.is_dir() and cache.is_dir():
+        # ⛔ ONE PREDICATE FOR BOTH ARMS. `shutil.rmtree` REFUSES a symlink and
+        # `ignore_errors=True` swallows the refusal, so the dry run promised a
+        # removal the real arm cannot perform — the third time this file's
+        # prediction/behaviour rule was broken by a guard that only one arm had.
+        if cache.is_symlink():
+            if plugin_dir.is_dir() and dry_run:
+                actions.append(
+                    f"[dry-run] would NOT remove {cache} — it is a symlink, and "
+                    "a symlink is never followed")
+        elif plugin_dir.is_dir() and cache.is_dir():
             if dry_run:
                 actions.append(
                     f"[dry-run] would remove {cache} (byte-code written by a "
@@ -4133,7 +4143,8 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
 
 
 def _remove_artifact(dst: Path, shipped: bytes | None, *,
-                     dry_run: bool, actions: list[str]) -> bool:
+                     dry_run: bool, actions: list[str],
+                     backup_to: Path | None = None) -> bool:
     """Delete ONE installed artifact, and only when it is ours.
 
     Returns whether a removal actually changed something.  The guards mirror
@@ -4190,7 +4201,14 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
         # preserves it as `<name>.bak`; a delete that skipped that would be the
         # only verb in the module that destroys such a file irrecoverably —
         # exactly the asymmetry a user cannot see until it matters.
-        backup = _backup_path(dst)
+        # ⛔ `backup_to` LETS A DIRECTORY-SHAPED SEAM PRESERVE OUTSIDE ITS OWN
+        # DISCOVERED DIRECTORY. Hermes' removal sweeps `<name>.bak*` residue out of
+        # `plugins/<dir>/` (our own, from an older installer) — so a backup written
+        # THERE by this very call was swept in the same run: `record off` printed
+        # "backed up …" and then "removed … (backup residue)", destroying the
+        # user's local edit while claiming to preserve it. The one-file seams keep
+        # the in-directory default.
+        backup = backup_to if backup_to is not None else _backup_path(dst)
         _atomic_bytes(backup, dst.read_bytes(), 0o600)
         actions.append(f"backed up {dst} → {backup}")
     dst.unlink()

@@ -863,6 +863,26 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     assert "did not write" in last.stdout, last.stdout
     _shutil.rmtree(plugin_dir)
 
+    # ⛔ A LOCALLY EDITED ARTIFACT MUST SURVIVE THE RUN THAT BACKS IT UP. The
+    # removal backs a differing entry module up before deleting it — and its own
+    # `.bak` residue sweep then deleted that brand-new backup, printing "backed
+    # up …" and "removed … (backup residue)" in the same run. Measured: the
+    # user's edit existed nowhere afterwards.
+    marker = "# USER_LOCAL_EDIT_MARKER_15581\n"
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+    entry = plugin_dir / "__init__.py"
+    entry.write_text(entry.read_text() + marker)
+    off = run("record", "off", "--harness", "hermes")
+    assert off.returncode == 0, off.stderr
+    assert "backed up" in off.stdout, off.stdout
+    survivors = [p for p in plugin_dir.parent.rglob("*") if p.is_file()
+                 and marker in p.read_text(errors="ignore")]
+    assert survivors, (
+        "the backup the run just announced was swept in the same run:\n"
+        + off.stdout)
+    assert not plugin_dir.exists(), (
+        "the removal must finish: no directory left once its files are gone")
+
 
 def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):
     """`record` acts on the HOME root; `install hermes --dir` writes a SECOND, and
