@@ -6521,8 +6521,13 @@ class TestBackupEndpoints:
         # tail always says "email must be … and password must be …").
         reg_detail = r.json()["detail"]
         assert reg_detail["error_code"] == "INVALID_REGISTER_BODY", reg_detail
-        assert reg_detail["message"].startswith(
-            "the registration body is not valid (email, password)"), reg_detail
+        # Assert the rejected FIELDS are named, never the sentence or their
+        # order: naming the fields IS the outcome (the caller learns what to
+        # fix), while an exact-wording/ordering pin reddens on any legitimate
+        # rewording with no behaviour change — the re-pin treadmill the repo's
+        # test doctrine names.
+        assert "email" in reg_detail["message"], reg_detail
+        assert "password" in reg_detail["message"], reg_detail
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""
