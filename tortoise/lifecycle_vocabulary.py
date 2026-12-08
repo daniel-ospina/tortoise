@@ -413,8 +413,13 @@ def status_refusal_reason(value: object, *, kind: str = "") -> str | None:
 #
 # A decision is an EVENT with a lifecycle, and its state is decided by TWO
 # fields — ``endedAt`` and the lifecycle ``status`` word — never by the word
-# alone. The authoritative table is
-# ``docs/plans/2026-12-03-decision-process-and-options.md`` §1:
+# alone. ⛔ SUPERSEDED SOURCE: §1 of
+# ``docs/plans/2026-12-03-decision-process-and-options.md`` is the AUTHORITY for
+# this table, and its §1 is the THREE-field version (`endedAt` / `outcome` /
+# `word`) — #15195 RETIRED the `outcome` slot, so that section now describes the
+# pre-#15195 model. The table transcribed below is the SHIPPED one and the one
+# this module enforces (`decision_state_violation`); the note's §1 is not updated
+# by that PR and must not be read as current on this point.
 #
 #   planned, not opened        endedAt absent,  draft
 #   open                       endedAt absent,  live

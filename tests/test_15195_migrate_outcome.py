@@ -100,7 +100,7 @@ def test_an_option_that_does_not_resolve_KEEPS_outcome_and_fails_the_run(
 
     assert main(["--graph", "test"], sdk=sdk) == 1, (
         "the run reported success while leaving a row the caller must fix — the "
-        "module docstring's contract is `1 = rows the caller must fix first`")
+        "module docstring's contract is `1 = refused, or work left for a caller`")
 
     assert _props(sdk, eid).get("outcome") == "no-such-id", (
         "the only record of what this decision chose was destroyed by a migration "
@@ -207,7 +207,38 @@ def test_an_ambiguous_decision_identity_is_refused_on_BOTH_sides(sdk, capsys):
     matches = g.query("MATCH (e:Event) WHERE e.id = $did OR e.eventId = $did "
                       "RETURN count(e)", params={"did": did}).result_set[0][0]
     assert matches == 2, f"the fixture did not create the ambiguity ({matches})"
-    assert "UNRESOLVED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "UNRESOLVED" in out
+    assert "the decision" in out, (
+        "the ambiguity is on the DECISION side; a report blaming the option sends "
+        "the operator hunting for a duplicate option id that does not exist")
+    assert "point `outcome` at the option" not in out
+
+
+def test_a_row_that_needs_a_caller_EXITS_1_and_keeps_its_outcome(sdk, capsys):
+    """`no endedAt` is work left for a caller, so the run must not report success.
+
+    ⛔ The file cannot both print "set the field they name, then re-run" and exit 0
+    — that is a false PASS for anything gating on the exit code, which is the only
+    reason this tool has a non-zero code at all.
+    """
+    node = sdk.create_entity("event", "Decision-unfinished",
+                             eventKind="decision")["node"]
+    eid = node.get("eventId") or node.get("id")
+    option = sdk.create_entity("object", "postgres")["node"]["id"]
+    sdk._get_proj().g.query(
+        "MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+        "SET e.outcome = $o, e.status = 'live'",   # no `endedAt`
+        params={"e": eid, "o": option})
+
+    assert main(["--graph", "test"], sdk=sdk) == 1, (
+        "a decision with no `endedAt` cannot be migrated — the date is never "
+        "invented — so the run must say it needs a caller")
+    out = capsys.readouterr().out
+    assert "need a caller" in out
+    assert _props(sdk, eid).get("outcome") == option, (
+        "the row's only record of the choice was erased instead of reported")
+    assert _selected_in(sdk, eid) == 0
 
 
 def test_the_graph_flag_reaches_the_client(monkeypatch):

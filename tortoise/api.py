@@ -1773,7 +1773,7 @@ class EventAPI:
                 # create door has no stored node, and `_upsert_event` MERGEs by
                 # `id`/`eventId` — so a record naming an EXISTING event can
                 # UPDATE it, and the stored half is what makes the declared
-                # `status`/`endedAt`/`outcome` merge the row that results
+                # `status`/`endedAt` merge the row that results
                 # (measured at #15179: `EventRecorded` on a concluded decision's
                 # id stored `deprecated` + its outcome, the same impossible row
                 # the state-op arms stored).
@@ -1864,7 +1864,7 @@ class EventAPI:
                     and _op in _ENTITY_MUTATION_STATE_OPS):
                 _state = _map.get("state")
                 # #15179 review P1: the STATE arm needs the NODE, not the delta —
-                # `state` carries one or two of `status`/`endedAt`/`outcome`, so
+                # `state` carries one or both of `status`/`endedAt`, so
                 # without the stored half `eventKind` read as None,
                 # `names_a_decision(None)` was False, ARM 2 never ran, and only
                 # the four-word arm applied. See `_refuse_event_state`.

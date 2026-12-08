@@ -41,9 +41,10 @@ USAGE
     uv run python tools/migrate_outcome_to_selected.py --graph <name>
 
 Exit codes: 0 = done, or every remaining row was skipped BY DESIGN (a ``"none"``
-row, an empty value, a decision with no ``endedAt``) — those are reported and
-never written; 1 = refused: an unreadable graph, or a row this run TRIED to
-migrate and could not resolve (so its ``outcome`` was kept); 2 = usage.
+row — concluded without choosing, which is complete as it stands); 1 = refused, or
+work left for a caller: an unreadable graph, a selection this run TRIED to migrate
+and could not resolve, an empty ``outcome``, or a decision with no ``endedAt`` (the
+date is never invented). Every row that sets 1 keeps its ``outcome``; 2 = usage.
 """
 from __future__ import annotations
 
@@ -165,13 +166,16 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
         # and (for a selection) exactly ONE option is reported and left INTACT.
         # ⛔ Id ONLY — never `o.name` (#3633): a name arm would write the
         # selection onto every same-name node before erasing the record.
-        unresolved: list[tuple[str, str, int]] = []
+        # (did, option, decision matches, option matches) — BOTH counts are kept
+        # so the report can name the side that failed. Reporting the decision's
+        # count in the option's slot sent the operator hunting for a duplicate
+        # option id that never existed.
+        unresolved: list[tuple[str, str, int, int]] = []
         resolved: list[tuple[str, str]] = []
         for did, option in migrate:
             _d, _o = _resolve(graph, did, option)
             if _d != 1 or _o != 1:
-                unresolved.append(
-                    (did, option, _o if _d == 1 else _d))
+                unresolved.append((did, option, _d, _o))
                 continue
             resolved.append((did, option))
         if args.dry_run:
@@ -181,8 +185,9 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
             # The preview answers the SAME question the real run does, so it can
             # already be refused: a dry run that listed a write the real run
             # will skip is a false PASS of the plan.
+            _print_report(report)
             print("dry run — nothing written")
-            return _exit_code(unresolved)
+            return _exit_code(unresolved, report)
         for did, option in resolved:
             graph.query(
                 "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
@@ -203,20 +208,8 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
             )
         print(f"migrated {len(resolved)} decision(s)")
         _report_unresolved(unresolved)
-        if report:
-            _fixable = [row for row in report
-                        if row[2].startswith(("no endedAt", "empty"))]
-            if _fixable:
-                print("⛔ these rows still carry `outcome` AND need a caller: set "
-                      "the field they name, then re-run (they are not silently "
-                      "dropped):")
-                for did, outcome, why, _ended in _fixable:
-                    print(f"    {did}: {why} (outcome={outcome!r})")
-            _by_design = len(report) - len(_fixable)
-            if _by_design:
-                print(f"· {_by_design} row(s) skipped by design (no selection to "
-                      "migrate) — left intact, nothing to fix")
-        return _exit_code(unresolved)
+        _print_report(report)
+        return _exit_code(unresolved, report)
     except Exception as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
@@ -225,25 +218,56 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
             sdk.close()
 
 
-def _report_unresolved(unresolved: list[tuple[str, str, int]]) -> None:
-    for did, option, found in unresolved:
-        print(f"  ⛔ UNRESOLVED {did}: outcome={option!r} matched "
-              f"{found} node(s), so nothing was written and its "
-              f"`outcome` was KEPT — point it at an id, then re-run")
+def _report_unresolved(unresolved: list[tuple[str, str, int, int]]) -> None:
+    """Name the side that failed, and only the repair that applies to it."""
+    for did, option, d_count, o_count in unresolved:
+        if d_count != 1:
+            _why = (f"the decision {did!r} matched {d_count} node(s) — its `id` "
+                    f"and another node's `eventId` collide, so writing here "
+                    f"would touch more than one record")
+            _fix = ("disambiguate the decision's `id`/`eventId` so exactly one "
+                    "node answers, then re-run")
+        else:
+            _why = (f"the option {option!r} matched {o_count} node(s) — `outcome` "
+                    f"names no single option id")
+            _fix = "point `outcome` at the option's `id`, then re-run"
+        print(f"  ⛔ UNRESOLVED {did}: {_why}. Nothing was written and its "
+              f"`outcome` was KEPT — {_fix}")
     if unresolved:
         print("⛔ the unresolved rows still carry `outcome` — resolve them, then "
               "re-run (they are not silently dropped)")
 
 
-def _exit_code(unresolved: list[tuple[str, str, int]]) -> int:
-    """1 when a row this run TRIED to migrate did not resolve, else 0.
+def _print_report(report: list[tuple]) -> None:
+    """The two classes of skipped row, told apart — they do NOT have the same repair.
 
-    ⛔ ``report`` rows do NOT set this, and that is the shipped contract: they are
-    skipped by design (nothing to write / no date to assert), so they are not a
-    failure of the run. ``unresolved`` is different — a selection that could not be
-    recorded is work left behind, and the module docstring's exit 1 is its home.
+    ⛔ A run cannot both say "nothing to fix" and "set the field, then re-run" for
+    the same row. ``none`` needs no action (zero ``selectedIn`` edges IS the
+    record); an empty value or a missing ``endedAt`` needs a caller, and it also
+    sets the exit code.
     """
-    return 1 if unresolved else 0
+    fixable = [row for row in report if row[2].startswith(("no endedAt", "empty"))]
+    if fixable:
+        print("⛔ these rows still carry `outcome` AND need a caller — set the "
+              "field they name, then re-run (they are not silently dropped):")
+        for did, outcome, why, _ended in fixable:
+            print(f"    {did}: {why} (outcome={outcome!r})")
+    by_design = len(report) - len(fixable)
+    if by_design:
+        print(f"· {by_design} row(s) skipped by design (concluded without "
+              "choosing / not a decision row) — left intact, nothing to fix")
+
+
+def _exit_code(unresolved: list[tuple[str, str, int, int]],
+               report: list[tuple]) -> int:
+    """1 when a row needs a caller, else 0.
+
+    Rows that need one: a selection that could not be resolved, an empty
+    ``outcome``, and a decision with no ``endedAt`` (the date is never invented).
+    ⛔ A ``"none"`` row does NOT — it is complete as it stands.
+    """
+    fixable = [row for row in report if row[2].startswith(("no endedAt", "empty"))]
+    return 1 if (unresolved or fixable) else 0
 
 
 if __name__ == "__main__":

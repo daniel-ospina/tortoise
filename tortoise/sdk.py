@@ -26661,7 +26661,7 @@ class TortoiseSDK:
             raise ValueError(
                 f"Point {point_id!r} carries the :Event label — {method} "
                 f"cannot terminalize it: an :Event's lifecycle is the DECISION "
-                f"state table (`status`/`endedAt`/`outcome`), so a Point-lane "
+                f"state table (`status`/`endedAt`), so a Point-lane "
                 f"terminal word is a value no reader names (#11825/#15147)")
         if kind == "operator" and not allow_operator:
             raise ValueError(
@@ -35435,7 +35435,7 @@ class TortoiseSDK:
         # in step 3 AFTER the point items have committed. Since #15147 the door
         # ACCEPTS the four lifecycle words (the reversal of #13100) and refuses
         # instead (a) a value outside them and (b) — for a `decision` event — an
-        # `(endedAt, outcome, word)` triple with no row in the state table, so
+        # `(endedAt, word)` pair with no row in the state table, so
         # this arm asks exactly those two questions. `outdated` needs no arm
         # here: the loop above already refuses it bundle-wide on ANY point or
         # entity item.
@@ -35527,7 +35527,7 @@ class TortoiseSDK:
             # is not a violation (review cycle 5, P2).
             _status_values = [v for v in _status_values if v is not None]
             # ⛔ A DECISION CAN BREAK THE TABLE WITHOUT DECLARING A WORD AT ALL:
-            # `(endedAt, outcome)` with no word is one of the refused shapes
+            # `(endedAt)` with no word is one of the refused shapes
             # (`lifecycle_vocabulary.decision_state_violation`'s `word is None`
             # branch), and the door raises it. Returning here on an empty word
             # list — which is what this arm did until the #15147 review — made
@@ -35540,8 +35540,8 @@ class TortoiseSDK:
             # ⛔ EXACT PARITY WITH THE DOOR, and since #15147 that is TWO
             # questions, not one (the reversal of #13100): the door now ACCEPTS
             # the four lifecycle words and refuses (a) a value that is not one of
-            # them and (b) for a `decision` event, an `(endedAt, outcome, word)`
-            # triple with no row in the design note's table
+            # them and (b) for a `decision` event, an `(endedAt, word)` pair
+            # with no row in the state table
             # (`live.refuse_event_lifecycle_state`). Phase 1 must ask BOTH, or it
             # calls a bundle clean that step 3 raises on AFTER the point items
             # committed — the #2422/#7925 partial-mutation class this arm exists
