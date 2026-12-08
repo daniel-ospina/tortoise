@@ -200,11 +200,12 @@ both (108 -> 112 served), and #11609 lane P11 retired nine envelope doors into c
 advertised — a SPLIT move only, so the population holds at 112; then #11609 lane P12 **ARCHIVED**
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
-112 -> 109:
+112 -> 110:
 **28 live + 82 retired shims = 110 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives.
-(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, so the
-advertised half is the owner's approved **28** — the target, reached.) Every
+(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here — **28 → 27**
+advertised, **109** served — and the approved 28th door, #15195's `tortoise_choices`, took the
+advertised half back to the owner's approved **28** — the target, reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in
@@ -367,8 +368,8 @@ mechanism — see 2.5.
 
 | | Deliverable | Depends on |
 |---|---|---|
-| **3.1** | The 27 tools implemented **on the frozen SDK** | Phase 2 |
-| **3.2** | The **4** tools removed. **2** are tenancy-only and **1** is absorbed into a builder-only SDK method that is not on the MCP, so **88 are absorbed** into the 27 targets — many-to-one. Writing "95 − 27 = 68 retired" conflates the two and is wrong. ⚠️ **The `run_onboarding` slice of this row LANDED 2026-11-04** (`#4282 Phase 3.2`, five tools deleted): after it, and after this branch's `graph_overview` container, the registry is **95** tools (**72** advertised + **23** retired shims), **4** of them remain `RETIRED_USE_INSTEAD`, and the absorbed names still wait on 3.1. | 3.1 |
+| **3.1** | The 28 tools implemented **on the frozen SDK** | Phase 2 |
+| **3.2** | The **4** tools removed. **2** are tenancy-only and **1** is absorbed into a builder-only SDK method that is not on the MCP, so **88 are absorbed** into the 28 targets — many-to-one. Writing "95 − 27 = 68 retired" conflates the two and is wrong. ⚠️ **The `run_onboarding` slice of this row LANDED 2026-11-04** (`#4282 Phase 3.2`, five tools deleted): after it, and after this branch's `graph_overview` container, the registry is **95** tools (**72** advertised + **23** retired shims), **4** of them remain `RETIRED_USE_INSTEAD`, and the absorbed names still wait on 3.1. | 3.1 |
 | **3.3** | The `co_firstlineno` guard defect fixed — see *Coordination* | — |
 
 ### Phase 4 — verification

@@ -252,7 +252,7 @@ def build(client, graph, nodes, with_embeddings=False):
 
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
 RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
-#: ⛔ NOT the form ``projection/__init__.py`` emits, and an earlier comment here said it
+#: ⛔ NOT the form ``tortoise/projection/__init__.py`` emits, and an earlier comment here said it
 #: was (#13103 review, cycles 7-9). The projection RESOLVES its API through
 #: ``_ensure_vector_index_api``, which CREATES nothing — on a store whose replacement is armed
 #: it DROPS a ``VECTOR`` index it finds (``vector_index_drop_statements``) — and CREATES
@@ -290,7 +290,7 @@ VECTOR_DDL = (
 def create_index(client, graph, kind):
     """Create the index under test. The DDL form first, the procedure as the fallback.
 
-    ``projection/__init__.py`` records why: the historical multi-field PROCEDURE
+    ``tortoise/projection/__init__.py`` records why: the historical multi-field PROCEDURE
     (``db.idx.fulltext.createNodeIndex``) is REJECTED by graph module 6.0.0 —
     "Received 3 arguments ... expected at most 1" — while the Cypher-native DDL is
     accepted on 4.16.7 through 6.0.0. A harness that only knew the procedure would leave

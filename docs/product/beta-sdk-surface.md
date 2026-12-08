@@ -132,14 +132,12 @@ person managing their own account).
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**,
-because #3540 (2026-10-17) added `tortoise_manage_sources` and #15195 (2026-12-07) added
-`tortoise_choices`, neither of which was ever on this list — the two switches #3540 retires
-were not target tools. The
-**served** surface moved the other way, **82 → 81**.
+arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**: #3540
+(2026-10-17) added `tortoise_manage_sources` and #15195 (2026-12-07) added `tortoise_choices`,
+neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way, **82 → 81**.
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
-> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and all **28** now have a prefixed equivalent, because the migration onto the target surface is complete (#14919 archived the last door off it). No target name matches a served name verbatim.
+> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
 > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
 Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
 *current* tool to its destination but does not name the target's replacing name.

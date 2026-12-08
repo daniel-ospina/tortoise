@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment; it was 26)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 28 as of the 2026-12-07 #15195 amendment; it was 27 after #3540, and 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -278,7 +278,8 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > none (the ruling above: no warning that names nothing). Their capabilities survive on
 > SDK/REST where one exists — `GET /v1/packs` and `POST /v1/packs/manifests` for the two pack
 > tools — and the live surface is **68** MCP tools after this batch (`surface_manifest.py
-> check` is the live count; the target is 27, and batches 2+ are the containers).
+> check` is the live count; the target **was** 27 at that ruling — 28 since #15195, 2026-12-07 — and
+> batches 2+ are the containers).
 
 **What this does NOT authorise — stated because the answer was broader than the question.** The
 **18** existing `RETIRED_USE_INSTEAD` forward entries are a *different population*: every one of them
@@ -289,7 +290,8 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 `RETIRED_USE_INSTEAD` (#3883), not deleted — a caller still resolves them and is handed the
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
-is not done here. The end state of the epic is still **27 advertised tools**, but that is reached by
+is not done here. The end state of the epic **was** 27 advertised tools at that ruling — 28 since #15195
+(2026-12-07) — but that was reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.
@@ -510,6 +512,12 @@ name — so the composed surface is:
   and the advertised 28 → the then-approved **27** (28 again since #15195's 28th door). That was
   the target reached for that wave: the migration the
   rest of this amendment describes is COMPLETE.
+  ⛔ **AND #15195 RE-OPENED IT, WHICH IS WHY THE TARGET NOW READS 28.** The 2026-10-17 amendment's
+  "target reached" was true OF THAT AMENDMENT and is superseded, not restated: the choices-door
+  wave (2026-12-07) added `tortoise_choices` — the 28th advertised door — so the chain above ends
+  at 112 → 110 → 109 → **+1 = 28**, and `config/surface-manifest.yml` derives the approval from a
+  **28**-tool target. A reader taking 27 from this paragraph as the CURRENT approved target would
+  contradict the file's own amendment section and every gate that reads it.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the

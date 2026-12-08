@@ -53,7 +53,8 @@ Seventeen live names were absent from the approved 27-target after lane P6, and 
 live at this head**: the rest left in the batch that made each recorded reason untrue —
 lane P12 ARCHIVED two (`tortoise_query`, `tortoise_org_create`), and **#14919 archived the
 last one** (`tortoise_ingest`) after building the REST ingest route its caller needed. The
-live surface is now the owner's target exactly: **27 MCP tools / 40 SDK methods**.
+live surface is now the owner's target exactly: **28 MCP tools / 40 SDK methods** (#15195
+added `tortoise_choices` on 2026-12-07; it was 27 after #3540).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
