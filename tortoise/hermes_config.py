@@ -163,8 +163,11 @@ class MergeResult:
       what already landed in ``actions``. It is partial ONLY when the earlier
       write landed: a failing FIRST write (the credential itself, or the config in
       :func:`remove_mcp_entry`) lands nothing and carries ``actions=()``. So do not
-      infer either state from ``refusal`` — print ``actions`` on every arm, which
-      is empty exactly when nothing was written.
+      infer either state from ``refusal`` — print ``actions`` on every arm. ⛔ Nor
+      is an EMPTY ``actions`` proof that nothing was written: the no-op arms
+      ("already points at Tortoise — left unchanged", "no entry — nothing to
+      remove") carry a note with no write behind it. Each arm knows; the caller
+      prints.
 
     ``actions`` names every write for the caller's report, so an install never
     prints a success over an edit it did not make — nor a refusal over one it did.
@@ -734,8 +737,13 @@ def _write(path: Path, text: str, *, mode: int | None = None) -> None:
         file_mode = target.stat().st_mode & 0o777
     except OSError:
         file_mode = mode if mode is not None else 0o644
-    if mode is not None and file_mode and (file_mode & 0o077):
-        file_mode = min(file_mode, mode)
+    if mode is not None and file_mode:
+        # ⛔ A NUMERIC `min` IS NOT A BIT INTERSECTION. `min(0o444, 0o600)` is `0o444`
+        # — so a stale 0444 `.env` kept its group/world READ bits WHILE a live `tt_`
+        # key was written into it, at rc 0 with no warning, against this function's
+        # own "a secret is never left wider than ``mode``". Intersecting can only
+        # narrow: 0644/0660/0755 → 0600, a deliberate 0400 stays 0400, 0444 → 0400.
+        file_mode &= mode
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".",
                                suffix=".tmp")
     try:
@@ -902,8 +910,8 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         loose = _loose_secret_mode(env_file)
         if loose is not None:
             actions.append(f"[dry-run] would tighten {env_file} from {loose:o} "
-                           "to 600 (a credential file must not be group/world "
-                           "readable)")
+                           f"to {loose & 0o600:o} (a credential file must not be "
+                           "group/world readable)")
     if not dry_run and api_key is not None and not write_env:
         # ⛔ THE IDEMPOTENT RE-RUN IS THE COMMON PATH, and it was the one path
         # that could still leave a live key world-readable: when the key is
@@ -913,9 +921,13 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         # Tightening only: a deliberate 0400 is left alone.
         tightened = _tighten_secret_mode(env_file)
         if tightened is not None:
+            # ⛔ NAME THE MODE THAT WAS ACTUALLY SET. `mode & 0o600` on a 0444 file
+            # lands at 0400, so the old "it is now 600" was a printed lie — and one
+            # the dry run above it did not share (0444 → "to 600" there).
             actions.append(
                 f"{env_file} held {BEARER_ENV_VAR} at {tightened:o} — it is "
-                "now 600 (a credential file must not be group/world readable)")
+                f"now {tightened & 0o600:o} (a credential file must not be "
+                "group/world readable)")
 
     if write_env:
         if dry_run:

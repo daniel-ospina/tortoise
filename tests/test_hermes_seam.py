@@ -727,17 +727,43 @@ def test_a_removal_that_would_reparent_children_is_refused_not_written():
 
 def test_the_mode_repair_sets_the_600_it_promises(tmp_path):
     """`0755` -> `0600`; `~0o077` would have produced a printed lie (`0700`)."""
-    from tortoise.hermes_config import BEARER_ENV_VAR as BEARER
     from tortoise import hermes_config
+    from tortoise.hermes_config import BEARER_ENV_VAR as BEARER
 
     env_file = _hermes_home() / ".env"
     env_file.parent.mkdir(parents=True, exist_ok=True)
     env_file.write_text(f"{BEARER}=tt_same\n")
-    env_file.chmod(0o755)
-    result = hermes_config.install_mcp_entry(api_key="tt_same")
-    assert any("now 600" in a for a in result.actions), result.actions
-    assert env_file.stat().st_mode & 0o777 == 0o600, oct(
+    # ⛔ EVERY OLD MODE, INCLUDING THE ONES BELOW 0600 NUMERICALLY. The repair is a
+    # bit INTERSECTION, not a numeric `min`: `min(0o444, 0o600)` is `0o444`, so a
+    # stale 0444 `.env` kept its group/world READ bits while a live key was written
+    # into it. And the printed mode must be the one set — `0444 & 0o600` is 0400.
+    for old_mode, expected in ((0o755, 0o600), (0o644, 0o600), (0o660, 0o600),
+                               (0o444, 0o400), (0o440, 0o400), (0o404, 0o400)):
+        env_file.chmod(old_mode)
+        result = hermes_config.install_mcp_entry(api_key="tt_same")
+        assert any(f"now {expected:o}" in a for a in result.actions), (
+            old_mode, expected, result.actions)
+        got = env_file.stat().st_mode & 0o777
+        assert got == expected, (oct(old_mode), oct(expected), oct(got))
+        assert not got & 0o077, (oct(old_mode), "a key left group/world readable")
+
+    # A dry run predicts the SAME mode the real run sets.
+    env_file.chmod(0o444)
+    dry = hermes_config.install_mcp_entry(api_key="tt_same", dry_run=True)
+    assert any("would tighten" in a and "to 400" in a for a in dry.actions), dry.actions
+    assert env_file.stat().st_mode & 0o777 == 0o444, "a dry run changed the mode"
+
+    # And a freshly WRITTEN secret is narrow too, whatever the stale file was.
+    # (A DIFFERENT value for the same key is refused — "never rotate a token" — so
+    # the stale file here must not already hold our key.)
+    env_file.chmod(0o600)
+    env_file.write_text("OTHER=1\n")
+    env_file.chmod(0o444)
+    hermes_config.install_mcp_entry(api_key="tt_rotated")
+    assert env_file.stat().st_mode & 0o777 == 0o400, oct(
         env_file.stat().st_mode & 0o777)
+    body = env_file.read_text()
+    assert "tt_rotated" in body and "OTHER=1" in body, body
 
 
 def test_a_failed_config_write_reports_the_credential_that_did_land(tmp_path):
