@@ -24500,7 +24500,7 @@ class TortoiseSDK:
             # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
             _in_menu = _proj_sel.g.ro_query(
                 "MATCH (s)-[:consideredIn]->(d:Event) "
-                "WHERE (s.id = $sid OR s.name = $sid) "
+                "WHERE s.id = $sid "
                 "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
                 params={"sid": from_id, "did": to_id},
             ).result_set
@@ -26661,7 +26661,7 @@ class TortoiseSDK:
             raise ValueError(
                 f"Point {point_id!r} carries the :Event label — {method} "
                 f"cannot terminalize it: an :Event's lifecycle is the DECISION "
-                f"state table (`status`/`endedAt`/`outcome`), so a Point-lane "
+                f"state table (`status`/`endedAt`), so a Point-lane "
                 f"terminal word is a value no reader names (#11825/#15147)")
         if kind == "operator" and not allow_operator:
             raise ValueError(
@@ -35435,7 +35435,7 @@ class TortoiseSDK:
         # in step 3 AFTER the point items have committed. Since #15147 the door
         # ACCEPTS the four lifecycle words (the reversal of #13100) and refuses
         # instead (a) a value outside them and (b) — for a `decision` event — an
-        # `(endedAt, outcome, word)` triple with no row in the state table, so
+        # `(endedAt, word)` pair with no row in the state table, so
         # this arm asks exactly those two questions. `outdated` needs no arm
         # here: the loop above already refuses it bundle-wide on ANY point or
         # entity item.
@@ -35527,7 +35527,7 @@ class TortoiseSDK:
             # is not a violation (review cycle 5, P2).
             _status_values = [v for v in _status_values if v is not None]
             # ⛔ A DECISION CAN BREAK THE TABLE WITHOUT DECLARING A WORD AT ALL:
-            # `(endedAt, outcome)` with no word is one of the refused shapes
+            # `(endedAt)` with no word is one of the refused shapes
             # (`lifecycle_vocabulary.decision_state_violation`'s `word is None`
             # branch), and the door raises it. Returning here on an empty word
             # list — which is what this arm did until the #15147 review — made
@@ -35540,8 +35540,8 @@ class TortoiseSDK:
             # ⛔ EXACT PARITY WITH THE DOOR, and since #15147 that is TWO
             # questions, not one (the reversal of #13100): the door now ACCEPTS
             # the four lifecycle words and refuses (a) a value that is not one of
-            # them and (b) for a `decision` event, an `(endedAt, outcome, word)`
-            # triple with no row in the design note's table
+            # them and (b) for a `decision` event, an `(endedAt, word)` pair
+            # with no row in the state table
             # (`live.refuse_event_lifecycle_state`). Phase 1 must ask BOTH, or it
             # calls a bundle clean that step 3 raises on AFTER the point items
             # committed — the #2422/#7925 partial-mutation class this arm exists
@@ -35574,7 +35574,7 @@ class TortoiseSDK:
             _declares = (
                 f"declares status {', '.join(repr(v) for v in _status_values)}"
                 if _status_values else
-                "declares `endedAt`/`outcome` with no lifecycle word"
+                "declares `endedAt` with no lifecycle word"
             )
             violations.append({
                 "section": "entities", "index": i,
@@ -35584,7 +35584,7 @@ class TortoiseSDK:
                            + " ".join(_faults)
                            + " WHAT TO DO: pass one of the four lifecycle words "
                            "(`draft` / `live` / `deprecated` / `superseded`) with "
-                           "the `endedAt`/`outcome` its row names; for a thing "
+                           "the `endedAt` its row names; for a thing "
                            "that has not happened yet you may also use a plan "
                            "(`core:plan`); for ingest bookkeeping use "
                            "`eventStatus` (`pending` -> `indexed`); to clear a "
@@ -58224,10 +58224,10 @@ class TortoiseSDK:
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
         if declares_event_state_key(props):
-            # #15147: the STORED half of the triple. The decision table is decided
-            # by `(endedAt, outcome, word)` and a write may supply only one of
-            # them, so the door reads the node's current values and lets the
-            # caller's keys override them — the merge `SET n += $props` performs.
+            # #15147: the STORED half of the table. The decision table is decided
+            # by `(endedAt, word)` and a write may supply only one of them, so the
+            # door reads the node's current values and lets the caller's keys
+            # override them — the merge `SET n += $props` performs.
             # ⛔ TWO indexed reads, not one, and the trade is deliberate (#15179):
             # the probe above answers "is this node an Event"; the helper answers
             # "what does it currently carry". ONE spelling of the stored triple is
@@ -58246,7 +58246,7 @@ class TortoiseSDK:
                     props, door="update_entity", stored=_stored,
                     selected_count=_selected_count(proj.g, id_val))
             # (`stored` carries the WORD too: a delta declaring only
-            # `outcome`/`endedAt` is judged against the node's real status.)
+            # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
         # lifecycle words and returns only for a CLEAR (`status=None`, the
         # documented un-mark route for a legacy row); the decision arm judges the
@@ -66263,7 +66263,7 @@ class TortoiseSDK:
         ``consideredIn`` (#15147 S4) is the decision menu —
         ``(any entity)-[:consideredIn]->(:Event)``, one edge per weighed option,
         no properties. Its role (selected / rejected / considered) is DERIVED
-        from the decision's ``outcome`` slot, never stored
+        from the decision's ``selectedIn`` / ``consideredIn`` edges, never stored
         (``decide_wiring.participation_roles``).
 
         Returns {edge: {relation, from, to}, created: bool, nudges: [...]} — plus

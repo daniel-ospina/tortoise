@@ -747,7 +747,8 @@ _VALID_EDGE_PREDICATES = frozenset({
     # these edges itself.
     #
     # ⛔ AND NO ROLE ATTRIBUTE, on purpose. The role (considered / selected /
-    # rejected) is DERIVED from the decision's outcome slot, never stored: the
+    # rejected) is DERIVED from the `consideredIn`/`selectedIn` edges, never
+    # stored (#15195 retired the `outcome` slot it used to be read from): the
     # structural-edge verbs take no property parameter (§9.6, pinned by
     # `tests/test_references_boundary_5213.py`) and `_record_structural_edge`
     # declines to journal properties, so a role written here would be lost by

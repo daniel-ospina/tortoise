@@ -112,12 +112,12 @@ def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
 #: The STORED half of the decision state table, as ONE read (#15147 S3).
 #:
 #: ⛔ ``status`` IS PART OF THE READ. A door that merges a delta over
-#: ``endedAt``/``outcome`` alone makes the table see ``word=None`` on a node that
-#: HAS a word, and refuses the most natural conclude payload with a diagnosis
-#: that is simply false. Measured at #15179's review: ``update_knowledge(decision,
-#: outcome='opt-b')`` on a concluded decision was REFUSED as "declares
-#: `endedAt`/`outcome` but no lifecycle word" — over-block with a wrong diagnosis,
-#: on a row the table accepts.
+#: ``endedAt`` alone makes the table see ``word=None`` on a node that HAS a word,
+#: and refuses the most natural conclude payload with a diagnosis that is simply
+#: false. Measured at #15179's review: ``update_knowledge(decision,
+#: endedAt=...)`` on a worded decision was REFUSED as "declares `endedAt` but no
+#: lifecycle word" — over-block with a wrong diagnosis, on a row the table
+#: accepts.
 #:
 #: ⛔ BOTH identity keys, matching ``sdk._update_entity``'s reachability probe
 #: (``e.eventId = $id OR e.id = $id``): a ``:Point:Event`` hybrid carries its

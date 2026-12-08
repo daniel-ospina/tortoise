@@ -65,7 +65,7 @@ opposite (*"an ``:Event`` has no lifecycle (design §8 — #11825)"*); that deci
 was reversed because a **deliberation is one record whose pre-open, open,
 concluded and called-off states must read through the same id**. The four words
 were already enough — no new word was minted — and what the reversal adds is the
-``(endedAt, outcome, word)`` state table below, which is the decision half of
+``(endedAt, word)`` state table below, which is the decision half of
 this same door. ``tests/test_15147_decision_state_table.py`` pins every row of
 it, and the two ``OVERRIDES`` lines live on #15147 and on #13100.
 
@@ -411,27 +411,36 @@ def status_refusal_reason(value: object, *, kind: str = "") -> str | None:
 # THE DECISION STATE TABLE (#15147 S3) — the second half of this write door
 # ═════════════════════════════════════════════════════════════════════════
 #
-# A decision is an EVENT with a lifecycle, and its state is decided by THREE
-# fields — ``endedAt``, ``outcome`` and the lifecycle ``status`` word — never by
-# the word alone. The authoritative table is
-# ``docs/plans/2026-12-03-decision-process-and-options.md`` §1:
+# A decision is an EVENT with a lifecycle, and its state is decided by TWO
+# fields — ``endedAt`` and the lifecycle ``status`` word — never by the word
+# alone. ⛔ SUPERSEDED SOURCE: §1 of
+# ``docs/plans/2026-12-03-decision-process-and-options.md`` is the AUTHORITY for
+# this table, and its §1 is the THREE-field version (`endedAt` / `outcome` /
+# `word`) — #15195 RETIRED the `outcome` slot, so that section now describes the
+# pre-#15195 model. The table transcribed below is the SHIPPED one and the one
+# this module enforces (`decision_state_violation`); the note's §1 is not updated
+# by that PR and must not be read as current on this point.
 #
-#   planned, not opened        endedAt absent, outcome absent,  draft
-#   open                       endedAt absent, outcome absent,  live
-#   concluded                  endedAt set,    outcome present, live | superseded
-#   called off                 endedAt set,    outcome absent,  deprecated
-#   replaced before concluding endedAt set,    outcome absent,  superseded
+#   planned, not opened        endedAt absent,  draft
+#   open                       endedAt absent,  live
+#   concluded                  endedAt set,     live
+#   called off                 endedAt set,     deprecated
+#   replaced before concluding endedAt set,     superseded
 #
 # ⛔ THE TABLE IS THE AUTHORITY. This module does not classify an unlisted
 # combination into the nearest row — it REFUSES it, because a silent
 # classification is how a called-off decision becomes indistinguishable from an
-# open one. The two consequences the issue names are read straight off the
-# table: a finished ``live`` decision MUST carry an outcome, and a
-# ``deprecated`` record NEVER does.
+# open one.
 #
 # WHY THE FIELDS AND NOT THE WORD: the word cannot tell a concluded decision
-# from an open one — both read ``live``. "Was a menu weighed?" is answered by
-# the OUTCOME slot (note §1), which is why the reads below key on the fields.
+# from an open one — both read ``live``. A decision's finished-ness is its
+# ``endedAt``.
+#
+# ⛔ WHAT IT SELECTED IS NOT A FIELD (#15195). A decision's selection is its
+# ``selectedIn`` edges — zero or more — so "concluded without choosing" needs no
+# sentinel and "chose three" is not a special case. This table cannot see edges
+# and does not try; the one selection-shaped rule lives at the door, which is
+# handed ``selected_count`` (a decision that CHOSE cannot be ``deprecated``).
 
 #: The event kind whose lifecycle the table governs. The table is the DECISION
 #: state model, not a rule for every dated fact: a meeting with ``endedAt`` set
