@@ -2508,7 +2508,20 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
         "with the managed name in `.env` AND a stale hand-written line, an "
         f"ambient export of the managed value hid the stale line in silence: "
         f"warnings={both}")
-    assert not any("MCP_TORTOISE_API_KEY in the Hermes .env." in m for m in both), (
+    # ⛔ THIS HALF IS ITS OWN GUARD, and it must check the NAME ANYWHERE. It used to
+    # look for `"MCP_TORTOISE_API_KEY in the Hermes .env."` — WITH THE TRAILING
+    # PERIOD, which follows the managed name only when it is the LAST name listed. The
+    # plausible wrong fix is naming EVERY present name (`if value` instead of
+    # `if value and value != env_key`): that joins the names with " and ", so the
+    # managed name is followed by " and " rather than a period, the phrase never
+    # matched, and this assertion PASSED over a message that named the wrong key as
+    # divergent — dead weight in the one mutant this half exists for (measured).
+    # In THIS row the managed name holds the ambient value, so it is the one name
+    # that must appear NOWHERE in the message (nor in the remedy, which names the
+    # hand-written line only). The bare name is strictly stronger and fires in either
+    # listing order: measured against the hand-line-first ordering, which the
+    # period-terminated phrase happened to catch and a phrase-order check would not.
+    assert not any("MCP_TORTOISE_API_KEY" in m for m in both), (
         f"the managed name holds the ambient value — it must not be named as the "
         f"divergent one. warnings={both}")
 
