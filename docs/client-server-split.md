@@ -323,8 +323,9 @@ the same class reached by a variable-name mismatch).
    server is redacted before it reaches the harness's transcript or logs.
 
    Two operational knobs, because the CLIENT does not use one budget per kind
-   (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` governs a tool CALL (`tools/*` except
-   `tools/list`) and `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs everything
+   (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` governs `tools/call` ONLY — every other
+   method, `tools/list` included, takes the short leg — and
+   `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs everything
    that is not one — `initialize`, `tools/list`, `notifications/*`, `ping`,
    `resources/*`, `prompts/*` (defaults 3580 s and 40 s, both declared in
    `.env.example`). Each default is DERIVED from the client's own number for that

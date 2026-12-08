@@ -114,9 +114,11 @@ is this a tool CALL?
 * SHORT (`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`, default 40 s) for everything
   else: `initialize`, `tools/list`, `notifications/*`, `ping`, `resources/*`,
   `prompts/*`, a relayed client response.
-* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 3580 s) for `tools/*` except
-  `tools/list` — a call the client waits an hour for, so the default is the
-  client's own hour less the same margin.
+* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 3580 s) for `tools/call` ONLY — a
+  call the client waits an hour for, so the default is the client's own hour less
+  the same margin. Every other method, `tools/list` INCLUDED, takes the short leg:
+  `tools/call` is the one long-budget request kind the client has, and it is matched
+  by NAME, never by the `tools/` prefix (`_TOOL_CALL_METHODS`).
 
 Both legs are WALL CLOCKS on the SSE body, and that is load-bearing rather than
 pedantic: httpx's per-request `timeout` is a per-READ bound, while the endpoint's
@@ -278,21 +280,48 @@ _DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN
 #: why the default follows the client's hour rather than staying where it was.
 _DEFAULT_TIMEOUT = _CLIENT_CALL_BUDGET - _DIAGNOSIS_MARGIN
 
-#: The default text carried by `_BudgetExpired` when the deadline is reached by a
-#: line that carries no payload (an empty line, or an SSE keepalive comment).
+#: The clause for a stream that produced NO event at all before its bound: only
+#: keepalive comments (or empty lines) arrived. ⛔ Chosen by WHAT THE STREAM SENT, via
+#: `_silence_detail(events)` — never by which line happened to cross the deadline. That
+#: timing rule is the defect this pair exists to prevent: it reported a
+#: progress-emitting call as `"keepalives, not a JSON-RPC reply"`, hiding the one piece
+#: of evidence that the server was working on it (#15544 review, rounds 5-7).
 _KEEPALIVES_ONLY = (
     "the stream stayed open without answering: what arrived inside the budget was "
     "keepalives, not a JSON-RPC reply"
 )
 
 #: The sibling of `_KEEPALIVES_ONLY` for the other traffic shape: the stream DID
-#: carry events, none of them a reply to this request (progress notifications, or a
-#: server that never sends a keepalive line). Distinguished so the message does not
-#: claim "keepalives" for a stream that sent something else.
+#: carry events, none of them a reply to the id(s) STILL UNANSWERED (progress
+#: notifications, a malformed event, or a batch answered only in part). Distinguished
+#: so the message does not claim "keepalives" for a stream that sent something else.
+#: ⛔ "still unanswered", not "this request": a batch that answered id 21 and then
+#: stalled on 22 relays 21's RESULT in the same frame as this clause, and a sentence
+#: denying that any reply arrived would point that batch at a retry of a call whose
+#: answer is in hand (#15544 review, round 6).
 _EVENTS_WITHOUT_A_REPLY = (
-    "the stream kept sending events inside the budget, none of them a JSON-RPC "
-    "reply to this request"
+    "the stream kept sending events inside the budget, none of them a reply to the "
+    "id(s) still unanswered"
 )
+
+
+def _silence_detail(events: int) -> str:
+    """The clause for a stream that stopped short: what was ARRIVING, not when.
+
+    The two constants above describe the two traffic shapes, and choosing between
+    them by line timing made the message depend on which line crossed the deadline:
+    a call that emitted progress notifications *and* 15 s keepalives was reported as
+    "keepalives, not a JSON-RPC reply", which erases the evidence that the server was
+    working on it and points the retry decision the wrong way (#15544 review, round
+    5).
+
+    ⛔ `events` counts what the stream SENT — every `data:` payload, whether or not it
+    parsed. Counting `messages` instead read back as "keepalives" for an endpoint
+    emitting malformed events or empty batches, which is the opposite misdescription
+    (#15544 review, round 6).
+    """
+    return _EVENTS_WITHOUT_A_REPLY if events else _KEEPALIVES_ONLY
+
 
 #: The ONE method the client allows an hour for (`callTool`, 3 600 000 ms, passed
 #: explicitly). Everything else runs under the client's ~60 s, so everything else
@@ -340,6 +369,34 @@ _MIN_TIMEOUT_S = 0.001
 #: #15535 filed. connect/write/pool are short by nature; bounding them is what
 #: makes `remaining` mean what the comment below says it means.
 _MAX_PHASE_TIMEOUT_S = 10.0
+
+
+def _bound_shown(bound: float, cap: float) -> float:
+    """How a phase/read bound is PRINTED — never rounded UP onto the cap.
+
+    The values these arms report are `budget - elapsed`, so unrounded they print as
+    "3.99981s": a number nobody can read, and a different string on every run. But
+    plain rounding collides with the cap — 19.96 renders as "20s" — and the message
+    then contradicts itself ("sent no bytes for more than 20s … below the 20s silence
+    cap"), or, worse, a bound just under the cap (9.999 s, i.e. the obvious way to
+    configure "10 s") gets classified as cap-bound and is told the knob cannot raise
+    a bound the knob does raise (#15544 review, round 2). So round DOWN below the
+    cap, and print the cap exactly when the cap is what bound it. The floor keeps
+    `math.floor` from rendering a sub-100 ms bound as "0s" — a value an operator
+    reads as a missing bound, in exactly the state a spent redirect hop produces
+    (`remaining` clamps at `_MIN_TIMEOUT_S`).
+    """
+    if bound >= cap:
+        return cap
+    floored = math.floor(bound * 10) / 10
+    if floored > 0:
+        return floored
+    # Sub-100 ms: keep three decimals, so 0.0499 s prints as "0.05" and only a bound
+    # that really reached the floor prints "0.001". Clamping the display to the floor
+    # made "0.09 s of clock left" and "the clock is spent" INDISTINGUISHABLE, and told
+    # an operator the floor had been hit for a bound 50–90x larger than it (#15544
+    # review, round 5).
+    return max(round(bound, 3), _MIN_TIMEOUT_S)
 
 
 def _phase_timeout(remaining: float, silence_cap: float | None = None) -> httpx.Timeout:
@@ -459,11 +516,12 @@ class _BudgetExpired(Exception):
         super().__init__(detail)
         self.messages = messages
         self.detail = detail
-        #: Set ONLY when the bound that fired was the short leg's SILENCE cap rather
-        #: than the leg's own budget. The timeout message names that bound instead of
-        #: the budget, because with the shipped defaults the cap (20 s) is what a
-        #: silent stall trips, and telling an operator to raise a 40 s budget that did
-        #: not fire prescribes a knob that cannot move it (#15544 review, R3).
+        #: The READ bound that fired on a delivered timeout — the value httpx was
+        #: actually handed (`min(remaining, _DIAGNOSIS_MARGIN)` on the short leg, and
+        #: `None` on the call leg, which has no cap). Carried because naming the
+        #: margin CONSTANT reported a 20 s bound for a 0.4 s leg, and naming the
+        #: budget reported a 40 s one for a bound that was really 20 s: either way a
+        #: bound that did not fire, and a knob that may not move it (#15544 review).
         self.silence_bound = silence_bound
 
 
@@ -471,6 +529,7 @@ def _timeout_message(
     kind: str, budget: float, url: str, detail: str, *, delivered: bool,
     phase: str | None = None,
     silence_bound: float | None = None,
+    phase_bound: float | None = None,
 ) -> str:
     """The named error for a budget the bridge exhausted — never silence.
 
@@ -484,30 +543,65 @@ def _timeout_message(
     belongs to the second state — a partially written body cannot be parsed as a
     JSON-RPC request, so the server cannot have executed it.
 
+    ⛔ WHICH BOUND FIRED decides the message, in both delivered arms. A read timeout
+    fires at `min(remaining, silence_cap)` — the `silence_bound` argument — which is
+    neither the leg's budget nor (below the cap) the margin; the message names that
+    value and says whether the knob can move it. An UNDELIVERED timeout fires at
+    `min(remaining, _MAX_PHASE_TIMEOUT_S)` — `phase_bound` — and must not report
+    `budget` either.
+
     ⛔ An UNDELIVERED timeout must not report `budget`. The bound that actually fired
-    is the PHASE cap (`_MAX_PHASE_TIMEOUT_S`), not the leg's budget, and it is not
-    reachable from the leg's knob at all (`connect=min(remaining, cap)` stays at the
-    cap for every larger `remaining`). Saying "could not be delivered within 3580s"
+    is `min(remaining, _MAX_PHASE_TIMEOUT_S)` — passed in as `phase_bound` — not the
+    leg's budget, and it is not reachable from the leg's knob at all while the CAP is
+    the binding term (`connect=min(remaining, cap)` stays at the cap for every larger
+    `remaining`); when `remaining` is the binding term the knob does widen it, and the
+    message says which of the two it was. Saying "could not be delivered within 3580s"
     for a failure at 10 s, and then advising the operator to raise a knob that cannot
     move it, is #15535's own defect — a diagnosis that cannot resolve the failure —
     in the one arm this module advertises as the actionable one.
     """
     if delivered and silence_bound is not None:
-        # The SHORT leg's read cap fired, not the leg's budget: with the shipped
-        # defaults a silent stall trips the 20 s cap long before the 40 s budget, so
-        # naming the budget here would report a bound that did not fire and prescribe
-        # a knob that cannot widen the cap (#15544 review, R3).
-        cause = (
-            f"this {kind} request to {url} sent no bytes for more than "
-            f"{silence_bound:g}s ({detail}). That is the handshake leg's SILENCE "
-            f"bound, not its {budget:g}s budget — the endpoint's keepalive period is "
-            f"{_KEEPALIVE_CADENCE:g}s, so a longer gap is treated as a stalled stream. "
-            f"This is the BRIDGE's cap, not the endpoint's verdict — the server may "
-            f"still be working on the request."
-        )
-        remedy = (
-            f"`{_KNOBS[kind]}` raises the total budget but NOT this silence bound."
-        )
+        # ⛔ `silence_bound` is the READ bound httpx was actually handed
+        # (`min(remaining, _DIAGNOSIS_MARGIN)` on the short leg) — NOT the margin
+        # constant. Naming the constant here reported "sent no bytes for more than
+        # 20s" for a 0.4 s leg whose real bound was 0.4 s, and withheld a knob that
+        # DOES widen that bound: the same defect the undelivered arm carries a
+        # `phase_bound` for, one branch over (#15544 review).
+        #
+        # Which term bound it decides the remedy: at the margin the cap fired (the
+        # knob cannot reach it), below it what remained of the leg's budget fired
+        # (the knob raises exactly that).
+        # Rounded for the OPERATOR (and floored, so it cannot render ONTO the cap
+        # and contradict the remedy below): the value is `budget - elapsed`, so
+        # unrounded it prints as "3.99981s".
+        shown = _bound_shown(silence_bound, _DIAGNOSIS_MARGIN)
+        if silence_bound < _DIAGNOSIS_MARGIN:
+            cause = (
+                f"this {kind} request to {url} sent no bytes for more than "
+                f"{shown:g}s ({detail}). The read bound that fired is what "
+                f"remained of the {budget:g}s budget when the read began (down to "
+                f"this bridge's {_MIN_TIMEOUT_S:g}s floor), not the "
+                f"{_DIAGNOSIS_MARGIN:g}s silence cap the short leg reserves. This is "
+                f"the BRIDGE's bound, not the endpoint's verdict — the server may "
+                f"still be working on the request."
+            )
+            remedy = (
+                f"`{_KNOBS[kind]}` DOES widen it: the read bound is cut from what is "
+                f"left of that budget, so a larger budget leaves a larger bound — up "
+                f"to the {_DIAGNOSIS_MARGIN:g}s cap the short leg reserves."
+            )
+        else:
+            cause = (
+                f"this {kind} request to {url} sent no bytes for more than "
+                f"{shown:g}s ({detail}). That is the handshake leg's SILENCE "
+                f"cap, not its {budget:g}s budget — the endpoint's keepalive period is "
+                f"{_KEEPALIVE_CADENCE:g}s, so a longer gap is treated as a stalled "
+                f"stream. This is the BRIDGE's cap, not the endpoint's verdict — the "
+                f"server may still be working on the request."
+            )
+            remedy = (
+                f"`{_KNOBS[kind]}` raises the total budget but NOT this silence cap."
+            )
     elif delivered:
         cause = (
             f"this {kind} request to {url} exceeded the bridge's {budget:g}s "
@@ -529,19 +623,48 @@ def _timeout_message(
             )
     else:
         phase = phase or "connect"
-        cause = (
-            f"this {kind} request to {url} could not be DELIVERED: the {phase} phase "
-            f"is capped at {_MAX_PHASE_TIMEOUT_S:g}s by this bridge ({detail}) — no "
-            f"complete request reached the endpoint, so the server has no work in "
-            f"flight for it. That cap is NOT what `{_KNOBS[kind]}` raises: it bounds "
-            f"the wait before the request is handed over, not the wait for a reply."
-        )
-        # ⛔ NO "raise <knob>" HERE, on purpose. This arm is ConnectTimeout/
-        # PoolTimeout/WriteTimeout, and all three are bounded by the hard-coded
-        # `_MAX_PHASE_TIMEOUT_S`, which `_KNOBS[kind]` cannot raise — see the `cause`
-        # above, which names the cap and says the knob does not move it. Measured
-        # before this: a connect that hit the 10 s cap reported "exceeded the
-        # bridge's 40s budget … Raise TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT".
+        # ⛔ NAME THE BOUND THAT FIRED, not the cap it might have been. httpx is
+        # handed `connect=min(remaining, _MAX_PHASE_TIMEOUT_S)`, so a leg with less
+        # than 10 s left (a configured budget under 10 s, or a same-origin 307 hop
+        # that spent the clock) fails at `remaining`, not at the cap — and the
+        # review measured this branch reporting a "10s cap" that never applied, one
+        # branch over from the arm above that was rewritten for exactly this defect
+        # (#15544 review). `phase_bound` is the value handed to httpx.
+        #
+        # ⛔ BRANCH ON THE RAW VALUE, ROUND ONLY THE DISPLAY. Rounding first made a
+        # bound of 9.999 s (a budget configured as the cap, 10 s) read as cap-bound,
+        # so the request was told the knob "does NOT" raise a bound it does raise
+        # (#15544 review, round 2).
+        binding = _MAX_PHASE_TIMEOUT_S if phase_bound is None else phase_bound
+        if binding < _MAX_PHASE_TIMEOUT_S:
+            # The leg's own clock was the tighter bound, so the knob DOES apply: it
+            # lengthens `remaining`, which is what this phase was cut from.
+            shown = _bound_shown(binding, _MAX_PHASE_TIMEOUT_S)
+            cause = (
+                f"this {kind} request to {url} could not be DELIVERED: the {phase} "
+                f"phase is bounded at {shown:g}s by this bridge ({detail}) — no "
+                f"complete request reached the endpoint, so the server has no work "
+                f"in flight for it. That bound is what was LEFT of the {budget:g}s "
+                f"budget when the phase began (down to this bridge's "
+                f"{_MIN_TIMEOUT_S:g}s floor), not this bridge's "
+                f"{_MAX_PHASE_TIMEOUT_S:g}s phase cap, so raising `{_KNOBS[kind]}` "
+                f"does widen it."
+            )
+        else:
+            cause = (
+                f"this {kind} request to {url} could not be DELIVERED: the {phase} "
+                f"phase is capped at {_MAX_PHASE_TIMEOUT_S:g}s by this bridge "
+                f"({detail}) — no complete request reached the endpoint, so the "
+                f"server has no work in flight for it. That cap is NOT what "
+                f"`{_KNOBS[kind]}` raises: it bounds the wait before the request is "
+                f"handed over, not the wait for a reply."
+            )
+        # ⛔ NO unconditional "raise <knob>" HERE, on purpose. This arm is
+        # ConnectTimeout/PoolTimeout/WriteTimeout, and each is bounded by
+        # `min(remaining, _MAX_PHASE_TIMEOUT_S)` — which the leg's knob cannot raise
+        # when the CAP is the binding term, and does widen when `remaining` is.
+        # Measured before this: a connect that hit the 10 s cap reported "exceeded
+        # the bridge's 40s budget … Raise TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT".
         return f"MCP bridge timeout: {cause}"
     return f"MCP bridge timeout: {cause} {remedy}"
 
@@ -773,6 +896,10 @@ def _response_messages(
         # read timeout.
         return [], ""
     data: list[str] = []
+    #: How many `data:` PAYLOADS arrived — the one thing that decides which silence
+    #: clause is printed. Counted at the line, not at the parse, so a malformed event
+    #: still counts as "the stream sent something".
+    events = 0
     try:
         for line in response.iter_lines():
             if line.strip():
@@ -783,17 +910,30 @@ def _response_messages(
                     # event is parsed at its closing blank line, which is reached
                     # before any check below.
                     data.append(line[len("data:"):].lstrip())
+                    events += 1
                 elif deadline is not None and time.monotonic() > deadline:
                     # A keepalive is a line too, and it is exactly what an idle
                     # bound mistakes for progress. This check is therefore on the
                     # lines that carry NO payload — so the effective bound is the
                     # budget plus at most one keepalive interval, which is what the
                     # docs say.
-                    raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
+                    raise _BudgetExpired(
+                        messages, _silence_detail(events))
                 continue
             if not data:
                 if deadline is not None and time.monotonic() > deadline:
-                    raise _BudgetExpired(messages, _KEEPALIVES_ONLY)
+                    # ⛔ WHICH SENTENCE IS CHOSEN BY WHAT THE STREAM SENT, never by
+                    # which line happened to cross the deadline. A progress-emitting
+                    # call that also receives keepalives was reported as "what
+                    # arrived inside the budget was keepalives" — hiding the one
+                    # piece of evidence that the server was working on it, and
+                    # making the same upstream behaviour print either sentence
+                    # depending on line timing (#15544 review, round 5). NOTE: this
+                    # is a keepalive/blank line past the deadline, so `pending` may
+                    # still hold ids that a BATCH left unanswered — the clause says
+                    # "the id(s) still unanswered" for exactly that case.
+                    raise _BudgetExpired(
+                        messages, _silence_detail(events))
                 continue
             chunk = "".join(data)
             data = []
@@ -1090,6 +1230,13 @@ def forward(
     url = connection.url
     body = json.dumps(payload).encode()
     hops = 0
+    #: The phase bound handed to httpx for the LAST attempt — `min(remaining, cap)`,
+    #: not the cap alone. Tracked so an UNDELIVERED timeout can name the bound that
+    #: fired instead of a cap that may never have applied (#15544 review).
+    phase_bound = _MAX_PHASE_TIMEOUT_S
+    #: The READ bound handed to httpx for the LAST attempt (short leg only); see the
+    #: assignment inside the loop. `None` before any attempt, and on the call leg.
+    read_bound: float | None = None
     try:
         while True:
             # The per-request bound is CUT FROM what REMAINS of the wall clock, so a
@@ -1116,10 +1263,15 @@ def forward(
             # 3580 s budget is unchanged, and a live stream resets the bound on every
             # keepalive (the endpoint pings unconditionally every 15 s).
             remaining = max(deadline - time.monotonic(), _MIN_TIMEOUT_S)
-            phase_timeout = _phase_timeout(
-                remaining,
-                silence_cap=None if kind == "call" else _DIAGNOSIS_MARGIN,
-            )
+            phase_bound = min(remaining, _MAX_PHASE_TIMEOUT_S)
+            silence_cap = None if kind == "call" else _DIAGNOSIS_MARGIN
+            phase_timeout = _phase_timeout(remaining, silence_cap)
+            #: The READ bound this attempt was actually handed — `min(remaining, cap)`
+            #: on the short leg — carried into a read timeout's message so it names the
+            #: bound that fired instead of the constant cap (#15544 review). The call
+            #: leg has no cap, so it passes `None` and its timeout names the budget,
+            #: which is what its `read` bound is cut from.
+            read_bound = phase_timeout.read if silence_cap is not None else None
             with client.stream(
                 "POST", url, content=body, timeout=phase_timeout,
                 headers=_headers(connection, state, payload),
@@ -1200,7 +1352,7 @@ def forward(
 
                 messages, snippet = _response_messages(
                     response, expected_ids, connection, deadline,
-                    silence_bound=None if kind == "call" else _DIAGNOSIS_MARGIN)
+                    silence_bound=read_bound)
                 missing = _unanswered(payload, messages)
                 if missing:
                     # A request MUST be answered. A reply with no JSON-RPC message for
@@ -1253,7 +1405,9 @@ def forward(
             payload, -32603,
             _timeout_message(
                 kind, budget, url, redact(str(exc), connection.key),
-                delivered=not undelivered, phase=phase if undelivered else None),
+                delivered=not undelivered, phase=phase if undelivered else None,
+                silence_bound=read_bound if not undelivered else None,
+                phase_bound=phase_bound if undelivered else None),
         )
     except httpx.HTTPError as exc:
         return _errors_for(
