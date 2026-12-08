@@ -1582,7 +1582,20 @@ def test_r2storage_non_missing_error_not_swallowed(monkeypatch):
         store.download("backups/x/dump.enc")
 
 
-def test_r2storage_transport_fault_raises_the_foreign_type(monkeypatch):
+@pytest.mark.parametrize(
+    ("method", "args", "message"),
+    [
+        ("upload", ("backups/team-001/dump.enc", b"x"), "R2 upload failed"),
+        ("create_if_not_exists", ("backups/team-001/claim", b"x"),
+         "R2 create_if_not_exists"),
+        ("download", ("backups/team-001/dump.enc",), "R2 download failed"),
+        ("list", ("backups/team-001/",), "R2 list failed"),
+        ("head_bucket", (), "R2 head_bucket failed"),
+        ("delete", ("backups/team-001/dump.enc",), "R2 delete failed"),
+    ],
+)
+def test_r2storage_transport_fault_raises_the_foreign_type(
+        monkeypatch, method, args, message):
     """A transport fault leaves ``R2Storage`` as ``StorageUnavailable``.
 
     #15356 round-3 P2: the whole split rests on this classification. The
@@ -1593,59 +1606,58 @@ def test_r2storage_transport_fault_raises_the_foreign_type(monkeypatch):
     stay green, because a subclass satisfies ``pytest.raises(RuntimeError)``.
 
     Deliberately botocore-FREE. ``_s3()`` is the only place boto3 enters, so
-    stubbing it drives the REAL ``upload`` body (including its own
+    stubbing it drives the REAL method body (including its own
     ``except Exception`` wrap) with no boto3 installed — which matters because
     CI installs ``.[test]``, where boto3 is absent and the boto3-based sibling
     above SKIPS. A pin that never runs is not a pin.
+
+    #15356 review round 11 P2: parametrised over ALL SIX transport methods.
+    The hoist is ONE structural fix applied at six sites; pinning only
+    ``upload`` left the other five free to revert in EITHER direction with a
+    green suite — the remedy silently genericised (``_s3()`` back inside the
+    ``try``) or, worse, the LEAK reintroduced (``StorageUnavailable`` back to
+    ``RuntimeError``, which the relay arm echoes with the bucket and key).
+    ``download``'s boto3-based sibling does not cover it here: it skips in CI.
+    One behaviour, one test, at the population's own grain.
     """
     store = R2Storage(endpoint_url="https://r2.invalid", access_key_id="ak",
                       secret_access_key="sk", bucket="acme-prod-backups")
 
-    class _Denied:
-        def put_object(self, **_kwargs):
-            raise RuntimeError(
-                "An error occurred (AccessDenied) — s3://acme-prod-backups")
+    class _BoomingClient:
+        """Every call raises a FOREIGN transport fault naming the bucket and
+        the object key — exactly the text a relayed body would echo."""
 
-    monkeypatch.setattr(store, "_s3", lambda: _Denied())
-    with pytest.raises(StorageUnavailable, match="R2 upload failed"):
-        store.upload("backups/team-001/dump.enc", b"x")
+        def get_paginator(self, name):
+            raise RuntimeError(
+                f"paginator {name} unavailable — s3://acme-prod-backups")
+
+        def __getattr__(self, _name):
+            def _boom(**_kwargs):
+                raise RuntimeError(
+                    "An error occurred (AccessDenied) — "
+                    "s3://acme-prod-backups/backups/team-001/dump.enc")
+            return _boom
+
+    monkeypatch.setattr(store, "_s3", lambda: _BoomingClient())
+    with pytest.raises(StorageUnavailable, match=message):
+        getattr(store, method)(*args)
 
     # #15356 review round 10 P2: the CLIENT is resolved OUTSIDE the guarded
     # region, so ``_s3()``'s OWN curated config error must reach the caller as
     # a plain ``RuntimeError`` — re-wrapping it as ``StorageUnavailable`` would
     # genericise a self-hoster's only remedy (``boto3`` lives in the
     # ``backups`` extra, so setting ``R2_*`` without it lands exactly here).
-    # Reverting the hoist reds HERE.
+    # Reverting the hoist reds HERE. The ``isinstance`` line is the load-bearing
+    # one: the wrap interpolates ``{e}``, so the phrase alone survives it.
     def _no_boto3():
         raise RuntimeError(
             "boto3 not installed — install with: pip install 'tortoise[backups]'")
 
     monkeypatch.setattr(store, "_s3", _no_boto3)
     with pytest.raises(RuntimeError) as excinfo:
-        store.upload("backups/team-001/dump.enc", b"x")
+        getattr(store, method)(*args)
     assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
     assert "boto3 not installed" in str(excinfo.value)
-
-    # `list` is the site behind `GET /backups` — the route whose own pin
-    # monkeypatches `_ha.list_backups` and so BYPASSES `R2Storage.list`
-    # (review round-8 P2). Reverting this one line would re-open the prefix echo
-    # on that route with every other pin green.
-    class _ListDenied:
-        def get_paginator(self, _name):
-            raise RuntimeError(
-                "An error occurred (AccessDenied) — s3://acme-prod-backups")
-
-    monkeypatch.setattr(store, "_s3", lambda: _ListDenied())
-    with pytest.raises(StorageUnavailable, match="R2 list failed"):
-        store.list("backups/team-001/")
-
-    class _DeleteDenied:
-        def delete_object(self, **_kwargs):
-            raise RuntimeError("An error occurred (AccessDenied)")
-
-    monkeypatch.setattr(store, "_s3", lambda: _DeleteDenied())
-    with pytest.raises(StorageUnavailable, match="R2 delete failed"):
-        store.delete("backups/team-001/dump.enc")
 
 
 def test_r2storage_requires_config(monkeypatch):
