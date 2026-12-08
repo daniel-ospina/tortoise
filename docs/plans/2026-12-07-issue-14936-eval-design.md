@@ -147,7 +147,7 @@ we recover?"* — the upper bound each stage could contribute. Without it, a nul
 distinguish *"the summary lost it"* from *"the mapper dropped what the summary kept"*, which is exactly the
 situation the scope doc was in.
 
-**⚠️ The no-summariser arm (§6 arm 1) has only two stages.** Attribution must handle a variable stage count,
+**⚠️ The raw-pieces arm (§6 arm 1) has only two stages.** Attribution must handle a variable stage count,
 and the report must say which shape it measured.
 
 **⚠️ A third deleter exists below S2.** `ANTI_ROUTINE_EXCLUSION` (`extractor_v2.py:439`, rendered into **both**
@@ -196,15 +196,37 @@ it, and run the mapping stage once per segment.
 
 | existing piece | what it gives us |
 |---|---|
-| `chunk_transcript(edus, target≈50)` | bounded **contiguous** segments of the EDU stream — already used to chunk **S1**, so the same call bounds the raw pieces |
+| `chunk_transcript(edus, target≈50)` | bounded **contiguous** segments of the EDU stream — **bounded by EDU COUNT, not by characters** (`extractor_v2.py:1729`: `[edus[i:i + target] for i in range(0, len(edus), target)]`, no character term anywhere) — an *input* to the piece splitter below, **not the bound itself** |
 | `compile_stories()` + `_overlap_ratio` | cross-chunk **dedup** with a near-symmetric length guard, built for exactly this seam problem at S1 |
 | `_document_sections()` (the v3 document path) | the *structural* split — markdown `##` headings — already shipped; note it is heading-based only, so one long section is still unbounded on its own |
 
 **Pieces must be length-bounded, not heading-bounded.** `_document_sections` alone does not solve it: a document
 with three `##` headings and 400,000 characters is still three enormous sections.
 
+**⛔ So no existing piece bounds a piece by rendered characters — this is a NEW piece, and it must REFUSE, not report.**
+Verified at `3b2c627d2f`: the only length bound in the tree is `_SOURCE_TRANSCRIPT_CAP = 8000`
+(`extractor_v2.py:1849`) and its only use is a **gate** — `_render_source_transcript` renders `_edus_to_text(edus)`
+and returns `""` when that exceeds the cap (`:2218`), so an over-cap block is *omitted*, never split. There is no
+character-bounded segmenter to reuse (`rg 'target_chars|max_chars|_chunk_by|by_chars' tortoise/extractor_v2.py` →
+no hits; `_document_sections` is heading-based), and `chunk_transcript` counts EDUs. This is therefore the one place
+in this design where `#2034`'s *extend, never invent* cannot apply: the piece splitter is a new piece, and the
+reason is that the existing one would let the plan report "pieces are bounded" while each piece is still dropped
+whole by the gate. Its contract is a **refusal**:
+
+- it accumulates EDUs over `_edus_to_text(edus)` and **flushes while the rendered piece stays `≤ _SOURCE_TRANSCRIPT_CAP`**,
+  so every piece is under the gate **by construction** — a piece that would be dropped is never produced;
+- **a single EDU whose rendered text alone exceeds the cap cannot be made to fit without cutting a turn in half**,
+  and cutting a turn would break the `{index}:` markers that `source_turn_id` citation depends on. That case must
+  **raise**, naming the EDU index and its rendered size — never emit an over-cap piece and never silently skip it
+  (the current `return ""` is exactly the report-without-refusing shape this rule exists to remove, `#3268`);
+- the splitter's bound is the **same constant the gate uses**, so the mechanism and the cost table below cannot
+  drift apart.
+
 **Cost, stated before anything is built.** Mapping over every piece multiplies the S2 call count by
-`ceil(rendered_chars / piece_size)`:
+`ceil(rendered_chars / piece_size)`. **The figures below price `piece_size = 8,000` rendered characters — the cap
+itself, i.e. the cheapest piece size the bound permits**; a smaller piece costs proportionally more calls. (These
+are `ceil(chars / 8_000)`, not `ceil(chars / 50 EDUs)` — an EDU-count splitter yields pieces of unbounded length
+and so bounds nothing, which is why it is not the bound.)
 
 | source | chars | S2 calls today | S2 calls if every piece is mapped |
 |---|---|---|---|
@@ -247,7 +269,7 @@ designer); report the held-out result as **gating**.
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
-| **1** | **NO SUMMARISER** *(owner, 2026-12-07)* | let the mapping stage see the raw source instead of only the S1 narrative | **Tests the epic's premise.** If recovering the raw at the mapping stage closes the loss, "fix the summariser's instruction" is the wrong project. **Per the owner's ruling (§4.2) the arm is: split the source into length-bounded pieces and map over every one** — no portion discarded. **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
+| **1** | **RAW PIECES for over-cap documents** *(owner, 2026-12-07; previously named **NO SUMMARISER** — that name is wrong and is retired: the summariser **stays**, only the mapper's raw input changes)* | split the source into length-bounded pieces (§4.2) and let the mapping stage see **every** piece's raw text, so an over-cap document stops showing the mapper 0 % of its source | **Coverage, not premise.** For documents over the cap the mapper currently sees no raw at all (§4.1), so this arm is the only measurement of whether supplying it moves recall. ⛔ **It does not test "is the summariser the loss carrier": that configuration has been run twice, and the raw was already in the prompt both times — see the block below before writing an expected direction.** **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 at 8,000 chars for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
 | **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
 | **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
 | **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
@@ -255,6 +277,44 @@ designer); report the held-out result as **gating**.
 | **6** | keep-side kinds account | the instruction states the **kinds we want**, not only the kinds we drop | the owner's instruction-shape change |
 | **7** | per-shape labels | parser-tagged `step/approval/role/rule/decision` steering one shared prompt | permitted by the ruling; nothing emits these labels yet |
 | **8** | container-kind context | a modular paragraph keyed on document / chat log / agent session | **permitted but sequenced last** — and possibly the wrong instrument if signal-to-noise is the real axis |
+
+#### ⛔ Arm 1's premise has already been measured — TWICE, and it was not a win for bypassing the summariser
+
+This configuration is in the repo's measured history. `#7947`, **pre-registered 2026-10-10**, ran two arms
+differing in exactly one value — `story = compile_stories(chunk_stories)` (**narrative**) vs
+`story = _edus_to_text(edus)` (**raw — the summariser bypassed**) — same pinned model, same `run_s2`, same
+chunking, same `edus`, corpus `tests/eval/write_path/` wp01–wp07, 25 planted qualifiers. Record: decision row
+**D3** and the run blocks in `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` §10 (`:1415`, `:1497-1560`).
+
+| run | artifact | raw (summariser bypassed) | narrative | holdout — the decision input |
+|---|---|---|---|---|
+| **1** — 2026-10-10 | `tests/eval/write_path/results/7947-score-all.json` ⚠️ a record, not re-derivable (run 1's per-session receipts were not retained) | loss **80.0 %** (20/25), recall 54.4 % | loss **48.0 %** (12/25), recall **80.0 %** | raw 100 % loss / 42.4 % recall; narrative 40 % / 66.7 % |
+| **2** — 2026-10-18 | `tests/eval/write_path/results/7947-score-replication-2026-10-18.json` + receipts `tests/eval/write_path/receipts/7947-arms-2026-10-18/` — **re-derivable offline** | loss **52.0 %** (13/25), recall 78.9 % | loss **48.0 %** (12/25), recall 81.1 % | raw **60.0 %** loss / 66.7 % recall; narrative 70.0 % / 69.7 % — Δ **+10.0 pp against the narrative** (bound subset +16.7 pp) |
+
+What those runs establish, and what they do not:
+
+- **No run found bypassing the summariser winning on the registered metric.** Run 1 lost decisively (80 % vs 48 %
+  loss). Run 2's pooled gap is 4 pp — inside what n=25 can resolve — and its holdout points the *other* way by
+  10 pp; the sign flips across the split, which the arch doc reads as noise rather than a finding. D3 is recorded
+  as **STILL PROVISIONAL after two runs**.
+- **⛔ The raw was in the prompt in BOTH arms of BOTH runs, so neither run isolates the summariser.** Every #7947
+  block is 3,801–5,311 chars — **under the 8,000 cap** — so `_render_source_transcript` appended the transcript to
+  both arms (the raw arm received it twice). The measured 48 % loss was produced **with the raw already visible to
+  the mapper**. "The mapper cannot see the raw" is therefore *not* the mechanism behind that loss, and this arm
+  cannot test it either.
+- **Conversely, #7947 says nothing about over-cap documents** — its corpus contains none. So arm 1's actual
+  question is genuinely unmeasured: *for a document over the cap, does supplying the raw pieces change recall?*
+- **⇒ Arm 1 is a coverage measurement, and its expected direction is small on the only evidence that exists** —
+  adding raw to a narrative prompt produced **no detectable arm difference at n=25** (pooled Δ4 pp, holdout
+  Δ−10 pp). The arm must report what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and what it costs in seam
+  duplication; it must **not** be written up as "if this closes the loss, fixing the summariser is the wrong
+  project". It cannot promote or kill that conclusion.
+- **The mechanism does not depend on the arm.** §4.2's piece-bounded cap is the owner's ruling on its own merits;
+  arm 1 prices its effect.
+
+The registered way to settle the summariser question remains D3's own closing line — *two arms whose carriers
+differ (narrative-replaces-transcript vs raw-transcript-suppressed), on clean receipts, with ~100 bound qualifiers
+and independent sessions* — which is a **different, more expensive experiment** than arm 1, and is not run here.
 
 **Arms are single-variable.** One change per run. Attribution (§4) is recorded on every arm, so a null
 end-to-end result is still diagnostic.
