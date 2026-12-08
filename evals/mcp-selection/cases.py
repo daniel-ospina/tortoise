@@ -1,0 +1,232 @@
+"""The MCP SELECTION eval — given a real query and a realistic tool load, which tool?
+
+`evals/mcp-surface/` asks "does each tool answer what its contract states". It
+cannot ask this, because it calls one tool at a time and never makes a choice.
+This table asks the choice question, and it asks it in the condition a real user's
+agent is in: **our tools plus other servers' tools**, already loaded.
+
+META below carries the keys `evals/README.md` requires of a LABELLED eval. `run.py`
+scores it, `tests/test_mcp_selection_eval.py` gates it.
+
+Two conventions, both from `evals/README.md`:
+
+* **Every item carries at least two wordings** (`queries`). One wording measures
+  string matching — a query written in the tool's own vocabulary proves only that
+  the tool's words are in its own description. The second wording is the user's
+  vocabulary, which is the condition that can actually fail.
+* **A label is not a claim about what an agent *should* want** — it is the tool
+  whose shipped description makes it the answer. `why` names the sibling the item
+  is designed to confuse with, so a mislabel is visible instead of authoritative.
+  Where two answers are defensible the item says `arguable: true` and is excluded
+  from the counts with both answers stated.
+"""
+
+META = {
+    "eval": "mcp-selection",
+    "title": "Does an agent pick the right Tortoise tool when ~30 foreign tools are also loaded?",
+    "description": (
+        "Real queries a user would type, against the live TOOL_REGISTRY descriptions, in two "
+        "conditions: our surface alone, and our surface plus a FIXED set of 30 tools from "
+        "unrelated servers. Two bands: easy (one tool plainly owns the intent) and confusable "
+        "(four clusters whose members compete for one wording)."
+    ),
+    "question": "Under a realistic aggregate tool load, does the shipped description select its own tool?",
+    "failure_means": (
+        "A miss on an EASY item is a description that does not say what the tool is — the agent "
+        "reaches for a neighbour and the call is either refused or wrong. A miss on a CONFUSABLE "
+        "item is the measured defect this eval exists for: four semantically overlapping tools "
+        "cost up to 27 accuracy points while 22->110 distinct tools cost <1, so an overlap miss is "
+        "the one that compounds. The two are never averaged: an easy miss means the door is "
+        "invisible, a confusable miss means the cluster is undifferentiated, and the fixes differ."
+    ),
+    "label_schema": {
+        "band": "easy | confusable — the two failure classes, reported apart",
+        "queries": ">=2 wordings of ONE intent; the first is the plain form, the rest are the user's",
+        "tool": "the tool name the shipped description makes correct",
+        "args": "the ONE discriminating argument (the sibling would need a different one)",
+        "why": "the sibling this item is designed to confuse with, and what separates them",
+        "arguable": "present-and-true only where two answers are defensible; excluded from counts",
+    },
+    "source_of_truth": (
+        "Each `why` cites the shipped description sentence in `tortoise/tool_registry.py` that "
+        "makes the answer correct, so a label moves only when that description moves."
+    ),
+    "bands": {
+        "easy": "one tool plainly owns the intent; a miss means the description is not legible for its own job",
+        "confusable": "a cluster member is a plausible answer from the wording alone; this is the measured hazard",
+    },
+}
+
+
+# --- easy: one tool plainly owns the intent ------------------------------------
+# Every `tool` is a LIVE `TOOL_REGISTRY` name; the gate refuses a retired one.
+
+EASY = [
+    {"queries": ["get me the thing with id 6f1c2a90-3b44-4a11-9d0e-2c7b5f8a1d33",
+                 "pull up 6f1c2a90-3b44-4a11-9d0e-2c7b5f8a1d33"],
+     "tool": "tortoise_get_entity", "args": {"id": "@"},
+     "why": "an identity read by id; `tortoise_search_knowledge` takes text, not an id."},
+    {"queries": ["that note is wrong, delete it for good", "scrap that note entirely"],
+     "tool": "tortoise_delete_knowledge", "args": {"id": "@"},
+     "why": "a destructive removal; `supersede_knowledge` is the sibling and it KEEPS the node."},
+    {"queries": ["what events have happened since cursor 7", "anything new after offset 7"],
+     "tool": "tortoise_poll_events", "args": {"limit": 10},
+     "why": "the event stream — nothing else takes a cursor."},
+    {"queries": ["how confident are we in the claim about seat-based pricing",
+                 "what is our belief level on the seat-pricing claim"],
+     "tool": "tortoise_check_confidence", "args": {"claim_id": "@"},
+     "why": "`claim_id` is the EP posterior read; a topic read uses `topic=`."},
+    {"queries": ["this claim was replaced by the newer one, keep the history",
+                 "move the old belief to the new one but do not lose the old"],
+     "tool": "tortoise_supersede_knowledge", "args": {"old_id": "@", "new_id": "@"},
+     "why": "supersede keeps the old node and moves the edges; retract is `update_knowledge`."},
+    {"queries": ["recompute confidence for everything that has gone stale",
+                 "refresh beliefs on whatever has drifted"],
+     "tool": "tortoise_refresh_confidence", "args": {"scope": "dirty"},
+     "why": "the WRITE that recomputes; `check_confidence` only reads a posterior."},
+    {"queries": ["mine this conversation we just had into memory", "save what we just discussed from this session"],
+     "tool": "tortoise_mine_knowledge_from_session", "args": {"conversation": "@"},
+     "why": "one session, extracted; the directory twin is the batch form."},
+    {"queries": ["register every file in /srv/handbook as a source", "add the files under /srv/handbook as things we read"],
+     "tool": "tortoise_index_sources_from_directory", "args": {"directory": "/srv/handbook"},
+     "why": "indexing DECLARES sources and extracts nothing; mining is the extracting twin."},
+    {"queries": ["extract the knowledge out of every file in /srv/handbook", "pull the claims out of all the files in /srv/handbook"],
+     "tool": "tortoise_mine_knowledge_from_directory", "args": {"directory": "/srv/handbook"},
+     "why": "the batch EXTRACTOR; `index_sources_from_directory` registers without extracting."},
+    {"queries": ["start recording everything that happens in this graph", "turn on session recording for this graph"],
+     "tool": "tortoise_graph_set_recording", "args": {"recording": True},
+     "why": "the recording override; `poll_events` reads a stream that already exists."},
+    {"queries": ["record that Mem0, Zep and Letta are the alternatives we are weighing for memory",
+                 "keep track that those three vendors compete with each other in the memory arena"],
+     "tool": "tortoise_choices", "args": {"operation": "add", "members": ["@", "@", "@"]},
+     "why": "a SET of alternatives needs the set door; three Points do not express membership."},
+    {"queries": ["approve merging that duplicate candidate into the original", "yes, merge the duplicate they flagged"],
+     "tool": "tortoise_approve_merge", "args": {"candidate_id": "@", "action": "merge"},
+     "why": "the dedup queue's own decision door; suggestions are `review_link_candidates`."},
+]
+
+
+# --- confusable: four clusters whose members compete for one wording ------------
+CONFUSABLE = [
+    # cluster 1 — WRITE: create / update / ask / decide / (and the newest neighbour)
+    {"queries": ["add Maya from finance as a person we work with", "Maya in finance is someone we deal with, put her in"],
+     "tool": "tortoise_create_entity", "args": {"type": "subject", "name": "Maya"},
+     "why": "a NEW actor is a Subject entity; `write_question`/`record_decision` are epistemic moves."},
+    {"queries": ["the pricing page says we charge per seat, save that as something we believe",
+                 "note down that our rate is per seat, as a belief"],
+     "tool": "tortoise_create_entity", "args": {"type": "point"},
+     "why": "a belief is a Point; the actor above is a Subject. Both are `type=` on one door."},
+    {"queries": ["Maya's title changed, she is VP of Finance now", "update Maya, she got promoted to VP Finance"],
+     "tool": "tortoise_update_knowledge", "args": {"id": "@", "props": {}},
+     "why": "a field on an EXISTING node is a revise; `create_entity` would mint a second Maya."},
+    {"queries": ["we need to choose between managed Postgres and self-hosting, I lean managed",
+                 "should we go managed or self-host the database? I am leaning managed"],
+     "tool": "tortoise_write_question",
+     "args": {"options": ["managed", "self-hosted"], "choice": 0},
+     "why": "an OPEN question with options and a preference; `choices` records an arena, not a pending "
+            "choice, and has nowhere to put `choice`. ⚠️ the closest pair on the surface — see the 28th-tool note."},
+    {"queries": ["Daniel signed off on the pricing claims this morning, record the approval",
+                 "log that Daniel approved those claims today"],
+     "tool": "tortoise_record_decision",
+     "args": {"approver_id": "@", "point_ids": ["@"], "decision_content": "@"},
+     "why": "an APPROVAL with provenance and EP edges; `write_question` leaves it unresolved."},
+    {"queries": ["which of the two database options do we prefer, we are still deciding",
+                 "keep the open question about Postgres vs self-host, with the two options"],
+     "tool": "tortoise_write_question", "args": {"options": ["@"], "choice": 0},
+     "why": "same door as above, second intent — this pair is measured twice because it is the one "
+            "`tortoise_choices` (landed 2026-12-08) competes with."},
+    # cluster 2 — FIND: search / list / overview / history
+    {"queries": ["what do we know about enterprise pricing objections", "anything we have on why enterprises push back on price"],
+     "tool": "tortoise_search_knowledge", "args": {"query": "@"},
+     "why": "meaning-ranked retrieval; `list_knowledge` browses by kind and takes no text."},
+    {"queries": ["show me every decision we have recorded so far", "list all the decisions in here"],
+     "tool": "tortoise_list_knowledge", "args": {"kind": "claim", "pointKind": "decision"},
+     "why": "an enumeration by kind with no query; `search_knowledge` needs text."},
+    {"queries": ["give me the shape of this graph, what kinds are in it and how many",
+                 "what is actually in this memory, a census of it"],
+     "tool": "tortoise_graph_overview", "args": {"section": "taxonomy"},
+     "why": "the orientation call; `list_knowledge` lists one collection, not the census."},
+    {"queries": ["what did we believe about the pricing model back in March 2025",
+                 "as of March 2025, what was our position on pricing"],
+     "tool": "tortoise_get_historical_knowledge", "args": {"point_id": "@", "at_date": "2025-03-01"},
+     "why": "a point-in-time read walks the CORRECTS chain; search returns CURRENT rows only."},
+    {"queries": ["which sources have we registered", "what sources are in the graph"],
+     "tool": "tortoise_list_knowledge", "args": {"kind": "source"},
+     "why": "the registered source NODES; `manage_sources` lists configured FEEDS and `graph_overview` "
+            "counts. Three doors answer a 'which sources' question and only this one lists the nodes."},
+    # cluster 3 — RELATE: link / walk / suggest / adjust / reach
+    {"queries": ["connect the pricing decision to the objection it answers", "tie the pricing call to the objection"],
+     "tool": "tortoise_link_entities", "args": {"relation": "IMPL", "from_id": "@", "to_id": "@"},
+     "why": "the WRITE of an edge; `review_link_candidates` only suggests one."},
+    {"queries": ["are the pricing claim and the churn claim actually connected",
+                 "is there a path in the graph from the pricing claim to the churn claim"],
+     "tool": "tortoise_explore_connections", "args": {"node_id": "@", "hops": 2},
+     "why": "a walk over EXISTING edges. ⛔ `check_connection` is the name-trap: it answers what a "
+            "CREDENTIAL reaches. The single most confusable pair on the surface by name."},
+    {"queries": ["what connections do you think we are missing in the pricing area",
+                 "suggest links we have not made yet"],
+     "tool": "tortoise_review_link_candidates", "args": {"kind": "connections"},
+     "why": "the un-made suggestions, READ-ONLY; `link_entities` would make the edge."},
+    {"queries": ["that link is weaker than we assumed, halve its influence", "damp that connection down to half strength"],
+     "tool": "tortoise_adjust_relationship", "args": {"id": "@", "strength": 0.5, "reason": "@"},
+     "why": "strength IS this door's job (a graded dampener); annotating dimensions is `update_knowledge`."},
+    {"queries": ["what does this API key have access to", "which graphs and scopes does that credential reach"],
+     "tool": "tortoise_check_connection", "args": {"key_id": "@"},
+     "why": "credential reach; the graph-walk is `explore_connections`. Same word, different noun."},
+    # cluster 4 — SOURCE: configure / declare / trust
+    {"queries": ["turn off the GitHub issues sync for this team", "stop pulling in GitHub issues"],
+     "tool": "tortoise_manage_sources", "args": {"action": "disable", "source": "github_issues"},
+     "why": "a CONFIGURED feed's intent flag; `register_source` declares a node, it does not toggle a feed."},
+    {"queries": ["we started reading https://acme.example/blog, add it as a source",
+                 "https://acme.example/blog is a new place we get information from"],
+     "tool": "tortoise_register_source", "args": {"url": "https://acme.example/blog"},
+     "why": "declaring a Source node (the URL is its identity); `manage_source_trust` only grades one."},
+    {"queries": ["that blog is pretty solid, treat it as tier 2", "I trust https://acme.example/blog about as much as our tier-2 sources"],
+     "tool": "tortoise_manage_source_trust", "args": {"url": "https://acme.example/blog", "tier": "T2"},
+     "why": "the trust WRITE on an existing source; `register_source`'s `tier=` is only a first-write override."},
+]
+
+
+# --- the aggregate condition ---------------------------------------------------
+# A FIXED set, held constant across every variant, so a difference between runs is
+# OUR change and not the distractors. Every entry is a real shape from a server a
+# user plausibly runs alongside us (github / slack / filesystem / postgres / notion /
+# linear / sentry / playwright / a memory server). ⛔ They deliberately INCLUDE
+# `search_*`, `list_*`, `create_*`, `update_*` and a `memory_*` pair: that is the
+# honest condition, because those are the verbs every other server publishes, and a
+# distractor set of `zz_storage_*` names would measure nothing.
+#
+# Source: hand-written to those servers' published tool lists, one line each. They are
+# NOT imported from anywhere and never change — see `run.py`'s `build_catalogue`.
+DISTRACTORS = [
+    ("slack_search_messages", "Search messages across the workspace by text, channel or date range."),
+    ("slack_list_channels", "List public and private channels this token can see."),
+    ("slack_post_message", "Send a message to a channel or a thread."),
+    ("slack_update_message", "Edit the text of a message this app posted."),
+    ("slack_get_thread", "Fetch every reply in one thread, oldest first."),
+    ("github_search_issues", "Search issues and pull requests by keywords, state, label or author."),
+    ("github_list_issues", "List issues in a repository, newest first, filtered by state."),
+    ("github_create_issue", "Open a new issue in a repository with a title and body."),
+    ("github_update_issue", "Change an issue's title, body, labels or assignees."),
+    ("github_get_file", "Read one file's contents at a ref."),
+    ("github_list_commits", "List commits on a branch, with message and author."),
+    ("git_create_commit", "Commit staged changes with a message onto the current branch."),
+    ("filesystem_read_file", "Read the UTF-8 contents of a file at an absolute path."),
+    ("filesystem_write_file", "Create or overwrite a file with the given content."),
+    ("filesystem_list_directory", "List the entries of a directory, one level deep."),
+    ("filesystem_search_files", "Find files by glob pattern beneath a directory."),
+    ("postgres_query", "Run a read-only SQL query and return the rows."),
+    ("postgres_list_tables", "List the tables and views in the connected schema."),
+    ("postgres_describe_table", "Return the columns, types and indexes of one table."),
+    ("notion_search", "Search pages and databases shared with this integration."),
+    ("notion_list_pages", "List the pages under a parent page or database."),
+    ("notion_create_page", "Create a page with properties and an initial body."),
+    ("linear_search_issues", "Search Linear issues by text, team, cycle or assignee."),
+    ("linear_create_issue", "File a new issue on a team with a title and estimate."),
+    ("sentry_list_issues", "List unresolved Sentry issues for a project."),
+    ("sentry_get_event", "Fetch one event's stack trace and breadcrumbs by event id."),
+    ("browser_navigate", "Open a URL in the browser and return the page title."),
+    ("browser_snapshot", "Capture an accessibility snapshot of the current page."),
+    ("memory_store", "Store a short fact in long-term memory for later recall."),
+    ("memory_recall", "Recall stored facts that are semantically related to a query."),
+]
