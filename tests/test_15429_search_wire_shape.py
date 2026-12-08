@@ -178,19 +178,23 @@ def test_the_diary_read_serves_no_vector(door, monkeypatch):
 
 
 #: Arguments an arm applies WITHOUT forwarding them to another call, so a
-#: "did the value reach what the arm calls?" probe cannot see them. Kept to two
-#: and justified one by one: `tag` slices its page in-method (`offset`) and filters
-#: tombstones in-method (`include_retracted`) over the accessor's whole population.
-#: Arguments an arm applies IN `search_knowledge` itself, so they legitimately never
-#: reach the arm's own call. Both were already here for the `tag` arm; `scope` joins
-#: them because it is TRANSLATED, not forwarded: `history` becomes `ended_scope=True`
-#: and `all` becomes `include_terminal=True` on the `hybrid` call (#4282 owner
-#: decision). ⛔ A translation is exactly the shape this carve-out must not turn into
-#: a hiding place — an entry listed here has NO other coverage — so the translation
-#: itself is measured at the arm by
-#: `test_14033_state_cue_gap.py::test_history_reaches_the_ended_population` and
-#: `::test_all_includes_both`, which drive the real method and read the kwargs the
-#: arm receives.
+#: "did the value reach what the arm calls?" probe cannot see them. Kept to THREE,
+#: justified one by one: the `tag` arm slices its page in-method (`offset`) and
+#: filters tombstones in-method (`include_retracted`) over the accessor's whole
+#: population; the `hybrid` arm TRANSLATES `scope` rather than forwarding it
+#: (`history` becomes `ended_scope=True`, `all` becomes `include_terminal=True`,
+#: #4282 owner decision). Both `tag` entries and `scope` are applied IN
+#: `search_knowledge` itself, so they legitimately never reach the arm's own call.
+#: ⛔ A translation is exactly the shape this carve-out must not turn into a hiding
+#: place. That risk is specific to the `scope` entry: the two `tag` rows have other
+#: readers (`test_11609_read_containers.py` measures `offset` applying to the served
+#: page and `include_retracted` surfacing tombstones), but `scope`'s translation is
+#: read nowhere else — so it is measured at the arm by
+#: `test_14033_state_cue_gap.py::test_the_omitted_scope_translates_to_the_live_population`
+#: (the DEFAULT, which no other case reads — before it existed, `ended_scope=(scope_word
+#: != SCOPE_ALL)` left 315 tests green: #15582), `::test_history_reaches_the_ended_population`
+#: and `::test_all_includes_both` — all three drive the real method and read the
+#: kwargs the arm receives.
 IN_METHOD_APPLICATION = {
     ("tag", "offset"), ("tag", "include_retracted"), ("hybrid", "scope"),
 }
