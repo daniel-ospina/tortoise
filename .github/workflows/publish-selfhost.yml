@@ -167,7 +167,10 @@ jobs:
     # absolute "a bound kill runs no further step":
     # `release-artifact-canary.yml` records the opposite reading of the docs — the
     # server RE-EVALUATES the `if` conditions of unfinished steps on cancellation,
-    # so an `always()` step DOES get a chance inside the ~5 min grace window. The
+    # so an `always()` step DOES get a chance inside the cancellation grace window
+    # — which that workflow's note calls "the grace window" and does not size. The
+    # only size this repo's measurements support is the one below: 365 min elapsed
+    # against a 360-min bound, so ~5 min.
     # step below may therefore emit its block for a bound kill; that is why the
     # block tells the reader to read `job.status` first instead of assuming the
     # block means a healthy terminal state.
@@ -239,9 +242,10 @@ jobs:
 
       # #15589: ATTRIBUTION — the second half of the fix, and the half that
       # survives a cause nobody can recover afterwards. The measured failure was
-      # NOT a slow build: run 48098660982 died 86 s into a step that needs
-      # 13–20 min (that step took 13m10s in run 48104217152), and the `Build and
-      # publish` block was left `status=pending`, `conclusion=null` — which every
+      # NOT a slow build: run 48098660982 died 73 s into the step (86 s into the
+      # job), against a step that needs 13–20 min (that step took 13m10s in run
+      # 48104217152), and the `Build and publish` block was left `status=pending`,
+      # `conclusion=null` — which every
       # downstream instrument reads as "did not complete", i.e. "still running"
       # or "cancelled", indistinguishably. By the time anyone looked, the job's
       # own logs were `BlobNotFound` (~2 h retention), so the runner that did it
@@ -275,8 +279,9 @@ jobs:
       # naming the cause — annotations that are STILL READABLE after the logs went
       # `BlobNotFound`:
       #   10  No space left on device : '/opt/gh-runner-x64*/_diag/Worker_*.log'
-      #       — five runners (c5-x64-4, c5-x64-3, c5-x64-2, c2-x64-1, x64-2) over
-      #       FOUR distinct roots (x64, x64-2, x64-3, x64-4)
+      #       — SIX runners (c5-x64-4 ×2, c5-x64-3 ×2, x64-2 ×3, c5-x64-2,
+      #       c2-x64-1, c2-x64-3) over FOUR distinct roots (x64, x64-2, x64-3,
+      #       x64-4; c5-x64-3 and c2-x64-3 share the x64-3 root)
       #    2  The self-hosted runner lost communication with the server
       #    1  The job has exceeded the maximum execution time of 6h0m0s
       #       (365 min against the then-default 360; the job ended `cancelled`)
@@ -297,7 +302,9 @@ jobs:
       # run before this one had an `always()` step to run, and
       # `release-artifact-canary.yml` records that the docs have the server
       # re-evaluate unfinished steps' `if:` conditions on cancellation (so an
-      # `always()` step can run inside the ~5 min grace). It is therefore written
+      # `always()` step can run inside that grace window, whose only measured size
+      # is ~5 min: the one bound kill ran 365 min against a then-default 360). It
+      # is therefore written
       # to be CORRECT IN BOTH DIRECTIONS: if it runs, the block is the record; if
       # it does not, its closing paragraph says where the record actually is.
       - name: Attribute the build — runner, outcome, and what a null step means (#15589)
@@ -329,7 +336,7 @@ jobs:
           fi
           {
             printf '### Self-host publish — build attribution (#15589)\n\n'
-            printf '⛔ READ THE `job.status` ROW FIRST. This block is written on every terminal state, including a run killed at its bound that still got the ~5 min cancellation grace — so a block can exist for a RED job. If instead this job died WITHOUT writing one, the record is the check-run annotations (last paragraph), not the job log: the log is gone within ~2 h.\n\n'
+            printf '⛔ READ THE `job.status` ROW FIRST. This block is written on every terminal state in which the runner can still RUN this step — including a run killed at its bound that got the cancellation grace window — so a block can exist for a RED job. If instead this job died WITHOUT writing one, the record is the check-run annotations (last paragraph), not the job log: the log is gone within ~2 h.\n\n'
             printf '| fact | value |\n'
             printf '|---|---|\n'
             printf '| job status (job.status) | `%s` |\n' "$status"
@@ -342,14 +349,14 @@ jobs:
             printf 'THIRTEEN `build-and-publish` jobs created 2026-12-06 → 2026-12-08 left the build step at `conclusion: null` — 13 of the 41 runs in that window — and EVERY ONE carries a check-run annotation naming the cause. Those annotations are STILL READABLE after the logs expired:\n\n'
             printf '| cause (annotation) | jobs | runners | roots |\n'
             printf '|---|---|---|---|\n'
-            printf '| `No space left on device` | 10 | 5 | `/opt/gh-runner-x64`, `-2`, `-3`, `-4` |\n'
+            printf '| `No space left on device` | 10 | 6 | `/opt/gh-runner-x64`, `-2`, `-3`, `-4` |\n'
             printf '| `The self-hosted runner lost communication with the server` | 2 | 2 | — |\n'
             printf '| `The job has exceeded the maximum execution time of 6h0m0s` | 1 | 1 | — |\n\n'
             printf 'Examples of the measured durations: 86 s (the issue), 2m14s, 5m24s, 12m01s, and 365 min against the then-default 360. So the dominant measured cause is RUNNER DISK EXHAUSTION across most of the pool — not a slow build, and not this workflow.\n\n'
             printf '⛔ What this does NOT tell you: WHAT filled the disk. The path in the annotation is where the write FAILED, not what consumed the filesystem; the runner-hygiene question belongs to `docs/ops/ci-runner-x64.md`. What is certain is that the disk was full and the runner could not write its own `_diag` log — which is exactly why those jobs cannot record their own death, and why the job log is not the place to look.\n\n'
             printf '### How to read THIS row when the job is red\n\n'
             printf -- '- **`failure`** — a step failed; its own log is the evidence and the runner above is where it ran. That log lives ~2 h, so capture it now.\n'
-            printf -- '- **`cancelled`, elapsed AT the bound (+ ~5 min grace)** — the bound fired. The check-run annotation names it.\n'
+            printf -- '- **`cancelled`, elapsed AT the bound (+ the cancellation grace, ~5 min in the one measured bound kill)** — the bound fired. The check-run annotation names it.\n'
             printf -- '- **`cancelled`, elapsed WELL SHORT of the bound** — cancelled out of band. This workflow is `cancel-in-progress: false`, so it was not this workflow fighting itself.\n'
             printf '\n⛔ IF THERE IS NO BLOCK AT ALL (the kill ran no further step). Read these TWO surfaces in this order — both outlive the logs:\n\n'
             printf '1. `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations` — names the cause outright (`No space left on device`, `lost communication with the server`, `maximum execution time of 40m0s exceeded`). This is the discriminator, and unlike the clock it separates disk from network from the bound.\n'
