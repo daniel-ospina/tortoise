@@ -165,6 +165,32 @@ class RestoreVerificationError(RuntimeError):
     storage/DB failures so the API can map it to 4xx, not 503."""
 
 
+class StorageUnavailable(RuntimeError):
+    """A FOREIGN storage fault — boto/S3/R2, or a DB copy that failed.
+
+    The message INTERPOLATES the caught exception and a storage identifier
+    (object key, prefix, bucket), so it describes our storage layout and must
+    never reach a tenant-facing body (#15356).
+
+    This module raises two very different populations as ``RuntimeError``, and
+    they need opposite treatment at an API boundary:
+
+    * **this class** — a foreign fault, text is the leak: genericise the detail
+      and keep the full text server-side under a quotable reference.
+    * **a plain ``RuntimeError``** — CURATED by this layer (`TORTOISE_BACKUP_KEY`
+      / `R2_*` / `TORTOISE_BACKUP_STORAGE` missing, the fork-wedged restore
+      safety state). Those name no tenant data and are the operator's ONLY
+      remedy, so a boundary must RELAY them.
+
+    Uniformly genericising ``RuntimeError`` was the regression this subtype
+    exists to prevent: a self-hoster with no `R2_*` set was told
+    "Backup failed (err_…)" instead of which variables to set.
+    Distinct-from-``RuntimeError`` is what makes the two separable at the seam;
+    it is still a ``RuntimeError``, so every existing ``except RuntimeError``
+    keeps catching it.
+    """
+
+
 # ── key + encryption (AES-256-GCM) ───────────────────────────────────────────
 
 
@@ -1831,7 +1857,7 @@ class R2Storage:
         try:
             self._s3().put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
         except Exception as e:
-            raise RuntimeError(f"R2 upload failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
 
     def create_if_not_exists(self, key: str, data: bytes) -> bool:
         """Create ``key`` ONLY if it does not exist (S3 ``IfNoneMatch='*'``).
@@ -1872,7 +1898,7 @@ class R2Storage:
                 return False  # exists → not created
             except Exception:
                 pass
-            raise RuntimeError(
+            raise StorageUnavailable(
                 f"R2 create_if_not_exists could not confirm absence for {key}: {e}"
             ) from e
 
@@ -1885,7 +1911,7 @@ class R2Storage:
             # "Backup object not found" ValueError is uniform across stores.
             if _is_no_such_key_error(e):
                 raise KeyError(key) from e
-            raise RuntimeError(f"R2 download failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 download failed for {key}: {e}") from e
 
     def list(self, prefix: str) -> list[str]:
         try:
@@ -1896,7 +1922,7 @@ class R2Storage:
                     keys.append(obj["Key"])
             return keys
         except Exception as e:
-            raise RuntimeError(f"R2 list failed for {prefix}: {e}") from e
+            raise StorageUnavailable(f"R2 list failed for {prefix}: {e}") from e
 
     def head_bucket(self) -> None:
         """Bucket-scoped HEAD — the reachability tier's own probe (#8422).
@@ -1915,13 +1941,14 @@ class R2Storage:
         try:
             self._s3().head_bucket(Bucket=self._bucket)
         except Exception as e:
-            raise RuntimeError(f"R2 head_bucket failed for {self._bucket}: {e}") from e
+            raise StorageUnavailable(
+                f"R2 head_bucket failed for {self._bucket}: {e}") from e
 
     def delete(self, key: str) -> None:
         try:
             self._s3().delete_object(Bucket=self._bucket, Key=key)
         except Exception as e:
-            raise RuntimeError(f"R2 delete failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 delete failed for {key}: {e}") from e
 
 
 class MemoryStorage:
@@ -3825,17 +3852,22 @@ def _restore_into_temp_verify_swap(
                 "fork-free promotion failed for %s — temp graph %s intact",
                 live_name, temp_name,
             )
+            # #15356 review P1: the SAFETY statement ("verified temp graph …
+            # intact") is the customer's whole remedy before a retry, so it
+            # stays relayed — but the foreign exception's text is NOT
+            # interpolated into it. The `logger.exception` above carries it.
             raise RuntimeError(
                 f"Restore swap failed (fork slot wedged; fork-free promotion "
-                f"failed) — verified temp graph {temp_name} intact: {promo_exc}"
+                f"failed) — verified temp graph {temp_name} intact"
             ) from promo_exc
     except Exception as e:
         logger.exception(
             "GRAPH.COPY temp→live failed for %s — temp graph %s intact",
             live_name, temp_name,
         )
+        # #15356 review P1: keep the safety statement, drop the foreign text.
         raise RuntimeError(
-            f"Restore swap failed — verified temp graph {temp_name} intact: {e}"
+            f"Restore swap failed — verified temp graph {temp_name} intact"
         ) from e
     # #3154: audit the swapped graph BEFORE declaring success — GRAPH.COPY is
     # the corrupting step, and a silently dead `n.is_operator = false` on the

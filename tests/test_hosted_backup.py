@@ -843,7 +843,12 @@ def test_restore_copy_failure_leaves_temp_intact(monkeypatch):
         # client (its own read bound), so the failpoint lives at that seam
         # instead of ``falkordb.Graph.copy``.
         monkeypatch.setattr(hb, "_issue_graph_copy", _boom_copy)
-        with pytest.raises(RuntimeError, match="copy boom"):
+        # #15356: the message carries the SAFETY statement (which the route
+        # relays to the customer) — it no longer interpolates the underlying
+        # foreign exception's text, so the assertion names the contract rather
+        # than the leak. `test_dr_endpoints.py` pins the 503 half of the same
+        # contract ("names the verified temp graph as intact").
+        with pytest.raises(RuntimeError, match="verified temp graph .* intact"):
             restore_backup(
                 proj.db, registry, store, dump_key,
                 org_id="team_x", graph_name="tortoise",

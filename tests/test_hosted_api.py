@@ -6438,17 +6438,19 @@ class TestBackupEndpoints:
         """
         from tortoise import hosted_api as _ha
 
-        # The shape the seam ACTUALLY produces: `R2Storage` re-raises a boto
-        # fault as `RuntimeError` with the object key inside the message, so
-        # injecting an OSError here would exercise an arm a storage failure
-        # never reaches (review round 2 on #15356).
+        # The shape the seam ACTUALLY produces: `R2Storage` raises
+        # `StorageUnavailable` (its FOREIGN-fault type) with the object key
+        # inside the message. Injecting an OSError would exercise an arm a
+        # storage failure never reaches (review round 2 on #15356).
+        from tortoise.hosted_backup import StorageUnavailable
+
         leaked = ("R2 upload failed for backups/team-001/20260101T000000Z_aaaa"
                   "/dump.enc: An error occurred (AccessDenied) when calling "
                   "the PutObject operation: s3://acme-prod-backups, "
                   "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE")
 
         def _storage_fault(*_args, **_kwargs):
-            raise RuntimeError(leaked)
+            raise StorageUnavailable(leaked)
 
         monkeypatch.setattr(_ha, "create_backup", _storage_fault)
         with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
@@ -6466,18 +6468,37 @@ class TestBackupEndpoints:
         assert any(ref.group(0) in line and "AKIAIOSFODNN7EXAMPLE" in line
                    for line in logged), logged
 
+        # The OTHER half of the same split (review P1): a CURATED `RuntimeError`
+        # — a missing `R2_*` config — is the operator's only remedy. It must be
+        # RELAYED, not genericised, or a self-hoster is told nothing actionable.
+        def _config_fault(*_args, **_kwargs):
+            raise RuntimeError(
+                "R2 not configured — set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID")
+
+        monkeypatch.setattr(_ha, "create_backup", _config_fault)
+        r = pro_client.post("/backups")
+        assert r.status_code == 503, r.text
+        assert "R2_ACCOUNT_ID" in r.json()["detail"], r.text
+        assert "err_" not in r.json()["detail"], r.text
+
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
         # pydantic v2 renders WITH the submitted value — on that route, the
         # password itself. (The route needs no auth, so this class's client
-        # serves it; the marker still names the fields it rejected.)
+        # serves it; the response still names the fields it rejected.)
         r = pro_client.post("/v1/register",
                             json={"email": "not-an-email",
                                   "password": "hunter2"})
         assert r.status_code == 422, r.text
         for marker in ("hunter2", "not-an-email"):
             assert marker not in r.text, r.text
-        assert "password" in r.text and "email" in r.text, r.text
+        # Assert the FIELDS, not a word that also appears in the static tail of
+        # the message (review P2: `"password" in r.text` could not red — the
+        # tail always says "email must be … and password must be …").
+        reg_detail = r.json()["detail"]
+        assert reg_detail["error_code"] == "INVALID_REGISTER_BODY", reg_detail
+        assert reg_detail["message"].startswith(
+            "the registration body is not valid (email, password)"), reg_detail
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""

@@ -137,6 +137,7 @@ from tortoise.hosted_backup import (
     MemoryStorage,
     R2Storage,
     RestoreVerificationError,
+    StorageUnavailable,
     _r2_config_from_env,
     _restore_into_temp_verify_swap,
     create_backup,
@@ -33217,7 +33218,7 @@ async def _graph_quota_gate(org: dict) -> None:
     except Exception as e:
         ref = _error_ref()
         _logger.error("graph count failed (fail-closed #686): team=%s ref=%s error=%s",
-                      org["id"], ref, e)
+                      org["id"], ref, e, exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=(f"Quota check failed ({ref}). Nothing was created; quote "
@@ -33350,18 +33351,20 @@ def _provision_graph(org: dict, name: str,
                 ref = _error_ref()
                 _logger.error(
                     "post-insert re-count failed (fail-closed #686): "
-                    "team=%s ref=%s error=%s", org["id"], ref, e)
+                    "team=%s ref=%s error=%s", org["id"], ref, e,
+                    exc_info=True)
                 _rollback_graph(org["id"], graph)
                 # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
                 # and `_rollback_graph` is best-effort by its own contract (a
                 # failed rollback only logs "leak risk"), so the graph CAN
-                # survive. Say what is true — the rollback was attempted — and
-                # tell the caller what to do if it did not take (review P2).
+                # survive. Say what is TRUE — the rollback was ATTEMPTED, not
+                # that it succeeded — and tell the caller what to do if it did
+                # not take (review P2: the previous wording asserted the fact).
                 raise HTTPException(
                     status_code=500,
-                    detail=(f"Quota check failed ({ref}). The new graph was "
-                            "rolled back; if it still appears in your graph "
-                            "list, quote the reference when you report "
+                    detail=(f"Quota check failed ({ref}). Rollback of the new "
+                            "graph was attempted; if it still appears in your "
+                            "graph list, quote the reference when you report "
                             "this.")) from None
             if after > int(max_graphs):
                 _rollback_graph(org["id"], graph)
@@ -40070,7 +40073,7 @@ async def import_org(org_id: str, request: Request,
                 ref = _error_ref()
                 _logger.error(
                     "import swap failure: team=%s ref=%s error=%s",
-                    org_id, ref, e)
+                    org_id, ref, e, exc_info=True)
                 raise HTTPException(
                     status_code=503,
                     detail=(f"Import failed ({ref}) — the server could not "
@@ -40187,7 +40190,7 @@ async def import_org(org_id: str, request: Request,
                 ref = _error_ref()
                 _logger.error(
                     "import pack-apply failure: team=%s ref=%s error=%s",
-                    org_id, ref, e)
+                    org_id, ref, e, exc_info=True)
                 raise HTTPException(
                     status_code=503,
                     detail=(f"Import failed ({ref}) — the server could not "
@@ -52104,10 +52107,11 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
         ]}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"List rejected: {e}")  # noqa: B904
-    except RuntimeError as e:
-        # #15356: `R2Storage` RE-RAISES a boto fault as `RuntimeError` with the
-        # key/prefix inside the message (`R2 list failed for backups/<org>/: …`),
-        # so this arm — not the generic one — is the production-reachable echo.
+    except StorageUnavailable as e:
+        # #15356: a FOREIGN storage fault — `R2Storage` puts the key/prefix
+        # inside the message (`R2 list failed for backups/<org>/: …`), so this
+        # is the production-reachable echo. Generic detail + an `err_` ref;
+        # the full text stays in the log under the same ref.
         ref = _error_ref()
         _logger.error("backup list failed (storage): team=%s ref=%s error=%s",
                       org_id, ref, e, exc_info=True)
@@ -52115,6 +52119,17 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
             status_code=503,
             detail=(f"Backup storage unavailable ({ref}). Quote the reference "
                     "if you report this.")) from None
+    except RuntimeError as e:
+        # #15356 review P1: a plain `RuntimeError` from this layer is CURATED by
+        # us — a missing `R2_*` / `TORTOISE_BACKUP_STORAGE` config, whose text
+        # names ENV VAR NAMES (never values) and is the operator's only remedy.
+        # Genericising it was the regression the `StorageUnavailable` split
+        # exists to prevent, so it is RELAYED here.
+        _logger.error("backup list unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backup storage unavailable: {e}") from None
 
 
 def _registry_sdk() -> TortoiseSDK:
@@ -52469,9 +52484,10 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Backup rejected: {e}")  # noqa: B904
-    except RuntimeError as e:
-        # #15356: the storage layer wraps a boto fault as `RuntimeError` with
-        # the object key inside it (`R2 upload failed for backups/<org>/…: …`).
+    except StorageUnavailable as e:
+        # #15356: the storage layer's FOREIGN-fault type carries the object key
+        # inside the message (`R2 upload failed for backups/<org>/…: …`) — log
+        # it, never echo it.
         ref = _error_ref()
         _logger.error("backup failed (storage): team=%s ref=%s error=%s",
                       org_id, ref, e, exc_info=True)
@@ -52479,6 +52495,13 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
             status_code=503,
             detail=(f"Backup failed ({ref}). Quote the reference if you "
                     "report this.")) from None
+    except RuntimeError as e:
+        # #15356 review P1: CURATED by our own layer (a missing `R2_*` / bad
+        # `TORTOISE_BACKUP_STORAGE`) — relayed, never genericised.
+        _logger.error("backup unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503, detail=f"Backup failed: {e}") from None
     except Exception as e:
         ref = _error_ref()
         _logger.exception("backup failed for team %s ref=%s error=%s",
@@ -52610,9 +52633,9 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
             raise HTTPException(status_code=409, detail=f"Restore rejected: {e}")  # noqa: B904
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=400, detail=f"Restore rejected: {e}")  # noqa: B904
-        except RuntimeError as e:
-            # #15356: `R2 download failed for {key}: …` arrives here — the
-            # bucket/key must be logged, never echoed.
+        except StorageUnavailable as e:
+            # #15356: `R2 download failed for {key}: …` — the bucket/key must be
+            # logged, never echoed.
             ref = _error_ref()
             _logger.error("restore failed (storage): team=%s ref=%s error=%s",
                           org_id, ref, e, exc_info=True)
@@ -52620,6 +52643,16 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
                 status_code=503,
                 detail=(f"Restore failed ({ref}). Quote the reference if you "
                         "report this.")) from None
+        except RuntimeError as e:
+            # #15356 review P1: CURATED by our own layer — the fork-wedged
+            # restore state ("verified temp graph … intact") and the missing-`R2_*`
+            # config are the customer's only remedy, so they are RELAYED. The
+            # foreign text that used to ride along with them is no longer
+            # interpolated (see `hosted_backup.py`'s swap arms).
+            _logger.error("restore unavailable (state): team=%s error=%s",
+                          org_id, e, exc_info=True)
+            raise HTTPException(
+                status_code=503, detail=f"Restore failed: {e}") from None
         except Exception as e:
             ref = _error_ref()
             _logger.exception("restore failed for team %s ref=%s error=%s",
