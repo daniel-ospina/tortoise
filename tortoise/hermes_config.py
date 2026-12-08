@@ -38,9 +38,10 @@ and, for a static token, a header — with the token itself in
 ``${VAR}`` substitution is documented for ``url``, ``headers``, ``command`` and
 ``args`` and resolves from the environment, "which include[s] everything in
 ``~/.hermes/.env``". The OAuth form is the DEFAULT because it needs no
-credential at all — which is also the only form a member (no ``tt_`` key of
-their own) can use. The bearer form is written ONLY when the caller supplies a
-``tt_`` key (``--api-key``), and it is written in Hermes' own documented
+credential at all — which is also the only form a member (no ``tt_``/``tk_`` key
+of their own) can use. The bearer form is written ONLY when the caller supplies a
+Tortoise key (``--api-key``; ``tt_`` personal or ``tk_`` graph/scoped —
+``_API_KEY_PREFIXES``), and it is written in Hermes' own documented
 env-indirection form (``MCP_<NAME>_API_KEY`` in ``.env``), never as a literal
 token in ``config.yaml`` — the repo's standing rule that a key never lands in a
 committable config file.
@@ -124,6 +125,20 @@ MCP_URL = "https://api.premiselabs.co/mcp"
 #: includes ``~/.hermes/.env``). Naming it the documented way is what keeps the
 #: token out of ``config.yaml``.
 BEARER_ENV_VAR = "MCP_TORTOISE_API_KEY"
+
+#: The key families a Tortoise mint produces and the MCP boundary accepts
+#: (``tortoise/mcp_auth.py``: ``Authorization: Bearer tt_<key>/tk_<key>``).
+#: ``tt_`` is a personal key; ``tk_`` is what a mint emits whenever a graph or a
+#: scope list is given (``tortoise/hosted_api.py``: ``prefix = "tk_" if
+#: (final_scopes or graph_id) else "tt_"``) — exactly the body the dashboard's
+#: per-graph mint posts, so a key copied out of the product is usually ``tk_``.
+#: Refusing that family aborted the install before the MCP entry was written, so
+#: a valid key left the user with a plugin and no ``tortoise_*`` tools.
+#: ⛔ Deliberate duplicate of ``tortoise/auth.py::API_KEY_PREFIXES`` (and of
+#: ``tortoise/__main__.py::_HOSTED_KEY_PREFIXES``), NOT an import:
+#: ``tortoise/auth.py`` raises at import time when ``TORTOISE_API_KEY`` is set
+#: without ``TORTOISE_SECRET_PEPPER`` — the self-host box this installer serves.
+_API_KEY_PREFIXES = ("tt_", "tk_")
 
 #: The ownership marker this module writes as the FIRST LINE INSIDE an entry it
 #: created (``tortoise:`` then ``  # tortoise-managed: …``). ⛔ Not above it:
@@ -916,9 +931,9 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     and never into ``config.yaml``; whether the ENTRY interpolates
     ``${MCP_TORTOISE_API_KEY}`` is decided by the entry in force, and changes
     only the wording. A value that is not a Tortoise key is REFUSED rather than
-    written: this installer knows the ``tt_`` family (``tortoise/auth.py``), and
-    a stray secret in a config file is the leak the env-indirection exists to
-    prevent.
+    written: the accepted families are the ones the MCP boundary accepts
+    (``tt_``/``tk_`` — see ``_API_KEY_PREFIXES``), and a stray secret in a config
+    file is the leak the env-indirection exists to prevent.
     """
     path = config_path(home)
     text, read_error = _read(path)
@@ -929,10 +944,11 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     env_file = env_path(home)
     env_text = ""
     if api_key is not None:
-        if not api_key.startswith("tt_"):
+        if not api_key.startswith(_API_KEY_PREFIXES):
             return MergeResult(refusal=(
-                "the value given for --api-key is not a Tortoise key (a `tt_…` "
-                f"dashboard key) — refusing to write it to {env_file}."))
+                "the value given for --api-key is not a Tortoise key (a "
+                "`tt_…` personal key or a `tk_…` graph/scoped key) — refusing "
+                f"to write it to {env_file}."))
         env_text, env_read_error = _read(env_file)
         if env_read_error:
             return MergeResult(refusal=env_read_error)
@@ -1027,7 +1043,17 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         # repair never ran — the population the mode fix exists for (every
         # `.env` this installer created at 0644 before it) stayed 0644 forever.
         # Tightening only: a deliberate 0400 is left alone.
-        tightened = _tighten_secret_mode(env_file)
+        tightened, tighten_error = _tighten_secret_mode(env_file)
+        if tighten_error is not None:
+            # ⛔ A REFUSAL, NOT A SILENT SUCCESS: the file still carries the live
+            # key at the WIDE mode. `actions` carries whatever else landed (the
+            # MergeResult partial-refusal arm), and the sentence names the file,
+            # the mode it kept and the one it could not set.
+            return MergeResult(changed=changed, actions=tuple(actions), refusal=(
+                f"{env_file} holds {BEARER_ENV_VAR} and is still at "
+                f"{tightened:o} (could not tighten it to {tightened & 0o600:o}: "
+                f"{tighten_error}) — the credential is readable by other local "
+                "users; fix that file's mode by hand, or revoke the key"))
         if tightened is not None:
             # ⛔ NAME THE MODE THAT WAS ACTUALLY SET. `mode & 0o600` on a 0444 file
             # lands at 0400, so the old "it is now 600" was a printed lie — and one
@@ -1071,15 +1097,27 @@ def _loose_secret_mode(path: Path) -> int | None:
         return None
     if not mode & 0o077:
         return None
-    try:
-        text, _ = _read(path)
-    except OSError:
-        return None
+    # ⛔ ``_read`` NEVER RAISES: every failure is a ``("", reason)`` return, so the
+    # `except OSError` that used to wrap this call was a branch no input could
+    # take. An empty text reads as "no credential here" below, which is the
+    # answer an unreadable file must give a READ-ONLY probe.
+    text, _reason = _read(path)
     return mode if BEARER_ENV_VAR in text else None
 
 
-def _tighten_secret_mode(path: Path) -> int | None:
-    """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
+def _tighten_secret_mode(path: Path) -> tuple[int | None, OSError | None]:
+    """Drop a secret-bearing file's group/world bits; report what happened.
+
+    Returns ``(old_mode, error)``:
+
+    * ``(None, None)`` — nothing to do (no file, already tight, or no credential
+      in it), and the caller says nothing;
+    * ``(mode, None)`` — the file moved from ``mode`` to ``mode & 0o600``;
+    * ``(mode, exc)`` — the file is STILL at ``mode``: the chmod failed. ⛔ The
+      failure is RETURNED, never swallowed: a live key left group/world readable
+      while the run reports a clean success is the state this repair exists to
+      end, and a single ``None`` made "nothing to do" and "could not do it"
+      indistinguishable.
 
     Tightening only — a deliberate 0400 stays 0400. ⛔ The result is ``mode & 0o600``,
     NOT ``mode & ~0o077``: `~0o077` on a ``0755`` file yields ``0700``, i.e. it
@@ -1088,12 +1126,12 @@ def _tighten_secret_mode(path: Path) -> int | None:
     """
     mode = _loose_secret_mode(path)
     if mode is None:
-        return None
+        return None, None
     try:
         os.chmod(path, mode & 0o600)
-    except OSError:
-        return None
-    return mode
+    except OSError as exc:
+        return mode, exc
+    return mode, None
 
 
 def entry_present(*, home: str | os.PathLike[str] | None = None) -> bool:

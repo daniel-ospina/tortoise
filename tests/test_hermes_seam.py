@@ -497,6 +497,67 @@ def test_install_hermes_bearer_form_keeps_the_token_out_of_the_config(tmp_path):
     assert "auth: oauth" not in text
 
 
+def test_a_scoped_tk_key_is_accepted_like_the_mcp_boundary_accepts_it(tmp_path):
+    """`tk_` is a Tortoise key too — the product's graph mint EMITS it as one.
+
+    The refusal used to be `tt_`-only, so a key copied from the dashboard's
+    per-graph mint (``tortoise/hosted_api.py``: ``prefix = "tk_" if
+    (final_scopes or graph_id) else "tt_"``, which is the body
+    ``mintGraphKey`` posts) aborted the install BEFORE the MCP entry was
+    written: the user kept a plugin and got no ``tortoise_*`` tools at all.
+    The accepted set is the boundary's own (`tortoise/mcp_auth.py`:
+    ``Bearer tt_<key>/tk_<key>``), pinned here so it cannot drift back.
+    """
+    from tortoise import auth as _auth
+    from tortoise import hermes_config
+
+    assert hermes_config._API_KEY_PREFIXES == _auth.API_KEY_PREFIXES, (
+        "the installer's accepted key families must be the mint's")
+
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tk_scoped_key_123"], _env())
+    assert r.returncode == 0, r.stderr
+    assert "not a Tortoise key" not in r.stderr
+    text = _config_text()
+    # The tool surface actually landed: the bearer form references the variable.
+    assert "Bearer ${MCP_TORTOISE_API_KEY}" in text
+    assert "tk_scoped_key_123" in (_hermes_home() / ".env").read_text()
+    assert "tk_scoped_key_123" not in text
+
+
+def test_a_failed_mode_repair_is_a_refusal_not_a_silent_success(tmp_path,
+                                                               monkeypatch):
+    """A `chmod` that fails must not read as "already tight".
+
+    The idempotent re-run is the path that repairs a pre-0600 `.env`; when the
+    chmod is refused (a read-only mount, a file owned by another user) the live
+    key stays group/world readable. `_tighten_secret_mode` answered `None` for
+    BOTH "nothing to do" and "could not do it", so the run printed success
+    over a credential anybody on the host can read.
+    """
+    from tortoise import hermes_config
+
+    env_file = _hermes_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(f"{hermes_config.BEARER_ENV_VAR}=tt_live_key_123\n")
+    env_file.chmod(0o644)
+
+    real_chmod = os.chmod
+
+    def refuse_the_repair(path, mode, *args, **kwargs):
+        if Path(path) == env_file:
+            raise PermissionError(13, "Operation not permitted")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", refuse_the_repair)
+    result = hermes_config.install_mcp_entry(api_key="tt_live_key_123")
+
+    assert not result.ok, "a credential left world-readable reported success"
+    assert "still at 644" in (result.refusal or ""), result.refusal
+    assert "could not tighten it to 600" in (result.refusal or ""), result.refusal
+    assert env_file.stat().st_mode & 0o777 == 0o644
+
+
 def test_the_bearer_credential_file_is_private(tmp_path):
     """The `.env` carries a live `tt_` token, so it must not be world-readable.
 
@@ -769,16 +830,44 @@ def test_a_comment_between_the_key_and_its_children_stays_with_the_entry():
 
 
 def test_a_removal_that_would_reparent_children_is_refused_not_written():
-    """The semantic verify: everything else under mcp_servers must survive."""
+    """The semantic verify: everything else under mcp_servers must survive.
+
+    ⛔ THE DOCUMENT IS THE WHOLE POINT. Our entry must be PROVABLY OURS, or the
+    ownership arm above refuses first and this test proves nothing about the
+    document comparison it is named for (measured: with the semantic guard
+    deleted, a `tortoise:` holding `None` stayed green). The entry below is our
+    hosted URL, and a comment at column 0 sits BETWEEN its keys — YAML ignores
+    comment indentation, so `auth` is still our entry's child while the line
+    scan cannot see that and cuts the block at the comment. Removing the
+    scanned block would leave `auth: oauth` under `mcp_servers` as a key the
+    user never wrote there.
+    """
     from tortoise import hermes_config
 
-    # Our entry's block boundary is undetectable here (the child is at the KEY's
-    # indent), so the line edit cannot be trusted. Refuse, write nothing.
-    text = ('mcp_servers:\n  tortoise:\n  url: "https://api.premiselabs.co/mcp"\n')
+    text = (f'mcp_servers:\n  tortoise:\n    url: "{hermes_config.MCP_URL}"\n'
+            "# notes: the hosted server\n    auth: oauth\n")
+    assert hermes_config._entry_is_ours(
+        hermes_config._load(text)["mcp_servers"]["tortoise"]), (
+        "the fixture must be an entry the ownership arm ACCEPTS, or this test "
+        "never reaches the semantic guard")
     out, result = hermes_config.remove_config_text(text)
     assert out == text, "a refusing removal must write nothing"
     assert result.changed is False
-    assert result.refusal, result.actions
+    # The DISTINGUISHING sentence, not bare truthiness: the two refusals on this
+    # path are opposite diagnoses and only one of them blames the boundary.
+    assert "would change other keys under mcp_servers" in (result.refusal or ""), (
+        f"refused by the wrong arm: {result.refusal!r}")
+
+
+def test_a_removal_of_an_entry_that_is_not_ours_is_refused_by_the_ownership_arm():
+    """The OTHER arm: `tortoise:` holding nothing provable is never deleted."""
+    from tortoise import hermes_config
+
+    text = (f'mcp_servers:\n  tortoise:\n  url: "{hermes_config.MCP_URL}"\n')
+    out, result = hermes_config.remove_config_text(text)
+    assert out == text, "a refusing removal must write nothing"
+    assert result.changed is False
+    assert "not provably ours" in (result.refusal or ""), result.refusal
 
 
 def test_the_mode_repair_sets_the_600_it_promises(tmp_path):
@@ -2179,6 +2268,7 @@ def test_capture_never_writes_the_live_store(tmp_path, monkeypatch):
     module = _capture_module(tmp_path, monkeypatch)
     db = _hermes_home() / "state.db"
     _make_live_wal_state_db(db, [(1, "user", "hello"), (2, "assistant", "hi")])
+    posted = _record_posts(module)
     before = {p.name: p.read_bytes() for p in db.parent.iterdir()
               if p.is_file()}
 
@@ -2187,6 +2277,19 @@ def test_capture_never_writes_the_live_store(tmp_path, monkeypatch):
     # creates `state.db-shm` beside a WAL database whose `-shm` is absent —
     # calling only the reader left that unobserved.
     module.on_session_end(session_id="s1")
+
+    # ⛔ AND THE POSITIVE HALF FIRST, or "unchanged" is also true of a capture
+    # that never ran: the fixture's rows live ONLY in the `-wal` file, so a
+    # snapshot that forgot to copy the WAL would file nothing and every
+    # assertion below would still hold. These turns are reachable through that
+    # WAL and through nothing else.
+    assert len(posted) == 1, (
+        "capture filed nothing from a WAL-only store — the snapshot forgot the "
+        f"-wal file, so 'the store was not written' is vacuous: {posted}")
+    assert posted[0][2]["conversation"] == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+    ], posted[0][2]["conversation"]
 
     after = {p.name: p.read_bytes() for p in db.parent.iterdir()
              if p.is_file()}

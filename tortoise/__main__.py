@@ -19756,7 +19756,8 @@ def main(argv: list[str] | None = None) -> int:
     # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
-        help="Hermes only: hold this `tt_…` key in $HERMES_HOME/.env and, "
+        help="Hermes only: hold this `tt_…` personal key (or `tk_…` graph/scoped "
+             "key) in $HERMES_HOME/.env and, "
              "WHEN THE ENTRY IS CREATED, write it in bearer form referencing "
              "${MCP_TORTOISE_API_KEY}. An entry that already exists keeps its "
              "form (the run says so) and only gains the credential in .env "
