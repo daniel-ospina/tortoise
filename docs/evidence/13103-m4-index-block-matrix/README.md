@@ -298,9 +298,15 @@ to lose **one** sample inside the arm: it printed
 `INVALID HARNESS: the other-tenant QUERY probe lost 1 sample(s) in arm 'fulltext-kept' and kept N …`
 on **stderr**, printed **no table**, and exited **2**. ⚠️ `N` is that run's **survivor** count — 11
 and 12 on two of this lane's runs, because the poll period decides how many fit in a cycle — so it
-is quoted as a variable on purpose; only the failure half (`lost 1`) is fixed. The same build with
-no lost sample completed the arm normally (`0.316 s` restore / `254.7 ms` block, exit 0), so the
-gate is not permanently red.
+is quoted as a variable on purpose; only the failure half (`lost 1`) is fixed.
+
+⚠️ **The clean arm that shows the gate is not permanently red is a SEPARATE run of the same patched
+driver, and the difference is only WHERE the single intended loss landed.** In that run the first
+probe attempt happened during the arm's **pre-cycle idle baseline**, so the loss was consumed there
+and the arm's own loop ran **unmodified**: `0.316 s` restore / `254.7 ms` block, exit 0. So — one
+lane, one patched driver, **two runs**: the refusal run loses its sample inside the arm and refuses
+(above), the clean run loses it before the arm starts and completes. §9 records the measurement
+spread that clean arm implies for the committed `319.0 ms`.
 
 ⚠️ **Both QUERY-probe refusals are evaluated BEFORE the index-arm window and elevation refusals, and
 that order is nearly all of the diagnosis.** Two mechanisms force it:
@@ -460,13 +466,13 @@ refuses rather than printing `—` or a non-elevated block.
   gave **0.494 s / 0.089 s** for vector / fulltext against the committed **0.468 s / 0.077 s** — a
   **5.6×** ratio against 6.1×, so the shape and direction reproduce while the absolute seconds move
   **+5 % / +16 %**. Do not cite 0.494 / 0.089 as a measurement. ⚠️ **The 20 000 fulltext arm was also
-  run twice by this lane, and that pair moves more:** §7's re-run (the one that proves the new
-  refusals are not permanently red) gave **0.316 s / 254.7 ms** against the committed
-  **0.346 s / 319.0 ms** — **−9 % / −20 %**. ⚠️ **Its provenance, stated once so it cannot be read two
-  ways:** it is the REAL harness, same build and same server, driven from a process that patched the
-  query probe's loop to lose **one** sample — and that loss landed in the arm's **pre-cycle idle
-  baseline**, so the arm itself ran the **unmodified** loop. Nothing about the arm's numbers came
-  from patched code. So **319.0 ms carries at least that spread**, and a reader comparing it with
+  run twice by this lane, and that pair moves more:** §7's clean-arm run gave
+  **0.316 s / 254.7 ms** against the committed **0.346 s / 319.0 ms** — **−9 % / −20 %**. ⚠️ **Its
+  provenance, stated once:** real harness, same build and same server, driven from a process that
+  patched the query probe's loop to lose **one** sample — and in THAT run the first probe attempt
+  landed in the arm's **pre-cycle idle baseline**, so the loss was consumed there and the arm's own
+  loop ran **unmodified**. Nothing about the arm's numbers came from patched code. So **319.0 ms
+  carries at least that spread**, and a reader comparing it with
   another day's figure should not read a sub-20 % difference as a signal; the *direction* and the
   5.5×/5.9× pair survive a −20 % move. The 90 000 arms were run once each; repeat-run spread there is
   **not** known.
