@@ -2770,7 +2770,8 @@ def test_the_scope_default_is_exactly_todays_read(monkeypatch):
     The decision's first condition is that an uninformed agent gets today's
     behaviour — and today's behaviour INCLUDES the state router, so the omission
     must not be collapsed to the explicit word: the SDK treats `current` as "the
-    live graph, no routing" and `None` as "the read you already get". Sending
+    live graph, and the ENDED route suppressed" (the LIVE commitments population
+    still routes) and `None` as "the read you already get". Sending
     `"current"` for an omission would silently disable the router the default read
     has had since #13557/#13558.
     """
@@ -2834,17 +2835,19 @@ def test_all_includes_both():
         "scope='all' replaced the read with the ended population instead of widening it")
 
 
-def test_an_explicit_current_does_not_route(monkeypatch):
+def test_an_explicit_current_does_not_serve_the_ended_population(monkeypatch):
     """`current` must mean what the served help advertises: the LIVE graph.
 
     ⛔ `#15563` review, P2, measured: the first cut forwarded `"current"` for both an
     omission and an explicit word, so a caller who named `current` to force a live
     read still received ended rows — silently, while the help said "the live graph".
-    The SDK now suppresses the router for an EXPLICIT word only.
+    An EXPLICIT word now suppresses the ENDED route (and only that one — the LIVE
+    commitments population still routes, see
+    `test_an_explicit_current_suppresses_the_ended_population_only`).
 
     ⛔ AND THE ASSERTION IS ON WHICH POPULATION IS SERVED, NOT ON THE KWARG (#15563
     review, P2, then #15583 review, P1). The first cut of THIS test asserted the
-    forwarded `suppress_state_route` flag — but the gate that consumes it lives one
+    forwarded `suppress_ended_route` flag — but the gate that consumes it lives one
     layer BELOW the stub the test installs, so deleting the gate's condition left both
     halves green. The second cut counted calls to the RECOGNISER; that read red now
     that the flag gates the ENDED arm alone (the LIVE commitments population must still
@@ -2868,7 +2871,7 @@ def test_an_explicit_current_does_not_route(monkeypatch):
         # this test measures, so a downstream failure is expected and irrelevant.
         with contextlib.suppress(Exception):
             sdk._tortoise_fts_query(query=question, entity_type="point",
-                                    suppress_state_route=suppress,
+                                    suppress_ended_route=suppress,
                                     _state_question_out=sink)
         return sink.get("state_question")
 
@@ -3129,6 +3132,22 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
             f"mode={mode!r} now SERVES `scope='all'`, so this test's premise (the "
             f"notice prescribes a refused call) is gone: {refused.value}")
 
+    # ⛔ AND THE SERVED TEXT MUST SAY SO (#15583 review, P2 — measured): the router lives
+    # in `_tortoise_fts_query`, which only `hybrid` calls, so a claim that the default
+    # read "still routes one" is FALSE on every other arm — a caller reading the tool on
+    # `mode='entry_points'` was told the ended population answers when nothing routes.
+    # Both served sentences now name the arm; this assertion is what keeps them honest
+    # as the surface is edited, and it reddens if either loses the qualifier.
+    from tortoise.state_intent import ROUTING_POINTER
+    from tortoise.tool_registry import SEARCH_SCOPE_HELP
+
+    for served_text, where in ((ROUTING_POINTER, "the door description"),
+                               (SEARCH_SCOPE_HELP, "the served `scope` help")):
+        assert "`mode='hybrid'`" in served_text, (
+            f"{where} states that the default read still routes without naming the ONE "
+            f"arm that runs the router, so the claim is false on every other mode: "
+            f"{served_text!r}")
+
 
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
     """`query=""` was SENT, so it must not fall through to the arm's own sentence.
@@ -3195,7 +3214,7 @@ def test_a_non_string_scope_is_refused_not_read_as_absent(monkeypatch):
     # The not-set spellings are still served, and still mean "today's read".
     for absent in (None, "", "   "):
         sdk.search_knowledge("launch", mode="hybrid", scope=absent)
-    assert all(r["suppress_state_route"] is False for r in reached), (
+    assert all(r["suppress_ended_route"] is False for r in reached), (
         "a not-set `scope` spelling was read as NAMED, which would suppress the "
         "router on the default call")
 
@@ -3488,7 +3507,7 @@ def test_the_conflict_guard_does_not_pre_empt_the_arms_sentence(monkeypatch):
 def test_an_explicit_current_suppresses_the_ended_population_only(monkeypatch):
     """`current` is `the live graph` — and the COMMITMENTS population IS live.
 
-    ⛔ `#15583` review, P1, measured: `suppress_state_route` sat on the router's OUTER
+    ⛔ `#15583` review, P1, measured: `suppress_ended_route` sat on the router's OUTER
     gate, so an explicit `scope='current'` (the served schema's advertised `default`)
     also suppressed the COMMITMENTS arm — `enumerate_live_commitments`, a LIVE
     population — and answered a commitment question with relevance rows, silently.
@@ -3524,7 +3543,7 @@ def test_an_explicit_current_suppresses_the_ended_population_only(monkeypatch):
         # before the read, so a downstream failure is expected and irrelevant.
         with contextlib.suppress(Exception):
             sdk._tortoise_fts_query(query=question, entity_type="point",
-                                    suppress_state_route=suppress,
+                                    suppress_ended_route=suppress,
                                     _state_question_out=sink)
         return sink.get("state_question")
 
@@ -3548,6 +3567,97 @@ def test_an_explicit_current_suppresses_the_ended_population_only(monkeypatch):
     assert _report(ended_q, suppress=False).get("routed") is True, (
         "the ended route no longer reports when it runs, so the assertion above "
         "cannot distinguish `suppressed` from `not wired`")
+
+
+def test_a_ranking_knob_beside_history_names_the_word_the_caller_used():
+    """A refusal must word itself with the spelling the CALLER sent.
+
+    ⛔ `#15583` review, P1, measured through the live door:
+    `tortoise_search_knowledge(scope="history", min_confidence=0.5)` answered
+    "ended_scope is a STATE enumeration … drop ended_scope" — an internal parameter the
+    door does not declare and the caller never used. Reproduced for `threshold`,
+    `order_by`, `relationship_filter` and `traversal_path`: the shared sentence had been
+    written for `query` and left the other five knobs on the internal wording, which is
+    the exact defect `history_with_query_refusal` was added to remove.
+
+    ⛔ The door carries NO second knob list on purpose (the list has one home,
+    `_retrieval_knobs`) — so the SDK renders the shared sentence and the door funnels it.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY, history_with_knobs_refusal
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+
+    for knobs in ({"min_confidence": 0.5},
+                  {"threshold": 0.3},
+                  {"order_by": "confidence"},
+                  {"relationship_filter": "supports"},
+                  {"traversal_path": "a->b"},
+                  {"threshold": 0.3, "order_by": "confidence"}):
+        with pytest.raises(ValueError) as refused:
+            sdk.search_knowledge(None, mode="hybrid", scope=SCOPE_HISTORY, **knobs)
+        message = str(refused.value)
+        assert message == history_with_knobs_refusal(sorted(knobs)), (
+            f"the refusal for {sorted(knobs)} is not the shared sentence: {message!r}")
+        assert "scope='history'" in message, (
+            f"the refusal does not name the word the caller passed: {message!r}")
+        assert "ended_scope" not in message, (
+            f"the refusal names the SDK's internal parameter instead of the caller's "
+            f"word: {message!r}")
+        for name in knobs:
+            assert f"`{name}=`" in message, (
+                f"the refusal does not name the knob that could not apply: {message!r}")
+
+    # A caller who used the INTERNAL spelling still gets the internal wording — that is
+    # the sentence that is theirs, and it must not be replaced by the `scope` one.
+    with pytest.raises(ValueError) as internal:
+        sdk.search_knowledge(None, mode="hybrid", ended_scope=True,
+                             min_confidence=0.5)
+    assert "ended_scope" in str(internal.value), (
+        f"a caller who passed `ended_scope=` lost the sentence that names it: "
+        f"{internal.value}")
+
+
+def test_suppression_does_not_hide_a_family_decline(monkeypatch):
+    """`scope='current'` cannot give an Event an ended arm, so that cause is still true.
+
+    ⛔ `#15583` review, P2, measured: with `suppress_ended_route` the family decline was
+    skipped along with the serve — and for `entity_type='event'` the door's note is gated
+    on the same family table, so NOTHING was reported: silence where the unsuppressed
+    read gives an actionable decline (`entity_type='point'`). The decline is reported
+    under suppression now; the SILENCE is reserved for a question the caller's own word
+    refused.
+    """
+    import contextlib
+
+    from tortoise import state_intent
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import ENDED, StateQuestion
+
+    monkeypatch.setattr(state_intent, "detect_state_question",
+                        lambda q: StateQuestion(ENDED, None, "ended"))
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    question = "has anything we relied on been withdrawn"
+
+    def _report(entity_type, suppress):
+        sink: dict = {}
+        with contextlib.suppress(Exception):
+            sdk._tortoise_fts_query(query=question, entity_type=entity_type,
+                                    suppress_ended_route=suppress,
+                                    _state_question_out=sink)
+        return sink.get("state_question")
+
+    declined = _report("event", suppress=True)
+    assert declined and declined.get("reason") == "family", (
+        f"an Event question under an explicit `current` reported nothing, so the caller "
+        f"cannot tell 'nothing ended' from 'this family has no ended arm': {declined!r}")
+    assert declined.get("hint"), "the decline carries no remedy"
+
+    assert _report("point", suppress=True) is None, (
+        "a SERVED family still reported a decline under suppression — the caller named "
+        "the live graph, so there is nothing to report")
 
 
 def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):

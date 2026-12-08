@@ -1769,7 +1769,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:caaec7aa63adf2b0
+  served_from: tortoise/mcp_server.py:66d3f5b4f4937370
   served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1
@@ -1785,10 +1785,10 @@ rows:
     paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
     one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
     entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
-    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` = live graph only,
-    `history` = ended records ENUMERATED (no `query`), `all` = both. Omitted, a history question still answers from
-    the ended population — wordings at https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
-    other phrasings get relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
+    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` = live only, `history`
+    = ended records ENUMERATED (no `query`), `all` = both. Omitted, `mode=''hybrid''` still routes a history question
+    to the ended population — wordings: https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    other phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs

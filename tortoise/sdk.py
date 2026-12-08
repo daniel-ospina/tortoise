@@ -32284,7 +32284,7 @@ class TortoiseSDK:
         # (#15563 review, P2). `None` means "the caller never named a word", which is
         # exactly today's read: the router still fires on a history-shaped question
         # (#13557/#13558). An EXPLICIT `"current"` means what the served help
-        # advertises — the LIVE graph, no routing — so a caller who names the word to
+        # advertises — the LIVE graph, no routing of the ENDED population — so a caller who names the word to
         # force a live read gets one instead of being routed anyway. With `"current"`
         # in the signature the two cases were indistinguishable, so the advert was
         # false for the explicit spelling.
@@ -32350,6 +32350,11 @@ class TortoiseSDK:
         # once; picking one silently is the wrong-answer class this door refuses
         # elsewhere. `history` is that case and is refused, through ONE sentence.
         #
+        # ⛔ `history` IS THE ONLY REACHABLE CONFLICT, so the guard names that value
+        # (#15583 review, P2): an OMITTED word IS `SCOPE_CURRENT` and `all` agrees with
+        # the alias, so `not in (all, current)` was two conjuncts saying what one value
+        # says — a reader could not tell which of them was the rule.
+        #
         # ⛔ BUT `current` IS NOT A "DIFFERENT POPULATION" (#15563 review, P1 —
         # measured). It is the schema's advertised `default`, so a client that
         # MATERIALISES that default sends `current` beside `include_retracted=True`,
@@ -32365,8 +32370,7 @@ class TortoiseSDK:
         # be applied on mode" sentence is the one-hop repair. (`full_text`/`tag` DO apply
         # `include_retracted` but not `scope`, so "the arm refuses both anyway" is NOT the
         # reason — the arm guard names `scope=`'s own mode, which is the honest answer.)
-        if (include_retracted and _scope_given
-                and scope_word not in (SCOPE_ALL, SCOPE_CURRENT)
+        if (include_retracted and scope_word == SCOPE_HISTORY
                 and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
             raise ValueError(include_retracted_conflict_refusal(scope))
         if include_retracted:
@@ -32527,7 +32531,8 @@ class TortoiseSDK:
                 traversal_path=traversal_path,
                 include_terminal=(include_retracted or scope_word == SCOPE_ALL),
                 ended_scope=(scope_word == SCOPE_HISTORY),
-                suppress_state_route=_scope_given)
+                suppress_ended_route=_scope_given,
+                _scope_word=_scope_named)
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -47911,7 +47916,7 @@ class TortoiseSDK:
         # got relevance rows instead, with nothing said (the door's notice covers the
         # ended route only). `main` served it for both spellings, and the served help
         # says the word stops a HISTORY-shaped question being routed, not a live one.
-        suppress_state_route: bool = False,
+        suppress_ended_route: bool = False,
         # #13302: the ENDED SCOPE — the read whose QUESTION is "what ended, and
         # how?". Default False = the current-picture read it has always been, WITH
         # ONE ADDITION (#13558): a plain question about endings reaches this same
@@ -48088,6 +48093,13 @@ class TortoiseSDK:
         # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
         # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
         _state_question_out: dict | None = None,
+        # #15583 review P1: PRIVATE — the `scope` WORD the caller named, for the
+        # REFUSAL's wording only. `search_knowledge` maps `scope='history'` onto
+        # `ended_scope=True`, so without this the ended-knob refusal tells a caller to
+        # "drop ended_scope" — a parameter neither the door nor that caller used. None
+        # = nobody named a word (an `ended_scope=`/`include_terminal=` caller, or the
+        # router itself), which keeps the `ended_scope` wording that IS theirs.
+        _scope_word: str | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -48573,7 +48585,7 @@ class TortoiseSDK:
             _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
-        # ⛔ `suppress_state_route` IS NOT ON THIS GATE (#15583 review, P1 — measured).
+        # ⛔ `suppress_ended_route` IS NOT ON THIS GATE (#15583 review, P1 — measured).
         # It used to be, which suppressed the COMMITMENTS arm as well — a LIVE
         # population — so an explicit `scope='current'` (the served schema's advertised
         # default) answered a commitment question with relevance rows and said nothing.
@@ -48594,19 +48606,37 @@ class TortoiseSDK:
             # measured): the caller named `scope='current'`, so the ended population was
             # not served BY THEIR CHOICE, and the `missed_route` sentence below ("a
             # strong ENDING cue was seen … but no state-question shape applied") would
-            # name a cause that is not the reason. Nothing is reported on that path: the
-            # door's `SCOPE_CURRENT_LINE` is what tells this caller, and it names the
-            # read they forced.
+            # name a cause that is not the reason. The door's `SCOPE_CURRENT_LINE` is
+            # what tells that caller, and it names the read they forced.
+            #
+            # ⛔ BUT A FAMILY DECLINE IS STILL REPORTED UNDER SUPPRESSION (#15583
+            # review, P2 — measured). No `scope` word can give an Event an ended arm,
+            # so that cause is true whatever the caller named — and with `event` the
+            # door says nothing either (its note is gated on the same family table),
+            # which left the caller with silence where the unsuppressed read gives an
+            # actionable decline.
+            from .ended import FAMILIES as _ENDED_FAMILIES
+
             _ended_suppressed = (_state_q.population == ENDED
-                                 and suppress_state_route)
-            if _state_q.population == ENDED and not _ended_suppressed:
+                                 and suppress_ended_route
+                                 and entity_type in _ENDED_FAMILIES)
+            if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
                 # (an Event has none — design §8). For any other family the
                 # question keeps the relevance read rather than being answered
                 # with a population that does not exist for it.
-                from .ended import FAMILIES as _ENDED_FAMILIES
-
-                if entity_type in _ENDED_FAMILIES:
+                if entity_type not in _ENDED_FAMILIES:
+                    if _state_question_out is not None:
+                        # #14033: a shape DID fire and the family refusal below is what
+                        # declined it. That is a different remedy from "no shape
+                        # applied" (the caller already asked a recognised question, so
+                        # telling them to ask one would be a runaround), which is why
+                        # the reason is its own closed token rather than the generic
+                        # hint — and it is reported whether or not the route was
+                        # suppressed, because no `scope` word gives an Event an arm.
+                        _state_question_out["state_question"] = missed_route_payload(
+                            _state_q.cue or "", "family")
+                elif not _ended_suppressed:
                     ended_scope = True
                     _scope_from_question = query
                     # #14033: a ROUTED read says so. The population is served, and a
@@ -48614,14 +48644,6 @@ class TortoiseSDK:
                     # to know the words selected a population rather than ranked them.
                     if _state_question_out is not None:
                         _state_question_out["state_question"] = routed_payload(_state_q)
-                elif _state_question_out is not None:
-                    # #14033: a shape DID fire and the family refusal below is what
-                    # declined it. That is a different remedy from "no shape applied"
-                    # (the caller already asked a recognised question, so telling them
-                    # to ask one would be a runaround), which is why the reason is its
-                    # own closed token rather than the generic hint.
-                    _state_question_out["state_question"] = missed_route_payload(
-                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -48684,6 +48706,17 @@ class TortoiseSDK:
             # silent drop: the arm below raises.
             from .ended import FAMILIES as _ENDED_FAMILIES
             if _refused_ended and entity_type in _ENDED_FAMILIES:
+                # ⛔ NAME THE WORD THE CALLER PASSED (#15583 review, P1 — measured).
+                # `ended_scope` is an internal parameter, and `scope='history'` puts
+                # this refusal on a surface that does not expose it: a caller who sent
+                # `scope='history'` + `min_confidence=0.5` was told to "drop
+                # ended_scope", a word they never used. The shared sentence names
+                # `scope`, so the two doors cannot disagree.
+                if _scope_word == SCOPE_HISTORY:
+                    from .state_intent import (
+                        history_with_knobs_refusal as _knob_refusal,
+                    )
+                    raise ValueError(_knob_refusal(_refused_ended))
                 raise ValueError(
                     f"ended_scope is a STATE enumeration, not a relevance read, "
                     f"so it cannot apply {', '.join(_refused_ended)}. It answers "

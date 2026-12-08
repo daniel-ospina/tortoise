@@ -59,7 +59,6 @@ from tortoise.live import EPISTEMIC_LABELS
 # SDK cannot word the same refusal differently.
 from tortoise.state_intent import (
     SCOPES,
-    SCOPE_ALL,
     SCOPE_CURRENT,
     SCOPE_CURRENT_LINE,
     SCOPE_HISTORY,
@@ -8611,11 +8610,13 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # as "the caller named no DIFFERENT population", and the deprecation resolves it to
     # `all` as before. `history` still conflicts: no client can restate it by materialising
     # a default, and it means a population `include_retracted` cannot widen.
-    if (_scope_applies and include_retracted and not scope_omitted
-            and _scope_word not in (SCOPE_ALL, SCOPE_CURRENT)):
+    # ⛔ `history` IS THE ONLY REACHABLE CONFLICT (#15583 review, P2): an OMITTED word
+    # IS `SCOPE_CURRENT` and `all` agrees with the alias, so `not in (all, current)`
+    # was two conjuncts saying what this one value says.
+    if (_scope_applies and include_retracted and _scope_word == SCOPE_HISTORY):
         return _SafeError({"error": include_retracted_conflict_refusal(scope)})
     # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
-    # distinguishes the two (an explicit `current` suppresses the state router, an
+    # distinguishes the two (an explicit `current` suppresses the ENDED route, an
     # omission keeps today's behaviour), and collapsing them here would make the
     # served help false for one of the two spellings (#15563 review, P2).
     _scope_fwd = None if scope_omitted else _scope_word
@@ -8685,7 +8686,8 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # carry the refusal instead, and a non-`scope` arm has no population to report.
     #
     # ⛔ AND AN EXPLICIT `current` GETS ITS OWN LINE (#15563 review, P1 — measured).
-    # `current` is the schema's advertised `default`, and NAMING it suppresses the router
+    # `current` is the schema's advertised `default`, and NAMING it suppresses the ENDED
+    # route (the LIVE commitments population still routes)
     # — so the client that materialises the advertised default holds a DIFFERENT read from
     # the one an omission gets, and the first cut said nothing at all about it
     # (`explicit current -> scopeNote: None`). That is condition 1's silence one spelling

@@ -2441,7 +2441,7 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 SEARCH_SCOPE_HELP = (
     f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
     f"(naming it also stops a history-shaped question being routed); OMIT this "
-    f"parameter for the default read, which still routes one; "
+    f"parameter for the default read, which still routes one (in `mode='hybrid'`); "
     f"`{SCOPE_HISTORY}` = the ENDED records (withdrawn/superseded/closed), "
     f"ENUMERATED — it takes no `query`; `{SCOPE_ALL}` = both, and the value that "
     f"answers a TEXT question across them. An unknown value is refused naming the "
