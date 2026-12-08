@@ -4,7 +4,7 @@
 WHAT THIS ANSWERS, AND WHY IT IS NOT `surface-target-check.py`
 =============================================================
 
-``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 27 of them?"*
+``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 28 of them?"*
 This tool answers the other half of the owner's criterion — *"so customers get the
 proper tools WORKING"* — by making **one real invocation per approved name** and
 recording what came back.
@@ -13,7 +13,7 @@ Three numbers, deliberately kept apart, because a single number has hidden a gap
 three times in this programme:
 
 * **declared** — `tortoise/__all__.py` (the owner's 40 SDK names) and
-  `docs/product/canonical-mcp-tools.md` (the owner's 27 MCP names);
+  `docs/product/canonical-mcp-tools.md` (the owner's 28 MCP names);
 * **shipped** — `TOOL_REGISTRY` names, and the public members of `TortoiseSDK`;
 * **answered** — *(this file)* the subset of the above that, CALLED, returned the
   documented shape with the seeded content readable out of it.
@@ -120,12 +120,14 @@ os.environ.pop("TORTOISE_DB_URI", None)
 # The approved surface — READ from the two documents that own it
 # ══════════════════════════════════════════════════════════════════════════
 
-#: The 27 approved MCP tools, transcribed from the two documents that own them —
+#: The 28 approved MCP tools, transcribed from the two documents that own them —
 #: `docs/product/beta-sdk-surface.md`'s **MCP twin** column (rows 3-27, row 30's
-#: `graph_set_recording`, row 40's `check_connection`) plus the #3540 amendment's
-#: `manage_sources`, which `docs/product/canonical-mcp-tools.md` records at 27
-#: (amended 2026-10-17). Rows are presented here in probe order; the BINDING is the
-#: set, and it is enforced at run time below.
+#: `graph_set_recording`, row 40's `check_connection`, and the 2026-12-07 ruling's
+#: `choices`) plus the #3540 amendment's `manage_sources`, which
+#: `docs/product/canonical-mcp-tools.md` records at 27 (amended 2026-10-17) — that
+#: document's own 2026-12-07 amendment is what grew the target 27 → 28. Rows are
+#: presented here in probe order; the BINDING is the set, and it is enforced at run
+#: time below.
 #:
 #: ⛔ THIS TRANSCRIPTION IS GUARDED AT RUN TIME, NOT BY A TEST NAME THAT SOUNDS RIGHT.
 #: `main()` re-reads the approval documents through `tools.mcp_surface_approval.py`
@@ -305,7 +307,7 @@ def _refusal_verdict(approved: str, message: str) -> tuple[str, str]:
 
     ⛔ A REFUSAL IS A DECLARED ANSWER, NEVER A DEDUCTION FROM AN ERROR PAYLOAD (#14045
     review, finding 3). The tools leg read `elif _error_of(payload): status_word = REFUSED`
-    for any of the 27 approved names, and a `REFUSED` row is `partial` rather than
+    for any of the 28 approved names, and a `REFUSED` row is `partial` rather than
     `problems` — so an approved tool that started ERRORING was filed as "a documented
     refusal", kept its stale note, left the failure list, and the probe exited **0**. A
     regression then reads as a design decision, on the one figure this file exists to
@@ -657,7 +659,13 @@ def _tool_request(approved: str, door: str, s: dict):
         # error. `operation` DEFAULTS to `add`, so the probe must not omit it and
         # silently retire something.
         "choices": (
-            {"operation": "add", "word": "partner", "members": [s["claim"]]},
+            # `source` is EXPLICIT on purpose: omitting it resolves the SEEDED
+            # ORGANISATION ANCHOR (`choice_sets._resolve_anchor`), and this probe's
+            # `_seed` mints a team and points but never the onboarding anchor — so an
+            # omission answers `anchor absent` and the row reads FAIL for a fixture
+            # gap rather than for a product one.
+            {"operation": "add", "word": "partner", "source": s["object"],
+             "members": [s["claim"]]},
             lambda p: (isinstance(p, dict) and p.get("ok") is True
                        and bool(p.get("receipt")),
                        f"no choice-set receipt: {_shape_of(p)}"),
@@ -993,6 +1001,17 @@ def main(argv: list[str] | None = None) -> int:
     # this, every MCP WRITE is refused `team limits missing max_points` because the lookup
     # opens a different store than the seed. Same seam the capstone fixture sets.
     os.environ["TORTOISE_DB_PATH"] = db
+    # `tortoise_choices` REFUSES to mint a set on a journal-less store by design
+    # (`choice_sets.set_write`: "journal unavailable … so nothing could survive a
+    # rebuild"). That refusal is a PAYLOAD — `{"ok": False, "receipt": …}` — not a
+    # transport error, so without a journal the probe's own row fails its
+    # `ok is True` check and the evidence table reports the 28th approved door as a
+    # product FAILURE. Same seam the capstone fixture arms
+    # (`tests/test_13036_capstone_v2.py`); that fixture arms it inside the ONE case
+    # because it is SHARED with `tests/test_mcp_surface_eval.py`, whose `choices` row
+    # asserts the journal-less refusal. This probe shares no fixture, so the whole
+    # run may carry it.
+    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = str(Path(tmpdir) / "events")
 
     reg, sdk, s = _seed(db)
 
