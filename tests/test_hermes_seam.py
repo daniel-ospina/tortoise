@@ -95,6 +95,25 @@ def _env(**extra) -> dict:
     return env
 
 
+@pytest.fixture(autouse=True)
+def _isolated_hermes_home(tmp_path, monkeypatch):
+    """Pin ``HERMES_HOME`` for EVERY test in this module.
+
+    #15545 made `tortoise install hermes` write the GLOBAL plugin directory
+    (``$HERMES_HOME/plugins/``) and merge the MCP entry into
+    ``$HERMES_HOME/config.yaml`` — both resolved from this variable. Without
+    this fixture every install test in the file would write into the running
+    developer's own ``~/.hermes`` (measured: it did, before the fixture).
+    """
+    home = tmp_path / "hermes-home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home
+
+
+def _hermes_home() -> Path:
+    return Path(os.environ["HERMES_HOME"])
+
+
 def _run(argv, env, cwd: str | None = None):
     return subprocess.run(
         [_PY, "-m", "tortoise", *argv],
@@ -341,6 +360,183 @@ def test_install_hermes_uninstall_keeps_unrelated_files(tmp_path):
     assert target.is_dir()
     assert (target / "notes.txt").read_text() == "user data\n"
     assert not (target / "__init__.py").exists()
+
+
+# ── 1b. The MCP entry — the half that makes `tortoise_*` exist (#15545) ──
+
+
+def _config_text() -> str:
+    return (_hermes_home() / "config.yaml").read_text()
+
+
+def test_install_hermes_merges_the_mcp_entry_and_keeps_the_users_config(
+        tmp_path):
+    """`tortoise install hermes` must give Hermes the TOOLS, not only the
+    recall hook: without an `mcp_servers.tortoise` entry the `tortoise_*` tools
+    do not exist for a Hermes user at all (#15545's stage 1).
+
+    The merge is a LINE edit over the user's own text, so every comment, every
+    other server and the key order survive — a `yaml.dump` round-trip would
+    silently rewrite a file the user maintains by hand.
+
+    MUTATION: drop the `install_mcp_entry` call from the hermes branch — the
+    entry never appears and this test reds.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "# my own hermes config — keep my comments\n"
+        "model:\n"
+        "  name: hermes-3\n"
+        "mcp_servers:\n"
+        "  filesystem:\n"
+        "    command: \"npx\"\n"
+        "    args: [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]\n"
+        "web:\n"
+        "  backend: firecrawl\n")
+
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 0, r.stderr
+    text = _config_text()
+    # The user's own lines are intact, in order, comments included.
+    assert "# my own hermes config — keep my comments" in text
+    assert text.index("model:") < text.index("mcp_servers:") < text.index("web:")
+    assert "@modelcontextprotocol/server-filesystem" in text
+    assert "backend: firecrawl" in text
+    # And ours is there, in the documented OAuth shape (no credential).
+    assert "tortoise:" in text
+    assert '"https://api.premiselabs.co/mcp"' in text
+    assert "auth: oauth" in text
+    assert "Bearer" not in text
+    # The install says what it wrote.
+    assert "mcp_servers.tortoise" in r.stdout
+    # It parses — a merge that produced invalid YAML would be worse than none.
+    import yaml
+    parsed = yaml.safe_load(text)
+    assert parsed["mcp_servers"]["tortoise"]["url"] == \
+        "https://api.premiselabs.co/mcp"
+    assert parsed["mcp_servers"]["filesystem"]["command"] == "npx"
+
+
+def test_install_hermes_is_idempotent_on_the_mcp_entry(tmp_path):
+    """A second run writes nothing and does not restate the entry as new."""
+    _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    before = _config_text()
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 0, r.stderr
+    assert _config_text() == before
+    assert "already points mcp_servers.tortoise at Tortoise" in r.stdout
+
+
+def test_install_hermes_refuses_to_touch_a_foreign_mcp_entry(tmp_path):
+    """An `mcp_servers.tortoise` this installer cannot prove it wrote is never
+    overwritten, and the refusal says WHAT it found — the same ownership rule
+    the hook registrations already follow (`_invokes_script`)."""
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    foreign = ("mcp_servers:\n"
+               "  tortoise:\n"
+               "    command: npx\n"
+               "    args: [\"someone-elses-bridge\"]\n")
+    config.write_text(foreign)
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 1
+    assert "cannot prove it wrote" in r.stderr
+    # It says what it found, not just that it refused.
+    assert "command 'npx'" in r.stderr
+    assert config.read_text() == foreign
+    # …and --uninstall refuses the same entry rather than deleting it.
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
+             _env())
+    assert r.returncode == 1
+    assert "not provably ours" in r.stderr
+    assert config.read_text() == foreign
+
+
+def test_install_hermes_installs_both_plugin_targets(tmp_path):
+    """Hermes reads `$HERMES_HOME/plugins/` (global) unconditionally and a
+    project-local `.hermes/plugins/` only with
+    `HERMES_ENABLE_PROJECT_PLUGINS=1`. Writing only the project copy is what
+    left the seam inert for a plain `tortoise install hermes`."""
+    r = _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert r.returncode == 0, r.stderr
+    global_dir = _hermes_home() / "plugins" / "tortoise-volunteer"
+    assert (global_dir / "plugin.yaml").is_file()
+    assert (global_dir / "__init__.py").is_file()
+    assert _PLUGIN_MARKER in (global_dir / "__init__.py").read_text()
+    assert (global_dir / "__init__.py").read_text() == \
+        (_plugin_dir(tmp_path) / "__init__.py").read_text()
+    assert "(global)" in r.stdout and "(project)" in r.stdout
+
+
+def test_install_hermes_bearer_form_keeps_the_token_out_of_the_config(tmp_path):
+    """A `tt_` key given to the installer goes to Hermes' own `.env` and the
+    config carries only the documented `${VAR}` reference — a literal token in
+    `config.yaml` is the leak the env-indirection exists to prevent.
+
+    A value that is not a Tortoise key is REFUSED, never written.
+    """
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "sk-not-a-tortoise-key"], _env())
+    assert r.returncode == 1
+    assert "not a Tortoise key" in r.stderr
+    assert not (_hermes_home() / ".env").exists()
+    # The refusal lands before the config merge, so nothing was written there
+    # either.
+    assert not (_hermes_home() / "config.yaml").exists()
+
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tt_live_key_123"], _env())
+    assert r.returncode == 0, r.stderr
+    text = _config_text()
+    assert "Bearer ${MCP_TORTOISE_API_KEY}" in text
+    assert "tt_live_key_123" not in text
+    assert "tt_live_key_123" in (_hermes_home() / ".env").read_text()
+    # `auth: oauth` and a static header are alternatives, never both.
+    assert "auth: oauth" not in text
+
+
+def test_install_hermes_uninstall_removes_the_mcp_entry_it_wrote(tmp_path):
+    """`--uninstall` is the seam's off switch: it removes BOTH plugin copies and
+    the entry this installer merged, and leaves a foreign entry alone."""
+    _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    assert "tortoise:" in _config_text()
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
+             _env())
+    assert r.returncode == 0, r.stderr
+    assert not (_hermes_home() / "plugins" / "tortoise-volunteer").exists()
+    assert not _plugin_dir(tmp_path).exists()
+    text = _config_text()
+    assert "tortoise:" not in text
+    # An empty `mcp_servers:` key is YAML null, which a loader doing
+    # `.items()` raises on — the key goes with its only child.
+    assert "mcp_servers" not in text
+    # Idempotent: a second uninstall is a clean no-op.
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
+             _env())
+    assert r.returncode == 0, r.stderr
+
+
+def test_install_hermes_uninstall_keeps_another_server(tmp_path):
+    """The MCP removal is the merge's exact inverse: another server, and the
+    user's comments, survive it."""
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("# keep me\nmcp_servers:\n  filesystem:\n"
+                      "    command: \"npx\"\nmodel:\n  name: x\n")
+    _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"], _env())
+    assert config.read_text() == (
+        "# keep me\nmcp_servers:\n  filesystem:\n    command: \"npx\"\n"
+        "model:\n  name: x\n")
+
+
+def test_install_hermes_dry_run_reports_the_merge_without_writing(tmp_path):
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--dry-run"],
+             _env())
+    assert r.returncode == 0, r.stderr
+    assert "[dry-run] would add mcp_servers.tortoise" in r.stdout
+    assert not (_hermes_home() / "config.yaml").exists()
 
 
 # ── 2. The INSTALLED plugin — the real pre_llm_call seam ─────────────────

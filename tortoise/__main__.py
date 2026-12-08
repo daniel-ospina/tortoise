@@ -7785,11 +7785,16 @@ def _install_read_hook_impl(args) -> int:
               "hooks on Enterprise) this installer does not write)")
         print("  tortoise install hermes  → <dir>/.hermes/plugins/"
               "tortoise-volunteer/ (the pre_llm_call PLUGIN — Hermes' per-turn "
-              "injection surface; import with `tortoise sessions import "
-              "--harness hermes --file <state.db>`. ACTIVATION: a project "
-              "install needs HERMES_ENABLE_PROJECT_PLUGINS=1 AND "
-              "`hermes plugins enable tortoise-volunteer` — Hermes plugins "
-              "are opt-in, so the directory alone injects nothing)")
+              "injection surface) AND $HERMES_HOME/plugins/"
+              "tortoise-volunteer/ (the global copy Hermes loads without the "
+              "project-plugin opt-in), plus the mcp_servers.tortoise entry in "
+              "$HERMES_HOME/config.yaml (the tortoise_* TOOLS — merged, never "
+              "overwritten; `auth: oauth` unless --api-key is given). Import "
+              "with `tortoise sessions import --harness hermes --file "
+              "<state.db>`. ACTIVATION: `hermes plugins enable "
+              "tortoise-volunteer` — Hermes plugins are opt-in, so the "
+              "directory alone injects nothing; a project-local copy ALSO "
+              "needs HERMES_ENABLE_PROJECT_PLUGINS=1)")
         print("  tortoise install openclaw → ~/.openclaw/extensions/"
               "tortoise/ (the plugin DIRECTORY: its before_prompt_build hook "
               "is the per-turn READ seam and its llm_output hook the capture "
@@ -8453,6 +8458,8 @@ def _install_read_hook_impl(args) -> int:
     #    is never overwritten and never deleted (#2383's rule applied to a
     #    directory-shaped seam). ──────────────────────────────────────────
     if harness == "hermes":
+        from tortoise import hermes_config as _hermes_config
+
         src_dir = Path(__file__).resolve().parent / "hermes-plugin"
         bundled = {name: src_dir / name
                    for name in ("plugin.yaml", "__init__.py")}
@@ -8462,27 +8469,41 @@ def _install_read_hook_impl(args) -> int:
                   f"under {src_dir}) — cannot install", file=_sys.stderr)
             return 1
         marker = "tortoise-hermes-plugin"
-        if target.exists() and not target.is_dir():
-            print(f"{target} exists and is not a directory — refusing to "
-                  "touch it.", file=_sys.stderr)
-            return 1
-        ours = False
-        if target.is_dir():
-            try:
-                ours = marker in (target / "__init__.py").read_text(
-                    encoding="utf-8", errors="replace")
-            except OSError:
-                ours = False
-            if not ours:
-                if uninstall:
-                    print(f"{target} is not our {marker} plugin — refusing "
-                          "to delete it.", file=_sys.stderr)
-                else:
-                    print(f"{target} already exists and is not our "
-                          f"{marker} plugin — refusing to overwrite it. "
-                          "Move it aside or install into another dir.",
-                          file=_sys.stderr)
-                return 1
+        # #15545: TWO plugin targets, because Hermes discovers BOTH and only one
+        # of them loads without further opt-in. ``$HERMES_HOME/plugins/`` (the
+        # global root) is read unconditionally; a project-local
+        # ``<dir>/.hermes/plugins/`` additionally needs
+        # ``HERMES_ENABLE_PROJECT_PLUGINS=1``. Installing the global copy is what
+        # makes a plain `tortoise install hermes` produce a seam that actually
+        # arms; the project-local copy keeps the per-project workflow working for
+        # a user who wants the plugin beside their repo. The targets come from
+        # ONE declaration (``hermes_config.plugin_root`` / the project path
+        # below), so the read, the write and the uninstall cannot disagree.
+        targets: list[tuple[str, Path]] = [
+            ("global", _hermes_config.plugin_root()),
+            ("project", target),
+        ]
+
+        def _plan(target_path: Path) -> str | None:
+            """Ownership refusal for one target, or ``None`` when it is ours."""
+            if target_path.exists() and not target_path.is_dir():
+                return (f"{target_path} exists and is not a directory — "
+                        "refusing to touch it.")
+            if target_path.is_dir():
+                try:
+                    ours = marker in (target_path / "__init__.py").read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    ours = False
+                if not ours:
+                    if uninstall:
+                        return (f"{target_path} is not our {marker} plugin — "
+                                "refusing to delete it.")
+                    return (f"{target_path} already exists and is not our "
+                            f"{marker} plugin — refusing to overwrite it. "
+                            "Move it aside or install into another dir.")
+            return None
+
         # A delete that would land outside the root must refuse. This branch
         # UNLINKS files, `rmtree`s `__pycache__` and `rmdir`s the plugin dir,
         # so the guard belongs on the UNINSTALL side — and HERE, after the
@@ -8498,57 +8519,161 @@ def _install_read_hook_impl(args) -> int:
         # files GONE and `Removed …` printed). The rule stated at :6177 — guard
         # a path iff the run WRITES or DELETES it — must enumerate EVERY branch
         # that deletes, not only the ones under review.
-        if uninstall and _escape_refusal([target]):
-            return 1
-        if dry:
-            verb = "uninstall from" if uninstall else "write"
-            print(f"[dry-run] would {verb} {target}:")
-            for name in sorted(bundled):
-                print(f"  {name}")
-            return 0
+        # #15545: the PROJECT target is the one under `--dir`, so it is the one
+        # `_escape_refusal` can speak about. The GLOBAL target resolves from
+        # $HERMES_HOME, which may point anywhere, so it is guarded against ITS
+        # OWN home — measuring it against `--dir` refused every global uninstall
+        # on macOS, where `/tmp` is a symlink to `/private/tmp` (measured).
         if uninstall:
-            # Remove ONLY the files this installer wrote. Anything else left in
-            # the directory (a user's extra module, a __pycache__ Hermes's own
-            # import created) keeps the directory alive — an uninstall must
-            # never delete config it cannot prove it created.
-            for name in bundled:
-                (target / name).unlink(missing_ok=True)
-            cache = target / "__pycache__"
-            if cache.is_dir():
-                _shutil.rmtree(cache, ignore_errors=True)
-            leftovers = sorted(p.name for p in target.iterdir())
-            if leftovers:
-                print(f"Removed the {marker} plugin files from {target} — "
-                      f"left unrelated files in place: "
-                      f"{', '.join(leftovers)}")
-            else:
-                target.rmdir()
-                print(f"Removed {target}")
+            def _escapes_home(candidate: Path) -> str | None:
+                home_base = _hermes_config.hermes_home()
+                try:
+                    resolved_base = home_base.resolve()
+                    resolved = candidate.resolve()
+                except (RuntimeError, OSError):
+                    return (f"Refusing: {candidate} cannot be resolved, so "
+                            "whether it stays inside the Hermes home "
+                            f"{home_base} cannot be established. Remove the "
+                            "symlink first.")
+                try:
+                    resolved.relative_to(resolved_base)
+                except ValueError:
+                    return (f"Refusing: {candidate} resolves to {resolved} — "
+                            f"outside the Hermes home {resolved_base}. "
+                            "Symlinked harness configs are not touched "
+                            "(unlink the symlink first).")
+                return None
+
+            for _label, _target in targets:
+                if _label == "project":
+                    if _escape_refusal([_target]):
+                        return 1
+                else:
+                    escape = _escapes_home(_target)
+                    if escape:
+                        print(escape, file=_sys.stderr)
+                        return 1
+
+        if uninstall:
+            # #15545: `--uninstall` is the seam's OFF switch, so it removes BOTH
+            # plugin copies and the MCP entry this installer merged. The MCP half
+            # is the tool surface the read seam rides on: leaving it behind would
+            # report a clean uninstall over a Hermes that still holds Tortoise's
+            # tools. Foreign entries are refused, never deleted, and the refusal
+            # names what was found.
+            rc = 0
+            for label, target_path in targets:
+                refusal = _plan(target_path)
+                if refusal:
+                    print(refusal, file=_sys.stderr)
+                    rc = 1
+                    continue
+                if not target_path.is_dir():
+                    print(f"no {label} plugin at {target_path} — nothing to "
+                          "remove there")
+                    continue
+                if dry:
+                    print(f"[dry-run] would uninstall from {target_path}:")
+                    for name in sorted(bundled):
+                        print(f"  {name}")
+                    continue
+                # Remove ONLY the files this installer wrote. Anything else left
+                # in the directory (a user's extra module, a __pycache__ Hermes's
+                # own import created) keeps the directory alive — an uninstall
+                # must never delete config it cannot prove it created.
+                for name in bundled:
+                    (target_path / name).unlink(missing_ok=True)
+                cache = target_path / "__pycache__"
+                if cache.is_dir():
+                    _shutil.rmtree(cache, ignore_errors=True)
+                leftovers = sorted(p.name for p in target_path.iterdir())
+                if leftovers:
+                    print(f"Removed the {marker} plugin files from "
+                          f"{target_path} — left unrelated files in place: "
+                          f"{', '.join(leftovers)}")
+                else:
+                    target_path.rmdir()
+                    print(f"Removed {target_path}")
+            entry = _hermes_config.remove_mcp_entry(dry_run=dry)
+            for line in entry.actions:
+                print(line)
+            if entry.refusal:
+                print(entry.refusal, file=_sys.stderr)
+                rc = 1
+            return rc
+
+        if dry:
+            print("[dry-run] would write:")
+            for label, target_path in targets:
+                print(f"  {target_path}  ({label})")
+                for name in sorted(bundled):
+                    print(f"    {name}")
+            entry = _hermes_config.install_mcp_entry(
+                api_key=getattr(args, "api_key", None), dry_run=True)
+            for line in entry.actions:
+                print(f"  {line}")
+            if entry.refusal:
+                print(entry.refusal, file=_sys.stderr)
+                return 1
             return 0
-        if target.is_symlink() and not target.exists():
-            # #2121 review: a DANGLING in-root symlink at the plugin path is
-            # neither a directory nor a file — ``exists()`` follows the link
-            # and is False, so the ownership guards above skip it and the
-            # ``mkdir(exist_ok=True)`` below re-raises ``FileExistsError``
-            # (opaque, rc 1) while the write-free dry run reports success
-            # over the same tree. The file seams REPLACE a dangling leaf
-            # symlink (``_atomic_write_text`` → ``os.replace``); a
-            # directory-shaped seam does the same — drop the dead link and
-            # create the real dir. The symlink-escape guard above already
-            # refused any link resolving OUTSIDE the install root.
-            target.unlink()
-        target.mkdir(parents=True, exist_ok=True)
-        for name, src in sorted(bundled.items()):
-            # #3918: ATOMIC write, like every other seam in this function.
-            # `write_text` truncates in place (a crash/ENOSPC mid-write can
-            # leave a truncated plugin), and it writes THROUGH a leaf symlink
-            # in `target` — the guard above only walks root → target, never
-            # the leaf files. `os.replace` closes both.
-            _atomic_write_text(target / name, src.read_text(encoding="utf-8"))
-        print(f"{'Updated' if ours else 'Installed'} {target}")
-        print("Hermes discovers project plugins from ./.hermes/plugins/ (and "
-              "global ones from $HERMES_HOME/plugins/). Validate with "
-              "`hermes plugins doctor --ci`; session ingestion is "
+
+        installed: list[Path] = []
+        for label, target_path in targets:
+            refusal = _plan(target_path)
+            if refusal:
+                print(refusal, file=_sys.stderr)
+                return 1
+            ours = target_path.is_dir()
+            if target_path.is_symlink() and not target_path.exists():
+                # #2121 review: a DANGLING in-root symlink at the plugin path is
+                # neither a directory nor a file — ``exists()`` follows the link
+                # and is False, so the ownership guards above skip it and the
+                # ``mkdir(exist_ok=True)`` below re-raises ``FileExistsError``
+                # (opaque, rc 1) while the write-free dry run reports success
+                # over the same tree. The file seams REPLACE a dangling leaf
+                # symlink (``_atomic_write_text`` → ``os.replace``); a
+                # directory-shaped seam does the same — drop the dead link and
+                # create the real dir. The symlink-escape guard above already
+                # refused any link resolving OUTSIDE the install root.
+                target_path.unlink()
+            try:
+                target_path.mkdir(parents=True, exist_ok=True)
+                for name, src in sorted(bundled.items()):
+                    # #3918: ATOMIC write, like every other seam in this
+                    # function.  `write_text` truncates in place (a crash/ENOSPC
+                    # mid-write can leave a truncated plugin), and it writes
+                    # THROUGH a leaf symlink in `target` — the guard above only
+                    # walks root → target, never the leaf files. `os.replace`
+                    # closes both.
+                    _atomic_write_text(target_path / name,
+                                       src.read_text(encoding="utf-8"))
+            except OSError as e:
+                # #15545: a failed write on ONE target must not read as a clean
+                # install of the other. Name the target, keep the exit non-zero,
+                # and still merge the MCP entry (the tool surface is independent
+                # of the plugin and is the half that fails hardest when absent).
+                print(f"could not write the {label} plugin at {target_path}: "
+                      f"{e}", file=_sys.stderr)
+                entry = _hermes_config.install_mcp_entry(
+                    api_key=getattr(args, "api_key", None))
+                for line in entry.actions:
+                    print(line)
+                return 1
+            print(f"{'Updated' if ours else 'Installed'} {target_path} "
+                  f"({label})")
+            installed.append(target_path)
+
+        entry = _hermes_config.install_mcp_entry(
+            api_key=getattr(args, "api_key", None))
+        for line in entry.actions:
+            print(line)
+        if entry.refusal:
+            print(entry.refusal, file=_sys.stderr)
+            return 1
+
+        print("Hermes discovers plugins from $HERMES_HOME/plugins/ (global — "
+              "installed above) and ./.hermes/plugins/ (project). Validate "
+              "with `hermes plugins doctor --ci`; session ingestion is "
               "`tortoise sessions import --harness hermes --file <state.db>`.")
         # Hermes loads plugins through TWO opt-ins, and this installer
         # performs neither: project plugins are OFF by default
@@ -8557,11 +8682,14 @@ def _install_read_hook_impl(args) -> int:
         # (``gate_manifest``). Printing success without them is an inert
         # install read as a working seam (#3808 R13, #2121 review P1).
         print("ACTIVATION (required — Hermes plugins are opt-in; without "
-              "both steps this plugin is discovered but never loaded and "
-              "injects nothing): set HERMES_ENABLE_PROJECT_PLUGINS=1 in the "
-              "environment Hermes runs in (project plugins are disabled by "
-              "default), then run `hermes plugins enable "
-              "tortoise-volunteer` and restart Hermes.")
+              "`hermes plugins enable` this plugin is discovered but never "
+              "loaded and injects nothing): run `hermes plugins enable "
+              "tortoise-volunteer` and restart Hermes. (The global copy needs "
+              "only that; a project-local copy ALSO needs "
+              "HERMES_ENABLE_PROJECT_PLUGINS=1.)")
+        print("TOOLS: the mcp_servers.tortoise entry above is what gives "
+              "Hermes the tortoise_* tools. If it needed OAuth, Hermes asks you "
+              "to authorize on first connect (`hermes mcp login tortoise`).")
         return 0
 
     # ── codex / claude: JSON registration file (merge-aware). ──────────
@@ -19536,6 +19664,16 @@ def main(argv: list[str] | None = None) -> int:
              "for the harness — only registrations this installer wrote are "
              "removed (a user wrapper or a foreign hook is refused, not "
              "deleted); the capture seam is left in place")
+    # #15545: Hermes' `mcp_servers` entry is written with `auth: oauth` (no
+    # credential at all) unless the user hands the installer a key. When they
+    # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a
+    # `${MCP_TORTOISE_API_KEY}` reference — Hermes documents both, and its
+    # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
+    inst.add_argument(
+        "--api-key", default=None, metavar="TT_KEY",
+        help="Hermes only: write the MCP entry in bearer form, with this "
+             "`tt_…` key held in $HERMES_HOME/.env and referenced as "
+             "${MCP_TORTOISE_API_KEY} (default: OAuth, no credential)")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also

@@ -1,0 +1,687 @@
+"""The Hermes ``config.yaml`` MCP entry — one owner for where it lives and how
+ours merges (#15545 stage 1).
+
+WHY THIS MODULE EXISTS
+----------------------
+``tortoise install hermes`` used to install the ``pre_llm_call`` plugin and
+nothing else, so the ``tortoise_*`` tools did not exist for a Hermes user: the
+harness had a recall seam that could inject context and no tool surface at all.
+Hermes reaches external tools through ``mcp_servers.<name>`` in
+``~/.hermes/config.yaml`` (docs ``user-guide/features/mcp``), so the installer
+has to write that entry.
+
+ONE CALLER TODAY, ONE MORE IN STAGE 2. The entry is written today by the
+read-hook branch of ``tortoise install hermes`` (``tortoise/__main__.py``), and
+it will also be written by the capture installer's plugin layout
+(``tortoise/capture_install.py``, which is what
+``tortoise record on --harness hermes`` will run — #15545 stage 2, NOT YET
+WRITTEN: that module has no ``hermes`` branch today). Both paths must delegate
+here rather than re-implement, because two implementations of "is this entry
+ours?" is the drift class #3866/#3808 already paid for once. The claim is
+stated as a plan precisely because the second caller does not exist yet.
+
+THE DOCUMENTED SHAPE, AND WHY BOTH FORMS EXIST
+----------------------------------------------
+Hermes documents two entry shapes for a remote HTTP server::
+
+    mcp_servers:
+      tortoise:
+        url: "https://api.premiselabs.co/mcp"
+        auth: oauth              # browser OAuth, no credential in the file
+
+and, for a static token, a header — with the token itself in
+``~/.hermes/.env`` and only a ``${VAR}`` reference in ``config.yaml``::
+
+    mcp_servers:
+      tortoise:
+        url: "https://api.premiselabs.co/mcp"
+        headers:
+          Authorization: "Bearer ${MCP_TORTOISE_API_KEY}"
+
+``${VAR}`` substitution is documented for ``url``, ``headers``, ``command`` and
+``args`` and resolves from the environment, "which include[s] everything in
+``~/.hermes/.env``". The OAuth form is the DEFAULT because it needs no
+credential at all — which is also the only form a member (no ``tt_`` key of
+their own) can use. The bearer form is written ONLY when the caller supplies a
+``tt_`` key (``--api-key``), and it is written in Hermes' own documented
+env-indirection form (``MCP_<NAME>_API_KEY`` in ``.env``), never as a literal
+token in ``config.yaml`` — the repo's standing rule that a key never lands in a
+committable config file.
+
+MERGE, NEVER OVERWRITE — AND PROVE OWNERSHIP FIRST
+--------------------------------------------------
+The merge is a LINE edit over the user's own text, never a ``yaml.dump``
+round-trip: a re-dump would drop every comment and reorder every key in a file
+the user maintains by hand. PyYAML is used to READ (what is at
+``mcp_servers.tortoise``?) and never to write.
+
+An entry is OURS only if it can be shown to point at Tortoise — our hosted MCP
+URL, or a ``command``/``args`` naming ``tortoise``. Anything else at that key is
+FOREIGN: the merge refuses, touches nothing, and says what it found. (The marker
+comment this module writes above its own entry is NOT a third proof: see
+``MARKER``. An entry whose URL the user later changed is refused even with the
+marker present — the conservative direction, stated here because the opposite
+was claimed before review.) That is the same ownership
+rule ``capture_install``/``hook_install`` apply to a hook registration, applied
+to a config entry.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+__all__ = [
+    "BEARER_ENV_VAR",
+    "CONFIG_NAME",
+    "ENV_NAME",
+    "HERMES_HOME_ENV",
+    "MCP_SERVER_NAME",
+    "MCP_URL",
+    "MARKER",
+    "PLUGIN_DIRNAME",
+    "MergeResult",
+    "config_path",
+    "env_path",
+    "hermes_home",
+    "install_mcp_entry",
+    "merge_config_text",
+    "plugin_root",
+    "remove_config_text",
+    "remove_mcp_entry",
+]
+
+#: Hermes' own environment override for its state directory. Unset, Hermes uses
+#: ``~/.hermes`` — and the plugin loader, the config and the ``.env`` all hang
+#: off the same directory, so an install that ignored this variable would write
+#: where Hermes never looks and report success (#2120's ``OPENCLAW_STATE_DIR``
+#: lesson).
+HERMES_HOME_ENV = "HERMES_HOME"
+
+CONFIG_NAME = "config.yaml"
+ENV_NAME = ".env"
+
+#: The plugin directory name — ``<hermes home>/plugins/tortoise-volunteer``. It is
+#: also the manifest ``name`` in ``tortoise/hermes-plugin/plugin.yaml``, which is
+#: what ``hermes plugins enable <name>`` takes.
+PLUGIN_DIRNAME = "tortoise-volunteer"
+
+#: The ``mcp_servers`` key. Hermes lists the server's tools at startup and
+#: registers them alongside its built-ins, so this key is the whole tool surface
+#: for a Hermes user.
+MCP_SERVER_NAME = "tortoise"
+
+#: The canonical (no-trailing-slash) hosted MCP URL — the same value the
+#: dashboard's connector constant carries, and the exact string that matches the
+#: OAuth resource indicator (``tortoise/oauth.py::mcp_resource_url``). The
+#: comparison below strips a trailing slash, so a slashed entry from an earlier
+#: hand-install still reads as ours.
+MCP_URL = "https://api.premiselabs.co/mcp"
+
+#: The ``.env`` variable the bearer form references. Hermes documents the
+#: convention ``MCP_<NAME>_API_KEY`` for a server that needs a static token, and
+#: resolves ``${VAR}`` placeholders in ``headers`` from the environment (which
+#: includes ``~/.hermes/.env``). Naming it the documented way is what keeps the
+#: token out of ``config.yaml``.
+BEARER_ENV_VAR = "MCP_TORTOISE_API_KEY"
+
+#: The ownership marker this module writes above an entry it created. It is a
+#: HUMAN-READABLE note in the user's file, and the only thing it currently
+#: proves is what the parsed value proves on its own: ``_entry_is_ours`` checks
+#: the url and the command/args, and does NOT consult this line. So an entry
+#: whose url the user later changed is REFUSED by both merge and remove, even
+#: with the marker present — the conservative direction, and the one this
+#: docstring must therefore state rather than its opposite. Making the marker a
+#: third proof is #15545 stage-2 work (it widens what ``--uninstall`` deletes,
+#: so it needs its own tests).
+MARKER = ("# tortoise-managed: written by `tortoise install hermes` — "
+          "`tortoise install hermes --uninstall` removes this entry")
+
+_TOP_KEY = re.compile(r"^(mcp_servers)[ \t]*:(?P<rest>.*)$")
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    """What a merge/removal did — or why it refused.
+
+    ``refusal`` populated means NOTHING was touched: the caller reports it and
+    leaves the file exactly as it found it (the merge contract, matching
+    ``capture_install.InstallResult.error``). ``actions`` names every write for
+    the caller's report, so an install never prints a success over an edit it
+    did not make.
+    """
+
+    changed: bool = False
+    actions: tuple[str, ...] = ()
+    refusal: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.refusal is None
+
+
+def hermes_home(home: str | os.PathLike[str] | None = None) -> Path:
+    """Hermes' state directory: ``$HERMES_HOME``, else ``<home>/.hermes``.
+
+    The variable is tilde-expanded and a RELATIVE value is anchored at ``home``,
+    so the resolved path is absolute — a relative env value must never produce a
+    cwd-relative target that the installer and the plugin resolve differently
+    (the ``CODEX_HOME=relcodex`` defect, #3818).
+    """
+    base = Path(home) if home is not None else Path.home()
+    value = os.environ.get(HERMES_HOME_ENV, "").strip()
+    if not value:
+        return base / ".hermes"
+    resolved = Path(value).expanduser()
+    if not resolved.is_absolute():
+        resolved = base.expanduser() / resolved
+    return resolved
+
+
+def config_path(home: str | os.PathLike[str] | None = None) -> Path:
+    """``<hermes home>/config.yaml`` — the file ``hermes mcp add`` writes."""
+    return hermes_home(home) / CONFIG_NAME
+
+
+def env_path(home: str | os.PathLike[str] | None = None) -> Path:
+    """``<hermes home>/.env`` — where Hermes reads ``${VAR}`` placeholders from."""
+    return hermes_home(home) / ENV_NAME
+
+
+def plugin_root(home: str | os.PathLike[str] | None = None) -> Path:
+    """``<hermes home>/plugins/tortoise-volunteer`` — the GLOBAL plugin target.
+
+    Hermes discovers plugins from ``~/.hermes/plugins/``, project-local
+    ``.hermes/plugins/``, and pip entry points. The global directory is the one
+    that loads with no further opt-in: a project-local directory needs
+    ``HERMES_ENABLE_PROJECT_PLUGINS=1`` as well as ``hermes plugins enable``.
+    """
+    return hermes_home(home) / "plugins" / PLUGIN_DIRNAME
+
+
+# ── the entry, read from the parsed document ──────────────────────────────
+
+
+def _same_mcp_url(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    return value.strip().rstrip("/") == MCP_URL
+
+
+def _entry_is_ours(entry: object) -> bool:
+    """Whether an existing ``mcp_servers.tortoise`` is provably Tortoise's.
+
+    Two independent proofs, any one sufficient: the URL is our hosted MCP
+    endpoint; the ``command``/``args`` name ``tortoise`` (the credential-free
+    bridge, or a self-hosted ``tortoise mcp``/``tortoise serve``).
+
+    The marker comment this module writes is NOT a third proof — see ``MARKER``:
+    it exists for the human reading the file, and this function deliberately does
+    not consult it, so an entry whose URL the user changed is refused.
+
+    A non-mapping entry — a bare string, a list — is never ours; the caller
+    refuses rather than replacing a shape it cannot read.
+    """
+    if not isinstance(entry, dict):
+        return False
+    if _same_mcp_url(entry.get("url")):
+        return True
+    parts: list[str] = []
+    command = entry.get("command")
+    if isinstance(command, str):
+        parts.append(command)
+    args = entry.get("args")
+    if isinstance(args, list):
+        parts.extend(a for a in args if isinstance(a, str))
+    elif isinstance(args, str):
+        parts.append(args)
+    return "tortoise" in " ".join(parts).lower()
+
+
+def _describe_entry(entry: object) -> str:
+    """One line naming what is at the key, so a refusal says what it FOUND."""
+    if not isinstance(entry, dict):
+        return f"a {type(entry).__name__} ({entry!r})"
+    bits: list[str] = []
+    if isinstance(entry.get("url"), str):
+        bits.append(f"url {entry['url']!r}")
+    if isinstance(entry.get("command"), str):
+        bits.append(f"command {entry['command']!r}")
+    if isinstance(entry.get("auth"), str):
+        bits.append(f"auth {entry['auth']!r}")
+    if "headers" in entry:
+        bits.append("a headers block")
+    return ", ".join(bits) if bits else "an entry with no url/command"
+
+
+# ── text helpers ──────────────────────────────────────────────────────────
+
+
+def _child_indent(lines: list[str], index: int, *, parent_indent: int) -> int:
+    """The indentation of ``mcp_servers``' first child, or a 2-space default.
+
+    A block mapping's keys must all sit at ONE indentation, so the new entry has
+    to adopt the file's own — inserting at a different depth is a YAML error, and
+    a file the user indented with four spaces is as valid as one with two.
+    """
+    for line in lines[index + 1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        return indent if indent > parent_indent else parent_indent + 2
+    return parent_indent + 2
+
+
+def _mcp_servers_line(lines: list[str]) -> int | None:
+    for i, line in enumerate(lines):
+        m = _TOP_KEY.match(line.rstrip("\n"))
+        if m:
+            return i
+    return None
+
+
+def _rest_is_empty(rest: str) -> bool:
+    """Whether what follows ``mcp_servers:`` is only whitespace/comment.
+
+    A flow-style value (``mcp_servers: {}``, ``mcp_servers: {tortoise: {...}}``)
+    cannot be merged by a line edit, and guessing would corrupt the document —
+    the caller refuses and says so instead.
+    """
+    without_comment = re.sub(r"#.*$", "", rest)
+    return without_comment.strip() == ""
+
+
+def _entry_lines(child_indent: int, *, bearer: bool) -> list[str]:
+    pad = " " * child_indent
+    key_pad = " " * (child_indent + 2)
+    lines = [
+        f"{pad}{MCP_SERVER_NAME}:",
+        f"{key_pad}{MARKER}",
+        f'{key_pad}url: "{MCP_URL}"',
+    ]
+    if bearer:
+        lines.append(f"{key_pad}headers:")
+        lines.append(f'{key_pad}  Authorization: "Bearer ${{{BEARER_ENV_VAR}}}"')
+    else:
+        lines.append(f"{key_pad}auth: oauth")
+    return [line + "\n" for line in lines]
+
+
+def _has_children(lines: list[str], index: int) -> bool:
+    """Whether the ``mcp_servers`` mapping has any key left beneath it."""
+    for line in lines[index + 1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return (len(line) - len(line.lstrip())) > 0
+    return False
+
+
+def _block_extent(lines: list[str], start: int, indent: int) -> int:
+    """The index one past the last line belonging to the block at ``start``.
+
+    A block owns every following line that is blank, more deeply indented, or a
+    comment at or below its own indentation — so the marker comment above the key
+    and a trailing comment inside the entry are both part of it.
+    """
+    end = start + 1
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            end = i + 1
+            continue
+        line_indent = len(line) - len(line.lstrip())
+        if line_indent > indent or (stripped.startswith("#")
+                                    and line_indent >= indent):
+            end = i + 1
+            continue
+        break
+    return end
+
+
+def _load(text: str):
+    """Parse ``text``, or return ``None`` for an empty document.
+
+    Raises ``ValueError`` for anything the merge cannot reason about — the
+    caller turns that into a refusal, never into a rewrite.
+    """
+    import yaml
+
+    if not text.strip():
+        return {}
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:  # a user file we must never clobber
+        raise ValueError(f"it is not valid YAML ({exc.__class__.__name__}: "
+                         f"{exc})") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"its top level is a {type(data).__name__}, not a mapping")
+    return data
+
+
+def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeResult]:
+    """Merge ``mcp_servers.tortoise`` into ``text``.
+
+    Returns ``(new_text, result)``. On a refusal ``new_text`` is ``text``
+    unchanged — the caller is expected to check ``result.ok`` before writing, so
+    a caller that forgot cannot silently apply a refused document.
+
+    Idempotent: an already-present entry of ours is reported and left byte-for-
+    byte alone (a re-run writes nothing), and ``--api-key`` on a machine that
+    already has the OAuth entry does NOT rewrite it — switching a working entry
+    to a static token is the user's call, not an upgrade's.
+    """
+    try:
+        data = _load(text)
+    except ValueError as exc:
+        return text, MergeResult(refusal=(
+            f"the Hermes config could not be merged: {exc}. Refusing to touch "
+            f"it — add {MCP_SERVER_NAME!r} under mcp_servers by hand."))
+
+    servers = data.get("mcp_servers")
+    if servers is not None and not isinstance(servers, dict):
+        return text, MergeResult(refusal=(
+            'the Hermes config has an "mcp_servers" key that is not a mapping '
+            f"({_describe_entry(servers)}) — refusing to touch it. Merge the "
+            f"{MCP_SERVER_NAME!r} entry by hand."))
+
+    existing = (servers or {}).get(MCP_SERVER_NAME)
+    if existing is not None:
+        if _entry_is_ours(existing):
+            return text, MergeResult(actions=(
+                f"the Hermes config already points mcp_servers.{MCP_SERVER_NAME} "
+                f"at Tortoise ({_describe_entry(existing)}) — left unchanged",))
+        return text, MergeResult(refusal=(
+            f'the Hermes config already has an mcp_servers.{MCP_SERVER_NAME} '
+            f"entry this installer cannot prove it wrote ({_describe_entry(existing)}) "
+            "— refusing to overwrite it. Rename or remove it, then re-run."))
+
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    index = _mcp_servers_line(lines)
+    if index is not None:
+        m = _TOP_KEY.match(lines[index].rstrip("\n"))
+        rest = m.group("rest") if m else ""
+        if not _rest_is_empty(rest):
+            return text, MergeResult(refusal=(
+                "the Hermes config writes mcp_servers in flow style "
+                f"({lines[index].strip()!r}), which a line merge cannot extend "
+                "safely — add the tortoise entry to it by hand."))
+        child = _child_indent(lines, index, parent_indent=0)
+        added = _entry_lines(child, bearer=bearer)
+        new_lines = lines[:index + 1] + added + lines[index + 1:]
+    else:
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        added = ["mcp_servers:\n"] + _entry_lines(2, bearer=bearer)
+        new_lines = lines + added
+
+    new_text = "".join(new_lines)
+    # Verify before reporting success: a document that no longer parses (or no
+    # longer carries the entry) is a bug in this module, and the caller must
+    # never write it over the user's file.
+    try:
+        check = _load(new_text)
+    except ValueError as exc:
+        return text, MergeResult(refusal=(
+            f"the merged Hermes config would not be valid YAML ({exc}) — "
+            "nothing was written; add the entry by hand."))
+    applied = (check.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
+    if not isinstance(applied, dict) or not _entry_is_ours(applied):
+        return text, MergeResult(refusal=(
+            "the merged Hermes config does not read back as the tortoise entry "
+            "— nothing was written; add it by hand."))
+
+    how = ("a bearer header referencing "
+           f"${{{BEARER_ENV_VAR}}} in {ENV_NAME}" if bearer
+           else "browser OAuth (auth: oauth, no credential in the file)")
+    return new_text, MergeResult(changed=True, actions=(
+        f"added mcp_servers.{MCP_SERVER_NAME} to the Hermes config ({how})",))
+
+
+def remove_config_text(text: str) -> tuple[str, MergeResult]:
+    """Remove OUR ``mcp_servers.tortoise`` entry — and nothing else.
+
+    The inverse of :func:`merge_config_text`. It removes the entry's own block
+    (its key line, its children, and the marker comment above it) and leaves
+    every other server, every comment and the key order untouched. The
+    ``mcp_servers:`` key itself is left in place even when our entry was its only
+    child: this module cannot prove it created that line, and deleting a line it
+    cannot prove it wrote is exactly what the uninstall contract forbids.
+    """
+    lines = text.splitlines(keepends=True)
+    index = _mcp_servers_line(lines)
+    if index is None:
+        return text, MergeResult(actions=(
+            "the Hermes config has no mcp_servers key — nothing to remove",))
+    child = _child_indent(lines, index, parent_indent=0)
+    entry_re = re.compile(rf"^[ \t]{{{child}}}{re.escape(MCP_SERVER_NAME)}[ \t]*:")
+    start = None
+    for i in range(index + 1, len(lines)):
+        line = lines[i]
+        if entry_re.match(line.rstrip("\n")):
+            start = i
+            break
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if len(line) - len(line.lstrip()) <= child:
+            break  # left mcp_servers' block without meeting our key
+    if start is None:
+        return text, MergeResult(actions=(
+            f"the Hermes config has no mcp_servers.{MCP_SERVER_NAME} entry — "
+            "nothing to remove",))
+
+    try:
+        data = _load(text)
+    except ValueError as exc:
+        return text, MergeResult(refusal=(
+            f"the Hermes config could not be read ({exc}) — refusing to edit "
+            "it; remove the tortoise entry by hand."))
+    parsed = (data.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
+    if not _entry_is_ours(parsed):
+        return text, MergeResult(refusal=(
+            f'the Hermes config\'s mcp_servers.{MCP_SERVER_NAME} entry is not '
+            f"provably ours ({_describe_entry(parsed)}) — refusing to delete "
+            "it."))
+
+    end = _block_extent(lines, start, child)
+    removed = "".join(lines[start:end])
+    has_marker = MARKER in removed
+    new_lines = lines[:start] + lines[end:]
+
+    # ⛔ AN EMPTY ``mcp_servers:`` KEY IS NOT AN EMPTY MAPPING — it is YAML
+    # ``null``, and a loader that does ``config["mcp_servers"].items()`` raises
+    # on it. When our entry was the key's ONLY child the key line is dropped too:
+    # either this installer created it (the marker was in the block, so the entry
+    # and its parent arrived together) or it was already null, and removing it
+    # leaves the document semantically identical to no key at all.
+    if not _has_children(new_lines, index):
+        new_lines = new_lines[:index] + new_lines[index + 1:]
+    new_text = "".join(new_lines)
+
+    try:
+        check = _load(new_text)
+    except ValueError as exc:
+        return text, MergeResult(refusal=(
+            f"removing the entry would leave invalid YAML ({exc}) — nothing "
+            "was written."))
+    if (check.get("mcp_servers") or {}).get(MCP_SERVER_NAME) is not None:
+        return text, MergeResult(refusal=(
+            "the tortoise entry survived the removal (it is written in a form "
+            "this verb cannot invert) — nothing was written; remove it by hand."))
+
+    tail = (" (with its tortoise-managed marker)" if has_marker else "")
+    return new_text, MergeResult(changed=True, actions=(
+        f"removed mcp_servers.{MCP_SERVER_NAME} from the Hermes config{tail}",))
+
+
+# ── filesystem entry points (both callers delegate here) ──────────────────
+
+
+def _read(path: Path) -> tuple[str, str | None]:
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return "", None
+    except OSError as exc:
+        return "", f"{path} could not be read ({exc}) — refusing to touch it"
+
+
+def _write(path: Path, text: str) -> None:
+    """Atomic write, preserving the file's mode when it already exists."""
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = 0
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp, mode or 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def merge_env_text(text: str, key: str, value: str) -> tuple[str, MergeResult]:
+    """Add ``KEY=value`` to ``~/.hermes/.env`` without overwriting anything.
+
+    ``.env`` is a plain ``KEY=value`` file Hermes loads into the environment, so
+    the bearer token never appears in ``config.yaml``. An existing line for the
+    SAME key is never replaced: a different value is somebody's deliberate
+    choice (or another install), and silently rotating a token is not this
+    installer's call.
+    """
+    line_re = re.compile(rf"^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=(.*)$")
+    for line in text.splitlines():
+        m = line_re.match(line)
+        if m:
+            if m.group(1).strip().strip('"\'') == value:
+                return text, MergeResult(actions=(
+                    f"{key} is already set in the Hermes .env — left unchanged",))
+            return text, MergeResult(refusal=(
+                f"{key} is already set in the Hermes .env with a DIFFERENT "
+                "value — refusing to overwrite it. Update it by hand."))
+    new = text
+    if new and not new.endswith("\n"):
+        new += "\n"
+    new += f"{key}={value}\n"
+    return new, MergeResult(changed=True, actions=(
+        f"set {key} in the Hermes .env (the token stays out of config.yaml)",))
+
+
+def remove_env_text(text: str, key: str) -> tuple[str, MergeResult]:
+    """Drop the ``KEY=value`` line this module added, and only that line."""
+    line_re = re.compile(rf"^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=.*\n?", re.M)
+    new, count = line_re.subn("", text)
+    if not count:
+        return text, MergeResult(actions=(
+            f"{key} is not set in the Hermes .env — nothing to remove",))
+    return new, MergeResult(changed=True, actions=(
+        f"removed {key} from the Hermes .env",))
+
+
+def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
+                      api_key: str | None = None,
+                      dry_run: bool = False) -> MergeResult:
+    """Merge the entry into the user's Hermes config (and ``.env`` for bearer).
+
+    ``api_key`` is written to ``~/.hermes/.env`` and referenced by a
+    ``${VAR}`` header, never placed in ``config.yaml``. A value that is not a
+    Tortoise key is REFUSED rather than written: this installer knows the
+    ``tt_`` family (``tortoise/auth.py``), and a stray secret in a config file is
+    the leak the env-indirection exists to prevent.
+    """
+    path = config_path(home)
+    text, read_error = _read(path)
+    if read_error:
+        return MergeResult(refusal=read_error)
+
+    env_result = MergeResult()
+    env_file = env_path(home)
+    env_text = ""
+    if api_key is not None:
+        if not api_key.startswith("tt_"):
+            return MergeResult(refusal=(
+                "the value given for --api-key is not a Tortoise key (a `tt_…` "
+                f"dashboard key) — refusing to write it to {env_file}."))
+        env_text, env_read_error = _read(env_file)
+        if env_read_error:
+            return MergeResult(refusal=env_read_error)
+        new_env, env_result = merge_env_text(env_text, BEARER_ENV_VAR, api_key)
+        if not env_result.ok:
+            return env_result
+
+    new_text, result = merge_config_text(text, bearer=api_key is not None)
+    if not result.ok:
+        return result
+
+    actions: list[str] = []
+    changed = False
+    if result.changed:
+        if dry_run:
+            actions.append(f"[dry-run] would add mcp_servers.{MCP_SERVER_NAME} "
+                           f"to {path}")
+        else:
+            _write(path, new_text)
+            actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
+        changed = True
+    else:
+        actions.extend(result.actions)
+    if env_result.changed and not dry_run:
+        _write(env_file, new_env)
+    actions.extend(env_result.actions)
+    changed = changed or env_result.changed
+    return MergeResult(changed=changed, actions=tuple(actions))
+
+
+def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
+                     dry_run: bool = False) -> MergeResult:
+    """Remove our entry (and our ``.env`` line) — never a foreign one."""
+    path = config_path(home)
+    text, read_error = _read(path)
+    if read_error:
+        return MergeResult(refusal=read_error)
+    new_text, result = remove_config_text(text)
+    if not result.ok:
+        return result
+
+    env_file = env_path(home)
+    env_text, env_read_error = _read(env_file)
+    env_changed = False
+    env_actions: tuple[str, ...] = ()
+    if not env_read_error:
+        new_env, env_result = remove_env_text(env_text, BEARER_ENV_VAR)
+        if env_result.ok:
+            env_changed = env_result.changed
+            env_actions = env_result.actions
+            if env_changed and not dry_run:
+                _write(env_file, new_env)
+
+    actions: list[str] = list(result.actions)
+    if result.changed and not dry_run:
+        _write(path, new_text)
+    if env_changed:
+        actions.extend(env_actions)
+    changed = result.changed or env_changed
+    if dry_run and changed:
+        actions.insert(0, f"[dry-run] would remove mcp_servers."
+                          f"{MCP_SERVER_NAME} from {path}")
+    return MergeResult(changed=changed, actions=tuple(actions))
