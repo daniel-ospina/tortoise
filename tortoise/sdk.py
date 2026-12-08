@@ -32984,8 +32984,17 @@ class TortoiseSDK:
                 raise ValueError(
                     "search_knowledge(mode='entry_points') requires query= — "
                     "entity resolution is text-driven")
+            # ⛔ A NAMED `scope='current'` REACHES THIS ARM TOO (#15583 review, P1 —
+            # measured): `_suggest_entry_points` runs its own substring query AND an
+            # embedding fallback that reaches the state router, so the word must decide
+            # both — otherwise `current` answered from the ended population (whose rows
+            # carry no `scores`, so the read returned an authoritative EMPTY page) or
+            # matched a retracted claim by name. `_scope_given` is exactly "the caller
+            # named a word": `history`/`all` are refused by the arm guard above, so the
+            # only word that arrives here is `current`.
             return self._suggest_entry_points(
-                query, limit=5 if limit is None else limit, kind_filter=kind)
+                query, limit=5 if limit is None else limit, kind_filter=kind,
+                live_only=_scope_given)
         # mode == "issue_insight"
         subject = title or query
         if not subject:
@@ -47464,7 +47473,8 @@ class TortoiseSDK:
 
     def _suggest_entry_points(self, query: str, *, limit: int = 5,
                              kind_filter: str | None = None,
-                             graph_ranker=None) -> list[dict]:
+                             graph_ranker=None,
+                             live_only: bool = False) -> list[dict]:
         """Entity resolution — NL query → matching entities from the graph.
 
         String match on content (Cypher CONTAINS) + embedding fallback.
@@ -47480,6 +47490,15 @@ class TortoiseSDK:
         graph_ranker: optional GraphRanker (tortoise.ranking) to rerank the
         results with graph signals (persisted EP confidence, connectivity,
         recency) — #25. Off by default for backward compatibility.
+        live_only (#15583 review, P1 — measured): the caller NAMED
+        `scope='current'`, so the page is the LIVE graph on both stages. The
+        string arm had NO currency filter (its Cypher is a bare CONTAINS), so a
+        retracted Point matched by name was returned as an entity match — and the
+        embedding fallback reaches the state router, so a history-shaped query was
+        answered from the ENDED population, whose rows carry no `scores`, which
+        made `max_rrf` 0 and returned an authoritative EMPTY page. Naming the word
+        now excludes terminal rows and suppresses that route; an OMITTED word keeps
+        today's read, which is the owner's condition 1.
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
@@ -47490,6 +47509,12 @@ class TortoiseSDK:
         proj = self._get_proj()
         clauses = ["n.is_operator = false",
                    "toLower(n.content) CONTAINS toLower($q)"]
+        if live_only:
+            # ⛔ THE SHARED PREDICATE, not a hand-written status list (#15583 review,
+            # P2 — measured): this arm's Cypher had NO currency filter at all, so a
+            # caller who named `scope='current'` could be handed a RETRACTED claim as
+            # an entity match.
+            clauses.append(_terminal_excluded("n.status"))
         params = {"q": q}
         if kind_filter:
             clauses.append("n.pointKind = $kf")
@@ -47585,7 +47610,11 @@ class TortoiseSDK:
                 # band below, so this is another candidate pool whose order the
                 # caller re-owns.
                 _valid_time_rerank=False,
-                _rerank_candidates=False)  # #12297: same re-owned order
+                _rerank_candidates=False,  # #12297: same re-owned order
+                # #15583 review P1: a named `scope='current'` must not be routed to
+                # the ended population here either — the ended rows carry no `scores`,
+                # so `max_rrf` is 0 and the caller receives an authoritative EMPTY page.
+                suppress_ended_route=live_only)
             results = []
             max_rrf = max(
                 (r.get("scores", {}).get("rrf", 0.0) for r in fts_results),

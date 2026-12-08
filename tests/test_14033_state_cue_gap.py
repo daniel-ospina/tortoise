@@ -3297,6 +3297,14 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
             f"actually delivers, so the claim is false on every other mode — expected "
             f"{clause!r} in {served_text!r}")
 
+    # ⛔ AND THE NOTICE IT POINTS AT IS DESCRIBED WHERE IT SAYS (#15583 review, P2 —
+    # measured): `ROUTING_NOTE` promises "the one-line `scope` NOTICE that the `scope`
+    # help describes", and the help described no notice at all — a served pointer to a
+    # description that did not exist.
+    assert "scopeNote" in SEARCH_SCOPE_HELP, (
+        f"the routing note defers to the `scope` help for the one-line notice and that "
+        f"help never mentions it: {SEARCH_SCOPE_HELP!r}")
+
 
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
     """`query=""` was SENT, so it must not fall through to the arm's own sentence.
@@ -3959,6 +3967,78 @@ def test_the_insight_arm_honours_a_named_current(monkeypatch):
         f"a named `scope='current'` reached the insight arm as "
         f"{seen.get('suppress_ended_route')!r}, so its inner read routes the ended "
         f"population")
+
+
+def test_the_entry_points_arm_honours_a_named_current():
+    """`current` must reach BOTH stages of entity resolution.
+
+    ⛔ `#15583` review, P1, measured: `mode='entry_points'` + `scope="current"` still
+    ran the state router through the arm's embedding fallback, so a history-shaped
+    query was answered from the ENDED population — whose rows carry no `scores`, so
+    `max_rrf` was 0 and the caller received an authoritative EMPTY page (the
+    wrong-EMPTY class: nothing said the read had been routed). And the arm's string
+    stage had NO currency filter at all, so a NAMED `current` could hand back a
+    RETRACTED claim as an entity match, contradicting the served help's "the live
+    graph only". Both stages now read the word; an OMITTED one keeps today's read.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_CURRENT
+
+    class _Rows:
+        def __init__(self):
+            self.result_set = []
+
+    class _Graph:
+        def __init__(self):
+            self.cypher: list[str] = []
+
+        def query(self, cypher, **kw):
+            self.cypher.append(cypher)
+            return _Rows()
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+
+    def _probe(**kwargs):
+        proj = _Proj()
+        sdk._get_proj = lambda: proj
+        fallback: dict = {}
+        sdk._tortoise_fts_query = lambda *a, **kw: fallback.update(kw) or []
+        sdk._suggest_entry_points("has anything we relied on been withdrawn", **kwargs)
+        return proj.g.cypher, fallback
+
+    named, fallback = _probe(live_only=True)
+    assert any("n.status" in c for c in named), (
+        f"a NAMED `current` left the string stage without the shared currency "
+        f"predicate, so a retracted claim still matched by name: {named!r}")
+    assert fallback.get("suppress_ended_route") is True, (
+        f"a NAMED `current` did not suppress the fallback's ended route, so a "
+        f"history-shaped query returns an authoritative EMPTY page: {fallback!r}")
+
+    default, fallback = _probe(live_only=False)
+    assert not any("n.status" in c for c in default), (
+        f"an OMITTED `scope` gained a currency filter the default read never had — "
+        f"owner condition 1 is that an uninformed caller gets today's behaviour: "
+        f"{default!r}")
+    assert fallback.get("suppress_ended_route") is False, (
+        f"an OMITTED `scope` suppressed the fallback's route: {fallback!r}")
+
+    # …and the DOOR path forwards the word.
+    seen: dict = {}
+    sdk._suggest_entry_points = lambda *a, **kw: seen.update(kw) or []
+    sdk.search_knowledge("has anything we relied on been withdrawn",
+                         mode="entry_points")
+    assert seen.get("live_only") is False, (
+        f"an omitted `scope` reached the entry_points arm as {seen.get('live_only')!r}")
+    seen.clear()
+    sdk.search_knowledge("has anything we relied on been withdrawn",
+                         mode="entry_points", scope=SCOPE_CURRENT)
+    assert seen.get("live_only") is True, (
+        f"a named `scope='current'` reached the entry_points arm as "
+        f"{seen.get('live_only')!r}, so both of its stages read the default")
 
 
 def test_a_non_string_entity_type_does_not_escape_the_door(monkeypatch):

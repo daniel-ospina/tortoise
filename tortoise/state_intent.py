@@ -220,7 +220,8 @@ SCOPE_CURRENT_LINE = (
 INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
     f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` in `mode='hybrid'` — same read "
     f"there; on the enumeration arms (`full_text`/`tag`) it is the ONLY ended-rows "
-    f"switch, because those arms refuse `scope=`. Kept for a deprecation window.")
+    f"switch, because those arms refuse `scope='history'`/`scope='{SCOPE_ALL}'` — the "
+    f"advertised default `current` IS served there. Kept for a deprecation window.")
 
 
 def history_with_query_refusal() -> str:
@@ -267,8 +268,9 @@ def history_with_family_refusal(entity_type: object,
         f"`scope='{SCOPE_HISTORY}'` was refused: the ended population exists only for "
         f"the knowledge kinds that have a lifecycle "
         f"({', '.join(sorted(families))}) — not {entity_type!r}. An Event's ending is "
-        f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator or a Source has "
-        f"no ending here at all. Pass one of those `entity_type=` values "
+        f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator, a Source or a "
+        f"Document (which IS a Source) has no ending here at all. Pass one of those "
+        f"`entity_type=` values "
         f"(with `query` and any ranking knob omitted — that population is "
         f"enumerated, not searched), or ask a relevance question with "
         f"`scope='{SCOPE_ALL}'`.")
