@@ -513,8 +513,21 @@ cd docs/evidence/2026-10-25-longmemeval-pilot-s
 ```
 
 Nothing inside `receipt` was edited — `judge_pin`, `verdict: "pass"` and `receipt_valid: true` are
-**the defect's real output**, kept as evidence (§5, §8.2), which is exactly why the marker is needed:
-`validate_receipt` on this file still returns `[]`.
+**the defect's real output**, kept as evidence (§5, §8.2), which is exactly why the marker is needed.
+
+> ⚠️ **Annotated 2026-12-08 (#15537), correcting a present-tense claim that is no longer true — the
+> sentence above is kept, not rewritten.** It previously ended "`validate_receipt` on this file still
+> returns `[]`". That held only under the **pre-#9992** validator, on the base this run was produced
+> on; it does **not** hold on `main` today. The committed `tools/longmem_eval/w7_publish.py` refuses
+> this receipt with the two issues that record the defect itself: `receipt.judge_pin:
+> 'longmemeval-official-anscheck-gpt4o-2024-08-06-v1' does not belong to the judge the report records
+> ('deepseek-v4-pro' — expected 'unpinned:deepseek-v4-pro') (#8486)`, and `receipt.verdict: a run
+> graded by 'deepseek-v4-pro' … cannot publish 'pass' — R12 forbids substituting the judge in the
+> official number (#8486)`. So #9992's fix **landed as intended**, and the marker is right for the
+> opposite of the reason the old sentence gave: the gate now **rejects** this artifact. That is the
+> same fact `docs/benchmarks/comparison-systems.md` §1 rule 5 states from the other side when it
+> records that the §0.1 pilot has **no valid receipt** — the only receipt in this directory is this
+> one, committed as the artifact of a defect, not as a publication.
 
 ### 9.2 Re-deriving every aggregate from `per-question-outcomes.tsv`
 
