@@ -247,9 +247,10 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
 def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> list[str]:
     """Self-checks, run on EVERY invocation — no model, no cost.
 
-    `short` is the `--short-file` map (the authored arm), and it SCOPES the projection's arms
-    to the doors the projection actually resolves — see `_variant_reach`. Omitted, every door
-    is the projection's.
+    `short` is the `--short-file` map. It is an ON/OFF test only: the three projection arms
+    run when the projection resolves at least one door, and are skipped when it resolves none.
+    They are NOT scoped to the residual doors — `shorten()`'s integrity does not depend on what
+    the file authored (#15595).
 
     The scorer check is load-bearing: an instrument that cannot report a miss is not a
     measurement, so the scorer is driven with an answer that picks a sibling.
@@ -297,48 +298,32 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
         bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
     # ⛔ NON-VACUITY IS MEASURED ON THE DOORS THE VARIANT TREATS, NOT ON THE WHOLE CORPUS
-    # (#15595). `shorten()` is a PROVISIONAL projection — its own comment says lane E1 owns the
-    # authored short descriptions and `--short-file` supersedes it — so this guard is about the
-    # PLACEHOLDER measuring something, not a product decision about the surface.
-    # The surviving manual is attributed to the RIGHT constant on each side of #15563:
-    # `ROUTING_NOTE` (pre-merge) and `ROUTING_POINTER` (post-merge) both begin with `⛔`.
-    # The corpus-wide denominator conflated two different events: "the variant stopped cutting"
-    # and "the product got leaner". #15563 moved the how-to out of the descriptions and into
-    # `docs/ax/state-question-routing.md` — the very operation `shorten()` performs. ⛔ The door
-    # COUNT did not fall: it was 2 manual-bearing doors either side of that merge
-    # (`tortoise_search_knowledge` + `tortoise_adjust_relationship`), because `search_knowledge`
-    # still carried one (`ROUTING_POINTER`, nee `ROUTING_NOTE`, itself begins with `⛔`). What
-    # moved was the manual's SIZE on that one door, and that is what took the ratio with it:
-    # removals went 3,784/21,025 = 18.0% (the old guard passed) to 834/17,942 = 4.65% (it reds).
-    # A corpus ratio therefore reds MONOTONICALLY as that rewrite reaches more doors, i.e. it
-    # forbids the intended direction of travel.
-    # Two properties are what the A/B actually needs, and each fails a different way:
-    #   * every door carrying a ⛔ manual IS moved — a manual `shorten()` silently stops cutting
-    #     is the precise regression this projection exists to catch, and it leaves any ratio
-    #     looking healthy because the other doors carry the number;
-    #   * the doors it DOES move are moved materially — the same 95% bound, but it is an
-    #     AGGREGATE over those doors, not a per-door test: `tortoise_create_entity` keeps 95.5%
-    #     and passes only because the two manual doors carry the total (2802/3636 = 77.1%). The
-    #     per-door grain belongs to the ⛔ arm above, which is per-door by construction (#15595
-    #     review cycle 4).
-    # ⛔ THE MANUAL SET IS ITS OWN PRECONDITION, and it is asserted rather than assumed: if
-    # `manuals` were ever derived from the SHORTENED text it would be empty by construction
-    # (that text has no `⛔` left), so the `uncut` arm could never fire again. That edit is now
-    # caught by the arm below (measured: it returns the `vacuously empty` message); before that
-    # arm existed it left `check()` returning `[]` (#15595 review cycle 2, re-measured 4).
-    # The corpus share is reported by `--check`, never gated: it falls as the surface gets
-    # leaner, which is the direction the product chose.
-    # ⛔ AND THE WHOLE BLOCK IS SKIPPED WHEN THE PROJECTION RESOLVES NO DOOR — a `--short-file`
-    # that authors every door means `build_catalogue` never calls `shorten()`, so the
-    # projection's vacuity has no bearing on that run and must not refuse it (measured: a full
-    # authored file on a zero-manual surface exited 1 with no table, #15595 review cycle 4).
-    # ⛔ BUT THE ARMS MEASURE THE PROJECTION UNSCOPED — over every door `shorten()` can cut, not
-    # only the doors this run leaves to it. `shorten()`'s integrity does not depend on which
-    # doors `--short-file` authored, and scoping it did real damage: with a PARTIAL file the arms
-    # saw only the residual door and reported "no door carries a ⛔ manual" (FALSE — two do, the
-    # file just replaced them) plus "barely shrinks (829/868)", sending the reader to edit
-    # `shorten()` for a condition their own file created. Scoping is for the reach LINE only
-    # (#15595 review cycle 5).
+    # (#15595). `shorten()` is a PROVISIONAL projection — lane E1 owns the authored short
+    # descriptions and `--short-file` supersedes it — so this guard is about the PLACEHOLDER
+    # measuring something, not a product decision about the surface.
+    #
+    # The denominator is the doors the projection TREATS, not the whole corpus. #15563 moved the
+    # how-to out of the descriptions into `docs/ax/state-question-routing.md` — the very operation
+    # `shorten()` performs — which took corpus removals from 18.00% (3,784/21,025 at the merge
+    # base 9d7017730d, where the old guard passed) to 4.65% (834/17,942, where it reds), so a
+    # corpus ratio reds MONOTONICALLY as that rewrite reaches more doors. The manual-bearing door
+    # COUNT was 2 either side of the merge (`ROUTING_NOTE` pre, `ROUTING_POINTER` post, both
+    # begin with `⛔`); what moved was the manual's SIZE on one door.
+    #
+    # Three invariants, each failing differently:
+    #   * a ⛔ manual exists at all — asserted, not assumed: derived from the SHORTENED text it
+    #     is empty by construction (that text has no `⛔` left) and the `uncut` arm dies silently;
+    #   * every door carrying one IS moved, PER DOOR — the exact regression this projection
+    #     exists to catch, and it hides behind any aggregate because the other doors carry it;
+    #   * the doors it moves are moved materially — the same 95% bound, but AGGREGATE:
+    #     `tortoise_create_entity` keeps 95.5% and passes only on the manual doors' weight
+    #     (2802/3636 = 77.1%). The corpus share is REPORTED, never gated: it falls as the surface
+    #     gets leaner, which is the direction the product chose.
+    #
+    # ⛔ The arms measure the projection UNSCOPED — every door `shorten()` can cut — and are
+    # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`
+    # never calls `shorten()`). Scoping them to the residual doors made a PARTIAL file refuse a
+    # projection it had not replaced, with a false "no door carries a ⛔ manual" (#15595).
     projection_used = any(n not in (short or {}) for n in live)
     if projection_used:
         moved, manuals, moved_long, moved_short = _variant_reach()
@@ -552,10 +537,10 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
     args = ap.parse_args()
-    # ⛔ THE AUTHORED ARM IS LOADED BEFORE THE SELF-CHECKS, not after. `check()` scopes the
-    # projection's arms to the doors the projection resolves, so it has to KNOW which doors
-    # `--short-file` authored — and an unreadable file is a refusal either way, so validating
-    # it here fails closed instead of letting `--check` report OK for a file it never opened.
+    # ⛔ THE AUTHORED ARM IS LOADED BEFORE THE SELF-CHECKS, not after. `check()` needs to know
+    # whether the projection resolves ANY door (an all-authored file means it resolves none, and
+    # its arms are skipped) — and an unreadable file is a refusal either way, so validating it
+    # here fails closed instead of letting `--check` report OK for a file it never opened.
     try:
         short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
     except (OSError, ValueError) as exc:
@@ -584,19 +569,28 @@ def main() -> int:
         corpus_pairs = build_catalogue("long", False, {})
         corpus = sum(len(d) for _, d in corpus_pairs)
         projected = len(corpus_pairs) - len(short)
-        # ⛔ TWO DIFFERENT RATIOS, so neither is presented as the other. `gated` is what the 95%
-        # bound at the materiality arm actually compares (share of the treated doors' chars left);
-        # `corpus_share` is the whole-surface figure the comment block says is REPORTED and never
-        # gated. An `i.e.` equating them reads as the guard failing its own bar.
-        gated = round(moved_short / max(moved_long, 1) * 100, 1)
-        corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
-        reach = (
-            f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and moves "
-            f"{len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
-            f"({gated}% — the ratio the 95% bound compares); {corpus_share}% of the "
-            f"{corpus}-char corpus is left, {len(manuals)} door(s) it resolves carrying a "
-            f"⛔ manual"
-            + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
+        # ⛔ THREE SEPARATE FACTS, because they are three different quantities. `gated` is what
+        # the 95% bound at the materiality arm actually compares (share of the treated doors'
+        # chars left); `corpus_share` is the whole-surface figure the comment block says is
+        # REPORTED and never gated; and when the projection resolves no door there is no gated
+        # ratio at all. Printing `0.0% — the ratio the 95% bound compares` there was a
+        # plausible-looking wrong number in the eval's own stated end state, and `100.0% of the
+        # corpus is left` read as the guard failing its own bar on a run it passed (#15595).
+        if not projected:
+            reach = (f"the built-in projection resolves NO door — all {len(corpus_pairs)} are "
+                     f"authored by `--short-file`, so its arms are skipped and there is no "
+                     f"reach to report")
+        else:
+            gated = (f"{round(moved_short / moved_long * 100, 1)}% — the ratio the 95% bound "
+                     f"compares" if moved_long else
+                     "n/a — the projection moves no door it resolves")
+            corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
+            reach = (
+                f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and "
+                f"moves {len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
+                f"({gated}); {corpus_share}% of the {corpus}-char corpus is left, "
+                f"{len(manuals)} door(s) it resolves carrying a ⛔ manual"
+                + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
         return 0
