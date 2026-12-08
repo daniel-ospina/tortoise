@@ -1524,8 +1524,7 @@ def carry_resolved_allowances(
             org_id, e)
         raise QuotaCheckError(
             f"the team allowances could not be resolved for {org_id!r} "
-            f"({type(e).__name__}: {e}) — refusing to read an uncarried "
-            f"allowance as unlimited") from e
+            "— refusing to read an uncarried allowance as unlimited") from e
     return carry_allowance_keys(dict(limits), resolved or {}, keys=missing)
 
 
