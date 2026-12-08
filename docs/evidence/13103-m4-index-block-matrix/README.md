@@ -393,12 +393,15 @@ is, and each is named so a later lane can tell what produced these logs:
 - `build()` in `fulltext_restore_cost.py` — the function that shapes every arm's MEASURED payload —
   collapsed its two `writer.query` branches into one call with a concatenated `embedding_clause`,
   in the same commit as the rewrite above. ⚠️ Measurement-neutral, and worth naming precisely
-  because this one is NOT bystander scenery: the built cypher is identical on both branches, and
-  every committed arm reaches it through the same `prepare(..., with_embeddings=True)`;
+  because this one is NOT bystander scenery: the cypher **each** branch builds is unchanged by the
+  collapse (the `with_embeddings` arm still carries `SET p.embedding = vecf32(r.emb)`, the other does
+  not), and every committed arm reaches it through the same `prepare(..., with_embeddings=True)`;
 - the exit-2 refusals **added below** were not in the harness that produced these logs; the rest of
   §7's list was. ⚠️ **The added set is named, not counted** — §7's reason applies here too, a numeral
   kept against a list drifts. What was added: the index-arm zero-overlap refusal, the elevation
-  refusal, the missing-baseline refusal and the lost-QUERY-sample refusal. A reader who needs the
+  refusal, the missing-baseline refusal, the idle-baseline partial-loss refusal (a lost baseline
+  sample is the DENOMINATOR of every elevation test, so a partial loss there can only understate it)
+  and the lost-QUERY-sample refusal. A reader who needs the
   current set should read §7/§9, not this bullet.
 
 ⚠️ The JSON key `dump_mb` is **retained, not a leftover**: it is a MiB figure under a MiB-ish name,

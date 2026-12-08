@@ -560,17 +560,27 @@ on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander
 against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks
 **1 870.3 ms** — **5.9×** more on the same engine and payload by block (its RESTORE is **0.346 s** against
 **1.887 s**, **5.5×**; at 90 000 the pair is **7.6×** by block, **7.4×** by restore, where fulltext blocks
-**1 566.5 ms**) — and the two costs **add by RESTORE**
-(**2.308 s** with both, against **2.164 s** predicted from the parts — mildly super-additive, +6.7 %,
+**1 566.5 ms**). ⚠️ **Those multipliers are ONE RUN PER CELL and they do not survive a repeat.** The
+evidence record measured the 20 000 fulltext arm twice; the clean-arm run read **0.316 s / 254.7 ms**
+against the committed **0.346 s / 319.0 ms** (**−9 % / −20 %**), which moves that cell's pair to **5.97× by
+restore** and **7.34× by block**. The DIRECTION is solid — the arm's block is two orders of magnitude
+clear of the `_blocked <= _idle_worst` threshold, so no plausible baseline reading flips it — but **5.5×/5.9×
+is a cell figure, not a constant**, and quoting it as the general one would be the same over-read this
+section refuses for the `+27 %` below. The 90 000 arms were run once each; their repeat-run spread is
+**not** known. And the two costs **add by RESTORE**
+(**2.308 s** with both, against **2.164 s** predicted from the parts — the floor-relative form
+`D ≈ B + C − A` with the noindex floor removed, `1.887 + 0.346 − 0.069`; mildly super-additive, +6.7 %,
 never multiplicative; by **block** the same four cells read **2 300.0 ms** against **2 126.5 ms**,
 **+8.2 %**, so the measure matters and neither reading is multiplicative). So the pause the window keeps is a **tail-latency
-event, not an outage**, and it is a scheduling rule (§7's admission-control row, and `12766`'s §7 point 4: it
+event, not an outage**, and it is a scheduling rule (§7's admission-control row, and #12766's §7 point 4: it
 matters if first touches *cluster*) rather than a reason to revisit the index decision. ⛔ **A cheap lever exists
 but is NOT recorded here as a property:** dropping the fulltext index *before* the dump moved the rebuild to a
-background build and took the bystander to **10.6 ms / 41.2 ms** on `12766`'s own (embedding-free) payload at
-**+27 %** whole-cycle cost **at 20 000 nodes** (0.536 s vs 0.422 s) — ⚠️ **and at 90 000 the same pair is
-1.603 s vs 1.654 s, a wash (−3 %)**, so the +27 % is a 20 000-node figure and quoting it as the general one
-would be the over-read this section refuses elsewhere. `12766`'s §10 records the background build as *"not attributed"* and
+background build and took its `PING` bystander to **10.6 ms / 41.2 ms** on #12766's own (embedding-free)
+payload at **+27 %** whole-cycle cost **at 20 000 nodes** (0.536 s vs 0.422 s) — ⚠️ **and at 90 000 the same
+pair is 1.603 s vs 1.654 s, a wash (−3 %)**, so the +27 % is a 20 000-node figure and quoting it as the
+general one would be the over-read this section refuses elsewhere. Note the instrument: those two figures are
+`PING` readings, not the other-tenant QUERY probe used above, so they bound liveness and not cross-tenant
+latency. #12766's §10 records the background build as *"not attributed"* and
 calls the mitigation *"a proposal, not a behaviour"*. It is **not measured on the payload this measurement
 owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
 `restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
@@ -752,7 +762,7 @@ prints it.
 | **M1** | vector move: recall@10 vs exact ground truth, p95, **and the shortfall rate at 1 % / 10 % / 50 % selectivity** — **measured PER LABEL over the served set, because the labels do not start from the same place:** `Point`/`Operator` were already ANN-served (the graph's one HNSW index), `Event`/`Source`/`Document` were unindexed graph-side and move to `pgvector` when the record serves them, and `Object`/`Subject` stay on `scan_fallback` until the status-fold gap closes (§ above). | whether the move ships — a recall-only test is not sufficient (§6.1), and neither is a `Point`-only one: grading the move on the label that was already indexed says nothing about the labels whose mechanism is the point of the move. The line-set that makes it decisive contains **known-terminal** entities: without them, a leg that returns rows it should hide looks identical to one that hides correctly (`#689`) |
 | **M2** | **retrieval quality under a windowed vs complete graph**, on a fixed query set | the gate that ARMS §7 (post-measurement) — the literature has no answer; the result is §9.1 |
 | **M3** | text ranking: a BM25-capable Postgres option vs the current `db.idx.fulltext` scores, **score distributions** + the `#8933` identifier fixture | whether the text index ever moves (§6.2) |
-| **M4** | rebuild peak memory and latency per tenant at the real window size, **and whether a KEPT `db.idx.fulltext` or range index blocks a restore the way the removed vector index did (§7)** | the 6× headroom (§7), the #1 risk — and whether §7's window is a feasibility question after all |
+| **M4** | rebuild peak memory and latency per tenant at the real window size, **and whether a KEPT `db.idx.fulltext` or range index blocks a restore the way the removed vector index did (§7)** | the 6× headroom (§7), the #1 risk — and whether §7's window is a feasibility question after all. **The fulltext half is ANSWERED** (§7, `docs/evidence/13103-m4-index-block-matrix/`); the range half is **not** |
 | **M5** | the **miss rate** per tenant (a DIFFERENT M5 from `STORAGE-ARCHITECTURE.md` §15's, which asks where the vector index lives and was answered 2026-11-07) | the compute/IOPS/egress tier — the result is §9.2 (`#14015`) |
 
 ⛔ **What M1 does NOT cover, and must not be read as covering: model identity.** Neither leg compares `embedding_model`/`embedding_revision` — the dimension is the only gate on either side (`record_embedding_vector` returns NULL for anything that is not 384 long, the same semantics as the graph's `required_embedding_dim`, `#4280`), and no record table carries a model column (`grep embedding_model supabase/migrations/*.sql` → nothing). So a corpus holding vectors from two models is ranked **across two spaces** after the move exactly as it is today, with a plausible-looking ranked list either way. The move is neutral on this — it neither creates nor fixes it — but "aligned" does not include it, and M1's line-set needs at least one stale-model row or the measurement cannot see the difference at all.
