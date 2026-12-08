@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fx-15533-1796690471-p2162679-05e3922d",
+  "_sha": "cc973a44e772faadcc31d0d865f9a8be9ce10baa",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fx-15533.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr15533-fx"
+    },
+    {
+      "kind": "sha",
+      "value": "40cf561ffc62dd7235c49bd50bb7162446f857bf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fx-15533"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2200,
+  "duration_s": 434,
+  "ended_at": 1796690905,
+  "exit_code": 0,
+  "heartbeat_at": 1796690905,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fx-15533-1796690471-p2162679-05e3922d",
+  "lease_until": 1796693105,
+  "pid": 2162679,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796690471,
+  "state": "DONE",
+  "tag": "fx-15533",
+  "worktree": "/home/cmux/tortoise/.worktrees/fx-15533"
+}
