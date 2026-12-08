@@ -47,7 +47,7 @@ extends: docs/planning/2026-09-01-2080-gbrain-plan.md (DM-11, §6.6, §7 E2E-8),
 > ⛔ **Correction, 2026-12-08 (#15537):** the **Anti-gaming note** above is written for the
 > *executed* run — it describes how the numbers WILL be derived once step 5+ has run. Read in the
 > present tense it asserts a **committed** runner report, which this same file says does not exist:
-> §4's receipt table records that `w7a-500q.receipt.json` / `w7a-500q.report.json` /
+> §5's receipt table records that `w7a-500q.receipt.json` / `w7a-500q.report.json` /
 > `w7a-500q.seal.json` **are NOT committed in this machinery PR**, and
 > `ls docs/benchmarks/longmemeval-500q/` returns only `gate-evidence.json` and this file. So
 > **nothing below can be derived from a committed report today**, and `PENDING` is the only truthful
