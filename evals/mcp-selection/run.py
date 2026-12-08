@@ -294,8 +294,10 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
             # ⛔ Name a remedy that CAN work for what the guard actually observed. "Round-robin
             # ACROSS clusters" is a NO-OP wherever this fires on the shipped plan: `_plan()`
             # already deals clusters round-robin, and a batch of 48 still swallows `source`
-            # whole (its trials sit at indices 1, 9, 17, 25, 33, 41 — every one below 48).
-            # Lowering the batch below the cluster's total is the knob that always works.
+            # whole — all six of its trials sit below index 48. (Measured index sets, 0-based:
+            # write 1 9 17 25 33 41 48 51 54 57 60 61 · find 3 11 19 27 35 43 49 52 55 58 ·
+            # relate 5 13 21 29 37 45 50 53 56 59 · source 7 15 23 31 39 47.) Lowering the
+            # batch below the cluster's total is the knob that always works.
             bad.append(f"cluster {name!r} sits entirely inside one model call at --batch {batch}"
                        f" — lower --batch below {total} so the round-robin must span calls (and if"
                        f" `_plan()` has concatenated the clusters, re-round-robin it)")
