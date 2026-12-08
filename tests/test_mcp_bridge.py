@@ -2346,6 +2346,11 @@ def test_a_MALFORMED_only_stream_still_hits_the_wall_clock():
     by iteration count: a tight loop finishes BEFORE the budget on a fast host and the
     case then reds for the wrong reason. Verified by mutation (drop the deadline check
     from the `except ValueError` branch → this case FAILS).
+
+    ⛔ And the clause must be the post-deadline one, not `_EVENTS_WITHOUT_A_REPLY`: that
+    sentence says the events arrived "inside the budget" while this cut fires only past
+    it, so asserting it made a message that contradicts its own frame a regression test
+    (#15591 review, round 7).
     """
     from tortoise import mcp_bridge
 
@@ -2376,10 +2381,14 @@ def test_a_MALFORMED_only_stream_still_hits_the_wall_clock():
         {"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
     ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
 
-    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+    assert mcp_bridge._UNPARSEABLE_EVENTS_PAST_DEADLINE in message, (
         f"a stream of unparseable events ran past the {budget:g}s budget without being "
         f"cut by the clock: the parse-failure path skips the only check that can see "
         f"it, and the loop is unbounded: {message}")
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY not in message, (
+        f"the in-budget clause is printed for a cut that fires only AFTER the budget, "
+        f"so the message says the events arrived inside the budget it just reported "
+        f"exceeded: {message}")
     assert mcp_bridge._KEEPALIVES_ONLY not in message, (
         f"a stream that sent malformed payloads is reported as having sent only "
         f"keepalives: {message}")

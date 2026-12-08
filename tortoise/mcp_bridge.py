@@ -304,8 +304,8 @@ _EVENTS_WITHOUT_A_REPLY = (
     "id(s) still unanswered"
 )
 
-#: The clause for the one cut that fires on lines sent AFTER the budget expired: an event
-#: was left unterminated for more than `_MAX_LATE_EVENT_LINES` `data:` lines past the
+#: The clause for a cut that fires on lines sent AFTER the budget expired: an event was
+#: left unterminated for more than `_MAX_LATE_EVENT_LINES` `data:` lines past the
 #: deadline, so the reply may be sitting half-read in `data`. ⛔ It is NOT
 #: `_EVENTS_WITHOUT_A_REPLY`, whose text says "inside the budget" — this cut fires for
 #: lines sent AFTER it, and reusing that sentence told an operator the stream was posting
@@ -314,6 +314,20 @@ _EVENTS_WITHOUT_A_REPLY = (
 _EVENT_UNTERMINATED_PAST_DEADLINE = (
     "the stream was still sending `data:` lines past the budget with its event left "
     "unterminated, so a reply may be half-read rather than absent"
+)
+
+#: The sibling of `_EVENT_UNTERMINATED_PAST_DEADLINE` for the OTHER post-deadline cut: a
+#: closed event that did not parse, arriving after the budget. ⛔ Again NOT
+#: `_EVENTS_WITHOUT_A_REPLY`, for the same reason — that sentence places the traffic
+#: "inside the budget", and this cut fires only at `time.monotonic() > deadline`, so
+#: reusing it printed "exceeded the budget (… kept sending events inside the budget …)"
+#: in one sentence about a stream that was still talking past it (#15591 review, round
+#: 7). The two post-deadline cuts are distinguished by WHAT the last traffic was — an
+#: unterminated event, or an event that did not parse — never by timing, the same rule
+#: `_silence_detail` follows for the in-budget pair.
+_UNPARSEABLE_EVENTS_PAST_DEADLINE = (
+    "the stream was still sending events past the budget and its latest one did not "
+    "parse, so a reply to the id(s) still unanswered may be malformed rather than absent"
 )
 
 
@@ -1027,8 +1041,12 @@ def _response_messages(
                     # `from None`: the parse failure is handled (it is logged above)
                     # and is not the CAUSE of the expiry — chaining it would hang a
                     # "invalid JSON" traceback off a wall-clock timeout.
+                    # ⛔ NOT `_silence_detail(events)`: that sentence says the traffic
+                    # arrived "inside the budget", and this raise is only reachable
+                    # after the deadline, so it contradicted its own frame (#15591
+                    # review, round 7).
                     raise _BudgetExpired(
-                        messages, _silence_detail(events)) from None
+                        messages, _UNPARSEABLE_EVENTS_PAST_DEADLINE) from None
                 continue
             # FLATTEN at ingestion (#10727 review, P2): a JSON-RPC BATCH reply
             # arrives as a list in ONE event, while the non-SSE path above already
