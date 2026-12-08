@@ -490,9 +490,22 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   // step-announcement effect declared earlier owns focus on every step change. A
   // fallback written here was measured as dead code against a build of the pre-fix
   // commit and removed rather than left looking load-bearing.
-  assert.match(mainJsx,
-    /const release = applyBackgroundInert\(el, document\)[\s\S]{0,600}?return \(\) => \{ release\(\); restoreFocus\(wizardAdvanceRestoreRef\) \}/,
+  // ⛔ Grade the ORDER and the FALLBACK, not the formatting: an earlier version of
+  // this pin matched the cleanup's exact single-line spelling, so a semantically
+  // identical reformat reded it (measured by review). What must hold is: release
+  // first, restore second, and a landing when there is no trigger to restore to.
+  const cleanupAt = mainJsx.indexOf('const release = applyBackgroundInert(el, document)')
+  assert.notEqual(cleanupAt, -1, 'the advance warning\'s containment effect moved — re-derive this pin')
+  const cleanup = mainJsx.slice(cleanupAt, mainJsx.indexOf('}, [wizardAdvanceWarnArmed])', cleanupAt))
+  const releaseSeq = /return \(\) => \{[\s\S]{0,120}?release\(\)[\s\S]{0,80}?restoreFocus\(wizardAdvanceRestoreRef\)/
+  assert.match(cleanup, releaseSeq,
     'advance warning (#14907 w3): the inert background must be released BEFORE the focus restore')
+  assert.doesNotMatch(cleanup,
+    /restoreFocus\(wizardAdvanceRestoreRef\)[\s\S]{0,40}?release\(\)/,
+    'and never the other way round — focusing a node inside an inert subtree is a no-op')
+  assert.match(cleanup, /wizardCardRef\.current\.focus\(\)/,
+    'the restore needs a LANDING when the opening gesture captured nothing (a browser that '
+    + 'does not focus a button on mouse click), or a stay-put close drops focus on <body>')
 })
 
 test('#8670: existing Escape / busy wiring is preserved on every wired dialog', () => {

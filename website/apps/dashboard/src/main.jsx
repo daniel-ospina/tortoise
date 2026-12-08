@@ -4442,13 +4442,12 @@ function claimIntentInFlight() {
   // #2392 a11y: the trigger the dialog must return focus to. Declared beside the
   // refs above for the same TDZ reason the effect is.
   const wizardAdvanceRestoreRef = React.useRef(null)
-  // ⛔ The FALLBACK destination when the dialog's trigger no longer exists was
-  // REMOVED as dead code: "Continue anyway" also advances a step, and the
-  // step-announcement effect (declared earlier, so its setup runs after this
-  // cleanup) focuses `wizardCardRef` on every step change. Measured on a build of
-  // the PRE-fix commit: focus was already off `<body>` on that path, so the
-  // fallback and the h1's `tabIndex` never took effect there and the browser
-  // assertion written for them passed before and after.
+  // ⛔ Do NOT add a `tabIndex`/focus target to the <h1> for this dialog: "Continue
+  // anyway" is covered by the step-announcement effect (it focuses `wizardCardRef`),
+  // and a browser assertion written for a heading fallback passed on BOTH the pre-fix
+  // and post-fix builds — a pin that cannot red. The fallback that DOES earn its place
+  // is the wizard region, for the closes that stay on the step where the capture can
+  // be empty (see the cleanup below).
   // #14907 wave 3: the advance warning is a real modal — the background goes
   // inert, focus moves into it, and on close it goes BACK to the trigger
   // (#2392's set: `applyBackgroundInert` + `containTabFocus` + Escape + restore).
@@ -4458,15 +4457,20 @@ function claimIntentInFlight() {
   // has already paid for once. The cleanup runs on every close because the effect
   // is keyed on a DERIVED boolean, so it fires even though the dialog's own node
   // is gone by then.
-  // ⛔ "Continue anyway" is NOT this cleanup's job: it advances a step too, and the
-  // step-announcement effect above (`if (wizardStep === 0 …) … wizardCardRef
-  // .current.focus()`) moves focus into the wizard region on every step change.
-  // That effect is declared ~1,850 lines earlier, so its SETUP runs after this
-  // cleanup and deterministically owns the landing — which is why a heading
-  // fallback written here would be dead code (an earlier draft had one, and a
-  // browser run of the pre-fix build showed focus was never on `<body>` on this
-  // path: the step effect already moved it). What this cleanup must do is the
-  // release-then-restore for the closes that STAY on the step.
+  // ⛔ "Continue anyway" NEEDS NO SPECIAL CASE HERE: it advances a step, and the
+  // step-announcement effect (`wizardCardRef.current.focus()`) moves focus into the
+  // wizard region on every step change. The GUARANTEE is React's, not a declaration
+  // order: all passive-effect DESTROYS run before all SETUPS, so that effect wins
+  // wherever it is declared. Measured on a build of the pre-fix commit, focus was
+  // already off `<body>` on that path — which is why a HEADING fallback written here
+  // was dead code and was removed.
+  // ⛔ But the restore can also return null on a STAY-PUT close (Escape, backdrop,
+  // "Let me try again"): `rememberFocusedTrigger` refuses `<body>`, so a browser that
+  // does not focus a button on mouse click (WebKit/Gecko on macOS) captures nothing
+  // and there is no trigger to return to. Without a landing those closes drop focus
+  // on `<body>` — the very defect this restore exists to fix. So the fallback is the
+  // WIZARD REGION, the same destination the step effect uses: correct for both paths
+  // and idempotent when the step effect also runs.
   // ⛔ AND THE EFFECT LIVES HERE, beside the state, and NOT up with the poll effects
   // (where it was first written): `wizardAdvanceWarn` is a `const` declared at
   // this line, so a derivation up there reads it in its TDZ and the whole
@@ -4483,7 +4487,12 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     // Release BEFORE restoring: focusing a node inside an inert subtree is a
     // no-op, which is how the three inline dialogs used to drop focus on <body>.
-    return () => { release(); restoreFocus(wizardAdvanceRestoreRef) }
+    return () => {
+      release()
+      if (!restoreFocus(wizardAdvanceRestoreRef) && wizardCardRef.current) {
+        wizardCardRef.current.focus()
+      }
+    }
   }, [wizardAdvanceWarnArmed])
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
