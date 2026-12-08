@@ -301,11 +301,11 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     # passing `include_retracted=True` must STILL reach `include_terminal` — measured
     # by calling the arm rather than by matching text, so a future refactor that
     # keeps the behaviour cannot red this, and one that breaks it cannot pass it.
-    seen: dict = {}
+    landed: list[dict] = []
     _arm = TortoiseSDK.__new__(TortoiseSDK)
-    _arm._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    _arm._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     _arm.search_knowledge("what ended", mode="hybrid", include_retracted=True)
-    assert seen.get("include_terminal") is True, (
+    assert landed[0].get("include_terminal") is True, (
         "`search_knowledge`'s hybrid arm no longer forwards `include_retracted` as "
         "`include_terminal`, so the note's claim that it silences the state route is "
         "false and there is no way to silence it from this door")
@@ -2761,17 +2761,17 @@ def test_history_reaches_the_ended_population():
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import SCOPE_HISTORY
 
-    seen: dict = {}
+    landed: list[dict] = []
     sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
 
     sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_HISTORY)
 
-    assert seen.get("ended_scope") is True, (
+    assert landed[0].get("ended_scope") is True, (
         f"scope='history' did not select the ended population "
-        f"(ended_scope={seen.get('ended_scope')!r}) — the word would be accepted and "
-        f"dropped, which is the silence the decision exists to remove")
-    assert not seen.get("include_terminal"), (
+        f"(ended_scope={landed[0].get('ended_scope')!r}) — the word would be accepted "
+        f"and dropped, which is the silence the decision exists to remove")
+    assert not landed[0].get("include_terminal"), (
         "scope='history' also set include_terminal — that is the `all` read, so the "
         "two populations are not being distinguished")
 
@@ -2781,16 +2781,16 @@ def test_all_includes_both():
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import SCOPE_ALL
 
-    seen: dict = {}
+    landed: list[dict] = []
     sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
 
     sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_ALL)
 
-    assert seen.get("include_terminal") is True, (
+    assert landed[0].get("include_terminal") is True, (
         f"scope='all' did not include the ended rows "
-        f"(include_terminal={seen.get('include_terminal')!r})")
-    assert not seen.get("ended_scope"), (
+        f"(include_terminal={landed[0].get('include_terminal')!r})")
+    assert not landed[0].get("ended_scope"), (
         "scope='all' replaced the read with the ended population instead of widening "
         "it — `all` must answer from BOTH")
 
@@ -2882,11 +2882,11 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         "the deprecated spelling stopped reaching the SDK — an existing call would "
         "silently lose the read it asked for")
 
-    seen: dict = {}
+    landed: list[dict] = []
     sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     sdk.search_knowledge("what ended", mode="hybrid", include_retracted=True)
-    assert seen.get("include_terminal") is True, (
+    assert landed[0].get("include_terminal") is True, (
         "`include_retracted=True` no longer forwards as `include_terminal`, so it is "
         "not the same read as scope='all'")
 
