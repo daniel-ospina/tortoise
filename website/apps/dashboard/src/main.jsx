@@ -4361,7 +4361,17 @@ function claimIntentInFlight() {
         onboardingStaleRef.current = false
         onboardingLatestRef.current = st.onboarding
         setOnboarding(st.onboarding)
-        if (st.onboarding.onboarding_complete) setOnboardingComplete(true)
+        // ⛔ STRICTLY `=== true`. The graph-down arm serves
+        // `onboarding_complete: "unavailable"` (`hosted_api.py` — "graph-down must
+        // NEVER fabricate a completion verdict"), and this is the flag's ONLY writer,
+        // so a truthiness read latches `true` for the session: a not-yet-onboarded
+        // user loses the re-entry door (`showReentryCard` requires
+        // `!onboardingComplete`) and never gets it back without a reload, after an
+        // outage that may have lasted one request. The strict form is this codebase's
+        // convention for the sentinel — `overview.js` and `setupGuide.js` both
+        // type-check it, and the server's own consumer does the same
+        // (`mcp_server.py`: `bool(complete) if isinstance(complete, bool) else False`).
+        if (st.onboarding.onboarding_complete === true) setOnboardingComplete(true)
         applied = true
       }
       // review cycle 6 (item 3): the loading flag belongs to THIS request. A

@@ -172,6 +172,7 @@ function environment(overrides = {}) {
     loadingCalls,
     stepCalls: [],
     warnCalls: [],
+    completeCalls: [],
     api: async (url, init) => { requests.push(resolvedRequest(url, init)); return { onboarding: structuredClone(SERVER_PAYLOAD) } },
     fetch: async (url, init) => { requests.push(resolvedRequest(url, init)); return { ok: true, json: async () => ({}) } },
     supabaseClient: null,
@@ -196,7 +197,12 @@ function environment(overrides = {}) {
       // aliased after the call.
       ref: typeof v === 'function' ? null : v,
     }),
-    setOnboardingComplete: () => {},
+    // #15530 review: whether the COMPLETION latch fires is a decision this file has
+    // to be able to see — the graph-down arm answers `onboarding_complete:
+    // "unavailable"` (a truthy STRING) and the flag has exactly one writer, so a
+    // truthiness read latches `true` for the session and the re-entry door is gone
+    // until reload.
+    setOnboardingComplete: (v) => { env.completeCalls.push(v) },
     setOnboardingLoading: (v) => loadingCalls.push(v),
     setWizardConnectBusy: () => {},
     setWizardPaused: () => {},
@@ -566,4 +572,28 @@ test('#14907 w3: every ticked harness seen ⇒ no warning at all', () => {
     assert.deepEqual(env.warnCalls, [], 'nothing pending → nothing to warn about')
     assert.deepEqual(env.stepCalls, [3], 'it advances')
   })
+})
+
+test('#14907 review: the completion latch reads the sentinel STRICTLY — "unavailable" never latches', async () => {
+  // ⛔ The graph-down arm answers `onboarding_complete: "unavailable"`. That is a
+  // truthy STRING, and `setOnboardingComplete(true)` has exactly one writer, so a
+  // truthiness read latches completion for the SESSION: `showReentryCard` requires
+  // `!onboardingComplete`, so a not-yet-onboarded user loses the re-entry door and
+  // never gets it back without a reload — after an outage that may have lasted one
+  // request. The server's own consumer type-checks the same field
+  // (`bool(complete) if isinstance(complete, bool) else False`), as do
+  // `overview.js` and `setupGuide.js`; this drives the REAL `refreshOnboarding`.
+  const sentinel = environment({
+    api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: 'unavailable' } }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: sentinel }))
+  assert.deepEqual(sentinel.completeCalls, [],
+    'a graph-down sentinel must never be read as "complete" — it is the absence of a verdict')
+
+  const reallyComplete = environment({
+    api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: true } }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: reallyComplete }))
+  assert.deepEqual(reallyComplete.completeCalls, [true],
+    'a real `true` still latches — the strict read must not disable the positive case')
 })
