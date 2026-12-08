@@ -365,6 +365,17 @@ Each divergence, so a reader can discount in the right direction:
    *rubric* is byte-identical (hash `82d07b0de05daa48`), the *grader* is not. Both directions of bias
    are possible (a stricter grader deflates, a more permissive one inflates) and this run measured
    neither — so the direction is **unknown**, not "conservative".
+
+   > ⚠️ **Annotated 2026-12-08 (#15537), not rewritten.** "This run measured neither" remains true of
+   > **the pilot itself**, but it is no longer the whole picture, and read alone it now disagrees with
+   > `docs/benchmarks/comparison-systems.md` §0.1's Judge row. A **separate #1949 near-miss probe on the
+   > same two judge models** returned **3/3 over-credited for `deepseek-v4-flash` and 3/3 for
+   > `deepseek-v4-pro` — 6/6 across the two**; at the **1/50** near-miss rate `judge.py`'s #1949
+   > decision record carries (a recorded rate, not one this probe measured) that is ≈ **+2 points, an
+   > UPWARD bias** on that class. Recorded in `docs/benchmarks/longmemeval-500q/run-report.md` §1.1. So
+   > the accurate three-part statement is: **unknown for this run's own measurements; measured UPWARD on
+   > the near-miss class by a separate probe; the remaining classes unmeasured** — never
+   > "conservative", and never a flat "unknown" either.
 2. **Ingest mode.** `deterministic` writes turn points + raw chunks and **no operators/NANDs**, and the
    belief layer is `inert` (`posture.belief_layer: "inert"`, `questions_with_ep: 0`). This measures a
    raw-content retrieval baseline, **not** Tortoise's epistemic layer. Per this issue's own rule the
