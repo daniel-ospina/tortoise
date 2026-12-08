@@ -619,7 +619,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # "click Authorize, then pick" names an inert control. Bounded to the ChatGPT
     # NOTE: measured over the whole document, any bolded `**Authorize**` elsewhere
     # would red this with a message blaming the ChatGPT recipe (#9660 review).
-    note_at = skill.index("#1701 — ChatGPT is a 7th harness")
+    note_at = skill.index("#1701 — ChatGPT is an 8th harness")
     note = skill[note_at:skill.index("installing the three reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
         "the served document's ChatGPT recipe must pick the Organization before "
@@ -993,6 +993,48 @@ def _installer_skills() -> list[str]:
     return m.group(1).split()
 
 
+def test_every_harness_the_wizard_hands_the_installer_is_accepted():
+    """#15581: the rendered skills step runs the served script with
+    ``--harness <id>``, and the script's own ``case`` is the only thing that
+    decides whether that command works.
+
+    Hermes was made a first-class family while the script still rejected it, so
+    a real onboarding ended at ``Unknown harness: hermes (expected
+    claude|codex|cursor|pi)`` — exit 2 — and the served document told the agent
+    the skills were installed. Both suites were green, because nothing tied the
+    rendered command to the set the installer accepts. This is that tie: a
+    harness the wizard renders the skills command for must be a harness the
+    shipped script can install into.
+    """
+    installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    accepted = set(re.findall(r"^\s{2}([\w-]+)\)\s*DEST=", installer, re.M))
+    assert accepted, "installer conveys no --harness arms; parse is stale"
+
+    harnesses = (REPO_ROOT / "website" / "apps" / "dashboard" / "src"
+                 / "harnesses.js").read_text(encoding="utf-8")
+    families = set(re.findall(
+        r"Object\.freeze\(\{\s*id: '([\w-]+)',\s*name: '[^']*',\s*surfaces:",
+        harnesses))
+    assert families, "no harness families parsed; the shape changed"
+    # The three suppression lists are the ONLY reason a family renders no
+    # command (no local filesystem, or the step is inside its own prompt).
+    suppressed: set[str] = set()
+    for m in re.finditer(
+            r"^export const HARNESS_(?:SKILLLESS|SKILLS_IN_PROMPT|"
+            r"SKILLS_IN_STEPS) = \[([^\]]*)\]", harnesses, re.M):
+        suppressed |= set(re.findall(r"'([\w-]+)'", m.group(1)))
+
+    rendered = families - suppressed
+    assert rendered, "every family is suppressed; parse is stale"
+    assert rendered <= accepted, (
+        "the wizard renders `--harness <id>` for "
+        f"{sorted(rendered - accepted)}, which the served installer rejects — "
+        f"it accepts {sorted(accepted)}. Add the arm (with the harness's real "
+        "skills directory) or suppress the step; never ship a command that "
+        "exits 2.")
+
+
 def test_m8_installer_ships_the_three_capabilities_not_onboarding():
     """#4365: onboarding is DELIVERED AS INSTRUCTIONS, not installed as a
     skill — the installer ships the three reusable capabilities only. The
@@ -1177,10 +1219,12 @@ def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
                 f"{label}: only {tail_forms} may follow the shipped set statement — "
                 f"got {tail[:40]!r}")
 
-    # The reach invariant: the four config-writing prompts carry the
-    # instructions inline; the two connector leaves get them in the workflows
-    # prompt, their ONLY delivery surface.
-    for label in ("pi/1", "cursor/1", "claude/1", "codex/1"):
+    # The reach invariant: EVERY config-writing prompt carries the instructions
+    # inline; the connector leaves get them in the workflows prompt, their ONLY
+    # delivery surface. ⛔ The list is the config-writing leaves, so a family
+    # added to HARNESS_SELF_INSTALL belongs here too — `hermes` is the fifth
+    # (#15545), and the JS twin of this test derives the same set.
+    for label in ("pi/1", "cursor/1", "claude/1", "codex/1", "hermes/1"):
         assert sentence in snap["prompts"][label], (
             f"prompt {label} must carry the onboarding instructions")
     assert sentence in snap["workflows"], (

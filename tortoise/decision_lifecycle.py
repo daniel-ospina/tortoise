@@ -1,14 +1,14 @@
 """#15147 — the DECISION's own read rules, in one place.
 
 A decision is an ``:Event`` with a lifecycle (``docs/plans/2026-12-03-decision-process-and-options.md``
-§1). Its state is decided by THREE fields — ``endedAt``, ``outcome`` and the
+§1). Its state is decided by TWO fields — ``endedAt`` and the
 ``status`` word — and the word alone cannot answer the two questions a reader
 actually has:
 
 * **is it finished?** — ``endedAt`` is set. (A ``live`` decision may be open OR
   concluded, so the word gets this wrong.)
-* **did it conclude?** — ``endedAt`` is set **and** an outcome is recorded, where
-  the outcome is an option id or the literal ``none``.
+* **did it conclude?** — ``endedAt`` is set **and** it carries at least one
+  ``selectedIn`` edge. Choosing nothing is zero edges, not a sentinel.
 
 ⛔ The predicates themselves live in :mod:`tortoise.lifecycle_vocabulary` — the
 ONE write door for the vocabulary, which also owns the state table. This module
@@ -85,7 +85,10 @@ _KIND_PREFILTER = (
 #: collapses both, so the finished test matches :func:`is_decision_finished`
 #: exactly — a second spelling of the rule is how the two answers diverge.
 _FINISHED = "coalesce(e.endedAt, '') <> ''"
-_CONCLUDED = _FINISHED + " AND coalesce(e.outcome, '') <> ''"
+#: ⛔ Concluded is a JOIN, not a property test: since #15195 a decision's
+#: selection is its `selectedIn` EDGES, so "did it choose?" is "does such an edge
+#: exist" — which this backend answers with a MATCH join (`concluded_decisions`),
+#: not with a `WHERE` predicate. (FalkorDB rejects `EXISTS { }`, measured.)
 
 
 def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
@@ -126,12 +129,15 @@ def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
 _STORED_LIFECYCLE = (
     "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
     "RETURN count(e), head(collect(e.endedAt)), "
-    "       head(collect(e.outcome)), head(collect(e.eventKind)), "
-    "       head(collect(e.status))")
+    "       head(collect(e.eventKind)), head(collect(e.status))")
 
 
 def stored_event_lifecycle(graph, event_id: object) -> dict | None:
-    """The target ``:Event``'s current ``(endedAt, outcome, eventKind, status)``.
+    """The target ``:Event``'s current ``(endedAt, eventKind, status)``.
+
+    ⛔ No ``outcome``: since #15195 a decision's selection is its ``selectedIn``
+    edges (see :func:`selected_count`), so this read answers only the lifecycle
+    fields the state table judges.
 
     The STORED half of the table: the writer applies ``SET n += $props``, so the
     row the table must judge is ``props`` OVER this, and
@@ -159,28 +165,61 @@ def stored_event_lifecycle(graph, event_id: object) -> dict | None:
                       params={"id": event_id}).result_set[0]
     if not row[0]:
         return None
-    return {"endedAt": row[1], "outcome": row[2],
-            "eventKind": row[3], "status": row[4]}
+    return {"endedAt": row[1], "eventKind": row[2], "status": row[3]}
+
+
+def selected_count(graph, decision_id: object) -> int:
+    """How many options this decision SELECTED (#15195).
+
+    ⛔ ONE read for every door that has to answer it, for the reason
+    :func:`stored_event_lifecycle` states: a door that spells its own count is a
+    second spelling of the rule. The state table cannot see edges, so the rule
+    "a decision that already chose cannot be called off" needs this number passed
+    INTO the door (``refuse_event_lifecycle_state(selected_count=...)``) — an
+    ended-with-selection record cannot become ``deprecated`` without retracting
+    the selection first, which is the reopen path.
+    """
+    if graph is None or not isinstance(decision_id, str):
+        return 0
+    rows = graph.ro_query(
+        "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
+        "OPTIONAL MATCH (s)-[:selectedIn]->(e) "
+        "RETURN count(DISTINCT s)",
+        params={"id": decision_id},
+    ).result_set
+    try:
+        return int(rows[0][0] or 0) if rows else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def concluded_decisions(graph, *, limit: int = 50) -> list[dict]:
-    """Every decision that recorded an OUTCOME — note §8.5's read.
+    """Every decision that SELECTED something — note §8.5's read.
 
-    "We decided something." Returns R iff ``endedAt`` is set **and** R recorded
-    an outcome. A record that ended without one — called off (``deprecated``) or
-    replaced before concluding (``superseded``) — is EXCLUDED, and the predicate
-    keys on the outcome slot, never on the word, because the word cannot tell a
-    concluded decision from an open one (both read ``live``).
+    "We decided something." Returns R iff ``endedAt`` is set **and** R carries at
+    least one ``selectedIn`` edge. A record that ended without choosing — called
+    off (``deprecated``) or replaced before concluding (``superseded``) — is
+    EXCLUDED, and the predicate keys on the edges, never on the word, because the
+    word cannot tell a concluded decision from an open one (both read ``live``).
     """
-    return _decision_rows(graph, _CONCLUDED, limit)
+    if not isinstance(limit, int) or limit <= 0:
+        return []
+    rows = graph.ro_query(
+        "MATCH (s)-[:selectedIn]->(e:Event) "
+        f"WHERE ({_KIND_PREFILTER}) AND ({_FINISHED}) "
+        "RETURN DISTINCT properties(e) ORDER BY e.startedAt DESC",
+    ).result_set
+    kept = [row[0] for row in rows
+            if names_a_decision(row[0].get("eventKind"))]
+    return kept[:limit]
 
 
 def finished_decisions(graph, *, limit: int = 50) -> list[dict]:
-    """Every decision whose deliberation ENDED, outcome or not.
+    """Every decision whose deliberation ENDED, selection or not.
 
     Strictly wider than :func:`concluded_decisions`: this is the read that can
     still answer *"what was called off?"*. It exists so a caller needing the
-    ended-without-outcome population does not have to invert the concluded
+    ended-without-selection population does not have to invert the concluded
     predicate by hand (an inversion of a rule is a second spelling of it).
     """
     return _decision_rows(graph, _FINISHED, limit)

@@ -63,8 +63,12 @@ export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_graph_overview(se
 //: The leaves that write a config file (or run the installer) and therefore see
 //: the RETIRED name answered on `get_tool`. #2827's shared body is correct for
 //: them, and only for them.
+//: #15545 stage 3: Hermes joins them — its install is a config write (the
+//: `mcp_servers` entry plus a plugin directory) done by a local agent, so it is
+//: a `get_tool` client exactly like Codex, and the shared legacy body is what
+//: its step 2 must carry.
 export const LEGACY_VERIFY_HARNESSES = Object.freeze([
-  'pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web',
+  'pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'hermes',
 ])
 
 export const verifyFileStepText = (harness) => (
@@ -130,6 +134,19 @@ export function wizardPromptText(harness, step, key, mode) {
     // shell profile (M2) before the restart; Claude Code's adding shell expands
     // the header, so it carries no mechanism sentence.
     if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyLine}\nSave it to my shell profile (export TORTOISE_API_KEY=…).\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('codex')}\n${docs}`
+    if (step === 2) return WIZARD_STEP2_TEXT
+  }
+  if (harness === 'hermes') {
+    // #15545 stage 3: the same two-block handshake as Claude/Codex (#3232) —
+    // MCP config first, restart, then verify + first memory. Hermes is a local
+    // config-writing agent (its `config.yaml` holds `mcp_servers.tortoise` and
+    // `$HERMES_HOME/plugins/` holds the Tortoise plugin), so the prompt names
+    // the MCP entry and the key, and the AGENT works out the mechanics — the
+    // same division of labour every other config-writing row keeps. The
+    // credential is persisted to the shell profile because the capture half
+    // needs it too (Hermes reads `TORTOISE_API_KEY`, or the `$HERMES_HOME/.env`
+    // the installer writes).
+    if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyLine}\nSave it to my shell profile (export TORTOISE_API_KEY=…).\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('hermes')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
   }
   // #2827: both filesystem-less harnesses (Claude Desktop/Web) need only the

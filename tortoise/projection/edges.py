@@ -755,6 +755,15 @@ _VALID_EDGE_PREDICATES = frozenset({
     # stronger: it cannot disagree with itself. `decide_wiring.participation_roles`
     # is the ONE derivation.
     'consideredIn',
+    # #15195 — THE DECISION SELECTION. `(any entity)-[:selectedIn]->(:Event)`, one
+    # edge per CHOSEN option, no properties. It is the selection counterpart of
+    # the menu above and shares its reasons: an option may be a Point, Subject,
+    # Object or Event, so it needs its own predicate rather than a label-typed
+    # `about*` rel; the ROLE is derived (`decide_wiring.participation_roles`) and
+    # never stored; and several edges are ordinary, which is what a decision that
+    # ratified more than one option looks like — the reason the single-valued
+    # `outcome` field it replaces could not express it.
+    'selectedIn',
     # #391: about* edges (ONTOLOGY §3.2/§3.3) were only creatable via
     # create_about_edge — the generic create_edge set missed them.
     'aboutSubject', 'aboutObject', 'aboutEvent', 'aboutDocument',
@@ -1331,6 +1340,12 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
     # must classify it here, by hand"). Its target is always an `:Event`, which
     # is addressable by the fold's id sweep, so the emission is never declined.
     "consideredIn",
+    # #15195: the decision SELECTION — `(entity)-[:selectedIn]->(:Event)`, one edge
+    # per chosen option, so several (or none) are expressible. It is here for the
+    # same reason as `consideredIn` above: an unlisted predicate is live-only, and
+    # the next `rebuild_all` would silently delete what the decision chose. Its
+    # target is always an `:Event`, so the fold's id sweep always addresses it.
+    "selectedIn",
 })
 
 #: The lane predicates whose CANONICAL target is a `:Source`, and which are

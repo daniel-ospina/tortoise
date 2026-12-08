@@ -251,6 +251,37 @@ def combine_residency(*markers: str | None) -> str | None:
     return RESIDENCY_HOT
 
 
+def combine_alternative_residency(*markers: str | None) -> str | None:
+    """Coalesce the markers of legs that are ALTERNATIVE addresses of ONE node.
+
+    ⛔ NOT `combine_residency`, and the difference is the question the legs
+    answer. That function coalesces the PARTS OF ONE ANSWER (a text leg and a
+    relation leg): if any part fell outside the known-hot set, the answer is
+    incomplete, so the composite is ``not-hot``. Here the legs are the SAME node
+    under DIFFERENT LABELS — a bare id does not say which label holds it, so the
+    door asks each — and at most ONE of them can be hot, because a projection
+    writes one row per node (``Point:<id>`` and ``Object:<id>`` are never both
+    covered).
+
+    The composite rule applied to ALTERNATIVE labels therefore reads ``not-hot``
+    on ANY ``partial`` declaration, including for a seed the declaration
+    genuinely covers: every read then faults in from the record for a node the
+    marker says the cache holds. That direction is fail-safe (extra record IOPS,
+    never a wrong node) but it is not what the marker means, and the per-key
+    marker it was handed buys nothing. So a seed is hot when ANY label's key is
+    inside the declared hot set: the cache could see the node under that label,
+    and a miss is then a finding of absence within the store (§17.2).
+
+    ``None`` when no leg was assessed, exactly as the composite rule does.
+    """
+    present = [m for m in markers if m is not None]
+    if not present:
+        return None
+    if RESIDENCY_HOT in present:
+        return RESIDENCY_HOT
+    return RESIDENCY_NOT_HOT
+
+
 # ── the declaration's reader (the interim `:Meta` home) ─────────────────────
 
 

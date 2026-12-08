@@ -94,7 +94,7 @@ SKILLS=(how-to-use-tortoise tortoise-decide tortoise-file-finding)
 
 usage() {
   cat <<'HELP'
-Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi
+Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes
 
 Installs the official Tortoise skills into the harness's skills directory:
   claude -> .claude/skills    (project)
@@ -103,6 +103,9 @@ Installs the official Tortoise skills into the harness's skills directory:
                                        installer writes the project root only)
   cursor -> .cursor/skills   (project)
   pi     -> ~/.pi/agent/skills (personal)
+  hermes -> $HERMES_HOME/skills (personal; default ~/.hermes/skills — the
+            agent's "primary directory and source of truth", docs
+            user-guide/features/skills)
 
 Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <harness>
 HELP
@@ -120,16 +123,40 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HARNESS" ]; then
-  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi" >&2
+  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes" >&2
   exit 2
 fi
+
+# #15545: Hermes' skill root, resolved the way every Python resolver does —
+# $HERMES_HOME else ~/.hermes, with a tilde EXPANDED and a RELATIVE value
+# anchored at $HOME (`hermes_config.hermes_home`, and the #3818 CODEX_HOME
+# rule). ⛔ The anchor is load-bearing: `HERMES_HOME=relhermes` used to install
+# into `./relhermes/skills` under the user's PROJECT, which Hermes never reads
+# (it resolves `$HOME/relhermes/…`), and `HERMES_HOME=~/custom` created a
+# literal `~` directory in the cwd. Kept as a function so the `case` arm stays
+# one line — `harnesses.test.js` READS the arms to prove every harness a prompt
+# sends here is accepted.
+hermes_skills_root() {
+  hh="${HERMES_HOME:-$HOME/.hermes}"
+  case "$hh" in
+    "~") hh="$HOME" ;;
+    "~/"*) hh="$HOME/${hh#\~/}" ;;
+    /*) ;;
+    *) hh="$HOME/$hh" ;;
+  esac
+  printf '%s' "$hh"
+}
 
 case "$HARNESS" in
   claude) DEST=".claude/skills" ;;
   codex)  DEST=".agents/skills" ;;
   cursor) DEST=".cursor/skills" ;;
   pi)     DEST="$HOME/.pi/agent/skills" ;;
-  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi)" >&2; exit 2 ;;
+  # Hermes keeps its state tree under $HERMES_HOME and reads skills from
+  # <that>/skills — "the primary directory and source of truth" (docs
+  # user-guide/features/skills). `hermes_skills_root` owns the resolution.
+  hermes) DEST="$(hermes_skills_root)/skills" ;;
+  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes)" >&2; exit 2 ;;
 esac
 
 echo "Installing Tortoise skills (${SKILLS_VERSION}) into: $DEST"

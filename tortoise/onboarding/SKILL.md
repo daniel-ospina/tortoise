@@ -1,6 +1,6 @@
 ---
 name: tortoise-onboarding
-description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Cursor / Codex / Pi = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
+description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Cursor / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
 domain: capability
 type: Workflow
 status: live
@@ -19,7 +19,7 @@ allowed-tools: read write bash
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
 > connect command — and is never copied into a harness's skills namespace. The skill
 > installer ships the three reusable capabilities only (`how-to-use-tortoise`,
-> `tortoise-decide`, `tortoise-file-finding`); reach across all six harnesses comes
+> `tortoise-decide`, `tortoise-file-finding`); reach across all seven harnesses comes
 > from reading this document, not from a local install.
 
 # Tortoise Onboarding — install and connect your agent
@@ -34,9 +34,9 @@ follows after you run or paste it — nothing is installed into a skills dir.
 ## When to use
 
 - The user pastes the dashboard's universal setup command into you (any of
-  the 6 harnesses this document covers — 4 config-writing harnesses that run
+  the 7 harnesses this document covers — 5 config-writing harnesses that run
   the skill installer, plus 2 teach-human leaves) or runs it in a terminal.
-  (A 7th harness — ChatGPT — connects key-less via OAuth and never runs this
+  (An 8th harness — ChatGPT — connects key-less via OAuth and never runs this
   command; see the #1701 note beneath the harness table.)
 - The Setup guide card / Overview says the organization is waiting on
   "Connect your agent".
@@ -108,7 +108,7 @@ Branch on what you find:
 
 ## 2. Harness self-adjudication (which agent are you?)
 
-Identify which of the six supported harnesses you are. There is **no
+Identify which of the seven supported harnesses you are. There is **no
 harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 
 | # | Harness | Class | You can… |
@@ -117,14 +117,27 @@ harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 | 2 | **Cursor** | self-install (config-write) | write project files |
 | 3 | **Codex** | self-install (config-write) | run shell commands; write project files |
 | 4 | **Pi** | self-install (config-write) | run shell commands; write project files |
-| 5 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
-| 6 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
+| 5 | **Hermes** | self-install (config-write) | run shell commands; write project files |
+| 6 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
+| 7 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
 
 If you are unsure which row applies (e.g. a wrapper/terminal agent), assume
 the config-writing class — you can verify after writing (section 3, failure
 mode → teach-human fallback).
 
-> **#1701 — ChatGPT is a 7th harness, outside this table.** ChatGPT connects
+> **#15545 — Hermes is the fifth config-writing harness.** Hermes (Nous
+> Research) is a local agent with its own shell and filesystem, so it is in
+> the self-install class: your `mcp_servers` entry lives in
+> `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
+> seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
+> `tortoise install hermes` writes both; `tortoise record on --harness hermes`
+> installs the capture plugin and also writes the `mcp_servers` entry when the
+> config has none of ours (`tortoise install hermes --uninstall` is the way back
+> to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
+> `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
+> that arms.
+>
+> **#1701 — ChatGPT is an 8th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
 > Add custom MCP server → fill the dialog: Name `Tortoise`, Connection
 > **Server URL**, Server URL `https://api.premiselabs.co/mcp`, Authentication
@@ -144,7 +157,7 @@ mode → teach-human fallback).
 > (one upload, one-time), then a paste-able first job. The public setup docs
 > page at <https://premiselabs.co/docs#chatgpt> carries the reference
 > copy of those steps. It has no row
-> here — these six rows are the harnesses this document covers (4
+> here — these seven rows are the harnesses this document covers (5
 > config-writing, 2 teach-human).
 > **Never a request header.** ChatGPT's connector takes NO header: never accept,
 > request, or paste a `tt_…`/`tk_…` key or an `Authorization: Bearer` value, and
@@ -254,8 +267,8 @@ must never be reported as a durable setup.
 
 ### 3b. Hosted connect — one command per harness
 
-The universal setup command is ONE copy block that works for any of the six
-harnesses: for the four config-writing harnesses it is a shell/config-write
+The universal setup command is ONE copy block that works for any of the seven
+harnesses: for the five config-writing harnesses it is a shell/config-write
 recipe your agent executes; for Claude Desktop/Claude Web it is the manual
 teach-human path. Follow your harness row. Keep the API key OUT of any file
 that could be committed (project-scoped configs reference `$TORTOISE_API_KEY`
@@ -403,6 +416,54 @@ project folder is open; the Desktop flow defers the installer to a one-time
 terminal or the agent running it inside the project. First-time MCP calls may
 prompt for approval — `tortoise_graph_overview` and the read tools are safe to
 allow.
+
+### Hermes (self-install)
+
+Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
+(default `~/.hermes`): the MCP entries in `config.yaml`, the session store in
+`state.db`, and the plugins in `plugins/`. Both halves of the Tortoise seam
+are written by the product's own installer, so prefer it over hand-editing:
+
+```bash
+# Writes mcp_servers.tortoise (auth: oauth by default) and the plugin at
+# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
+# It does NOT install the reusable skills; that is the step below.
+export TORTOISE_API_KEY=tt_YOUR_KEY
+tortoise install hermes --api-key "$TORTOISE_API_KEY"
+# The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
+# "primary directory and source of truth" for skills, docs
+# user-guide/features/skills):
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
+# Capture on its own. It writes the MCP entry only when the config has none
+# of ours — an entry that is already ours is left exactly as it is:
+tortoise record on --harness hermes
+```
+
+The bearer form puts the token in `$HERMES_HOME/.env` as
+`MCP_TORTOISE_API_KEY` and leaves only a `${MCP_TORTOISE_API_KEY}` reference in
+`config.yaml` — never paste the key into the config file. Omitting
+`--api-key` writes the OAuth form instead (`auth: oauth`, no credential at
+all), which is the right shape for a member who holds no key of their own.
+
+The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
+cannot prove it wrote is refused by name, with what it found, and nothing in the
+CONFIG is touched — the plugin half is installed first and reported before any
+such refusal, so `install hermes --uninstall` is what puts that half back to
+nothing. A project-local `.hermes/plugins/` loads only with
+`HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
+that arms. `hermes plugins enable tortoise-volunteer` is required for the
+plugin to be loaded rather than merely discovered, then **restart Hermes from
+a new shell** (it reads the key from the launching environment), and validate
+with `hermes plugins doctor --ci` / `hermes mcp list`.
+
+Session capture comes from the same plugin: `on_session_end` (every
+conversation end and CLI exit) and `on_session_finalize` (CLI/gateway
+teardown) file the session with `harness=hermes`. Neither hook carries the
+conversation, so the plugin reads the turns from `$HERMES_HOME/state.db` —
+the store `tortoise sessions import --harness hermes --file <state.db>`
+backfills from. Stopping capture is `tortoise record off --harness hermes`;
+the MCP entry is deliberately left in place (stopping recording is not
+disconnecting the tools).
 
 ### Pi (self-install)
 
@@ -738,7 +799,7 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 
 ## 4. Verify, then checkpoint harness-connected
 
-1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 6 harnesses
+1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 7 harnesses
    once connected). It must report the graph reachable — `status: "ok"` with a
    `graph_size`. ⛔ It does **not** name the organization (the payload has no org
    key at all), so "it must report your org" is a criterion this call can never
@@ -1045,7 +1106,7 @@ connect** — turning issues off never disconnects GitHub for documents (the
   step's turn.
 - **Decide** — when the user makes a real decision, run the generic
   MCP-tool decide protocol below. It requires NO local skill file (works on
-  all 6 harnesses); the local `tortoise-decide` skill is a convenience, not
+  all 7 harnesses); the local `tortoise-decide` skill is a convenience, not
   a prerequisite.
 - **Capture disclosure** — see the copy contract in section 8 (fired at the
   user's first capture, not during install).
