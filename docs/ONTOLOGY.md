@@ -540,7 +540,7 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 
 **An `:Event` carries the lifecycle word like every knowledge kind (§4.1).** What is specific to an event is its
 **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries an `outcome`,
-and its legal states are the table in §5.
+and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
 **The decision state table (#15147 S3, `eventKind: decision`).** The three
 fields decide the state, and any combination outside this table is **refused at

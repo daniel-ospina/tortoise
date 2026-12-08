@@ -1178,9 +1178,9 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
     (#15147 §1.1) because a deliberation is ONE record whose pre-open, open,
     concluded and called-off states must read through the same id — the shipped
     plan+event pair split it at exactly the state that matters. What #13100 got
-    RIGHT survives as a RULE rather than as a refusal: **a dated fact is
-    corrected by a later fact, never by a status flip on an earlier one.** The
-    payload and ``startedAt`` of a past event are never edited, and a revised
+    RIGHT survives as a RULE rather than as a refusal: **a lifecycle word is
+    never changed by editing an earlier event.** The payload and ``startedAt``
+    of a past event are never edited, and a revised
     decision is a NEW decision event. The one carve-out is **supersession**,
     which writes the word (and ``endedAt`` if it had not ended) on the earlier
     event so a replaced decision is findable AS replaced — the second OVERRIDES

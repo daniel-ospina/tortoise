@@ -87,7 +87,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
 >
-> **Update, 2026-12-06 — the reversal's text is IN the document now.** It was applied by **#15515** (S11),
+> **Update, 2026-12-07 — the reversal's text is IN the document now.** It was applied by **#15515** (S11),
 > three of the four hunks approved verbatim on **#15147** (Daniel, 2026-12-04, *"ok fine"*; comment `7402558083`,
 > of the diff in comment `7397315645`). Slices `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
 > (S8) carry it in code; ranking (S8) is a read-only scenario, not model text here:
@@ -132,8 +132,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
 > covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
 > the three sentences above are **#15527**'s text, not that approval's, and their exact text awaits the owner's
-> word on **#15147**, comment `7500304936`. Until that comment exists this entry records a **proposed** change:
-> the text is in this document, but it is not owner-approved text.
+> word on **#15147**, comment `7500304936`. Until an **approving** comment exists this entry records a
+> **proposed** change: the text is in this document, but it is not owner-approved text.
 >
 > **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
 > model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
