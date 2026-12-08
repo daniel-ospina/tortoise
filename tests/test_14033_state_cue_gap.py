@@ -2863,6 +2863,14 @@ def test_the_omitted_scope_translates_to_the_live_population():
     #: omitting it and could never disagree — a case that cannot go red is
     #: ceremony, not coverage (#15582 review P3). The rest are separate bindings
     #: that the SDK normalizes itself, so they CAN regress.
+    #:
+    #: ⛔ `" CURRENT "` IS NOT IN THIS LOOP ANY MORE (#15583 review, P1 — measured).
+    #: It used to be grouped with the NOT-SET spellings, because it folds to the same
+    #: WORD. But "which word" and "did the caller NAME one" are different axes, and the
+    #: second one now decides the ENDED route: a padded `" CURRENT "` is a NAMED
+    #: `current` after the SDK's `.strip().lower()`, so it suppresses that route
+    #: (`suppress_ended_route=True`) while an omission keeps it. Its own assertion
+    #: follows, and it is the STRONGER one: the population must still be live.
     for spelling, call in (
         ("explicit None",
          lambda: sdk.search_knowledge("launch event", mode="hybrid", scope=None)),
@@ -2870,9 +2878,6 @@ def test_the_omitted_scope_translates_to_the_live_population():
          lambda: sdk.search_knowledge("launch event", mode="hybrid", scope="")),
         ("whitespace-only '   '",
          lambda: sdk.search_knowledge("launch event", mode="hybrid", scope="   ")),
-        ("padded ' CURRENT '",
-         lambda: sdk.search_knowledge("launch event", mode="hybrid",
-                                      scope=" CURRENT ")),
     ):
         other: dict = {}
         sdk._tortoise_fts_query = _arm_that_records_kwargs(other)
@@ -2884,6 +2889,23 @@ def test_the_omitted_scope_translates_to_the_live_population():
             f"word reached it as (ended_scope={seen.get('ended_scope')!r}, "
             f"include_terminal={seen.get('include_terminal')!r}) — the approved "
             f"default says every not-set spelling is the SAME read")
+
+    padded: dict = {}
+    sdk._tortoise_fts_query = _arm_that_records_kwargs(padded)
+    sdk.search_knowledge("launch event", mode="hybrid", scope=" CURRENT ")
+
+    assert padded.get("ended_scope") is False, (
+        f"a padded `' CURRENT '` reached the arm with "
+        f"ended_scope={padded.get('ended_scope')!r} — it is the `current` word, so the "
+        f"ended population must not be what it means (#15582)")
+    assert padded.get("include_terminal") is False, (
+        f"a padded `' CURRENT '` reached the arm with "
+        f"include_terminal={padded.get('include_terminal')!r} — `current` is not the "
+        f"widened `all` read")
+    assert padded.get("suppress_ended_route") is True, (
+        f"a padded `' CURRENT '` reached the arm with "
+        f"suppress_ended_route={padded.get('suppress_ended_route')!r} — the word was "
+        f"NAMED, so the ended route must be suppressed; an omission keeps it (#15583)")
 
 
 def test_history_reaches_the_ended_population():
