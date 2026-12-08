@@ -70,6 +70,7 @@ not a constant, and it is not a regression (epic #1647 P4).
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import sys
 from pathlib import Path
@@ -2834,24 +2835,133 @@ def test_an_explicit_current_does_not_route(monkeypatch):
     omission and an explicit word, so a caller who named `current` to force a live
     read still received ended rows — silently, while the help said "the live graph".
     The SDK now suppresses the router for an EXPLICIT word only.
+
+    ⛔ AND THE ASSERTION IS ON THE ROUTER, NOT ON THE KWARG (#15563 review, P2). The
+    first cut of THIS test asserted the forwarded `suppress_state_route` flag — but
+    the gate that consumes it lives one layer BELOW the stub the test installs, so
+    deleting `and not suppress_state_route` from that gate left both halves green.
+    The counter below sits on the recogniser the gate calls, so it reddens exactly
+    when the gate stops honouring the flag.
     """
+    from tortoise import state_intent
     from tortoise.sdk import TortoiseSDK
-    from tortoise.state_intent import SCOPE_CURRENT
+    from tortoise.state_intent import StateQuestion
 
-    landed: list[dict] = []
+    seen: list[str] = []
+    # A population of `None` keeps the relevance read, so the counter measures ONLY
+    # whether the gate was ENTERED — which is the whole question here.
+    monkeypatch.setattr(state_intent, "detect_state_question",
+                        lambda q: seen.append(q) or StateQuestion(None, None))
+
     sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
-    sdk.search_knowledge("has anything we relied on been withdrawn", mode="hybrid",
-                         scope=SCOPE_CURRENT)
-    assert landed[0].get("suppress_state_route") is True, (
-        "an explicit `scope='current'` did not suppress the state router, so the "
-        "served help's 'live graph' is false for the caller who named the word")
+    question = "has anything we relied on been withdrawn"
 
-    landed.clear()
-    sdk.search_knowledge("has anything we relied on been withdrawn", mode="hybrid")
-    assert landed[0].get("suppress_state_route") is False, (
-        "an OMITTED `scope` suppressed the state router — that changes the default "
-        "read, which #13557/#13558 depend on")
+    def _routed(suppress: bool) -> list[str]:
+        seen.clear()
+        # No graph here — the recogniser call happens before any read, which is all
+        # this test measures, so a downstream failure is expected and irrelevant.
+        with contextlib.suppress(Exception):
+            sdk._tortoise_fts_query(query=question, entity_type="point",
+                                    suppress_state_route=suppress)
+        return list(seen)
+
+    # The pairing is the falsifier: the SECOND call proves the counter can see the
+    # gate at all, so an empty list for the first call means the gate was SKIPPED.
+    assert _routed(False) == [question], (
+        "an OMITTED `scope` did not reach the state router at all, so this test's "
+        "second half cannot speak for the first")
+    assert _routed(True) == [], (
+        "an explicit `scope='current'` still reached the state router, so the served "
+        "help's 'the live graph, and NO routing' is false for the caller who named "
+        "the word")
+
+
+def test_the_scope_refusals_are_the_sdks_own_and_fire_before_the_arm(monkeypatch):
+    """Each `scope` refusal must be pinned ABOVE the door, not only by it.
+
+    ⛔ `#15563` review, P2, measured: the MCP door refuses `history`+`query` and the
+    synonym conflict FIRST, so deleting the matching SDK guard reddened no test — a
+    non-MCP caller got no sentence at all, while both sites' comments claimed they
+    "render the SAME functions, so they cannot disagree".
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_ALL, SCOPE_CURRENT, SCOPE_HISTORY
+
+    reached: list[dict] = []
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: reached.append(kw) or []
+
+    with pytest.raises(ValueError) as history_refused:
+        sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_HISTORY)
+    assert "scope='all'" in str(history_refused.value), (
+        f"the SDK's `history`+`query` refusal does not name the value that does what "
+        f"the caller asked: {history_refused.value}")
+    assert "omit `query`" in str(history_refused.value).lower(), (
+        f"the refusal does not offer the enumeration as the other way out: "
+        f"{history_refused.value}")
+
+    with pytest.raises(ValueError) as conflict_refused:
+        sdk.search_knowledge("launch", mode="hybrid", scope=SCOPE_CURRENT,
+                             include_retracted=True)
+    assert "include_retracted" in str(conflict_refused.value), (
+        f"the synonym conflict does not name the deprecated argument: "
+        f"{conflict_refused.value}")
+
+    assert reached == [], (
+        f"a refused call still ran its read ({len(reached)} arm call(s)) — the guard "
+        f"fires after the population was resolved instead of before")
+
+    # The synonym alone is STILL served (deprecation window), and it lands on `all`.
+    sdk.search_knowledge("launch", mode="hybrid", include_retracted=True)
+    assert reached[-1]["include_terminal"] is True and not reached[-1]["ended_scope"], (
+        f"`include_retracted=True` no longer forwards as `include_terminal`: "
+        f"{reached[-1]}")
+    assert SCOPE_ALL == "all"
+
+
+def test_an_explicit_current_is_served_on_every_arm(monkeypatch):
+    """`scope='current'` is the served schema's DEFAULT, so no arm may refuse it.
+
+    ⛔ `#15563` review, P2, measured: the arm guard's not-set default was `None`
+    while the schema advertises `"default": "current"`, so every client that
+    materialises the advertised default errored on all five non-hybrid arms — calls
+    that WORK on `main`. The other two values are still refused there, because
+    serving them would answer as if the value had applied.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_CURRENT, SCOPE_HISTORY
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    # Every arm's TERMINAL call, stubbed: what this test measures is the GUARD, so
+    # nothing may fail below it (a missing `_proj` would prove only that the read
+    # has no graph, not that the value was accepted).
+    sdk.list_knowledge = lambda *a, **kw: []
+    sdk._search_sessions = lambda *a, **kw: []
+    sdk._suggest_entry_points = lambda *a, **kw: []
+    sdk._issue_insight = lambda *a, **kw: []
+    sdk._query_points_by_tag = lambda *a, **kw: []
+
+    for mode in ("full_text", "tag", "sessions", "entry_points", "issue_insight"):
+        extra = {"tag": "launch"} if mode == "tag" else {}
+        # `query` itself is an arm argument — passing it to an enumeration arm is a
+        # DIFFERENT refusal (#15429) and would mask the one this test measures.
+        query = ("launch" if "query" in TortoiseSDK.SEARCH_ARM_ARGUMENTS[mode]
+                 else None)
+        sdk.search_knowledge(query, mode=mode, scope=SCOPE_CURRENT, **extra)
+
+    # `query=None`: `full_text` does not apply `query` at all, so carrying one here
+    # would meet the `scope`-level `history`+`query` sentence instead of the arm
+    # guard this assertion names.
+    with pytest.raises(ValueError) as refused:
+        sdk.search_knowledge(None, mode="full_text", scope=SCOPE_HISTORY)
+    assert "cannot be applied on mode" in str(refused.value), (
+        f"`history` was served on an arm with no population to read, so the value "
+        f"was accepted and dropped: {refused.value}")
+
 
 
 def test_history_with_a_query_is_refused_at_the_scope_level(monkeypatch):
@@ -2941,6 +3051,93 @@ def test_the_uncertainty_line_reaches_the_arm_that_routes(monkeypatch):
 
     assert _note_of(ms.tortoise_search_knowledge(query="launch event")) is None, (
         "an ordinary content query carried the history notice")
+
+
+def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
+    """The note names a call, so it may only be sent where that call is SERVED.
+
+    ⛔ `#15563` review, P1, measured: `scope` is applied by ONE arm
+    (`SEARCH_ARM_ARGUMENTS`), so on `sessions`/`entry_points`/`issue_insight` nothing
+    was routed and there is no ambiguity to report — and the note's own
+    prescription (`scope='all'`) is REFUSED there. The reply that told the caller to
+    act handed them an error, which is the defect class this feature exists to close.
+    This test asserts both halves: no note, and the prescription refused, so a future
+    widening of the note reddens here rather than in a customer's reply.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import ENDED, SCOPE_ALL, detect_state_question
+
+    history_question = "has anything we relied on been withdrawn"
+    assert detect_state_question(history_question).population == ENDED, (
+        "the probe question is no longer history-shaped, so this test measures "
+        "nothing — pick a question the recogniser still routes")
+
+    import pytest
+
+    ms, _calls = _door_with_a_recording_sdk(monkeypatch)
+    non_applying = [m for m in ("sessions", "entry_points", "issue_insight")
+                    if "scope" not in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(m, frozenset())]
+    assert non_applying, (
+        "every arm now applies `scope`, so this test's premise is gone — the note's "
+        "arm gate must then be removed rather than left as a dead condition")
+
+    for mode in non_applying:
+        query = ("launch" if "query" in TortoiseSDK.SEARCH_ARM_ARGUMENTS[mode]
+                 else None)
+        payload = ms.tortoise_search_knowledge(query=history_question, mode=mode)
+        assert _note_of(payload) is None, (
+            f"mode={mode!r} carried the history notice, but that arm does not apply "
+            f"`scope` — nothing routed, and the notice's own prescription is refused "
+            f"there")
+        # ⛔ MEASURED ON THE REAL GUARD, not through the door's stub: the door
+        # forwards `scope` and the ARM refuses it, so the stub (which never raises)
+        # would read as "served" and silently retire this half.
+        real = TortoiseSDK.__new__(TortoiseSDK)
+        real.list_knowledge = lambda *a, **kw: []
+        real._search_sessions = lambda *a, **kw: []
+        real._suggest_entry_points = lambda *a, **kw: []
+        real._issue_insight = lambda *a, **kw: []
+        with pytest.raises(ValueError) as refused:
+            real.search_knowledge(query, mode=mode, scope=SCOPE_ALL)
+        assert "cannot be applied on mode" in str(refused.value), (
+            f"mode={mode!r} now SERVES `scope='all'`, so this test's premise (the "
+            f"notice prescribes a refused call) is gone: {refused.value}")
+
+
+def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
+    """`query=""` was SENT, so it must not fall through to the arm's own sentence.
+
+    ⛔ `#15563` review, P2, measured: both guards gated on truthiness, so `query=""`
+    slipped past the shared `scope` sentence and reached `ended_scope`'s — the one
+    that names a parameter this door does not expose, which the shared sentence
+    exists to prevent. `_retrieval_knobs` already counts `query is not None` as
+    supplied, so the guards now read the same rule the arm does.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    payload = ms.tortoise_search_knowledge(query="", mode="hybrid", scope=SCOPE_HISTORY)
+    text = str(payload)
+    assert "ended_scope" not in text, (
+        f"`query=""` beside `scope='history'` reached the arm and got `ended_scope`'s "
+        f"sentence: {text}")
+    assert "scope='all'" in text and "omit `query`" in text.lower(), (
+        f"the refusal is not the shared three-part `scope` sentence: {text}")
+    assert calls == [], (
+        f"the refusal fired after the read was forwarded ({len(calls)} call(s))")
+
+    # The SAME rule one layer down, so a non-MCP caller gets the same sentence.
+    import pytest
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: pytest.fail(
+        "an empty `query` beside `scope='history'` reached the arm")
+    with pytest.raises(ValueError) as refused:
+        sdk.search_knowledge("", mode="hybrid", scope=SCOPE_HISTORY)
+    assert "ended_scope" not in str(refused.value), (
+        "the SDK let `query=\"\"` through to the arm's sentence: "
+        f"{refused.value}")
 
 
 def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):

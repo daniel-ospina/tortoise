@@ -32204,6 +32204,10 @@ class TortoiseSDK:
               from the ended population (#13557/#13558).
           current — the LIVE graph, and NO routing. Naming the word is how a caller
               forces a live read; it is the one spelling that suppresses the router.
+              It is also the schema's advertised ``default``, so it is SERVED on
+              every arm: an arm that does not apply ``scope`` already answers the
+              live graph, and refusing the word a client materialises from the
+              default would break a call that works today (``main`` served it).
           history — the ENDED records, ENUMERATED (``ended_scope``). It is a state
               enumeration, not a relevance read, so it cannot carry a ``query``;
               one passed anyway is REFUSED naming ``scope='all'``.
@@ -32221,8 +32225,10 @@ class TortoiseSDK:
         ⛔ A call that OMITS ``scope`` and carries a history-shaped query may also be
         handed a ``scopeNote`` in the reply (the MCP door adds it): one line naming
         ``scope='all'`` for a text search and ``scope='history'`` for the enumeration.
-        It is a NOTICE, never a report that the read was routed — branch on the
-        rows, and on the hosted route's ``state_question`` where it exists.
+        It is added ONLY on the arm that applies ``scope`` — on the others nothing was
+        routed, and its own prescription would be refused there. It is a NOTICE, never
+        a report that the read was routed — branch on the rows, and on the hosted
+        route's ``state_question`` where it exists.
 
         ``mode='full_text'`` is a DELEGATION to :meth:`list_knowledge` — the two
         approved documents disagree about which container owns the exact claim
@@ -32289,7 +32295,11 @@ class TortoiseSDK:
         # sentence, so the caller is told about the word they passed and what to pass
         # instead. `query and` keeps the not-set spellings served, like every other
         # guard in this method.
-        if scope_word == SCOPE_HISTORY and query:
+        # `query is not None`, not truthiness — `""` was SENT, and `_retrieval_knobs`
+        # counts it as sent, so a truthy gate let `query=""` reach the arm and meet
+        # the `ended_scope` sentence naming a parameter this method does not expose
+        # (#15563 review, P2).
+        if scope_word == SCOPE_HISTORY and query is not None:
             raise ValueError(history_with_query_refusal())
         # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
         # schema help says so (owner decision 2026-12-07, condition 2). It stays
@@ -32303,6 +32313,15 @@ class TortoiseSDK:
             raise ValueError(include_retracted_conflict_refusal(scope))
         if include_retracted:
             scope_word = SCOPE_ALL
+        # ⛔ `SCOPE_CURRENT` IS NOT A REFUSABLE WORD (#15563 review, P2 — measured).
+        # It is the schema's advertised `default`, and it means "the live graph",
+        # which is exactly what an arm WITHOUT `scope` already answers — so there is
+        # nothing for such an arm to drop. Refusing it made `main`'s working calls
+        # (`full_text`, `tag`, `sessions`, `entry_points`, `issue_insight` with
+        # `scope="current"`) error, i.e. the ONE spelling every client that
+        # materialises the advertised default sends. The other two values are still
+        # refused there, because serving them would answer as if they had applied.
+        _scope_as_guard = None if scope_word == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
         # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
@@ -32343,7 +32362,7 @@ class TortoiseSDK:
                 ("entity_type", entity_type, "point"),
                 ("offset", offset, 0),
                 ("include_retracted", include_retracted, False),
-                ("scope", scope, None),
+                ("scope", _scope_as_guard, None),
                 ("min_confidence", min_confidence, 0.0),
                 ("order_by", order_by, "relevance"),
                 ("threshold", threshold, 0.0),
