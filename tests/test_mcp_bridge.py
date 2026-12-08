@@ -2460,13 +2460,19 @@ def test_an_event_straddling_the_deadline_by_more_lines_is_cut():
     event left unterminated past the deadline), not the in-budget sentence (review round 6).
 
     ⛔ Verified by mutation: `_MAX_LATE_EVENT_LINES = 10**9` -> this case FAILS (no cut).
+    The stream's length is DELIBERATELY capped independently of that constant (`min(…, 64)`)
+    so the mutation reds on the assertion in ~1 s instead of running a generator sized by
+    the mutated constant until the repo's 300 s timeout (review round 7).
     """
     import time
 
     from tortoise import mcp_bridge
 
     budget = 0.3
-    late = mcp_bridge._MAX_LATE_EVENT_LINES + 8
+    #: Capped: an absolute ceiling on both the constant-derived value and the total stream,
+    #: so raising the constant cannot inflate this case's run time.
+    late = min(mcp_bridge._MAX_LATE_EVENT_LINES + 8, 64)
+    total_lines = min(400 + late, 464)
 
     class _Straddling:
         status_code = 200
@@ -2482,7 +2488,7 @@ def test_an_event_straddling_the_deadline_by_more_lines_is_cut():
             # The first line lands at t=0, INSIDE the budget; at 1 ms/line the deadline
             # passes around line 300, so this event straddles it by `late` lines.
             yield 'data: {"jsonrpc": "2.0", "id": 14, "result": {"items": ['
-            for index in range(400 + late):
+            for index in range(total_lines):
                 time.sleep(0.001)
                 yield f"data: {index},"
             time.sleep(0.001)
@@ -2521,8 +2527,10 @@ def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
     elsewhere. Nothing else pins that: the unterminated-stream case reds either way,
     because an early cut raises the same `_BudgetExpired` clause (#15588 round 2).
     Verified by mutation: cutting on the FIRST data line past the deadline reds THIS
-    case; cutting on the second reds only
-    `test_a_reply_split_across_data_lines_is_still_relayed` (this stub sends one line).
+    case; cutting on the second ALSO reds
+    `test_a_reply_split_across_data_lines_is_still_relayed` and
+    `test_a_LONG_event_that_started_inside_the_budget_is_still_relayed` (that one reaches
+    ~8 late lines).
     """
     import time
 
@@ -2555,13 +2563,16 @@ def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
         {"jsonrpc": "2.0", "id": 12, "method": "tools/list"},
     ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
 
-    assert [frame.get("id") for frame in frames] == [12], (
-        f"the reply was replaced by a fabricated error, or the frame set changed: "
-        f"{frames}")
-    assert "result" in frames[0] and "error" not in frames[0], (
+    # ⛔ The frame ID is preserved on a FABRICATED error too (`_errors_for_ids` answers
+    # the same id), so an ID-only assertion is dead for the purpose stated here: fold the
+    # state into it, or a truncated reply surfaces as an unrelated IndexError below.
+    assert [frame.get("id") for frame in frames] == [12] and "error" not in frames[0], (
         f"a reply that arrived in one `data:` line just past the {budget:g}s deadline "
         f"was thrown away for a timeout: the clock must not cut a reply already on its "
         f"way: {frames}")
+    assert "result" in frames[0], (
+        f"the frame carries no result, so the reply the server sent was replaced: "
+        f"{frames}")
 
 
 def test_a_reply_split_across_data_lines_is_still_relayed():
@@ -2608,11 +2619,11 @@ def test_a_reply_split_across_data_lines_is_still_relayed():
         {"jsonrpc": "2.0", "id": 12, "method": "tools/list"},
     ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
 
-    assert [frame.get("id") for frame in frames] == [12], (
-        f"the multi-line reply was replaced by a fabricated error: {frames}")
-    assert "result" in frames[0] and "error" not in frames[0], (
+    assert [frame.get("id") for frame in frames] == [12] and "error" not in frames[0], (
         f"a reply whose payload spanned two `data:` lines was cut by the clock even "
         f"though the event was well inside `_MAX_LATE_EVENT_LINES`: {frames}")
+    assert "result" in frames[0], (
+        f"the multi-line reply was replaced by a fabricated error: {frames}")
 
 
 def test_a_LONG_event_that_started_inside_the_budget_is_still_relayed():
@@ -2664,10 +2675,12 @@ def test_a_LONG_event_that_started_inside_the_budget_is_still_relayed():
         {"jsonrpc": "2.0", "id": 13, "method": "tools/list"},
     ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
 
-    assert [frame.get("id") for frame in frames] == [13], (
+    assert [frame.get("id") for frame in frames] == [13] and "error" not in frames[0], (
         f"a long reply that began inside the {budget:g}s budget was replaced by a "
         f"fabricated error: {frames}")
-    assert frames[0].get("result", {}).get("items", [])[-1] == 99, (
+    # `[-1:]` not `[-1]`: a fabricated error frame has no `items`, and an IndexError
+    # here would report nothing about the truncation this case exists to catch.
+    assert (frames[0].get("result") or {}).get("items", [])[-1:] == [99], (
         f"a long reply that began inside the budget was truncated by the clock cut: "
         f"{frames}")
 
