@@ -10,7 +10,7 @@
 > `docs/benchmarks/longmemeval-500q/` (this commit)"* — **no such report or
 > receipt is committed.** The directory holds `gate-evidence.json` and
 > `run-report.md` only, and `run-report.md` records
-> `RUN STATUS: PENDING — full-run NOT executed`. The rows below are a
+> `RUN STATUS (this commit): PENDING — full-run NOT executed`. The rows below are a
 > **pre-drafted template**, not derived output; the values they will carry come
 > from the receipt `w7_publish` produces **when the run executes**, and it is
 > machine-built + validated (`tools/longmem_eval/w7_publish.py`).
@@ -51,7 +51,7 @@ present tense that the row *is* resolved, which no artifact supports:
   fill (receipt committed by #2105)"*. **No such receipt is committed** —
   `docs/benchmarks/longmemeval-500q/` contains `gate-evidence.json` and
   `run-report.md` only, and `run-report.md` records
-  `RUN STATUS: PENDING — full-run NOT executed`.
+  `RUN STATUS (this commit): PENDING — full-run NOT executed`.
 - ✅ The present state: **#2105 is re-opened as POSTPONED** (owner decision —
   the run is gated behind contradiction detection and MCP evals), the row in
   `comparison-systems.md` **stays `PENDING`**, and nothing in this file is to be
