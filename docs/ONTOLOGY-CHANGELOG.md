@@ -120,10 +120,11 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > narration and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word
 > like every knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a
 > `decision` additionally carries an `outcome` whose legal states are §5's table, plus the all-absent record a
-> legacy write may still carry. Two bullets the deleted list also carried have no replacement here and survive in
-> `tortoise/live.py`: that a status write replays through the generic `SET n += $state` arm and so survives
-> `rebuild_all`, and that a read surface renders an unworded Event as `live` while `""` stays reserved for a layer
-> with no `status` family (`status_as_reported`, `STATUS_CARRYING_EPISTEMIC_LABELS`). §5's second rationale block
+> legacy write may still carry. Two bullets the deleted list also carried have no replacement in the model: that a
+> status write is journalled and replays through the generic `SET n += $state` arm
+> (`tortoise/projection/__init__.py`) and so survives `rebuild_all` — stated in `tortoise/live.py` — and that a
+> read surface renders an unworded Event as `live` while `""` stays reserved for a layer with no `status` family
+> (`status_as_reported`, `STATUS_CARRYING_EPISTEMIC_LABELS`, both in `tortoise/live.py`). §5's second rationale block
 > (`The decision lifecycle is a departure from An Event is a dated fact`) restated the table above it; its two
 > clauses the table does not state — a correction never rewrites the payload or `startedAt`, and a replacement
 > writes the lifecycle word (and `endedAt` if unset) on the earlier decision — are restated in §4.5 and survive

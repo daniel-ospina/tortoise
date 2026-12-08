@@ -903,8 +903,9 @@ def _status_is_discarded_by_every_writer(value: object) -> bool:
     The question :func:`refuse_event_lifecycle_state` asks before typing a
     non-boolean ``outdated``: a value no writer keeps leaves the node with no
     flag, so it cannot make the Event terminal and refusing it would be #7925
-    round 4's over-rejection class. (It is no longer asked of ``status`` — since
-    #13100 the declaration itself is refused, whatever its value.) ⛔ But THREE paths can carry a
+    round 4's over-rejection class. (It is no longer asked of ``status``: #13100
+    refused any ``status`` declaration on an ``:Event``, and #15147 reversed that
+    — the word arm now delegates to :func:`lifecycle_vocabulary.read_caller_status`.) ⛔ But THREE paths can carry a
     ``status`` to the store and each has its OWN predicate, so asking one of
     them is not enough — measured at review cycle 3, after the first revision
     asked only the fold's:
