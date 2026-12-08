@@ -31,9 +31,9 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parents[1]))       # repo root, for `tortoise.`
 sys.path.insert(0, str(_HERE))                  # sibling `cases`
 
-from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
-
 import cases as C  # noqa: E402
+
+from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
 
@@ -126,7 +126,7 @@ def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) 
                             requests="\n".join(f"{i}. {q}" for i, q in enumerate(queries, 1)))
     for attempt in range(2):
         ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
-        out = subprocess.run(_PI + ["--model", model, ask], capture_output=True, text=True,
+        out = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
                              timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-")).stdout
         body = out[out.find("{"): out.rfind("}") + 1] if "{" in out else ""
         try:
@@ -252,7 +252,7 @@ def render(report: dict) -> str:
                     misses.append(m)
     if misses:
         out += ["", f"misses ({len(misses)} distinct, deduped across conditions):"]
-        out += [f"  want {m['want']:38s} got {str(m['got']):38s} <- {m['query'][:56]}" for m in misses[:16]]
+        out += [f"  want {m['want']:38s} got {m['got']!s:38s} <- {m['query'][:56]}" for m in misses[:16]]
     return "\n".join(out)
 
 
