@@ -59,13 +59,29 @@ cannot fall as k grows, so they stay identical at 40 and 200) but it is a monoto
 surface through the caller's `entity_type` (`tortoise_search` forwards it, and `security.ENTITY_TYPE_LABELS`
 maps `subject→Subject`, `document`/`source→Source`):
 
-| label | what it holds | modelled here? | read by |
+| label | what it holds | modelled here? | read by (width) |
 |---|---|---|---|
-| **`Object`** | `name` | ✅ **yes — this corpus** | the width-3 derived-entity `object` leg |
-| `Point` | content ∪ search_keys ∪ quote | ❌ no | 5 / 10 / 40 / 200 |
-| `Event` | `subject` + `name` | ❌ no | the width-3 derived-entity `event` leg |
-| `Subject` | `name` | ❌ **no — and never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='subject')`, width 10 |
-| `Source` / `Document` | **`_searchText` — prose** | ❌ **no — and never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='source'\|'document')`, width 10 |
+| **`Object`** | `name` | ✅ **yes — this corpus** | derived-entity `object` leg (**3**); `tortoise_search(entity_type='object')` (**10**); anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (**20**) |
+| `Point` | content ∪ search_keys ∪ quote | ❌ no | `_resolve_subgraph_seed` (**5**); default `entity_type` (**10**); point prior leg `_POINT_PRIOR_WINDOW` (**40**); review pool (**200**) |
+| `Event` | `subject` + `name` | ❌ no | derived-entity `event` leg (**3**); `tortoise_search(entity_type='event')` (**10**); **`_search_sessions` / `tortoise_search_sessions` candidate pool — `max(limit*5, 50) + offset`, so ≥50** |
+| `Subject` | `name` | ❌ **no — never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='subject')` (**10**) |
+| `Source` / `Document` | **`_searchText` — prose** | ❌ **no — never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='source'\|'document')` (**10**) |
+
+⚠️ **`:Object` is the one label cleared, and only because the corpus measures its surface — a width cannot
+be substituted for another.** The corpus measures Object-name at `3/5/10/15` and both arms are `1.0000` at
+`k=15` with zero discordant pairs, so the Object widths `10` and `20` are **identical by the same
+monotonicity argument the 40/200 cells use** — that half is conservative, not a gap. It does **not** extend
+to another label, and it does **not** extend to a width on a label whose arms are still diverging: on the
+same surface the same pair is −1.33 (p=0.557) at k=3, −2.67 (p=0.021) at k=5 and −0.67 (p=0.500) at k=10,
+so an `:Event` measurement at k=3 bounds **nothing** at `≥50`, which is where the customer session door
+reads it.
+
+⛔ **How this list was enumerated, so its boundary is inspectable:** `_FULLTEXT_INDEX_LABEL_FIELDS` for the
+labels, then every call site of `_tortoise_fts_query` / `run_fts_query` / `_fts_rows` / `_search_sessions`
+for the widths. **It is not a proof of exhaustiveness** — a genuinely new FTS read path added later, or one
+this pass missed, is not covered by it. An earlier cut of this table enumerated three labels, and a later
+one a single width for `:Event`; both were incomplete in exactly this way, which is why the method is
+stated here rather than implied.
 
 ⛔ **`:Source` is prose**, which is the distribution most likely to move under a scorer change, and it is
 the leg #125/#3518 exists to keep findable. An earlier cut of this brief listed the remaining work as
@@ -95,9 +111,10 @@ surface, and it shows no detectable cost.
   the point leg is listed at 40, not 3 — and the review pool reads at `limit=200`.
 
 ⇒ **What must still be measured before an index is dropped:** the **`:Point`** surface (content / topic
-  text) at **5, 10, 40 and 200**; the **`:Event`** leg at **3**; and — at the width-10 search surface —
-  **`:Subject`** (`name`) and **`:Source`/`:Document`** (**`_searchText`, prose**). The k=5 significance is
-  the one sign the answer on Point may not be free.
+  text) at **5, 10, 40 and 200**; the **`:Event`** leg at **10** and at the **`≥50` session-search candidate
+  pool** (`_search_sessions` — `tortoise_search_sessions`' only FTS read) as well as at 3; and, at the
+  width-10 search surface, **`:Subject`** (`name`) and **`:Source`/`:Document`** (**`_searchText`, prose**).
+  The k=5 significance is the one sign the answer on Point may not be free.
 
 ⛔ Three earlier cuts of this section were each wrong, and all three are recorded rather than quietly
 reworded: the first called k=5 *"not a width the product reads"* (false — it is the seed resolver); the
@@ -228,10 +245,10 @@ to build an arm for is now the shipped path.*
   **20k → 90k nodes**. Low materiality for a name-identity lookup (the target is usually the only document
   holding every term), which is why it is declared here rather than treated as a blocker.
 * **Four of the five fulltext labels are not modelled at all** — §0/§0.1. The width-3 `object` leg is
-  this corpus's surface and is cleared; the same index drop also removes FTS over `:Point`, `:Event`,
-  `:Subject` and `:Source` (`_searchText`, **prose**), and none of those is measured here. **The open
-  measurement is `:Point` at 5/10/40/200, `:Event` at 3, and `:Subject` + `:Source`/`:Document` at the
-  width-10 search surface.**
+  this corpus's surface and is cleared; the same index drop also removes FTS over **five labels** —
+  **`_FULLTEXT_INDEX_LABEL_FIELDS`** is `Point`, `Event`, `Subject`, `Object`, `Source` — across **every width
+  any of their call sites passes** (§0's per-label table enumerates them; `:Event` is read at 3, 10 and
+  `≥50`, so measuring it at 3 bounds nothing at 50).
 * **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) even though no arm here models the
   Point width it is read at, and it is carried as an **open residual**, not dismissed.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
@@ -334,11 +351,15 @@ about the **instance block** on restore, not query latency.
   committed logs, not re-run.
 * **Whether the index should move.** Not this lane's call (§0). What this run does settle is that the
   **one live path whose surface it models — the width-3 `object` leg, the capture-time noun prior — shows
-  no detectable cost**; the Point surface, where every other measured width lives, does not.
+  no detectable cost**; the four other fulltext labels that same drop removes do not.
 * **A production graph.** Nothing here touched one: the FalkorDB target is this worktree's own private
   lane container (`tools/test_lane.py`, `fdb-lane-643b66df89`, port 16391, throwaway `m4q_*` graphs);
-  Postgres is a local `paradedb/paradedb:0.26.6-pg16` on 127.0.0.1:16550. `arm_falkordb` asserts the
-  graph's `:Object` count equals the population, so a non-throwaway target is refused before measuring.
+  Postgres is a local `paradedb/paradedb:0.26.6-pg16` on 127.0.0.1:16550. ⛔ The `arm_falkordb` count
+  assertion is **stale/contaminated-graph detection that runs AFTER the population write** — all 300
+  `_upsert_object` rows land first, then the names are read back and `count(:Object)` is compared — so it
+  refuses before the **query sweep**, never before the writes. What actually keeps this off a production
+  target is the freshly minted throwaway graph name (`m4q_{stamp}_{on|off}`) on this worktree's own private
+  lane container, not the guard.
 * **`pg_search` at any other version.** 0.26.6 on PostgreSQL 16.15, the same pair M3 pinned. A
   different version could change the default tokeniser, which would change §2 — so the version is part
   of the result.
