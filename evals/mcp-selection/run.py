@@ -76,6 +76,31 @@ def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str])
     return cat + (list(C.DISTRACTORS) if with_distractors else [])
 
 
+def _variant_reach(short: dict[str, str] | None = None
+                   ) -> tuple[list[tuple[str, str, str]], list[str], int, int]:
+    """What the SHORT projection reaches: moved doors, manual-bearing doors, char totals.
+
+    ONE derivation, taken from `build_catalogue` itself, so the reach line and the self-check
+    share one implementation and cannot DRIFT apart.
+
+    ⛔ A `short` MAP EXCLUDES THE DOORS IT AUTHORS — and that is the REACH LINE's convention,
+    not the function's invariant: `check()` passes NO map, so its arms see every door
+    `shorten()` can cut (the projection's integrity does not depend on what the file authored —
+    scoping them there made a PARTIAL file refuse a projection it had not replaced, #15595).
+    The exclusion exists for the reach line, which reports what THIS RUN leaves to the
+    projection: `build_catalogue` resolves a door through `shorten()` only when `--short-file`
+    does not name it, and an authored EMPTY description is the EXTREME OF THE CLAIM UNDER TEST
+    — not a projection defect (the same reason `build_catalogue` uses `n in short` rather than
+    `short.get(n) or …`).
+    """
+    authored = short or {}
+    long_pairs = [(n, d) for n, d in build_catalogue("long", False, {}) if n not in authored]
+    short_map = dict(build_catalogue("short", False, authored))
+    moved = [(n, d, short_map[n]) for n, d in long_pairs if short_map[n] != d]
+    manuals = [n for n, d in long_pairs if _MANUAL.search(d)]
+    return moved, manuals, sum(len(d) for _, d, _ in moved), sum(len(s) for _, _, s in moved)
+
+
 def tokens(text: str) -> int:
     return round(len(text) / CHARS_PER_TOKEN)
 
@@ -222,8 +247,13 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
     return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
 
 
-def check(batch: int = DEFAULT_BATCH) -> list[str]:
+def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> list[str]:
     """Self-checks, run on EVERY invocation — no model, no cost.
+
+    `short` is the `--short-file` map. It is an ON/OFF test only: the three projection arms
+    run when the projection resolves at least one door, and are skipped when it resolves none.
+    They are NOT scoped to the residual doors — `shorten()`'s integrity does not depend on what
+    the file authored (#15595).
 
     The scorer check is load-bearing: an instrument that cannot report a miss is not a
     measurement, so the scorer is driven with an answer that picks a sibling.
@@ -270,11 +300,54 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
         bad.append("shorten() kept the declared response shape — the variant measures nothing")
     if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
         bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
-    long_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
-    short_chars = sum(len(d) for _, d in build_catalogue("short", False, {}))
-    if not 0 < short_chars < long_chars * 0.95:
-        bad.append(f"the short variant does not shrink the corpus ({short_chars}/{long_chars}) — "
-                   f"it would be measuring `long` against itself")
+    # ⛔ NON-VACUITY IS MEASURED ON THE DOORS THE VARIANT TREATS, NOT ON THE WHOLE CORPUS
+    # (#15595). `shorten()` is a PROVISIONAL projection — lane E1 owns the authored short
+    # descriptions and `--short-file` supersedes it — so this guard is about the PLACEHOLDER
+    # measuring something, not a product decision about the surface.
+    #
+    # The denominator is the doors the projection TREATS, not the whole corpus. #15563 moved the
+    # how-to out of the descriptions into `docs/ax/state-question-routing.md` — the very operation
+    # `shorten()` performs — which took corpus removals from 18.00% (3,784/21,025 at the merge
+    # base 9d7017730d, where the old guard passed) to 4.65% (834/17,942, where it reds), so a
+    # corpus ratio reds MONOTONICALLY as that rewrite reaches more doors. The manual-bearing door
+    # COUNT was 2 either side of the merge (`ROUTING_NOTE` pre, `ROUTING_POINTER` post, both
+    # begin with `⛔`); what moved was the manual's SIZE on one door.
+    #
+    # Three invariants, each failing differently:
+    #   * a ⛔ manual exists at all — asserted, not assumed: derived from the SHORTENED text it
+    #     is empty by construction (that text has no `⛔` left) and the `uncut` arm dies silently;
+    #   * every door carrying one IS moved, PER DOOR — the exact regression this projection
+    #     exists to catch, and it hides behind any aggregate because the other doors carry it;
+    #   * the doors it moves are moved materially — the same 95% bound, but AGGREGATE:
+    #     `tortoise_create_entity` keeps 95.5% and passes only on the manual doors' weight
+    #     (2802/3636 = 77.1%). The corpus share is REPORTED, never gated: it falls as the surface
+    #     gets leaner, which is the direction the product chose.
+    #
+    # ⛔ The arms measure the projection UNSCOPED — every door `shorten()` can cut — and are
+    # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`
+    # never calls `shorten()`). Scoping them to the residual doors made a PARTIAL file refuse a
+    # projection it had not replaced, with a false "no door carries a ⛔ manual" (#15595).
+    projection_used = any(n not in (short or {}) for n in live)
+    if projection_used:
+        moved, manuals, moved_long, moved_short = _variant_reach()
+        if not manuals:
+            bad.append("no door on the shipped surface carries a ⛔ manual, so the 'left the "
+                       "manual in place' arm is vacuously empty — it cannot report a miss and "
+                       "therefore measures nothing. ⛔ `check()` gates the whole run, so this "
+                       "refuses to PRODUCE a table (the paid transport included), not just one "
+                       "column: the projection must be re-anchored on whatever the surface now "
+                       "carries")
+        uncut = sorted(set(manuals) - {n for n, _, _ in moved})
+        if uncut:
+            bad.append(f"`shorten()` left the ⛔ manual in place on {uncut} — those doors would "
+                       f"be measuring `long` against itself")
+        if not moved:
+            bad.append("the short variant removes nothing from any door — it would be measuring "
+                       "`long` against itself")
+        elif not 0 < moved_short < moved_long * 0.95:
+            bad.append(f"the short variant barely shrinks the doors it treats "
+                       f"({moved_short}/{moved_long}) — it would be measuring `long` against "
+                       f"itself")
     # The per-cluster table may neither drop nor double a case.
     listed = sorted(id(c) for cluster in C.CLUSTERS.values() for c in cluster)
     if listed != sorted(id(c) for c in C.CONFUSABLE):
@@ -467,16 +540,10 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
     args = ap.parse_args()
-    bad = check(args.batch)
-    if bad:
-        print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
-        for b in bad:
-            print(f"  - {b}")
-        return 1
-    if args.check:
-        print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
-              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss")
-        return 0
+    # ⛔ THE AUTHORED ARM IS LOADED BEFORE THE SELF-CHECKS, not after. `check()` needs to know
+    # whether the projection resolves ANY door (an all-authored file means it resolves none, and
+    # its arms are skipped) — and an unreadable file is a refusal either way, so validating it
+    # here fails closed instead of letting `--check` report OK for a file it never opened.
     try:
         short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
     except (OSError, ValueError) as exc:
@@ -489,6 +556,54 @@ def main() -> int:
     if unknown:
         print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
         return 2
+    bad = check(args.batch, short)
+    if bad:
+        print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
+        for b in bad:
+            print(f"  - {b}")
+        return 1
+    if args.check:
+        # The projection's REACH is printed beside the pass, so a reader can see how much of the
+        # surface the long↔short comparison still covers instead of inferring it from a pass.
+        # ⛔ It is the PROVISIONAL projection's reach over the doors IT resolves — the ones
+        # `--short-file` did not author — and it is labelled that way, so a reader who supplied
+        # a file is not told about an arm the run will not use (#15595 review).
+        moved, manuals, moved_long, moved_short = _variant_reach(short)
+        corpus_pairs = build_catalogue("long", False, {})
+        corpus = sum(len(d) for _, d in corpus_pairs)
+        projected = len(corpus_pairs) - len(short)
+        # ⛔ TWO SCOPE-DEPENDENT FACTS PLUS THE CORPUS SHARE, and no two of them are the same
+        # quantity. `moved_*` is over the doors THIS RUN leaves to the projection; the 95% bound
+        # is evaluated over EVERY door `shorten()` can cut (the arms are unscoped), so with a
+        # `--short-file` those are different numbers — calling the first "the ratio the 95% bound
+        # compares" named a figure the gate never used, measured 74.6% vs 77.1%. Third time this
+        # class appeared here, so both are now printed and each is named. When they coincide the
+        # second clause is omitted. And when the projection resolves no door there is no ratio at
+        # all: `0.0% — the ratio the 95% bound compares` was a plausible-looking wrong number in
+        # the eval's own stated end state (#15595).
+        if not projected:
+            reach = (f"the built-in projection resolves NO door — all {len(corpus_pairs)} are "
+                     f"authored by `--short-file`, so its arms are skipped and there is no "
+                     f"reach to report")
+        else:
+            _bm, _bmn, bound_long, bound_short = _variant_reach()
+            scoped = round(moved_short / moved_long * 100, 1) if moved_long else None
+            bound = round(bound_short / bound_long * 100, 1) if bound_long else None
+            share = (f"{scoped}% of the doors this run leaves to the projection"
+                     if scoped is not None else "no door it resolves is moved")
+            # Only when the two genuinely differ — otherwise the clause is noise on every run.
+            gated_clause = (f"; the 95% bound compares {bound}% over every door it can cut"
+                            if bound is not None and bound != scoped else "")
+            corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
+            reach = (
+                f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and "
+                f"moves {len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
+                f"({share}{gated_clause}); {corpus_share}% of the {corpus}-char corpus is left, "
+                f"{len(manuals)} door(s) it resolves carrying a ⛔ manual"
+                + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
+        print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
+              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
+        return 0
     try:
         report = run(args.transport, args.model, short, args.batch)
     except TransportFailed as exc:

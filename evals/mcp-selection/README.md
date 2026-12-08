@@ -203,8 +203,9 @@ not the deduped miss list — the list cannot attribute a miss to a run.
 sibling pointer) and drops the `⛔` how-to block and the declared response shape. It is
 deliberately blunt: a door carrying no manual is unchanged. **Lane E1 owns the authored short
 descriptions** — `--short-file` takes its `{tool: description}` output and REPLACES the
-projection (refused with exit 2 if the file is unreadable or names a tool that is not live), so
-this experiment re-runs unchanged when E1 lands.
+projection **for the doors it names** (the rest keep the projection's cut, and `--check` prints
+how many that is), refused with exit 2 if the file is unreadable or names a tool that is not live,
+so this experiment re-runs unchanged when E1 lands.
 
 ⛔ This eval does **not** change the surface, add a tool, or add a resource. Its output is a
 defect list for descriptions — the AX artifact `#9675` asks for.
