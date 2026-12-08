@@ -6461,6 +6461,19 @@ class TestBackupEndpoints:
         assert any(ref.group(0) in line and "AKIAIOSFODNN7EXAMPLE" in line
                    for line in logged), logged
 
+        # The same class, the other shape: a REJECTED INPUT VALUE. The public
+        # registration route answered `detail=str(ValidationError)`, which
+        # pydantic v2 renders WITH the submitted value — on that route, the
+        # password itself. (The route needs no auth, so this class's client
+        # serves it; the marker still names the fields it rejected.)
+        r = pro_client.post("/v1/register",
+                            json={"email": "not-an-email",
+                                  "password": "hunter2"})
+        assert r.status_code == 422, r.text
+        for marker in ("hunter2", "not-an-email"):
+            assert marker not in r.text, r.text
+        assert "password" in r.text and "email" in r.text, r.text
+
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""
         r = pro_client.post(

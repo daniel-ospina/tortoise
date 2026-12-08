@@ -20102,8 +20102,22 @@ async def register_user(request: Request, response: Response):
     await _check_turnstile(request, body if isinstance(body, dict) else {})
     try:
         reg = RegisterRequest.model_validate(body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=str(e))  # noqa: B904
+    except ValidationError as exc:
+        # ⛔ NEVER echo str(ValidationError) (#15356): pydantic v2 renders the
+        # REJECTED INPUT VALUE into its message, and on this public route the
+        # rejected field is the password the caller just submitted. Name the
+        # fields and the rule; never the value.
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_REGISTER_BODY",
+                "message": (f"the registration body is not valid "
+                            f"({', '.join(fields) or 'body'}) — email must be "
+                            "a valid address and password must be 8-128 "
+                            "characters"),
+            }) from None
 
     email = reg.email
     password = reg.password  # noqa: F841 — validated, not stored (Supabase handles auth)
@@ -40042,7 +40056,19 @@ async def import_org(org_id: str, request: Request,
                 await _quarantine_import(
                     request, org_id, user, sha256=sha, reason=str(e)
                 )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356: `RuntimeError` here is a generic builtin raised by the
+                # swap machinery, not one of our contract types, and the message
+                # is a server-side fault the customer cannot act on — log it,
+                # never echo it.
+                ref = _error_ref()
+                _logger.error(
+                    "import swap failure: team=%s ref=%s error=%s",
+                    org_id, ref, e)
+                raise HTTPException(
+                    status_code=503,
+                    detail=(f"Import failed ({ref}) — the server could not "
+                            "complete the swap; quote the reference if you "
+                            "report this.")) from None
 
             # Rebuild indexes on the swapped graph (best-effort — a rebuild
             # failure must not fail an already-durable import).
@@ -40146,7 +40172,20 @@ async def import_org(org_id: str, request: Request,
                         "(double-write failure — already-fast-path may fire "
                         "with vocab not live): %s", org_id, ex,
                     )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356: both caught types are generic builtins — an `OSError`
+                # message routinely carries an absolute path (`[Errno 28] No
+                # space left on device: '/var/tmp/…'`), and this arm's
+                # `RuntimeError` is a registry/query/tempdir fault, not one of
+                # our contract types — so the detail is logged, never echoed.
+                ref = _error_ref()
+                _logger.error(
+                    "import pack-apply failure: team=%s ref=%s error=%s",
+                    org_id, ref, e)
+                raise HTTPException(
+                    status_code=503,
+                    detail=(f"Import failed ({ref}) — the server could not "
+                            "apply the pack; quote the reference if you "
+                            "report this.")) from None
             # Idempotency ledger stamp — best-effort; a crash between the swap
             # and this stamp is the documented double-import convergence case
             # (#1230: idempotency is convergence, not strict-once). Runs only
