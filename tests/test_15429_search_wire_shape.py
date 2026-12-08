@@ -188,13 +188,17 @@ def test_the_diary_read_serves_no_vector(door, monkeypatch):
 #: ⛔ A translation is exactly the shape this carve-out must not turn into a hiding
 #: place. That risk is specific to the `scope` entry: the two `tag` rows have other
 #: readers (`test_11609_read_containers.py` measures `offset` applying to the served
-#: page and `include_retracted` surfacing tombstones), but `scope`'s translation is
-#: read nowhere else — so it is measured at the arm by
+#: page and `include_retracted` surfacing tombstones), but no other case reads the
+#: KWARGS an omitted `scope` produces — `scope`'s translation is measured at the
+#: arm by
 #: `test_14033_state_cue_gap.py::test_the_omitted_scope_translates_to_the_live_population`
-#: (the DEFAULT, which no other case reads — before it existed, `ended_scope=(scope_word
-#: != SCOPE_ALL)` left 315 tests green: #15582), `::test_history_reaches_the_ended_population`
+#: (the DEFAULT, which no other case reads at that grain — before it existed,
+#: `ended_scope=(scope_word != SCOPE_ALL)` left 315 tests green: #15582), `::test_history_reaches_the_ended_population`
 #: and `::test_all_includes_both` — all three drive the real method and read the
-#: kwargs the arm receives.
+#: kwargs the arm receives. (`test_13036_capstone_v2.py::TestSearchReturnsSeededClaim`
+#: grades the default's EFFECT indirectly and does red under that mutant; it cannot
+#: see a fold spelling such as `"   "` or `" CURRENT "` at all, which is the grain
+#: this file's exemption actually turns on.)
 IN_METHOD_APPLICATION = {
     ("tag", "offset"), ("tag", "include_retracted"), ("hybrid", "scope"),
 }

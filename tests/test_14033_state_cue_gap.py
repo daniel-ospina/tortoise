@@ -2775,10 +2775,14 @@ def test_the_omitted_scope_translates_to_the_live_population():
     FORWARDS (a `scope=` kwarg); `test_history_reaches_the_ended_population` and
     `test_all_includes_both` pin the two NAMED words at the arm. Nothing read the
     kwargs an OMITTED word produces, so a translation that handed the default to
-    the ended population — `ended_scope=(scope_word != SCOPE_ALL)` — left the
-    whole suite green while every default hybrid search served ended rows. That
-    is a wrong answer presented as a true one, so it is pinned here rather than
-    argued in a comment: the carve-out in
+    the ended population — `ended_scope=(scope_word != SCOPE_ALL)` — left all 315
+    tests in this file's neighbourhood green while every default hybrid search
+    served ended rows. The EFFECT had one indirect grader
+    (`test_13036_capstone_v2.py::TestSearchReturnsSeededClaim` reds 2 rows under
+    that mutant, measured), but a translation that still serves the live row — the
+    `""`/`"   "`/`" CURRENT "` folds narrowing or breaking — reds nothing there, and
+    no test read the kwargs at all. That is a wrong answer presented as a true
+    one, so it is pinned here rather than argued in a comment: the carve-out in
     `test_15429_search_wire_shape.py::IN_METHOD_APPLICATION` exempts `scope` from
     the forwarding probe on the strength of this file measuring its translation.
 
