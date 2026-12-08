@@ -157,19 +157,29 @@ jobs:
     # default, and a wedged publish held `build-and-publish` — an emitter in
     # `docs/ci/required-contexts.json` — for six hours with no diagnosis.
     #
-    # ⛔ WHAT A BOUND KILL DOES *NOT* DO, measured in this very job: run
-    # 47933367618 on runner `pi-runner-c5-x64-4` ran 2026-12-07T22:28:39Z →
-    # 2026-12-08T04:33:39Z = 365 min against the then-default 360 and the job
-    # ended `cancelled` — NOT `timed out` — with the `Build and publish` step left
-    # `conclusion: null` / `status: in_progress` and every `Post …` step
-    # `started_at: null`. So a bound kill runs no further step and emits no step
-    # summary: it produces the SAME null fingerprint as a runner eviction. What it
-    # does leave is durable and is the reason 40 is still worth declaring — the
-    # check-run annotation `The job has exceeded the maximum execution time of
-    # 6h0m0s`, which is readable after the logs are gone
-    # (`GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations`). At 40 the
-    # same annotation names 40m, hours sooner. `docs/ops/ci-wall-clock.md` §5 is
-    # where the next reader is sent for how to read a bound kill.
+    # ⛔ WHAT A BOUND KILL LOOKS LIKE, measured in this very job: run 47933367618
+    # on runner `pi-runner-c5-x64-4` ran 2026-12-07T22:28:39Z →
+    # 2026-12-08T04:33:39Z = 365 min against the then-default 360. The job ended
+    # `cancelled` — NOT `timed out` — with the `Build and publish` step left
+    # `conclusion: null` / `status: in_progress`, and in that run every remaining
+    # step was `started_at: null` (it had no `always()` step to run, so this run
+    # observes nothing about whether one would have). ⛔ Do NOT turn that into the
+    # absolute "a bound kill runs no further step":
+    # `release-artifact-canary.yml` records the opposite reading of the docs — the
+    # server RE-EVALUATES the `if` conditions of unfinished steps on cancellation,
+    # so an `always()` step DOES get a chance inside the ~5 min grace window. The
+    # step below may therefore emit its block for a bound kill; that is why the
+    # block tells the reader to read `job.status` first instead of assuming the
+    # block means a healthy terminal state.
+    #
+    # What the bound is unambiguously good for: the durable artifact of a bound
+    # kill is the check-run annotation
+    # (`GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations`), which is
+    # readable after the logs expire and names the bound — measured on the run
+    # above as `The job has exceeded the maximum execution time of 6h0m0s`. At 40
+    # the same annotation names the 40m bound, hours sooner.
+    # `docs/ops/ci-wall-clock.md` §5 is where the next reader is sent for how to
+    # read a bound kill.
     timeout-minutes: 40
     # Hard gate (intentional): a publish path never ships unverified — the
     # selfhost image smoke must pass before push. Unlike deploy-hosted (which
@@ -255,21 +265,31 @@ jobs:
       # would make it non-fatal, and a killed build must still fail (it must just
       # say why) — the #15589 constraint.
       #
-      # ⛔ WHAT THIS CANNOT SEE, said plainly rather than implied. There are TWO
-      # measured causes of the `conclusion: null` fingerprint, and this step runs
-      # for NEITHER of them, because both stop the job before another step starts:
-      #   1. runner EVICTION — run 48098660982, 86 s into a 13–20 min build;
-      #   2. the BOUND firing — run 47933367618, 365 min against the 360 default.
-      # They remain distinguishable WITHOUT this step, which is why the
-      # discriminator is named here and in the emitted text: a bound kill reports
-      # the JOB `cancelled` with a duration at the bound (+ a ~5 min grace) and a
-      # check-run annotation `The job has exceeded the maximum execution time of
-      # Nm`; an eviction ends far short of the bound with no such annotation. The
-      # jobs payload carries `runner_name` in both cases, and the annotations
-      # endpoint outlives the logs, so the runner IS attributable afterwards — it
-      # just is not attributable from a summary that was never uploaded. What this
-      # step adds is the case that DOES leave a step behind (a failed build, push
-      # or login) and a named runner on the way through.
+      # ⛔ WHAT THIS IS UP AGAINST, measured — and the finding that reframes the
+      # issue. FOUR `build-and-publish` jobs on 2026-12-07/08 left the build step
+      # at `conclusion: null`. THREE carry a check-run annotation naming the cause,
+      # and those annotations are STILL READABLE after the logs expired:
+      #   48098660982  pi-runner-c5-x64-4   86 s     No space left on device,
+      #                                              '/opt/gh-runner-x64-4/_diag/…'
+      #   48042615977  pi-runner-c2-x64-1   5m24s   No space left on device,
+      #                                              '/opt/gh-runner-x64/_diag/…'
+      #   47969483748  pi-runner-c5-x64-4   12 min  runner lost communication
+      #   47933367618  pi-runner-c5-x64-4   365 min the maximum execution time
+      #                                              of 6h0m0s was exceeded
+      # So the dominant measured cause was RUNNER DISK EXHAUSTION, twice on two
+      # hosts — and in both cases the runner filled its OWN `_diag` log, which is
+      # why those jobs cannot record their own death. The durable surface is the
+      # ANNOTATIONS endpoint, not the job log; that is what the emitted block now
+      # tells the next reader, and it is why the block's first instruction is
+      # "read `job.status` first".
+      #
+      # Whether THIS step runs for such a kill is not settled by those four runs:
+      # none of them had an `always()` step to run, and
+      # `release-artifact-canary.yml` records that the docs have the server
+      # re-evaluate unfinished steps' `if:` conditions on cancellation (so an
+      # `always()` step can run inside the ~5 min grace). It is therefore written
+      # to be CORRECT IN BOTH DIRECTIONS: if it runs, the block is the record; if
+      # it does not, its closing paragraph says where the record actually is.
       - name: Attribute the build — runner, outcome, and what a null step means (#15589)
         if: always()
         env:
@@ -299,7 +319,7 @@ jobs:
           fi
           {
             printf '### Self-host publish — build attribution (#15589)\n\n'
-            printf '⛔ READING THIS BLOCK MEANS THE BUILD STEP REACHED A TERMINAL STATE. The #15589 fingerprint — `Build and publish` at `conclusion: null` — leaves NO block like this one, because neither of its measured causes lets another step run: a runner EVICTION (run 48098660982: killed 86 s into a 13–20 min build), or the bound itself firing (run 47933367618: 365 min against the then-360 default, job reported `cancelled`). Both are attributable after the fact WITHOUT a summary — the closing paragraph says how.\n\n'
+            printf '⛔ READ THE `job.status` ROW FIRST. This block is written on every terminal state, including a run killed at its bound that still got the ~5 min cancellation grace — so a block can exist for a RED job. If instead this job died WITHOUT writing one, the record is the check-run annotations (last paragraph), not the job log: the log is gone within ~2 h.\n\n'
             printf '| fact | value |\n'
             printf '|---|---|\n'
             printf '| job status (job.status) | `%s` |\n' "$status"
@@ -308,21 +328,32 @@ jobs:
             printf '| ref | `%s` |\n' "$ref"
             printf '| run | `%s` attempt `%s` |\n\n' "$run_id" "$attempt"
             printf 'Measured norm for this job: 13.6–20.0 min (17 successful runs, 2026-12-06 → 2026-12-08, p50 15.7; the bound on this job is 2x that worst case).\n\n'
-            printf 'How to read THIS row when the job is red:\n\n'
-            printf -- '- **job status `failure`** — a step failed, and its own log is the evidence; the runner named above is where it ran. That log lives ~2 h, so capture it now.\n'
-            printf -- '- **job status `cancelled`, elapsed WELL SHORT of the bound** — cancelled out of band. This workflow is `cancel-in-progress: false`, so it was not this workflow fighting itself.\n'
-            printf -- '- **job status `cancelled`, elapsed AT the bound (+ a ~5 min grace)** — the bound fired. A bound kill normally leaves no block at all, so check the job duration before filing this as a supersede.\n'
-            printf '\n⛔ IF YOU ARE LOOKING AT A RUN WITH **NO** BLOCK LIKE THIS ONE — the `Build and publish` step reads `conclusion: null` and every step after it is `pending`. That is the #15589 signature: the step was CUT OFF, not slow. Two measured causes, and the clock is the discriminator:\n\n'
-            printf -- '- killed **far short of the bound** (86 s measured) — a runner eviction, or an OOM of the buildx step on that runner. The job log will not say, and after ~2 h it no longer exists; read the log of the runner instead.\n'
-            printf -- '- killed **at the bound** (365 min measured against a 360 default) — the `timeout-minutes` on this job fired. GitHub reports that as `cancelled`, NOT `timed out`, and leaves exactly the same null fingerprint.\n'
-            printf '\nEither way the runner stays attributable from the API, and these two surfaces outlive the logs: the jobs payload (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs` — `runner_name`, `started_at`, `completed_at`, and the step list that stops mid-step) and, for a bound kill, the check-run annotations (`GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations` — `The job has exceeded the maximum execution time of 40m`).\n\n'
+            printf '### Every measured occurrence of the #15589 fingerprint\n\n'
+            printf 'Four `build-and-publish` jobs on 2026-12-07/08 left the build step at `conclusion: null`. Three carry a check-run annotation naming the cause, and those annotations are STILL READABLE after the logs expired:\n\n'
+            printf '| run | runner | killed after | annotation (durable) |\n'
+            printf '|---|---|---|---|\n'
+            printf '| 48098660982 | pi-runner-c5-x64-4 | 86 s | `No space left on device`, `/opt/gh-runner-x64-4/_diag/…` |\n'
+            printf '| 48042615977 | pi-runner-c2-x64-1 | 5m24s | `No space left on device`, `/opt/gh-runner-x64/_diag/…` |\n'
+            printf '| 47969483748 | pi-runner-c5-x64-4 | 12 min | runner lost communication with the server |\n'
+            printf '| 47933367618 | pi-runner-c5-x64-4 | 365 min | maximum execution time of 6h0m0s exceeded |\n\n'
+            printf 'So the dominant measured cause is RUNNER DISK EXHAUSTION on `/opt/gh-runner-x64*`, twice on two hosts — not a slow build, and not this workflow. In both cases the runner filled its own `_diag` log, which is exactly why those jobs cannot record their own death.\n\n'
+            printf '### How to read THIS row when the job is red\n\n'
+            printf -- '- **`failure`** — a step failed; its own log is the evidence and the runner above is where it ran. That log lives ~2 h, so capture it now.\n'
+            printf -- '- **`cancelled`, elapsed AT the bound (+ ~5 min grace)** — the bound fired. The check-run annotation names it.\n'
+            printf -- '- **`cancelled`, elapsed WELL SHORT of the bound** — cancelled out of band. This workflow is `cancel-in-progress: false`, so it was not this workflow fighting itself.\n'
+            printf '\n⛔ IF THERE IS NO BLOCK AT ALL (the kill ran no further step). Read these TWO surfaces in this order — both outlive the logs:\n\n'
+            printf '1. `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations` — names the cause outright (`No space left on device`, `lost communication with the server`, `maximum execution time of 40m0s exceeded`). This is the discriminator, and unlike the clock it separates disk from network from the bound.\n'
+            printf '2. `GET /repos/{owner}/{repo}/actions/runs/{id}/jobs` — `runner_name`, `started_at`, `completed_at`, and the step list that stops mid-step.\n\n'
             printf 'This block is written while the run is live on purpose: the logs of this job are `BlobNotFound` within ~2 h (#15589).\n'
-          } >> "$summary" || true
-          # ⛔ `|| true` is load-bearing, not decoration: an unopenable or full
-          # "$summary" (a missing dir, ENOSPC) gives this block a NON-ZERO exit
-          # status, and as the last command of the step that would red
-          # `build-and-publish` — a publish, on nothing but a write failure. The
-          # step reports and never gates, so it must exit 0 even then.
+          } >> "$summary" || printf '::warning title=step summary write FAILED::the summary could not be written (%s) — this job still reports its outcome through the run, but the attribution block is missing from it.\n' "$summary" >&2 || true
+          # ⛔ BOTH `|| …` guards are load-bearing, and the second one is not
+          # decoration: (a) an unopenable or full "$summary" (a missing dir,
+          # ENOSPC — the measured cause of two of this job's kills) gives the block
+          # a NON-ZERO exit status, and as the last command of the step that would
+          # red `build-and-publish` on a write failure alone; (b) swallowing that
+          # silently would make the reporter's own failure invisible, which is the
+          # defect class #15589 is about. So a failed write warns, and still exits
+          # 0. The step reports and never gates.
   smoke:
     needs: build-and-publish
     # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job
