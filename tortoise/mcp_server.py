@@ -8293,7 +8293,7 @@ def _row_section_envelope(result: Any) -> Any:
 
 
 def _with_scope_note(payload: Any, note: str) -> Any:
-    """Add the ONE-LINE `scope` notice to whichever shape the arm returned (#15563).
+    """Add the ONE-LINE `scope` notice to the shape the arm returned (#15563).
 
     ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
     `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
@@ -8303,21 +8303,23 @@ def _with_scope_note(payload: Any, note: str) -> Any:
     end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
     absent from the surface it was written for.
 
-    Both shapes get the SAME key so a caller does not have to know which arm it hit:
+    ⛔ SO THE MAPPING BRANCH IS GONE (#15583 review, P2 — measured): every call site is
+    gated on the arm applying `scope`, and the ONE arm that does (`hybrid`) calls
+    `_tortoise_fts_query`, which returns rows — so a successful payload is ALWAYS a
+    ``ToolResult``, and a ``dict`` here is always a refusal (returned untouched).
+    Keeping `{**payload, "scopeNote": note}` alive as a second branch would be a path
+    no call can reach, which is exactly what a reader would take as evidence that some
+    arm still answers a mapping.
 
-    * a MAPPING → the key beside its own fields (untouched otherwise);
-    * a ``ToolResult`` → the key in ``structured_content``, next to the ``result``
-      rows ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows'
-      JSON and stays a LIST: making it an object to carry a notice would change the
-      wire shape of every search reply, which is the kind of collateral a notice does
-      not get to cause.
+    The note rides ``structured_content``, next to the ``result`` rows
+    ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows' JSON and
+    stays a LIST: making it an object to carry a notice would change the wire shape of
+    every search reply, which is the kind of collateral a notice does not get to cause.
 
     A refusal (``_SafeError``) is returned untouched — it already carries the reason.
     """
     if isinstance(payload, dict):
-        if "error" in payload:
-            return payload
-        return {**payload, "scopeNote": note}
+        return payload
     structured = getattr(payload, "structured_content", None)
     if isinstance(structured, dict) and "error" not in structured:
         return payload.model_copy(
@@ -8560,6 +8562,13 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # there costs a second round trip where the arm's sentence names the mode. Read
     # from the SDK's table, never a literal, so the two cannot drift.
     #
+    # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured).
+    # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle
+    # (`event`/`operator`/`source` — `tortoise/ended.py`), and the router gates on the
+    # same table. Firing this sentence for `entity_type='event'` therefore prescribes
+    # "keep `scope='history'`, omit `query`" — a call that arm REFUSES — which is the
+    # two-hop repair this sentence exists to remove. The table is READ, not re-typed.
+    #
     # ⛔ THE LOOKUP IS TYPED BEFORE IT NORMALISES (#15563 review, P2 — measured).
     # `(mode or "hybrid").strip().lower()` is the SDK's own expression and there it runs
     # INSIDE `_safe`, which converts a truthy non-str `mode` into an error payload; the
@@ -8575,9 +8584,18 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     _mode_or_default = mode or "hybrid"
     _arm_mode = (_mode_or_default.strip().lower()
                  if isinstance(_mode_or_default, str) else None)
-    _scope_applies = _arm_mode is not None and "scope" in (
-        TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(_arm_mode, frozenset()))
-    if _scope_applies and _scope_word == SCOPE_HISTORY and query is not None:
+    if _arm_mode is None:
+        _scope_applies = False
+    else:
+        _scope_applies = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(
+            _arm_mode, frozenset())
+    # The families `enumerate_ended`, the state router and `scope='history'` all serve —
+    # one table (`tortoise/ended.FAMILIES`), read here so a sentence cannot prescribe a
+    # value the read refuses on this `entity_type` (#15583 review, P2 — measured).
+    from tortoise.ended import FAMILIES as _ENDED_FAMILIES
+    _history_served = entity_type in _ENDED_FAMILIES
+    if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
+            and query is not None):
         return _SafeError({"error": history_with_query_refusal()})
     # ⛔ ARM-GATED LIKE ITS SIBLING ABOVE (#15563 review, P2 — measured). Without
     # `_scope_applies`, `mode='sessions'` + `include_retracted=True` + a CONFLICTING
@@ -8688,12 +8706,18 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the live graph was named while the read carried the ended rows too. A wrong cause
     # is worse than no note — and here the caller's read was never live-only, so there
     # is no silence to close either.
+    # ⛔ AND ONLY FOR A FAMILY `scope='history'` SERVES (#15583 review, P2 — measured):
+    # both notes name that value as one of the two ways out, and `enumerate_ended`
+    # refuses a family with no lifecycle, so for `entity_type='event'` the note would
+    # prescribe a call the read rejects. There is no silence to close on that path
+    # either — the population does not exist for the family, so the relevance read is
+    # the only answer and the router's own `missed_route` report says so.
     # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
     # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
     # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and
     # serve the ended rows — and an un-normalised lookup here dropped the note, which
     # is condition 1's silence for a spelling the SDK accepts.
-    if (_scope_applies and query and not include_retracted
+    if (_scope_applies and _history_served and query and not include_retracted
             and _scope_word == SCOPE_CURRENT):
         from tortoise.state_intent import ENDED, detect_state_question
         if detect_state_question(query).population == ENDED:

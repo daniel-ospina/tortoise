@@ -32202,8 +32202,10 @@ class TortoiseSDK:
           None (default) — the read an existing caller already gets, including the
               state router: a history-shaped question ("what ended") is answered
               from the ended population (#13557/#13558).
-          current — the LIVE graph, and NO routing. Naming the word is how a caller
-              forces a live read; it is the one spelling that suppresses the router.
+          current — the LIVE graph, and no routing of the ENDED population. Naming
+              the word is how a caller forces a live read; it is the one spelling
+              that suppresses the ended route (the LIVE commitment population still
+              routes — it is live, and `main` served it for both spellings).
               It is also the schema's advertised ``default``, so it is SERVED on
               every arm: an arm that does not apply ``scope`` already answers the
               live graph, and refusing the word a client materialises from the
@@ -32219,14 +32221,25 @@ class TortoiseSDK:
         An unknown value is refused with all three parts (#10183 Rule 2), and the
         sentence is shared with the MCP door so the two cannot disagree.
         ``include_retracted=True`` is the DEPRECATED spelling of ``scope='all'`` for
-        a deprecation window; naming a different scope beside it is refused rather
-        than silently resolved to one of the two.
+        a deprecation window; naming a DIFFERENT population beside it is refused
+        rather than silently resolved to one of the two. ⛔ The advertised default is
+        not "different": ``include_retracted=True`` beside ``scope='current'`` — the
+        pair every client that materialises the schema's ``default`` sends — resolves
+        to ``all``, exactly as ``main`` did (#15563 review, P1).
 
-        ⛔ A call that OMITS ``scope`` and carries a history-shaped query may also be
-        handed a ``scopeNote`` in the reply (the MCP door adds it): one line naming
-        ``scope='all'`` for a text search and ``scope='history'`` for the enumeration.
-        It is added ONLY on the arm that applies ``scope`` — on the others nothing was
-        routed, and its own prescription would be refused there. It is a NOTICE, never
+        ⛔ A call carrying a history-shaped query may also be handed a
+        ``scopeNote`` in the reply (the MCP door adds it), and the LINE DIFFERS by
+        spelling (#15563/#15583 review, P1): an OMITTED ``scope`` gets
+        :data:`state_intent.SCOPE_OMITTED_LINE`, an EXPLICIT ``scope='current'`` gets
+        :data:`state_intent.SCOPE_CURRENT_LINE` — because naming the word suppresses
+        the ended route, so it must say so rather than claim the word was not given.
+        Either line names ``scope='all'`` for a text search and ``scope='history'``
+        for the enumeration.
+        It is added ONLY on the arm that applies ``scope``, ONLY for a family
+        ``scope='history'`` serves, and NOT beside ``include_retracted`` (which
+        already resolves to ``all``, so both lines would describe a read the caller
+        does not have) — on any of those paths there is no silence to close, and the
+        prescription would be refused there. It is a NOTICE, never
         a report that the read was routed — branch on the rows, and on the hosted
         route's ``state_question`` where it exists.
 
@@ -32320,8 +32333,15 @@ class TortoiseSDK:
         # remedy (`scope='all'`) is refused on those arms too, making a TWO-hop repair
         # where `main` gave one. There the arm guard below speaks instead, and it names
         # the mode.
+        # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured):
+        # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle,
+        # so for `entity_type='event'` this sentence's remedy ("keep `scope='history'`,
+        # omit `query`") is a call the arm rejects. There the family refusal below is
+        # the one-hop answer; here it must not be pre-empted.
+        from .ended import FAMILIES as _ENDED_FAMILIES
         if (scope_word == SCOPE_HISTORY and query is not None
-                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+                and entity_type in _ENDED_FAMILIES):
             raise ValueError(history_with_query_refusal())
         # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
         # schema help says so (owner decision 2026-12-07, condition 2). It stays
@@ -47882,6 +47902,15 @@ class TortoiseSDK:
         # which is what the served help advertises. `None` (the caller never named a
         # word) keeps today's behaviour, router included. This is a read-path
         # internal, not a caller-facing knob.
+        #
+        # ⛔ IT SUPPRESSES THE *ENDED* POPULATION ONLY (#15583 review, P1 — measured).
+        # The router serves TWO populations and only one of them is not "the live
+        # graph": `COMMITMENTS` is `enumerate_live_commitments`, i.e. LIVE rows. Gating
+        # the whole router here meant the ONE spelling every client that materialises
+        # the served `default: "current"` sends lost the commitment population — and
+        # got relevance rows instead, with nothing said (the door's notice covers the
+        # ended route only). `main` served it for both spellings, and the served help
+        # says the word stops a HISTORY-shaped question being routed, not a live one.
         suppress_state_route: bool = False,
         # #13302: the ENDED SCOPE — the read whose QUESTION is "what ended, and
         # how?". Default False = the current-picture read it has always been, WITH
@@ -48544,8 +48573,12 @@ class TortoiseSDK:
             _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
+        # ⛔ `suppress_state_route` IS NOT ON THIS GATE (#15583 review, P1 — measured).
+        # It used to be, which suppressed the COMMITMENTS arm as well — a LIVE
+        # population — so an explicit `scope='current'` (the served schema's advertised
+        # default) answered a commitment question with relevance rows and said nothing.
+        # The flag now gates the ENDED arm alone, below.
         if (query is not None and not ended_scope and not include_terminal
-                and not suppress_state_route
                 and not [k for k in _retrieval_knobs() if k != "query"]):
             from .state_intent import (
                 COMMITMENTS,
@@ -48557,7 +48590,16 @@ class TortoiseSDK:
                 state_cue,
             )
             _state_q = detect_state_question(query)
-            if _state_q.population == ENDED:
+            # ⛔ A SUPPRESSED ENDED QUESTION IS NOT A "MISSED ROUTE" (#15583 review, P1 —
+            # measured): the caller named `scope='current'`, so the ended population was
+            # not served BY THEIR CHOICE, and the `missed_route` sentence below ("a
+            # strong ENDING cue was seen … but no state-question shape applied") would
+            # name a cause that is not the reason. Nothing is reported on that path: the
+            # door's `SCOPE_CURRENT_LINE` is what tells this caller, and it names the
+            # read they forced.
+            _ended_suppressed = (_state_q.population == ENDED
+                                 and suppress_state_route)
+            if _state_q.population == ENDED and not _ended_suppressed:
                 # The ended population exists for the families with a lifecycle
                 # (an Event has none — design §8). For any other family the
                 # question keeps the relevance read rather than being answered
@@ -48611,7 +48653,7 @@ class TortoiseSDK:
                     # default `point` is what a customer's commitment question gets).
                     _state_question_out["state_question"] = missed_route_payload(
                         _state_q.cue or "", "family", COMMITMENTS)
-            elif _state_question_out is not None:
+            elif _state_question_out is not None and not _ended_suppressed:
                 # #14033: NO shape applied. The relevance read below answers, and
                 # that answer is silent about the fact that the caller's state cue
                 # was seen and declined — so an empty or unrelated page reads as
@@ -48633,7 +48675,15 @@ class TortoiseSDK:
             # caller's special words is not a read surface.
             if _scope_from_question is not None:
                 _refused_ended = [k for k in _refused_ended if k != "query"]
-            if _refused_ended:
+            # ⛔ A FAMILY THE ENDED READ DOES NOT SERVE IS REFUSED BY THE READ ITSELF
+            # (#15583 review, P2 — measured). `enumerate_ended` raises for
+            # `event`/`operator`/`source` and NAMES the families it does answer, which is
+            # the one-hop repair. Refusing here instead names this internal parameter,
+            # and for an explicit `scope='history'` it would prescribe "omit query" — a
+            # call the read then rejects for the family anyway. Falling through is not a
+            # silent drop: the arm below raises.
+            from .ended import FAMILIES as _ENDED_FAMILIES
+            if _refused_ended and entity_type in _ENDED_FAMILIES:
                 raise ValueError(
                     f"ended_scope is a STATE enumeration, not a relevance read, "
                     f"so it cannot apply {', '.join(_refused_ended)}. It answers "

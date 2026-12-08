@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -107,7 +108,13 @@ _ALTERNATIVES = re.compile(r"\b[\w`][\w`-]*(?:\s*\|\s*[\w`][\w`-]*)+")
 #: one sentence is an enumeration; a SINGLE pair is prose in this corpus — the one shipped
 #: instance is `… unique corpus_name (default = directory basename) …` in
 #: `tortoise_index_sources_from_directory`, which is a parenthetical, not a value set.
-_ENUMERATION = re.compile(r"\b[\w`][\w`.-]*(?:\s+\([^)]*\))?\s*=\s")
+#:
+#: ⛔ `.` IS NOT A NAME CHARACTER HERE EITHER (#15583 review, P2 — measured). The same
+#: class that made `_ALTERNATIVES` quadratic lives in this pattern: on `'a.'*20_000` it
+#: took 19.6 s, because every `.` re-opens a name start that then has to backtrack to
+#: fail on `=`. No shipped enumeration name contains a dot (checked against the whole
+#: corpus), so dropping it costs nothing.
+_ENUMERATION = re.compile(r"\b[\w`][\w`-]*(?:\s+\([^)]*\))?\s*=\s")
 
 
 def _carries_a_dispatch_value(sentence: str) -> bool:
@@ -353,6 +360,14 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
         bad.append(f"the alternative-list match swallowed the sentence's final period: "
                    f"{None if _alt is None else _alt.group(0)!r} — `.` must not be a "
                    f"name character")
+    # ⛔ AND THE ENUMERATION PATTERN IS BOUNDED TOO (#15583 review, P2 — measured): the
+    # same `.`-in-a-name-class shape made it quadratic (19.6 s on `'a.'*20_000`). A
+    # dotted run is the pathological input; it must complete in milliseconds.
+    _t0 = time.monotonic()
+    _ENUMERATION.search("a." * 20_000)
+    if time.monotonic() - _t0 > 0.5:
+        bad.append(f"_ENUMERATION is quadratic on a dotted run "
+                   f"({time.monotonic() - _t0:.1f} s) — `.` must not be a name character")
     if "full_text = exact" not in shorten("Lead. mode: hybrid = ranked; full_text = exact. Trailing prose."):
         bad.append("shorten() cut a `name = what it does` enumeration — the variant is a ruin")
     # ⛔ THE ABBREVIATION GUARD IS A LOOKBEHIND ON THE FINAL DOT (#15563 review, P2 —

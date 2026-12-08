@@ -2842,44 +2842,48 @@ def test_an_explicit_current_does_not_route(monkeypatch):
     read still received ended rows — silently, while the help said "the live graph".
     The SDK now suppresses the router for an EXPLICIT word only.
 
-    ⛔ AND THE ASSERTION IS ON THE ROUTER, NOT ON THE KWARG (#15563 review, P2). The
-    first cut of THIS test asserted the forwarded `suppress_state_route` flag — but
-    the gate that consumes it lives one layer BELOW the stub the test installs, so
-    deleting `and not suppress_state_route` from that gate left both halves green.
-    The counter below sits on the recogniser the gate calls, so it reddens exactly
-    when the gate stops honouring the flag.
+    ⛔ AND THE ASSERTION IS ON WHICH POPULATION IS SERVED, NOT ON THE KWARG (#15563
+    review, P2, then #15583 review, P1). The first cut of THIS test asserted the
+    forwarded `suppress_state_route` flag — but the gate that consumes it lives one
+    layer BELOW the stub the test installs, so deleting the gate's condition left both
+    halves green. The second cut counted calls to the RECOGNISER; that read red now
+    that the flag gates the ENDED arm alone (the LIVE commitments population must still
+    route — see `test_an_explicit_current_suppresses_the_ended_population_only`), so
+    the sink below is the assertion: what the router REPORTED is what it served.
     """
     from tortoise import state_intent
     from tortoise.sdk import TortoiseSDK
-    from tortoise.state_intent import StateQuestion
+    from tortoise.state_intent import ENDED, StateQuestion
 
     seen: list[str] = []
-    # A population of `None` keeps the relevance read, so the counter measures ONLY
-    # whether the gate was ENTERED — which is the whole question here.
     monkeypatch.setattr(state_intent, "detect_state_question",
-                        lambda q: seen.append(q) or StateQuestion(None, None))
+                        lambda q: seen.append(q) or StateQuestion(ENDED, None, "ended"))
 
     sdk = TortoiseSDK.__new__(TortoiseSDK)
     question = "has anything we relied on been withdrawn"
 
-    def _routed(suppress: bool) -> list[str]:
-        seen.clear()
-        # No graph here — the recogniser call happens before any read, which is all
+    def _report(suppress: bool) -> dict | None:
+        sink: dict = {}
+        # No graph here — the routing DECISION happens before any read, which is all
         # this test measures, so a downstream failure is expected and irrelevant.
         with contextlib.suppress(Exception):
             sdk._tortoise_fts_query(query=question, entity_type="point",
-                                    suppress_state_route=suppress)
-        return list(seen)
+                                    suppress_state_route=suppress,
+                                    _state_question_out=sink)
+        return sink.get("state_question")
 
-    # The pairing is the falsifier: the SECOND call proves the counter can see the
-    # gate at all, so an empty list for the first call means the gate was SKIPPED.
-    assert _routed(False) == [question], (
-        "an OMITTED `scope` did not reach the state router at all, so this test's "
-        "second half cannot speak for the first")
-    assert _routed(True) == [], (
-        "an explicit `scope='current'` still reached the state router, so the served "
-        "help's 'the live graph, and NO routing' is false for the caller who named "
-        "the word")
+    # The pairing is the falsifier: the first call proves the route is wired at all, so
+    # a `None` for the second means it was SUPPRESSED rather than never built.
+    served = _report(False)
+    assert served and served.get("routed") is True, (
+        f"an OMITTED `scope` no longer routes the ended population at all, so this "
+        f"test's second half cannot speak for the first: {served!r}")
+    assert _report(True) is None, (
+        "an explicit `scope='current'` still served the ended population, so the "
+        "served help's 'the live graph' is false for the caller who named the word")
+    assert seen == [question, question], (
+        f"the recogniser was consulted {len(seen)} time(s) for two calls — the flag "
+        f"must choose which POPULATION is served, not whether the question is read")
 
 
 def test_the_scope_refusals_are_the_sdks_own_and_fire_before_the_arm(monkeypatch):
@@ -3479,6 +3483,129 @@ def test_the_conflict_guard_does_not_pre_empt_the_arms_sentence(monkeypatch):
         f"the arm's sentence does not name the mode the caller passed: {refused.value}")
     assert "conflicting populations" not in str(refused.value), (
         f"the scope-level conflict sentence pre-empted the arm's: {refused.value}")
+
+
+def test_an_explicit_current_suppresses_the_ended_population_only(monkeypatch):
+    """`current` is `the live graph` — and the COMMITMENTS population IS live.
+
+    ⛔ `#15583` review, P1, measured: `suppress_state_route` sat on the router's OUTER
+    gate, so an explicit `scope='current'` (the served schema's advertised `default`)
+    also suppressed the COMMITMENTS arm — `enumerate_live_commitments`, a LIVE
+    population — and answered a commitment question with relevance rows, silently.
+    `main` served it for both spellings, and the served help only promises that the
+    word stops a HISTORY-shaped question being routed.
+
+    The sink is the observable: the family report is written at the ROUTING DECISION
+    (not at the serve site), so it proves the router ran for a commitments question
+    even under suppression — and proves it does NOT report a "missed route" for an
+    ended question the caller asked it not to route (that would name a cause that is
+    not the reason; the door's `SCOPE_CURRENT_LINE` is what tells that caller).
+    """
+    import contextlib
+
+    from tortoise import state_intent
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import COMMITMENTS, ENDED, StateQuestion
+
+    def _recognise(text):
+        if "committed" in text:
+            return StateQuestion(COMMITMENTS, "committed_to", "committed to")
+        return StateQuestion(ENDED, None, "ended")
+
+    monkeypatch.setattr(state_intent, "detect_state_question", _recognise)
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+
+    commitments_q = "what are we committed to"
+    ended_q = "has anything we relied on been withdrawn"
+
+    def _report(question, suppress):
+        sink: dict = {}
+        # No store here: what this test measures is the ROUTING DECISION, which happens
+        # before the read, so a downstream failure is expected and irrelevant.
+        with contextlib.suppress(Exception):
+            sdk._tortoise_fts_query(query=question, entity_type="point",
+                                    suppress_state_route=suppress,
+                                    _state_question_out=sink)
+        return sink.get("state_question")
+
+    routed_live = _report(commitments_q, suppress=True)
+    assert routed_live and routed_live.get("population") == COMMITMENTS, (
+        f"an explicit `scope='current'` suppressed the LIVE commitments population, so "
+        f"a commitment question was answered by the relevance read with nothing said: "
+        f"{routed_live!r}")
+    assert routed_live.get("reason") == "family", (
+        f"`entity_type='point'` has no commitment arm, so the family report is the "
+        f"honest one: {routed_live!r}")
+
+    suppressed = _report(ended_q, suppress=True)
+    assert suppressed is None, (
+        f"an ENDED question the caller asked not to route was reported as a MISSED "
+        f"route, naming a cause that is not the reason (the caller chose `current`): "
+        f"{suppressed!r}")
+
+    # The pairing is the falsifier: unsuppressed, the same question DOES report — so an
+    # empty sink above means the ended arm was skipped, not that the sink is broken.
+    assert _report(ended_q, suppress=False).get("routed") is True, (
+        "the ended route no longer reports when it runs, so the assertion above "
+        "cannot distinguish `suppressed` from `not wired`")
+
+
+def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):
+    """`scope='history'` is refused for `event`/`operator`/`source` — so do not offer it.
+
+    ⛔ `#15583` review, P2, measured: both `scope`Notes name `scope='history'` as the
+    enumeration way out, and `history_with_query_refusal` offers "keep
+    `scope='history'`, omit `query`" — but `enumerate_ended` refuses a family with no
+    lifecycle, and the router gates on the same table. For `entity_type='event'` the
+    door therefore prescribed calls the read rejects: the two-hop repair this feature
+    exists to remove. Both sentences are now gated on `ended.FAMILIES` — the table the
+    router itself reads — and the read's own family sentence speaks instead.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    question = "has anything we relied on been withdrawn"
+
+    for spelling in (None, "current"):
+        extra = {} if spelling is None else {"scope": spelling}
+        payload = ms.tortoise_search_knowledge(query=question, entity_type="event",
+                                               **extra)
+        assert _note_of(payload) is None, (
+            f"the notice fired for `entity_type='event'` (scope={spelling!r}) and its "
+            f"prescription — `scope='history'` — is REFUSED for that family: "
+            f"{_note_of(payload)!r}")
+
+    refused = ms.tortoise_search_knowledge(query=question, entity_type="event",
+                                           scope=SCOPE_HISTORY)
+    assert "ENUMERATION of the ended records" not in str(refused), (
+        f"the shared `history`+`query` sentence fired for a family the ended read does "
+        f"not serve, so its remedy is a call that read rejects: {refused!r}")
+    assert calls, "the door neither refused nor forwarded the call"
+
+    # ⛔ ONE LAYER DOWN, and pinned by REACHING THE STORE: for a non-served family the
+    # guards must let the family refusal speak, so the read must get as far as opening
+    # the store. For a SERVED family the shared sentence must still fire first.
+    class _ReachedTheStore(Exception):
+        pass
+
+    def _explode():
+        raise _ReachedTheStore()
+
+    bare = TortoiseSDK.__new__(TortoiseSDK)
+    bare._get_proj = _explode
+
+    with pytest.raises(_ReachedTheStore):
+        bare.search_knowledge(question, mode="hybrid", scope=SCOPE_HISTORY,
+                              entity_type="event")
+    with pytest.raises(ValueError) as served_family:
+        bare.search_knowledge(question, mode="hybrid", scope=SCOPE_HISTORY,
+                              entity_type="point")
+    assert "ENUMERATION of the ended records" in str(served_family.value), (
+        f"a family the ended read DOES serve lost the shared sentence: "
+        f"{served_family.value}")
 
 
 def test_neither_note_fires_beside_the_deprecated_alias(monkeypatch):
