@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment; it was 26)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment and 28 since the 2026-12-07 #15195 amendment; it was 26)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -780,6 +780,9 @@ in the registry and never read).
    `operation` (`add`/`retire`/`merge`, **defaulting to the additive `add`**), `word` (six, closed),
    `members`, `retire`, optional `set`. A 28th tool may not arrive unmeasured
    (`evals/mcp-surface/cases.py`), so its served path is measured in the change that lands it.
+   So **the merged list gains `tortoise_choices`** — the sentence `tools/mcp_surface_approval.py`
+   reads to take an amendment's added name, so the approved NAME and the stated count move
+   together rather than one stepping ahead of the other.
 2. **`graph_overview(section="choices")`** — one section value plus four addressing parameters
    (`read`, `source`, `set`, `decision`) on an existing approved door. `read` **defaults to
    `browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers

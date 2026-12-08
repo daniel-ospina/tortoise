@@ -15181,6 +15181,10 @@ ROWED_BY_THIS_FOLD = (
     # entry-rule pin sees it and a later edit cannot drop its `durations:` row
     # silently (the defect `#13110` and `#13826` each shipped).
     "test_relation_orientation_14304.py",
+    # #15565 — the mcp-SELECTION eval's gate. A file this fold ADDED, so it cannot have a
+    # row from anywhere else; named here so the entry-rule pin sees it and a later edit
+    # cannot drop its `durations:` row silently.
+    "test_mcp_selection_eval.py",
     # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
     # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
     # two-orientation read. A file this lane ADDED, so it cannot have a row from

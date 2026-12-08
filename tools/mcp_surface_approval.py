@@ -115,7 +115,8 @@ _MCP_COUNT_PATTERNS = {
 #: prose tables elsewhere in the doc are not read as surface rows.
 _ROW = re.compile(r"\|\s*(\d+)\s*\|")
 
-#: The #3540 amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*.
+#: An amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*
+#: (#3540) and *"the merged list gains `tortoise_choices`"* (#15195).
 _AMENDMENT_TOOL = re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I)
 
 #: The beta doc's `MCP-only addition (no SDK twin)` table. A tool with no SDK method row
@@ -243,9 +244,9 @@ def _beta_twins(beta: Path) -> list[str]:
 def _amendment_tools(canonical: Path) -> list[str]:
     """Tool names the canonical doc's amendments ADD to the merged list.
 
-    Today that is the #3540 ruling's `tortoise_manage_sources`. Read rather than typed:
-    the amendment is the record that moved the target from 26 to 27, so the name it
-    introduces has to come from it.
+    Today those are the #3540 ruling's `tortoise_manage_sources` and #15195's
+    `tortoise_choices`. Read rather than typed: each amendment is the record that moved
+    the target (26 -> 27 -> 28), so the name it introduces has to come from it.
     """
     return sorted({m.group(1) for m in _AMENDMENT_TOOL.finditer(_read(canonical))})
 
