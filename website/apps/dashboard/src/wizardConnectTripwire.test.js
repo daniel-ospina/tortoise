@@ -629,9 +629,17 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
     'the four config-writing leaves render the two-block procedure')
   assert.match(owner, /\} else if \(leaf === 'codexDesktop'\) \{/,
     'Codex Desktop is the one leaf that keeps the single-block procedure')
-  // the derivation is now an identity — the old parallel boolean is gone
-  assert.match(mainJsx, /const wizardConnectHarness = wizardHarness\n/,
-    'wizardConnectHarness is the leaf (no second surface state)')
+  // the derivation is now an identity — the old parallel boolean is gone.
+  // ⛔ #14907 wave 3 (code-review P2): the single-harness alias
+  // (`const wizardConnectHarness = wizardHarness`) is DELETED — each ticked
+  // harness renders its own group, so nothing reads a page-level leaf name. The
+  // invariant this pinned ("the leaf is the leaf, no second surface state") is
+  // unchanged; its subject moved to the parameter the groups are rendered with.
+  assert.match(mainJsx, /function renderHarnessGroup\(leaf\)\s*\{/,
+    'the leaf is renderHarnessGroup\'s parameter (no second surface state)')
+  assert.doesNotMatch(stripComments(mainJsx), /const wizardConnectHarness = /,
+    'the page-level harness alias must stay deleted — a second name for the leaf is how a '
+    + 'second surface state comes back')
   assert.doesNotMatch(stripBlockAndWholeLineComments(mainJsx), /wizardCodexDesktop/,
     'the parallel Codex Desktop boolean state must be gone')
   // every codexDesktop payload still renders
@@ -2427,14 +2435,53 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
   assert.equal(branchChain, undefined,
     'block 4 must NOT sit inside an arm of the connect-step branch chain — that is exactly how '
     + '`codexDesktop` (and any leaf not on the final `else`) lost the switch')
-  // …and it still cannot render before a pick. #14907 wave 3 moved the gate one
-  // level up: the blocks live in `renderHarnessGroup(leaf)`, which is only ever
-  // CALLED from the group map, and that map produces nothing while the ticked set
-  // is empty. So the gate to pin is the group map's own call site plus the leaf
-  // argument — a block rendered outside a group would have no leaf to be about.
+  // …and it still cannot render before a pick. #14907 wave 3 moved the blocks
+  // INTO `renderHarnessGroup(leaf)`, so the gate is two STRUCTURAL facts about the
+  // moved node — a file-wide text match stays green if the function is hoisted out
+  // of the map or called from somewhere else, which is exactly the guarantee
+  // ("a block cannot render without a pick") that must survive the move:
+  //   (1) the block node lives inside `renderHarnessGroup`'s own body, and
+  //   (2) EVERY call of `renderHarnessGroup` sits inside the group `<div>` that
+  //       `wizardHarnesses.map(...)` produces — a group exists only for a ticked
+  //       harness, so a call outside one renders block 4 with no pick.
+  // The text regex below stays as a cheap secondary, not as the gate.
   assert.match(stripComments(mainJsx),
     /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>\s*\{wizardHarnesses\.length > 1/,
     'block 4 renders only inside a GROUP, and a group exists only for a ticked harness')
+  const inRenderGroup = ancestors.find(
+    (n) => n.type === 'FunctionDeclaration' && n.id && n.id.name === 'renderHarnessGroup')
+  assert.ok(inRenderGroup,
+    'block 4 must live inside `renderHarnessGroup(leaf)` — that function is what the pick-gated '
+    + 'group map calls, so a block hoisted out of it renders for an unpicked leaf')
+  const groupCalls = []
+  const callStack = [ast]
+  while (callStack.length) {
+    const n = callStack.pop()
+    if (!n || typeof n.type !== 'string') continue
+    if (n.type === 'CallExpression' && n.callee && n.callee.type === 'Identifier'
+        && n.callee.name === 'renderHarnessGroup') groupCalls.push(n)
+    for (const key of Object.keys(n)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue
+      const v = n[key]
+      if (Array.isArray(v)) v.forEach((c) => callStack.push(c))
+      else if (v && typeof v.type === 'string') callStack.push(v)
+    }
+  }
+  assert.equal(groupCalls.length, 1,
+    '`renderHarnessGroup` must be called from exactly ONE place (the pick-gated group map) — got '
+    + `${groupCalls.length}: every extra call site renders the harness blocks for a leaf the user `
+    + 'never ticked')
+  const callChain = []
+  for (let p = parents.get(groupCalls[0]); p; p = parents.get(p)) callChain.push(p)
+  const insideGroupDiv = callChain.some((n) => n.type === 'JSXElement' && n.openingElement
+    && (n.openingElement.attributes || []).some((a) => a.type === 'JSXAttribute'
+      && a.name && a.name.name === 'className'
+      && a.value && a.value.type === 'StringLiteral'
+      && a.value.value === 'harness-connect-group'))
+  assert.ok(insideGroupDiv,
+    '`renderHarnessGroup` must be CALLED inside the group '
+    + '<div className="harness-connect-group"> — that div is produced only for a TICKED harness, '
+    + 'so a call outside it renders block 4 (an Organization-wide write switch) with no pick')
   // The gate is the recorder predicate, ANDed — never a bare render. With the
   // cycle-8 known/unknown pair the chain nests (`(recordingCapable && known) &&
   // (…)`), so assert the CHAIN carries `recordingCapable` rather than the shape

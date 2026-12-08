@@ -495,9 +495,21 @@ test('#3661: the shipped bundle states the capture opt-in and never claims captu
   // `export TORTOISE_CAPTURE=1` for the seams the opt-in still gates. That
   // sentence is pinned as RENDERED copy by wizardRenderedCopy.test.js; here it is
   // pinned as SHIPPED BYTES, which is the only thing this file can see.
-  assert.ok(js.includes('also requires') && js.includes('TORTOISE_CAPTURE=1'),
-    `${entryName} must keep block 4's per-machine opt-in sentence — deleting the done page's promise `
-    + 'must not delete the disclosure that replaced it (#3661)')
+  //
+  // ⛔ code-review P1: the clause must be pinned by a literal ONLY IT PROVIDES.
+  // The previous form (`'also requires'` + `'TORTOISE_CAPTURE=1'`) was two
+  // substrings that need not be the same sentence: `TORTOISE_CAPTURE=1` also ships
+  // from block 1's own copy, so deleting the per-harness clause left the pin
+  // green. `'that also requires'` is the clause's own wording and appears NOWHERE
+  // else in the shipped scripts (grep: only main.jsx:10015), so its disappearance
+  // is exactly the deletion this grades. ⛔ `'on this machine'` is deliberately NOT
+  // the second conjunct: captureStatus.js ships "Start recording Tortoise sessions
+  // on this machine.", so that phrase is satisfiable from another file's sentence —
+  // the same defect one level down.
+  assert.ok(js.includes('that also requires') && js.includes('TORTOISE_CAPTURE=1'),
+    `${entryName} must keep block 4's per-machine opt-in clause ("For <harness> that also requires `
+    + 'export TORTOISE_CAPTURE=1` on this machine") — deleting the done page\'s promise must not '
+    + 'delete the disclosure that replaced it (#3661)')
   // Both the Claude note and the Pi copy must keep the probe disclosure: the
   // probe reaches the server without consent, so a "nothing is sent" reading
   // would be false. (This literal is the Claude note's; the Pi copy states its

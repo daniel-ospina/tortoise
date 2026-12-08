@@ -466,23 +466,26 @@ test('#14907 w3: the decision reads the projection the refresh APPLIED, never th
   assert.deepEqual(env.stepCalls, [], 'and the stale closure does not advance the user')
 })
 
-test('#14907 w3: "Continue anyway" always leaves — the warning never traps a user', async () => {
-  // The dialog is driven by the state the handler writes, so the property to pin
-  // is that nothing else gates the exit: a second call to the handler after the
-  // warning (what the dialog's primary does) advances unconditionally.
-  const env = environment({ harnessConnectionEvidence: realEvidence })
-  const handler = buildContinue({ realRefresh: true, deps: env })
-  await withDrainedTimers(handler)
-  assert.deepEqual(env.stepCalls, [], 'the first call warns')
-  const continueAnyway = buildContinue({
-    realRefresh: false,
-    deps: { ...env, harnessConnectionEvidence: realEvidence },
+test('#14907 w3: no projection read means NO warning — advance silently', async () => {
+  // ⛔ code-review P1: `latest` is null on first arrival before the GET lands, and
+  // on `refreshOnboarding`'s failure path, which leaves `onboarding` null with
+  // `onboardingLoading` already false — a STABLE state, not a transient (main.jsx
+  // says so at the status strip). With no projection every
+  // `harnessConnectionEvidence(null, h)` is false, so an unguarded handler warned
+  // "we haven't seen Claude Code call Tortoise yet" about EVERY advance: a claim
+  // about the user's machine drawn from our own missing data. Advancing silently
+  // is the only honest outcome over data we never read.
+  const env = environment({
+    harnessConnectionEvidence: realEvidence,
+    onboarding: null,
+    onboardingLatestRef: { current: null },
+    refreshOnboarding: async () => ({ applied: false, superseded: false }),
   })
-  // `Continue anyway` does not re-run the check at all — it is `setWizardPaused`
-  // + `setWizardStep(3)`. Simulating it as "the check passes" would test the wrong
-  // thing, so the assertion is on the shape the handler's own docstring records:
-  // the clean path and the continue-anyway path run the same two statements.
-  assert.ok(typeof continueAnyway === 'function')
+  await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+  assert.deepEqual(env.warnCalls, [],
+    'an unread projection must not be reported as "nothing observed" — that is a claim ' +
+    'about the user drawn from our own missing data')
+  assert.deepEqual(env.stepCalls, [3], 'it advances')
 })
 
 test('#14907 w3: a leaf this product cannot observe is not warned about', async () => {

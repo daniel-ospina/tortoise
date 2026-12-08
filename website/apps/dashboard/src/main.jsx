@@ -5103,6 +5103,13 @@ function claimIntentInFlight() {
   // Settings, where the served steps and the resume path live. Implemented as a
   // one-argument form rather than a second copy of the 30-line cleanup, and
   // called with an explicit target so a click event can never be read as a tab.
+  //
+  // ⛔ #14907 wave 3 (DECISION 12): this function is now ARCHIVED-ONLY — its sole
+  // remaining caller sits inside the LEGACY_WIZARD_ARCHIVED block (`false` at
+  // this head), because the live success screen's only exit is the welcome
+  // header. The header therefore sets `wizardDone` itself (`wizardStep >= 4`,
+  // see its comment); this body stays because the rollback block still calls it
+  // and its two-destination contract is what that block expects.
   async function wizardComplete(targetTab) {
     // #14907: one exit, two destinations. `onClick={wizardComplete}` hands this
     // function the click EVENT, so the guard is `typeof` rather than a default
@@ -6696,6 +6703,21 @@ function claimIntentInFlight() {
     // The projection the refresh ABOVE applied, not the one this closure closed
     // over — see `onboardingLatestRef`.
     const latest = onboardingLatestRef.current || onboarding
+    // ⛔ #14907 wave 3 (code-review P1): NO PROJECTION READ = NO WARNING. `latest`
+    // is null on first arrival before the GET lands AND, as this file records at
+    // the strip below, on `refreshOnboarding`'s failure path — which leaves
+    // `onboarding` null with `onboardingLoading` already false, so it is a stable
+    // state, not a transient. `harnessConnectionEvidence(null, h)` is false for
+    // every leaf, so without this guard every Continue claimed "we haven't seen
+    // <H> call Tortoise yet" — a claim about the user's machine drawn from our own
+    // missing data, which is the exact rule the status strip two screens later
+    // states (and `recordingStateKnown` next door already honours). Advance
+    // silently: the warning is only meaningful over data we actually read.
+    if (!latest) {
+      setWizardPaused(false)
+      setWizardStep(3)
+      return
+    }
     const unseen = selected
       .filter((h) => Boolean(HARNESS_RECORDER[h]))
       .filter((h) => !harnessConnectionEvidence(latest, h))
@@ -9514,7 +9536,12 @@ function claimIntentInFlight() {
   // (CLI) or 'codexDesktop' (GUI). The surface IS the leaf harness value now,
   // so this is an identity mapping kept as the single read-point for every
   // per-harness lookup below (the old boolean derivation is gone).
-  const wizardConnectHarness = wizardHarness
+  // ⛔ #14907 wave 3 (code-review P2): the single-harness alias is DELETED —
+  // the connect page now renders per `leaf` (each ticked harness gets its own
+  // group), and nothing reads this name any more. It is recorded here rather than
+  // silently dropped because `wizardConnectTripwire.test.js` used to pin it as the
+  // "leaf, no second surface state" invariant: the invariant is unchanged, its
+  // subject moved to the `renderHarnessGroup(leaf)` parameter.
   // #1998 fork-aware connect: the fork choice determines what the connect step
   // shows — 'build' users see API key + SDK code; 'self' users see harness
   // picker + setup command. `wizardFork` / `isBuildFork` are derived ONCE,
@@ -10018,62 +10045,25 @@ function claimIntentInFlight() {
                             </WizardBlock>
                           )}
 
-                          {/* #14907: the live connection line. `serverHarnessConnected`
-                              is the SERVER-observed edge (never a click), and it can
-                              land while the user is still on this page — the
-                              step-2 effect ABOVE polls for it (5 s, stopped on
-                              unmount or once the edge lands). The advance button
-                              is unchanged.
-                              ⛔ #14918 review cycle 6: a `role="status"` region
-                              mounted WITH its content is committed in ONE paint
-                              frame and is NOT announced — the a11y reason the
-                              done step mounts its region empty up front (see the
-                              #3428/#2937 note above). The REGION is therefore
-                              never gated on the pick, so on the path this rule
-                              protects (the edge landing while the user is on this
-                              page) it is already in the tree and only its CHILD
-                              arrives when the edge lands — which is what makes the
-                              announcement fire. The region does not survive the
-                              step, though — it is scoped to it — so a re-entry
-                              path remounts it rather than transitioning it; see
-                              below.
-                              ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
-                              corrections, both measured:
-                              (a) "just called" asserted RECENCY this input cannot
-                                  support. `serverHarnessConnected` is the standing
-                                  Organization-wide edge, so an org that connected
-                                  weeks ago was told its agent called *just now*
-                                  (reachable: resume → done → Back → Back renders
-                                  this line with nothing having called). The
-                                  recency word is gone.
-                              (b) the sentence printed with NO harness picked on
-                                  that same Back path — `leaf` is null
-                                  there and the region sat AFTER the picker gate.
-                              ⛔ #14918 cycle 22 (post-merge review): (b) is fixed
-                              on the CHILD, not the region. Cycle 16 moved the
-                              region itself inside the picker gate, which silently
-                              broke the cycle-6 rule stated above: a gated region
-                              mounts in the SAME frame as its child when the edge
-                              is already known (an already-connected org → user
-                              picks a leaf), so the announcement never fires — the
-                              exact case the empty region exists for. The REGION
-                              is outside the gate again — never gated on the pick,
-                              so on the path this fixes (the edge landing while
-                              the user is on this page) it is already mounted and
-                              only its CHILD arrives. The picker requirement moved
-                              onto the CHILD condition below, so no sentence prints
-                              without a harness picked. On a RE-ENTRY path the
-                              whole connect subtree remounts (it is scoped to
-                              `wizardStep === 2`), so what happens there is the
-                              same test as on first arrival, not a special case:
-                              edge not landed yet → the remounted region is EMPTY
-                              and the child arrives later, so it is announced
-                              (the case this fix exists for); edge landed while
-                              the user was away → region and child commit in one
-                              frame, not announced, and nothing was waiting to
-                              be; no harness picked (resume, or a Back that lands
-                              with an unpicked fork — note (b) above records that
-                              same Back path) → no child renders at all. */}
+                          {/* #14907 wave 3 (DECISION 12): the live per-harness
+                              connection line. It reads `harnessConnectionEvidence(
+                              onboarding, leaf)` — the SERVER-observed edge, never a
+                              click — and it is scoped to the GROUP (one line per
+                              ticked harness), so it exists only for a leaf the user
+                              picked.
+                              ⛔ code-review P2: the rationale that used to sit here
+                              described the deleted Organization-wide line (a
+                              `serverHarnessConnected` source, a 5 s poll, and a
+                              region deliberately OUTSIDE the picker gate). None of
+                              that is true now. The property that DOES survive, and
+                              is what the `role="status"` region is for: the region
+                              mounts with its "not seen" line at TICK time (a group
+                              exists from the first tick), so evidence landing later
+                              — the refresh below replaces `onboarding` — is an
+                              UPDATE to a mounted region and is announced. A tick
+                              that happens before the projection is read mounts
+                              nothing: `{onboarding && …}` refuses to state a
+                              connection fact we have not read. */}
         {/* the status strip: per-harness, so it lives INSIDE the group */}
         {onboarding && (
                                 <div className="harness-connect-status">
@@ -10084,10 +10074,25 @@ function claimIntentInFlight() {
                                         : harnessNotSeenLine(displayName)}
                                     </p>
                                   </div>
-                                  <button type="button" className="ghost small"
-                                    onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
-                                    {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
-                                  </button>
+                                  {/* ⛔ code-review P2: the strip (a status line) is
+                                      per-leaf, but the CONTROL is only meaningful
+                                      for a leaf the product can observe. For
+                                      `claude-desktop` / `claude-web` / `chatgpt`
+                                      `harnessConnectionEvidence` is false by
+                                      construction (no recorder seam; DECISION 12
+                                      line 43 stages their OAuth attribution for the
+                                      next wave), so Re-check re-read a key nothing
+                                      ever writes — a button that cannot change its
+                                      own line. Render it only where a recorder
+                                      exists; the LINE still states the plain fact for
+                                      every leaf, because a status sentence is not an
+                                      interruption. */}
+                                  {HARNESS_RECORDER[leaf] && (
+                                    <button type="button" className="ghost small"
+                                      onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
+                                      {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
+                                    </button>
+                                  )}
                                 </div>
         )}
       </>
@@ -10392,11 +10397,21 @@ function claimIntentInFlight() {
               against nothing (no orgIdRef pin → loadAll 403 → 'API Keys 0'
               + a false error banner until reload). The spinner window is
               transient; the error/claim cards' own CTAs (Try again / Go
-              claim my team) own the recovery. */}
+              claim my team) own the recovery.
+              ⛔ #14907 wave 3 (code-review P1): this is now the ONLY exit a
+              user can reach from the last page (DECISION 12 replaced the
+              done page's two buttons with the header's), and `wizardComplete`
+              — the one place `wizardDone` is set — is reachable only from the
+              LEGACY_WIZARD_ARCHIVED block (flag `false`). Without this line a
+              user who finished via "Continue anyway" and left here kept
+              `wizardDone` false, so Overview re-invited them to step 0 with
+              "Continue setting up <org>" right after they finished. Gated on
+              the LAST step: leaving from an earlier step still leaves the
+              re-entry card up, which is the invitation it exists to make. */}
           <button
             className="ghost small"
             disabled={welcomeProvisioning || welcomeProvisionError || !welcomeHasOrg}
-            onClick={() => { window.history.replaceState({}, '', '#/' + tab); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
+            onClick={() => { if (wizardStep >= 4) setWizardDone(true); window.history.replaceState({}, '', '#/' + tab); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
           >
             Open my dashboard →
           </button>
