@@ -2092,8 +2092,9 @@ def test_a_READ_timeout_names_the_read_bound_that_fired():
                     f"{message}")
             else:
                 # Only the leg's own clock was left, and the knob raises that. The
-                # rendered value is FLOORED (`budget - elapsed`, floored to 0.1 s),
-                # so it must not read as the cap and must stay readable.
+                # rendered value is FLOORED (`budget - elapsed`: to 0.1 s at or above
+                # one second, to 0.001 s below it — #15588), so it must not read as the
+                # cap and must stay readable.
                 rendered = re.search(r"more than (\d+(?:\.\d+)?)s", message)
                 assert rendered, (
                     f"a read timeout does not name the bound httpx was handed as a "
@@ -2332,9 +2333,9 @@ def test_a_MALFORMED_event_still_counts_as_a_stream_that_sent_something():
 def test_a_MALFORMED_only_stream_still_hits_the_wall_clock():
     """An unparseable stream must not be the one shape the clock is inert on.
 
-    The loop has three deadline checks and two of them sit on lines that carry NO
+    The loop HAD three deadline checks and two of them sit on lines that carry NO
     payload (a keepalive comment, or a blank line with no `data:` pending). The third
-    runs after ingestion — but the `except ValueError` branch `continue`d over it, so a
+    ran after ingestion — but the `except ValueError` branch `continue`d over it, so a
     stream whose every event was malformed reached NO check at all. Each malformed line
     also resets httpx's per-READ bound, so nothing bounded the loop: measured still
     running at 6 s on a 0.2 s budget, and `forward()` is called from the sequential
