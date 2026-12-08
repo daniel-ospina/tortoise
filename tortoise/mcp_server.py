@@ -59,7 +59,12 @@ from tortoise.live import EPISTEMIC_LABELS
 # SDK cannot word the same refusal differently.
 from tortoise.state_intent import (
     SCOPES,
+    SCOPE_ALL,
+    SCOPE_CURRENT,
+    SCOPE_HISTORY,
     SCOPE_OMITTED_LINE,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
     unknown_scope_refusal,
 )
 # ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
@@ -8286,6 +8291,39 @@ def _row_section_envelope(result: Any) -> Any:
     )
 
 
+def _with_scope_note(payload: Any, note: str) -> Any:
+    """Add the ONE-LINE `scope` notice to whichever shape the arm returned (#15563).
+
+    ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
+    `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
+    `_row_section_envelope` turns every LIST arm into a `ToolResult` — so `hybrid`,
+    the only arm the state router runs on, never carried the note while the
+    dict-shaped `issue_insight` arm (no router) did. A reviewer measured it end to
+    end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
+    absent from the surface it was written for.
+
+    Both shapes get the SAME key so a caller does not have to know which arm it hit:
+
+    * a MAPPING → the key beside its own fields (untouched otherwise);
+    * a ``ToolResult`` → the key in ``structured_content``, next to the ``result``
+      rows ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows'
+      JSON and stays a LIST: making it an object to carry a notice would change the
+      wire shape of every search reply, which is the kind of collateral a notice does
+      not get to cause.
+
+    A refusal (``_SafeError``) is returned untouched — it already carries the reason.
+    """
+    if isinstance(payload, dict):
+        if "error" in payload:
+            return payload
+        return {**payload, "scopeNote": note}
+    structured = getattr(payload, "structured_content", None)
+    if isinstance(structured, dict) and "error" not in structured:
+        return payload.model_copy(
+            update={"structured_content": {**structured, "scopeNote": note}})
+    return payload
+
+
 def tortoise_overview(section: str | None = None,
                       entity_id: str | None = None,
                       days: int = 30,
@@ -8503,10 +8541,23 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # ⛔ VALIDATED HERE *AND* IN THE SDK, deliberately: this door refuses before the
     # read so the sentence a caller sees is the `scope` one rather than an arm-guard
     # sentence about a different argument, and the SDK keeps its own guard for
-    # non-MCP callers. Both render `unknown_scope_refusal`, so they cannot disagree.
+    # non-MCP callers. Both render the SAME functions, so they cannot disagree.
     if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
         return _SafeError({"error": unknown_scope_refusal(scope)})
-    _scope_word = "current" if scope_omitted else scope.strip().lower()
+    _scope_word = SCOPE_CURRENT if scope_omitted else scope.strip().lower()
+    # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review, P1).
+    # Refused at the DOOR, through the shared sentence, so the caller is told about
+    # the word they passed — reaching the SDK instead produces a sentence about
+    # `ended_scope`, a parameter this door does not expose.
+    if _scope_word == SCOPE_HISTORY and query:
+        return _SafeError({"error": history_with_query_refusal()})
+    if include_retracted and not scope_omitted and _scope_word != SCOPE_ALL:
+        return _SafeError({"error": include_retracted_conflict_refusal(scope)})
+    # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
+    # distinguishes the two (an explicit `current` suppresses the state router, an
+    # omission keeps today's behaviour), and collapsing them here would make the
+    # served help false for one of the two spellings (#15563 review, P2).
+    _scope_fwd = None if scope_omitted else _scope_word
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
     # can never MATCH: the accessor builds an equality against a string property, so
@@ -8540,7 +8591,7 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     payload = _row_section_envelope(_safe(
         _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
         entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, scope=_scope_word,
+        include_retracted=include_retracted, scope=_scope_fwd,
         min_confidence=min_confidence,
         order_by=order_by, threshold=threshold,
         relationship_filter=relationship_filter,
@@ -8560,13 +8611,20 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the ended population": with `threshold=0.3` that sentence would be false, and a
     # wrong cause is worse than no note.
     #
-    # ⛔ ADDITIVE AND ONLY ON THE DEFAULT WORD: a caller who passed `scope` has
+    # ⛔ IT MUST REACH THE SHAPE THE ARM ACTUALLY RETURNS (#15563 review, P1). The
+    # first cut gated on `isinstance(payload, dict)`, and `_row_section_envelope`
+    # turns every LIST arm into a `ToolResult` — so `hybrid`, the only arm that
+    # routes, never carried the note, while the dict-only `issue_insight` arm (where
+    # the router does not run) did. Measured by a reviewer end to end: `hybrid:
+    # type=ToolResult note=None`. The note now goes into `structured_content` for a
+    # `ToolResult` and into the mapping for a dict, under the SAME key.
+    #
+    # ⛔ ADDITIVE AND ONLY ON AN OMITTED WORD: a caller who passed `scope` has
     # already been told, and `_SafeError` payloads carry the refusal instead.
-    if (scope_omitted and query and _scope_word == "current"
-            and isinstance(payload, dict) and "error" not in payload):
+    if scope_omitted and query and _scope_word == SCOPE_CURRENT:
         from tortoise.state_intent import ENDED, detect_state_question
         if detect_state_question(query).population == ENDED:
-            payload = {**payload, "scopeNote": SCOPE_OMITTED_LINE}
+            payload = _with_scope_note(payload, SCOPE_OMITTED_LINE)
     return payload
 
 

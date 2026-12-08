@@ -274,7 +274,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 9d7017730d2685db6a887becd751ecb1a662e2a6
+cut_at_commit: 9d259aa9137f6f4900de58aeebf212254c339b29
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1769,7 +1769,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:a5bad079d5e64527
+  served_from: tortoise/mcp_server.py:752fa447229cd239
   served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1
@@ -1785,10 +1785,10 @@ rows:
     paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
     one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
     entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
-    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` (default) = live
-    graph, `history` = ended records, `all` = both. Ending questions ("what ended") also answer from the ended population
-    by default — wordings at https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
-    any other phrasing gets relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
+    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` = live graph only,
+    `history` = ended records ENUMERATED (no `query`), `all` = both. Omitted, a history question still answers from
+    the ended population — wordings at https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    other phrasings get relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs

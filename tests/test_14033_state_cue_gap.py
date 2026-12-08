@@ -854,10 +854,22 @@ def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_rep
         "the note again claims `include_retracted` is this door's ONLY switch that "
         "keeps the read — it declares five more silencers named in the same "
         "sentence, and the router gates on all of them")
-    assert "only switch that forwards as `include_terminal`" in served, (
-        "the note no longer states the AXIS on which `include_retracted` is unique "
-        "(it forwards as `include_terminal`); a caller reading a bare `switch` "
-        "cannot tell which one the sentence means")
+    # ⛔ RE-POINTED (#15563), not weakened: the old assertion was that the note says
+    # `include_retracted` is "the only switch that forwards as `include_terminal`".
+    # That claim is now FALSE — `scope='all'` forwards the same switch — so keeping
+    # it would have pinned a falsehood. The AXIS it existed to pin is still pinned:
+    # the note must say WHICH switch `include_retracted` is (it forwards as
+    # `include_terminal`), and must label it as the deprecated spelling of the value
+    # that now owns the axis, so a caller reading a bare `switch` cannot mistake it
+    # for a capability of its own.
+    assert "include_terminal" in served, (
+        "the note no longer states the AXIS on which `include_retracted` acts (it "
+        "forwards as `include_terminal`); a caller reading a bare `switch` cannot "
+        "tell which one the sentence means")
+    assert "DEPRECATED" in served and "scope='all'" in served, (
+        "the note names `include_retracted` without saying it is the DEPRECATED "
+        "spelling of `scope='all'` — the overlap the owner's decision requires to "
+        "be labelled (2026-12-07, condition 2)")
 
     # finding 6 — the self-host twin, measured, and the note's claim about it.
     selfhost = (pathlib.Path(__file__).resolve().parents[1]
@@ -2689,22 +2701,28 @@ def test_the_hosted_search_response_is_unchanged_without_a_state_cue(monkeypatch
 # ── `scope=` — the caller-named population (owner decision 2026-12-07, #4282) ──
 #
 # The decision replaced a TAUGHT contract with a NAMED one: `scope="current"`
-# (default) | "history" | "all". The router stays as a safety net, so the default
-# path is TODAY'S behaviour — these tests pin the rules the decision states, one
-# per test, rather than re-testing the router (which has its own arms above).
+# | "history" | "all", with an OMISSION meaning today's read. The router stays as a
+# safety net, so the default path is unchanged — these tests pin the rules the
+# decision states, one per test.
+#
+# ⛔ THE STUB RETURNS A LIST ON PURPOSE. `hybrid` — the only arm the state router
+# runs on — returns rows, and `_row_section_envelope` turns a list into a
+# `ToolResult`. An earlier cut of these tests returned a DICT from the stub, so the
+# uncertainty-line test was GREEN while the note never reached a real `hybrid`
+# reply at all (#15563 review, P1, measured end to end). A stub that does not
+# produce the shape the arm produces cannot prove anything about that shape.
 
 
 def _door_with_a_recording_sdk(monkeypatch):
     """Call the LIVE MCP door, capturing what it forwards to the SDK.
 
     The DOOR is the approved surface, so these tests exercise the handler rather
-    than a copy of its mapping — a door that stopped forwarding `scope` would leave
-    an SDK-level test green.
+    than a copy of its mapping. The stub returns the ROWS a `hybrid` read returns
+    (a list), so `_row_section_envelope` builds the same `ToolResult` the server
+    ships.
 
-    Two stubs are needed, both because the door is a real MCP handler:
-    `_get_org_sdk` (no graph here) and `_transport_mode` — `_safe` FAILS CLOSED with
-    no transport mode, so the door would answer an auth error and never reach the
-    SDK. `http` is the mode that trusts transport-level auth.
+    `_transport_mode` is stubbed because `_safe` FAILS CLOSED without it, and
+    `_get_org_sdk` because there is no graph here.
     """
     from tortoise import mcp_server as ms
 
@@ -2713,7 +2731,7 @@ def _door_with_a_recording_sdk(monkeypatch):
     class _Recording:
         def search_knowledge(self, query, mode, **kwargs):
             calls.append({"query": query, "mode": mode, **kwargs})
-            return {"results": [], "total": 0, "hasMore": False}
+            return []
 
     class _HttpMode:
         def get(self):
@@ -2724,12 +2742,30 @@ def _door_with_a_recording_sdk(monkeypatch):
     return ms, calls
 
 
-def test_the_scope_default_is_exactly_todays_read(monkeypatch):
-    """`current` is the default, and omitting the word changes nothing.
+def _note_of(payload):
+    """Read `scopeNote` out of EITHER shape the door produces.
 
-    The decision's first condition: an uninformed agent calls `search("...")` and
-    gets today's behaviour, never having to know the parameter exists. So an
-    OMITTED word and an explicit `scope="current"` must forward the SAME call.
+    A rows arm answers a `ToolResult` (the note rides `structured_content`); a
+    mapping arm answers a dict (the note rides the mapping). Reading both here is
+    what keeps this suite honest about the shape it is asserting.
+    """
+    if isinstance(payload, dict):
+        return payload.get("scopeNote")
+    structured = getattr(payload, "structured_content", None)
+    if isinstance(structured, dict):
+        return structured.get("scopeNote")
+    return None
+
+
+def test_the_scope_default_is_exactly_todays_read(monkeypatch):
+    """An OMITTED word forwards `None`, and an explicit `current` forwards `current`.
+
+    The decision's first condition is that an uninformed agent gets today's
+    behaviour — and today's behaviour INCLUDES the state router, so the omission
+    must not be collapsed to the explicit word: the SDK treats `current` as "the
+    live graph, no routing" and `None` as "the read you already get". Sending
+    `"current"` for an omission would silently disable the router the default read
+    has had since #13557/#13558.
     """
     from tortoise.state_intent import SCOPE_CURRENT
 
@@ -2739,24 +2775,22 @@ def test_the_scope_default_is_exactly_todays_read(monkeypatch):
     ms.tortoise_search_knowledge(query="launch event", mode="hybrid",
                                  scope=SCOPE_CURRENT)
 
-    assert calls[0]["scope"] == SCOPE_CURRENT, (
-        f"the default call forwarded scope={calls[0].get('scope')!r}; `current` is "
-        f"the approved default and must be what an omission means")
-    assert calls[0]["scope"] == calls[1]["scope"], (
-        f"omitting `scope` forwarded {calls[0]['scope']!r} but an explicit "
-        f"`scope=\"current\"` forwarded {calls[1]['scope']!r} — the default must be "
-        f"the same read as the word")
+    assert calls[0]["scope"] is None, (
+        f"an omitted `scope` forwarded {calls[0]['scope']!r}; it must forward None so "
+        f"the SDK keeps the default read (router included)")
+    assert calls[1]["scope"] == SCOPE_CURRENT, (
+        f"an explicit `scope='current'` forwarded {calls[1]['scope']!r}, so the SDK "
+        f"cannot tell it apart from an omission and cannot give the live read the "
+        f"word advertises")
     assert calls[0]["include_retracted"] is False, (
-        "the default call no longer leaves `include_retracted` False — `current` is "
-        "the live graph, not the widened read")
+        "the default call no longer leaves `include_retracted` False")
 
 
 def test_history_reaches_the_ended_population():
     """`scope="history"` REPLACES the read with the ended population.
 
-    `history` is `ended_scope=True` on the SDK's read — the population the router
-    used to reach only by guessing at a question's shape. It is NOT the same switch
-    as `all`: `ended_scope` replaces the read, `include_terminal` widens it.
+    `history` is `ended_scope=True` on the SDK's read. It is NOT the same switch as
+    `all`: `ended_scope` replaces the read, `include_terminal` widens it.
     """
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import SCOPE_HISTORY
@@ -2765,15 +2799,14 @@ def test_history_reaches_the_ended_population():
     sdk = TortoiseSDK.__new__(TortoiseSDK)
     sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
 
-    sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_HISTORY)
+    sdk.search_knowledge(mode="hybrid", scope=SCOPE_HISTORY)
 
     assert landed[0].get("ended_scope") is True, (
         f"scope='history' did not select the ended population "
         f"(ended_scope={landed[0].get('ended_scope')!r}) — the word would be accepted "
-        f"and dropped, which is the silence the decision exists to remove")
+        f"and dropped")
     assert not landed[0].get("include_terminal"), (
-        "scope='history' also set include_terminal — that is the `all` read, so the "
-        "two populations are not being distinguished")
+        "scope='history' also set include_terminal — that is the `all` read")
 
 
 def test_all_includes_both():
@@ -2791,17 +2824,63 @@ def test_all_includes_both():
         f"scope='all' did not include the ended rows "
         f"(include_terminal={landed[0].get('include_terminal')!r})")
     assert not landed[0].get("ended_scope"), (
-        "scope='all' replaced the read with the ended population instead of widening "
-        "it — `all` must answer from BOTH")
+        "scope='all' replaced the read with the ended population instead of widening it")
+
+
+def test_an_explicit_current_does_not_route(monkeypatch):
+    """`current` must mean what the served help advertises: the LIVE graph.
+
+    ⛔ `#15563` review, P2, measured: the first cut forwarded `"current"` for both an
+    omission and an explicit word, so a caller who named `current` to force a live
+    read still received ended rows — silently, while the help said "the live graph".
+    The SDK now suppresses the router for an EXPLICIT word only.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_CURRENT
+
+    landed: list[dict] = []
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
+    sdk.search_knowledge("has anything we relied on been withdrawn", mode="hybrid",
+                         scope=SCOPE_CURRENT)
+    assert landed[0].get("suppress_state_route") is True, (
+        "an explicit `scope='current'` did not suppress the state router, so the "
+        "served help's 'live graph' is false for the caller who named the word")
+
+    landed.clear()
+    sdk.search_knowledge("has anything we relied on been withdrawn", mode="hybrid")
+    assert landed[0].get("suppress_state_route") is False, (
+        "an OMITTED `scope` suppressed the state router — that changes the default "
+        "read, which #13557/#13558 depend on")
+
+
+def test_history_with_a_query_is_refused_at_the_scope_level(monkeypatch):
+    """`history` is an ENUMERATION, so a `query` beside it is refused with its three parts.
+
+    ⛔ `#15563` review, P1, measured: the first cut let this reach the arm, where the
+    SDK's `ended_scope` guard refused it with a sentence about `ended_scope` — a
+    parameter this door does not expose and which never mentions `scope`. Worse, the
+    accompanying notice prescribed `scope='history'` for exactly the query-bearing
+    calls that were then refused. The refusal now names the word the caller passed
+    and the value that does what they wanted.
+    """
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    refused = ms.tortoise_search_knowledge(
+        query="has anything we relied on been withdrawn", scope="history")
+
+    assert not calls, (
+        f"the door forwarded `history` + a query to the SDK instead of refusing it: "
+        f"{calls!r}")
+    message = refused["error"]
+    assert "refused" in message and "history" in message, (
+        f"the refusal does not say it refused nor name the word: {message!r}")
+    assert "'all'" in message and "OMIT `query`" in message, (
+        f"the refusal's third part does not name the fix (scope='all', or omit "
+        f"query): {message!r}")
 
 
 def test_an_unknown_scope_is_refused_with_its_three_parts(monkeypatch):
-    """#10183 Rule 2: refused, what failed, and what to do.
-
-    Both halves are pinned because the decision put the word on the DOOR and the
-    SDK keeps a guard for its own callers — a caller must not see one sentence on
-    the tool and a different one from the SDK.
-    """
+    """#10183 Rule 2: refused, what failed, and what to do — identically on both doors."""
     import pytest
 
     from tortoise.sdk import TortoiseSDK
@@ -2810,17 +2889,13 @@ def test_an_unknown_scope_is_refused_with_its_three_parts(monkeypatch):
     ms, calls = _door_with_a_recording_sdk(monkeypatch)
     refused = ms.tortoise_search_knowledge(query="launch event", scope="summaries")
 
-    assert not calls, (
-        f"the door forwarded an invalid `scope` to the SDK instead of refusing it: "
-        f"{calls!r}")
+    assert not calls, f"the door forwarded an invalid `scope`: {calls!r}"
     message = refused["error"]
     assert "refused" in message, f"the refusal does not say it refused: {message!r}"
-    assert "summaries" in message, (
-        f"the refusal does not name the value that failed: {message!r}")
+    assert "summaries" in message, f"it does not name the value that failed: {message!r}"
     for value in SCOPES:
         assert value in message, (
-            f"the refusal does not name `{value}` in its fix — a refusal whose third "
-            f"part cannot be acted on leaves the caller guessing: {message!r}")
+            f"the refusal does not name `{value}` in its fix: {message!r}")
 
     sdk = TortoiseSDK.__new__(TortoiseSDK)
     sdk._tortoise_fts_query = lambda **kw: []  # must never be reached
@@ -2831,44 +2906,50 @@ def test_an_unknown_scope_is_refused_with_its_three_parts(monkeypatch):
         f"  door: {message!r}\n  sdk:  {str(err.value)!r}")
 
 
-def test_the_uncertainty_line_names_the_word_when_scope_is_omitted(monkeypatch):
+def test_the_uncertainty_line_reaches_the_arm_that_routes(monkeypatch):
     """Owner decision, condition 1: "omitting it must never be wrong silently."
 
-    A history-shaped question with no `scope` still reaches the ended population
-    (the router is the safety net), and the reply now says so in ONE line that names
-    the word. A caller who named a scope is not told again, and an ordinary query
-    never carries it.
+    ⛔ THE ASSERTION IS MADE ON THE SHAPE THE SERVER ACTUALLY SHIPS. `hybrid` returns
+    rows, so the door answers a `ToolResult` whose `structured_content` carries the
+    rows — the first cut gated the note on `isinstance(payload, dict)` and therefore
+    never reached this arm at all (measured by a reviewer:
+    `hybrid: type=ToolResult note=None`); it fired only on the dict-shaped
+    `issue_insight` arm, where the router does not run. This test fails on that cut.
     """
     ms, _calls = _door_with_a_recording_sdk(monkeypatch)
     history_question = "has anything we relied on been withdrawn"
 
     omitted = ms.tortoise_search_knowledge(query=history_question)
-    note = omitted.get("scopeNote")
+    assert not isinstance(omitted, dict), (
+        "the rows arm answered a plain dict — `_row_section_envelope` should have "
+        "built a ToolResult, so this test is not exercising the shipped shape")
+    note = _note_of(omitted)
     assert note, (
-        f"a history-shaped question with `scope` omitted came back with no notice: "
-        f"{omitted!r} — the caller is never told the word exists")
-    assert "scope" in note and "'history'" in note, (
-        f"the notice does not name the word that fixes it: {note!r}")
+        f"a history-shaped question with `scope` omitted came back with no notice on "
+        f"the rows arm: {omitted!r} — the caller is never told the word exists")
+    assert "scope" in note and "'all'" in note and "'history'" in note, (
+        f"the notice does not name the words that fix it: {note!r}")
     assert "\n" not in note, f"the notice is not ONE line: {note!r}"
+    assert "omit `query`" in note, (
+        f"the notice offers `history` without saying it cannot carry a query, so it "
+        f"prescribes a call the door refuses: {note!r}")
 
-    for named in ("history", "all", "current"):
-        assert "scopeNote" not in ms.tortoise_search_knowledge(
-            query=history_question, scope=named), (
-            f"the notice fired for an explicit scope={named!r} — the caller already "
-            f"said what they wanted")
+    for named in ("current", "history", "all"):
+        assert _note_of(ms.tortoise_search_knowledge(
+            query=history_question, scope=named)) is None, (
+            f"the notice fired for an explicit scope={named!r}")
 
-    ordinary = ms.tortoise_search_knowledge(query="launch event")
-    assert "scopeNote" not in ordinary, (
-        f"an ordinary content query carried the history notice: {ordinary!r} — that "
-        f"is an unexplained warning on the default read")
+    assert _note_of(ms.tortoise_search_knowledge(query="launch event")) is None, (
+        "an ordinary content query carried the history notice")
 
 
 def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
-    """`include_retracted` is a SYNONYM for `scope="all"` during a deprecation window.
+    """`include_retracted` is a SYNONYM for `scope="all"`, and the schema says so.
 
     Both halves are required by the decision's condition 2: the old spelling keeps
-    working (an existing call keeps its read), and the schema SAYS it is the old
-    spelling — two spellings for one thing is the overlap that costs accuracy.
+    working, and the served help marks it as the old spelling — two spellings for
+    one thing is the overlap that costs agents accuracy. A contradiction between the
+    two is REFUSED rather than silently resolved.
     """
     from fastmcp.tools import FunctionTool
 
@@ -2879,16 +2960,23 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     ms, calls = _door_with_a_recording_sdk(monkeypatch)
     ms.tortoise_search_knowledge(query="what ended", include_retracted=True)
     assert calls[0]["include_retracted"] is True, (
-        "the deprecated spelling stopped reaching the SDK — an existing call would "
-        "silently lose the read it asked for")
+        "the deprecated spelling stopped reaching the SDK")
 
     landed: list[dict] = []
     sdk = TortoiseSDK.__new__(TortoiseSDK)
     sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     sdk.search_knowledge("what ended", mode="hybrid", include_retracted=True)
     assert landed[0].get("include_terminal") is True, (
-        "`include_retracted=True` no longer forwards as `include_terminal`, so it is "
-        "not the same read as scope='all'")
+        "`include_retracted=True` no longer forwards as `include_terminal`")
+
+    for other in ("current", "history"):
+        # `history` cannot carry a query (it is an enumeration), so the conflict is
+        # probed on the BARE call — that is the pair whose silent resolution the
+        # review measured, and it must be the CONFLICT refusal, not the query one.
+        refused = ms.tortoise_search_knowledge(include_retracted=True, scope=other)
+        assert "conflicting populations" in str(refused), (
+            f"`include_retracted=True` beside `scope={other!r}` was silently resolved "
+            f"to one population instead of refused: {refused!r}")
 
     served = _with_search_scope_help(
         FunctionTool.from_function(tortoise_search_knowledge),
@@ -2899,7 +2987,6 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     assert served["scope"]["default"] == "current", (
         f"the served default is {served['scope'].get('default')!r}, not `current`")
     assert "DEPRECATED" in served["include_retracted"]["description"], (
-        "`include_retracted` is served with no deprecation label, so the two "
-        "spellings read as two capabilities (owner decision, condition 2)")
+        "`include_retracted` is served with no deprecation label (decision cond. 2)")
     assert "all" in served["include_retracted"]["description"], (
         "the deprecation note does not say WHICH value it is a synonym of")

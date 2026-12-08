@@ -31,7 +31,14 @@ from mcp.types import ToolAnnotations
 # recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
 # cycle). The DOOR serves the short pointer; the guidance itself is published from
 # `ROUTING_DOC` (see `ROUTING_POINTER`'s own note on why it left the description).
-from tortoise.state_intent import ROUTING_POINTER
+from tortoise.state_intent import (
+    INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS,
+    ROUTING_POINTER,
+    SCOPES,
+    SCOPE_ALL,
+    SCOPE_CURRENT,
+    SCOPE_HISTORY,
+)
 
 
 @dataclass(frozen=True)
@@ -2416,26 +2423,39 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 )
 
 
-SEARCH_SCOPE_VALUES: tuple[str, ...] = ("current", "history", "all")
-
 #: The served help for `tortoise_search_knowledge`'s `scope=` — the ONE clause that
 #: replaces the eight-hundred-token how-to the description used to carry (#15521).
 #: Short on purpose: it states the closed set, which value is the default, and what
 #: each means, which is everything a caller needs to CHOOSE. The worked phrasings
 #: live in `state_intent.ROUTING_DOC`.
+#:
+#: ⛔ THE SET IS NOT RESTATED HERE. It is `state_intent.SCOPES` — the same tuple the
+#: SDK validates against — because a second literal is a second home, and the served
+#: `enum` could then advertise a value the read refuses (or omit one it accepts)
+#: with nothing red. The first cut DID carry a local tuple (#15563 review, P2).
+#:
+#: ⛔ `history` SAYS IT IS AN ENUMERATION. It maps to `ended_scope`, which cannot
+#: apply a `query`; the door refuses that combination, so the help must not promise
+#: a text search over that population — a caller who reads "the ended records" and
+#: passes their question meets a refusal instead of an answer.
 SEARCH_SCOPE_HELP = (
-    "Which population to answer from: `current` (default) = the live graph, exactly "
-    "the read you get by omitting this; `history` = the ENDED records "
-    "(withdrawn/superseded/closed); `all` = both. An unknown value is refused "
-    "naming the set.")
+    f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
+    f"(naming it also stops a history-shaped question being routed); OMIT this "
+    f"parameter for the default read, which still routes one; "
+    f"`{SCOPE_HISTORY}` = the ENDED records (withdrawn/superseded/closed), "
+    f"ENUMERATED — it takes no `query`; `{SCOPE_ALL}` = both, and the value that "
+    f"answers a TEXT question across them. An unknown value is refused naming the "
+    f"set.")
 
 #: `include_retracted` is the door's OLD spelling of `scope='all'` (owner decision
 #: 2026-12-07, condition 2: "do not leave two spellings unlabelled"). The schema
 #: says BOTH things — that it still works, and that it is the old spelling — so a
 #: caller reading the tool cannot mistake the overlap for two different capabilities.
-SEARCH_INCLUDE_RETRACTED_HELP = (
-    "DEPRECATED spelling of `scope='all'` — the same read, kept for a deprecation "
-    "window so an existing call keeps working. Prefer `scope`.`")
+#:
+#: ⛔ THE LABEL IS `state_intent`'s CONSTANT, not a second sentence: the first cut
+#: defined the constant, exported it, and served a DIFFERENT wording, so the two
+#: could drift with nothing red (#15563 review, P2).
+SEARCH_INCLUDE_RETRACTED_HELP = INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS
 
 
 def _with_search_scope_help(tool: Any, name: str) -> Any:
@@ -2464,8 +2484,8 @@ def _with_search_scope_help(tool: Any, name: str) -> Any:
         return tool
     properties["scope"] = {
         "type": "string",
-        "enum": list(SEARCH_SCOPE_VALUES),
-        "default": SEARCH_SCOPE_VALUES[0],
+        "enum": list(SCOPES),
+        "default": SCOPE_CURRENT,
         "description": SEARCH_SCOPE_HELP,
     }
     if "include_retracted" in properties:

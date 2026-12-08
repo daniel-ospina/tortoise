@@ -151,8 +151,11 @@ from .search_engine import belief_value, VECTOR_LEG_BUDGET_MS  # #11702; #11691
 # have ONE home instead of a local copy at the call site.
 from .state_intent import (
     SCOPE_ALL,
+    SCOPE_CURRENT,
     SCOPE_HISTORY,
     SCOPES,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
     unknown_scope_refusal,
 )
 from .live import ACCEPTED_DIRECTION_VALUES  # #7852 Layer-1 four-value direction set
@@ -32142,7 +32145,7 @@ class TortoiseSDK:
                          limit: int | None = None,
                          offset: int = 0,
                          include_retracted: bool = False,
-                         scope: str = "current",
+                         scope: str | None = None,
                          min_confidence: float = 0.0,
                          order_by: str = "relevance",
                          threshold: float = 0.0,
@@ -32194,6 +32197,33 @@ class TortoiseSDK:
           issue_insight — the "there is more in the graph" read for a would-be
               issue (``title``, ``body``, ``repo``); call it BEFORE filing.
 
+        ``scope`` names the POPULATION (owner decision 2026-12-07, #4282):
+
+          None (default) — the read an existing caller already gets, including the
+              state router: a history-shaped question ("what ended") is answered
+              from the ended population (#13557/#13558).
+          current — the LIVE graph, and NO routing. Naming the word is how a caller
+              forces a live read; it is the one spelling that suppresses the router.
+          history — the ENDED records, ENUMERATED (``ended_scope``). It is a state
+              enumeration, not a relevance read, so it cannot carry a ``query``;
+              one passed anyway is REFUSED naming ``scope='all'``.
+          all — both populations, the live read widened to include the ended rows
+              (``include_terminal``). This is the value that answers a TEXT question
+              across both, and what the deprecated ``include_retracted=True``
+              forwards as.
+
+        An unknown value is refused with all three parts (#10183 Rule 2), and the
+        sentence is shared with the MCP door so the two cannot disagree.
+        ``include_retracted=True`` is the DEPRECATED spelling of ``scope='all'`` for
+        a deprecation window; naming a different scope beside it is refused rather
+        than silently resolved to one of the two.
+
+        ⛔ A call that OMITS ``scope`` and carries a history-shaped query may also be
+        handed a ``scopeNote`` in the reply (the MCP door adds it): one line naming
+        ``scope='all'`` for a text search and ``scope='history'`` for the enumeration.
+        It is a NOTICE, never a report that the read was routed — branch on the
+        rows, and on the hosted route's ``state_question`` where it exists.
+
         ``mode='full_text'`` is a DELEGATION to :meth:`list_knowledge` — the two
         approved documents disagree about which container owns the exact claim
         list (`docs/product/bridge-table.md` §D4 records it, and resolving it is
@@ -32225,41 +32255,53 @@ class TortoiseSDK:
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
         # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
         #
-        # ONE word names what the router used to GUESS: `current` (default, the
-        # live graph and exactly the read an existing caller gets), `history` (the
-        # ended population) and `all` (both). The router stays as a safety net for a
-        # caller who omits it; this is the contract. #4282's block was about two
-        # NAMES on the MCP surface, and this is one defaulted PARAMETER — the
-        # approval and its OVERRIDES line are on #4282's decision comment.
+        # ONE word names what the router used to GUESS: `current` (the live graph),
+        # `history` (the ended records, enumerated) and `all` (both). The router stays
+        # as a safety net for a caller who omits it; this is the contract. #4282's
+        # block was about two NAMES on the MCP surface, and this is one defaulted
+        # PARAMETER — the approval and its OVERRIDES line are on #4282's comment.
+        #
+        # ⛔ THE DEFAULT IS `None`, NOT `"current"`, AND THAT IS THE FEATURE
+        # (#15563 review, P2). `None` means "the caller never named a word", which is
+        # exactly today's read: the router still fires on a history-shaped question
+        # (#13557/#13558). An EXPLICIT `"current"` means what the served help
+        # advertises — the LIVE graph, no routing — so a caller who names the word to
+        # force a live read gets one instead of being routed anyway. With `"current"`
+        # in the signature the two cases were indistinguishable, so the advert was
+        # false for the explicit spelling.
         #
         # ⛔ VALIDATED BEFORE the arm guard below, so an unknown value gets the
         # three-part `scope` refusal (#10183 Rule 2) rather than whichever arm's
-        # "this arm cannot apply scope" sentence — the value being wrong is the
-        # more actionable fact, and it is wrong on every arm.
+        # "this arm cannot apply scope" sentence — the value being wrong is the more
+        # actionable fact, and it is wrong on every arm.
         #
         # ⛔ NOT-SET SPELLINGS STAY SERVED: `None`/`""` are how a migrated caller
         # whose argument list carries a default spells "absent" — the same rule as
-        # every named argument in the guard below. An EXPLICIT `"current"` is the
-        # documented default and is served identically.
-        scope_word = (scope or "").strip().lower() if isinstance(scope, str) else scope
-        if scope_word in (None, ""):
-            scope_word = "current"
+        # every named argument in the guard below.
+        _scope_given = isinstance(scope, str) and bool(scope.strip())
+        scope_word = scope.strip().lower() if _scope_given else SCOPE_CURRENT
         if scope_word not in SCOPES:
             raise ValueError(unknown_scope_refusal(scope))
-        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and
-        # the schema help says so (owner decision 2026-12-07, condition 2). It stays
+        # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review,
+        # P1 — measured: the first cut let this reach the arm, where `ended_scope`
+        # refused it with a sentence naming a parameter this door does not expose and
+        # never mentioning `scope`). Refused HERE, through the shared three-part
+        # sentence, so the caller is told about the word they passed and what to pass
+        # instead. `query and` keeps the not-set spellings served, like every other
+        # guard in this method.
+        if scope_word == SCOPE_HISTORY and query:
+            raise ValueError(history_with_query_refusal())
+        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
+        # schema help says so (owner decision 2026-12-07, condition 2). It stays
         # honoured for the deprecation window, so an existing call keeps its read.
-        # A caller who ALSO named `history` has asked for two different populations;
-        # picking one silently is the wrong-answer class this door refuses elsewhere,
-        # so the contradiction is refused with its fix.
+        # ⛔ A caller who ALSO named a DIFFERENT population has asked for two things at
+        # once; picking one silently is the wrong-answer class this door refuses
+        # elsewhere. `current` used to be silently overridden to `all` (#15563 review,
+        # P2) — only `history` was refused — so both are refused now, through ONE
+        # sentence.
+        if include_retracted and _scope_given and scope_word != SCOPE_ALL:
+            raise ValueError(include_retracted_conflict_refusal(scope))
         if include_retracted:
-            if scope_word == SCOPE_HISTORY:
-                raise ValueError(
-                    f"conflicting populations: `include_retracted=True` is the "
-                    f"deprecated spelling of `scope='{SCOPE_ALL}'`, but "
-                    f"`scope='{SCOPE_HISTORY}'` names the ended population ALONE. "
-                    f"Pass `scope='{SCOPE_ALL}'` for both, or `scope="
-                    f"'{SCOPE_HISTORY}'` on its own.")
             scope_word = SCOPE_ALL
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
@@ -32301,7 +32343,7 @@ class TortoiseSDK:
                 ("entity_type", entity_type, "point"),
                 ("offset", offset, 0),
                 ("include_retracted", include_retracted, False),
-                ("scope", scope, "current"),
+                ("scope", scope, None),
                 ("min_confidence", min_confidence, 0.0),
                 ("order_by", order_by, "relevance"),
                 ("threshold", threshold, 0.0),
@@ -32400,7 +32442,8 @@ class TortoiseSDK:
                 relationship_filter=relationship_filter,
                 traversal_path=traversal_path,
                 include_terminal=(include_retracted or scope_word == SCOPE_ALL),
-                ended_scope=(scope_word == SCOPE_HISTORY))
+                ended_scope=(scope_word == SCOPE_HISTORY),
+                suppress_state_route=_scope_given)
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -47771,6 +47814,11 @@ class TortoiseSDK:
         # ``exclude_status``. Default None = byte-identical to pre-#4509.
         exclude_turn_echo_session: str | None = None,
         include_terminal: bool = False,
+        # #15563 review P2: an EXPLICIT `scope='current'` must mean the LIVE graph,
+        # which is what the served help advertises. `None` (the caller never named a
+        # word) keeps today's behaviour, router included. This is a read-path
+        # internal, not a caller-facing knob.
+        suppress_state_route: bool = False,
         # #13302: the ENDED SCOPE — the read whose QUESTION is "what ended, and
         # how?". Default False = the current-picture read it has always been, WITH
         # ONE ADDITION (#13558): a plain question about endings reaches this same
@@ -48433,6 +48481,7 @@ class TortoiseSDK:
         _scope_from_question: str | None = None
         _commitment_scope = False
         if (query is not None and not ended_scope and not include_terminal
+                and not suppress_state_route
                 and not [k for k in _retrieval_knobs() if k != "query"]):
             from .state_intent import (
                 COMMITMENTS,
