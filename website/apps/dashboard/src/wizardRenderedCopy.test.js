@@ -58,7 +58,13 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardRenderedCopy.snapshot
 // derived from the render. A new paragraph in ANY family changes its count here.
 const PROSE_CENSUS = {
   'wizard-caption:data': 6,
-  'wizard-caption:inline': 8,
+  // #14907 wave 3: the harness step's status strip replaced the fixed
+  // Organization-wide success sentence with one derived from per-harness
+  // evidence, so that node's kind moved `inline` → `expression` and the pair of
+  // counts moves with it (8 → 7 inline, 0 → 1 expression). The rendered arms
+  // (both sentences, and the null-harness arm) are pinned in the snapshot.
+  'wizard-caption:inline': 7,
+  'wizard-caption:expression': 1,
   'wizard-note:expression': 1,
   'wizard-note:inline': 4,
   'wizard-note:local-const': 3,
@@ -206,10 +212,6 @@ const WORLD_READ_OUTSIDE_THE_POPULATION = {
   // anchored prose families. Documented rather than deleted because the world is
   // also the record of the derivations main.jsx carries.
   h: 'the harness tab row (a `button.harness-tab`, not an anchored prose family)',
-  // Read by the done step's `<p className="dim">` body — `Head back to
-  // {doneHarnessName}.` and `We haven't seen {doneHarnessName} call Tortoise
-  // yet` — i.e. by the product, but not by anything this gate enumerates.
-  doneHarnessName: 'the done step body (`p.dim`, not an anchored prose family)',
 }
 
 test('#14918: every world projection is READ by an enumerated node, or declared with its reader', () => {

@@ -388,14 +388,23 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "",
   "welcomeMode, authed",
   "wizardStep, welcomeMode, authed",
-  "wizardStep, welcomeMode, authed, serverHarnessConnected",
+  // ⛔ #14907 wave 3 (code-review P2): the done step's stall/backoff poll is the
+  // BUILD fork's alone now — DECISION 12 made the self fork's last page render
+  // nothing its result can change — so `isBuildFork` is a legal dep and is listed.
+  "wizardStep, welcomeMode, authed, serverHarnessConnected, isBuildFork",
   "wizardStep",
   // #14907: the harness page's live-connection poll (a separate, simpler effect
-  // than the done step's stall/backoff one), and the announcement's deps which
-  // now carry the hoisted `doneHarnessHeadingName` that decides the done step's
-  // "Finish connecting in <harness>" <h1>.
-  "wizardStep, welcomeMode, authed, serverHarnessConnected",
-  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg, doneHarnessHeadingName",
+  // than the done step's stall/backoff one), and the announcement's deps.
+  // ⛔ #14907 wave 3 (code-review P2, fifth + sixth rounds): the harness page's poll
+  // now runs whenever its PICKER is on screen — not on the Organization-wide edge
+  // (which left a second ticked harness frozen) and not on "every recorder leaf is
+  // seen" (unsatisfiable: `install_probe_*` exists only for claude and pi). Its
+  // lifetime is bounded inside the effect (in-flight guard, backoff, cap).
+  // ⛔ #14907 wave 3 removed `doneHarnessHeadingName` from the announcement's dep
+  // list with the label arm it fed (the last page no longer names a harness): a
+  // dep nothing reads is the #3728 hazard in reverse.
+  "wizardStep, welcomeMode, authed, isBuildFork, capNotice, wizardHarnessesKey",
+  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
   "",
   "tab",
   "",
@@ -421,6 +430,14 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "sessionBooted",
   "team?.subscription_status",
   "",
+  // #14907 wave 3: the advance warning's inert/focus effect, keyed on the DERIVED
+  // boolean (not the object) so the background is released on close even though
+  // the dialog node is gone by then. It lives beside its STATE, which is why it
+  // appears here in file order rather than with the effects above: written up
+  // there it read `wizardAdvanceWarn` in its TDZ and blanked the whole dashboard
+  // (every Playwright journey failed on an empty <body>) — the #2426/#3728 class,
+  // and the reason the derivation sits next to the declaration it reads.
+  "wizardAdvanceWarnArmed",
   "welcomeMode, welcomeKey, wizardDurableKey",
   "wizardStep, wizardForkChosen, onboarding && onboarding.fork",
   "branchLists, docsScope",

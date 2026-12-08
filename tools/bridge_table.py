@@ -92,6 +92,12 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
+    # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
+    # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
+    # #4282 shape (one door per question), not an arm of `link_entities`: that
+    # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -123,6 +129,10 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
+    # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
+    # and its destination is its own target name.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
@@ -296,7 +306,15 @@ NAMESPACES = ("tenancy:", "sdk:")
 # DELETES — reporting the target as implemented when the method is going away.
 # The override folds into `update_memory_graph`, so that is what the tool will
 # call, and that is what must exist for the target to be implementable.
-MCP_BACKING = {"graph_set_recording": "update_memory_graph"}
+MCP_BACKING = {
+    "graph_set_recording": "update_memory_graph",
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam ON PURPOSE — the freeze counts TOOLS and
+    # PUBLIC methods, and the owner approved the tool, not a 40th public method.
+    # Without this row C1 would report `choices` as "no `def` on TortoiseSDK", i.e.
+    # it would demand the very public method the approval withholds.
+    "choices": "_choice_set_write",
+}
 
 # C1's one Finding column. A single constant so a test can pin the whole
 # section by equality: the section is headed "target tools with NO method",
