@@ -299,6 +299,18 @@ to lose **one** sample inside the arm: it printed
 on **stderr**, printed **no table**, and exited **2**. The same build with no lost sample completed
 the arm normally (`0.316 s` restore / `254.7 ms` block, exit 0), so the gate is not permanently red.
 
+⚠️ **The QUERY-probe refusal is evaluated BEFORE the index-arm window refusal, and that order is
+also proved.** `_stats` returns `samples: 0` for an empty list, so a probe that raises on **every**
+attempt satisfies the window test too — which would report *"either the block fell between polls or
+the restore is shorter than the 50 ms poll interval"*, two causes that are **both false** when the
+probe is erroring, and would bury the one message carrying the failure count. Driven with the query
+loop patched to raise on every attempt, an index arm now reports
+`INVALID HARNESS: the other-tenant QUERY probe took no successful samples in arm 'fulltext-kept'
+(20 failed) …` and exits 2. The branch order is safe in the other direction because it reads the
+**whole-cycle** list, so it cannot pre-empt a legitimate zero-overlap run on a live probe; and a
+clean run after the reorder still emits its table and exits 0 (`5000`-node `fulltext-kept`:
+`0.076 s` restore / `37.7 ms` block, against the committed `0.077 s`).
+
 ⛔ **A COUNT IS NOT ELEVATION, so an index arm refuses on a second test too.** Attribution is by
 **overlap**, so a probe that finished *before* the block began still counts as an overlapping
 sample; against a sub-100 ms restore, every overlapping probe can land in the calm before the block,

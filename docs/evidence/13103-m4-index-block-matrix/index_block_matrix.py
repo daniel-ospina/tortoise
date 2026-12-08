@@ -358,6 +358,28 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
     # as a restore block it does not have, and every index cost would be inflated by it.
     result["during_dump"] = bystander.phase(dump_window)
     result["during_restore"] = bystander.phase(restore_window)
+    # ⛔ A DEAD PROBE IS NOT A SHORT RESTORE, so this branch comes FIRST. `_stats` returns
+    # `samples: 0` for an empty list, so a query probe that raised on EVERY attempt also
+    # satisfies the index-arm WINDOW test below — which would then report "the block fell between
+    # polls or the restore is shorter than the 50 ms poll interval": two causes that are both
+    # FALSE when the probe is erroring, and it buries the one message that carries the failure
+    # count. Chosen above the window test because it reads the WHOLE-CYCLE list, so it cannot
+    # pre-empt a legitimate zero-overlap run on a live probe.
+    #
+    # ⛔ A vacuous reading is a REFUSAL. The guard is an OR over two INDEPENDENT probes (separate
+    # connections, separate threads), so the two branches lose DIFFERENT columns — one message
+    # claiming "every block column" would be false on either branch taken alone. `_stats` returns
+    # `worst: None` on an empty set and `_fmt` renders that as `—`, so what is lost is a READING, not
+    # a 0.0. (The `0.0` form lives in #12766's `Bystander.worst_ms` — `max(...) if latencies else
+    # 0.0` — so citing that mechanism here was a copy inheritance.) The tenant-query cell is the one
+    # the verdict rests on, so it gets its own branch and its own wording.
+    if not bystander.query_samples:
+        h._invalid_harness(
+            f"the other-tenant QUERY probe took no successful samples in arm {arm!r} "
+            f"({bystander.query_failures} failed) — the DUMP and RESTORE block columns are the ones that "
+            f"rest on it, they would render `—`, and the arm would exit 0 with no reading on the "
+            f"cell the verdict rests on"
+        )
     # ⛔ The empty-sample refusal is SESSION-wide below; an INDEX arm additionally needs a sample
     # IN the restore window, because that is the cell the verdict rests on. Without this an index
     # arm whose block fell between polls would print "—" for its block and still exit 0 — a
@@ -393,20 +415,6 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
                 f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window finished "
                 f"before the block began, so this is a reading gap, not a 'no block' measurement"
             )
-    # ⛔ A vacuous reading is a REFUSAL. The guard is an OR over two INDEPENDENT probes (separate
-    # connections, separate threads), so the two branches lose DIFFERENT columns — one message
-    # claiming "every block column" would be false on either branch taken alone. `_stats` returns
-    # `worst: None` on an empty set and `_fmt` renders that as `—`, so what is lost is a READING, not
-    # a 0.0. (The `0.0` form lives in #12766's `Bystander.worst_ms` — `max(...) if latencies else
-    # 0.0` — so citing that mechanism here was a copy inheritance.) The tenant-query cell is the one
-    # the verdict rests on, so it gets its own branch and its own wording.
-    if not bystander.query_samples:
-        h._invalid_harness(
-            f"the other-tenant QUERY probe took no successful samples in arm {arm!r} "
-            f"({bystander.query_failures} failed) — the DUMP and RESTORE block columns are the ones that "
-            f"rest on it, they would render `—`, and the arm would exit 0 with no reading on the "
-            f"cell the verdict rests on"
-        )
     if not bystander.ping_samples:
         # The PING column is opportunistic (module docstring: no row's verdict rests on it), so
         # losing it alone does not cost the verdict — but it is still a missing reading, and a
