@@ -791,9 +791,20 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             try:
                 _write(path, new_text)
             except OSError as exc:
-                return MergeResult(refusal=(
-                    f"{path} could not be written ({exc}) — refusing to leave "
-                    "a half-written Hermes install"))
+                # ⛔ THE CONFIG WRITE COMES SECOND AND THE SECRET WRITE ALREADY
+                # HAPPENED — so this is NOT "nothing was half-written", and saying so
+                # would leave a live `tt_` credential in `~/.hermes/.env` while the
+                # run reports no residue at all. Report the write that DID land, the
+                # way the `remove_mcp_entry` arm reports "the entry is gone but the
+                # credential is still there".
+                if write_env:
+                    actions.append(
+                        f"set {BEARER_ENV_VAR} in {env_file} (that part did "
+                        "land)")
+                return MergeResult(actions=tuple(actions), refusal=(
+                    f"{path} could not be written ({exc}) — the credential was "
+                    f"written to {env_file} but the MCP entry was not, so the "
+                    "Hermes install is PARTIAL; re-run after fixing the file"))
             actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
 
     if dry_run and api_key is not None and not write_env:

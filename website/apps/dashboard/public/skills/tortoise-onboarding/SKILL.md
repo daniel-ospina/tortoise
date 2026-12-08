@@ -131,8 +131,9 @@ mode → teach-human fallback).
 > `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
 > seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
 > `tortoise install hermes` writes both; `tortoise record on --harness hermes`
-> installs the capture half alone. Prefer the one command in §3b's Hermes
-> row. Hermes discovers a project-local `.hermes/plugins/` only with
+> installs the capture plugin and also writes the `mcp_servers` entry when the
+> config has none of ours (`tortoise install hermes --uninstall` is the way back
+> to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
 >

@@ -678,6 +678,28 @@ def test_uninstall_removes_an_entry_that_is_not_the_first_child(tmp_path):
     assert "filesystem:" in text and "npx" in text, "the sibling server was lost"
 
 
+def test_a_failed_config_write_reports_the_credential_that_did_land(tmp_path):
+    """The config write is SECOND, so its failure is a PARTIAL install, not none.
+
+    The secret is deliberately written first (it is what the config's `${VAR}`
+    reference reads). So when the config write then fails, the run must say the
+    `tt_` credential is on disk — the old sentence claimed nothing had been
+    half-written while a live key sat in `~/.hermes/.env`.
+    """
+    from tortoise import hermes_config
+    from tortoise.hermes_config import BEARER_ENV_VAR as BEARER
+
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.symlink_to(tmp_path / "definitely-not-checked-out.yaml")
+    result = hermes_config.install_mcp_entry(api_key="tt_live_secret")
+    assert result.refusal, "a config write failure must refuse"
+    assert "PARTIAL" in result.refusal, result.refusal
+    assert any(BEARER in a and "did land" in a
+               for a in result.actions), result.actions
+    assert (config.parent / ".env").exists(), "the credential write is the one that landed"
+
+
 def test_a_non_mapping_mcp_servers_is_a_refusal_not_a_traceback(tmp_path):
     """`mcp_servers: 5` / a list / a string parse fine and are not a mapping.
 
