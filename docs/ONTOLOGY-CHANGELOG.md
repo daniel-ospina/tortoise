@@ -115,23 +115,25 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 >   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
 >   per-decision, never a global flag on the entity.
 >
-> **What was deleted, and what replaced it.** §4.5's history block was replaced by three sentences; the two
-> rationale blocks and the old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal narration
-> and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word like every
-> knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a `decision`
-> additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block (`The decision
-> lifecycle is a departure from An Event is a dated fact`) restated the table above it; its one clause the table
-> does not state — that a replacement writes the lifecycle word (and `endedAt` if unset) on the earlier decision —
-> survives as the `OVERRIDES` line in `tortoise/live.py` and in the v3.40 entry above, not here. The
+> **What was deleted, and what replaced it.** §4.5's history block was replaced by three sentences; the §5
+> rationale block and the §5 old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal
+> narration and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word
+> like every knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a
+> `decision` additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block
+> (`The decision lifecycle is a departure from An Event is a dated fact`) restated the table above it; its two
+> clauses the table does not state — a correction never rewrites the payload or `startedAt`, and a replacement
+> writes the lifecycle word (and `endedAt` if unset) on the earlier decision — survive in `tortoise/live.py`, and
+> the second also as the `OVERRIDES` line in the v3.40 entry above, not here. The
 > old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal dogfooding, so the
 > write-side refusal lives in the code's own comment (`domain_loader._POINT_KINDS_REMOVED`); a stored legacy
-> `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object relocation is
-> **#15336**'s open cross-layer work. The options block's pointer to §5's Object Kind Vocabulary note was dropped —
-> that note does not make the *reasons never hang off the decision* rule — leaving §2 as the citation. The §4.5
-> pointer hunk that the v3.40 approval covered was withheld rather than applied, because its premise (one declared
-> exception) was reversed by #15179; the three sentences above are **#15527**'s text, not that approval's, and
-> their exact text awaits the owner's word on **#15147**, comment `7500304936`. Until that comment exists this
-> entry records a **proposed** change: the text is in this document, but it is not owner-approved text.
+> `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object **relocation is not
+> implemented** — `migrate_kinds.py`'s notes defer it by name, and the issue they name (**#15336**) is closed. The
+> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
+> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
+> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
+> the three sentences above are **#15527**'s text, not that approval's, and their exact text awaits the owner's
+> word on **#15147**, comment `7500304936`. Until that comment exists this entry records a **proposed** change:
+> the text is in this document, but it is not owner-approved text.
 >
 > **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
 > model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
