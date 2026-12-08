@@ -19,7 +19,13 @@ WHAT IT DOES, per decision ``:Event`` that still carries ``outcome``:
                      write door refuses to call off (`live.py`: "a decision
                      that chose cannot be CALLED OFF"), so migrating one of
                      these rows would move it into a state `update_entity`
-                     rejects while this run reported success.
+                     rejects while this run reported success;
+  * a record whose ``(endedAt, status)`` has NO legal row -> nothing, REPORTED.
+                     ``decision_state_violation`` is the table, and the write
+                     doors refuse these rows as they stand: a word-less record
+                     that declares ``endedAt``, a ``draft`` that ran, a retired
+                     word. Recording a selection on one would be a run saying
+                     "done" while no door will write the record.
 
 The ``outcome`` property is then **removed from every row this run MIGRATED**,
 because the ontology states the current model and a field nobody reads is a trap
@@ -45,7 +51,10 @@ edge naming it, the next run migrates it properly) instead of being erased.
 
 ⛔ IT DOES NOT INVENT A DATE. A decision that carried ``outcome`` but no
 ``endedAt`` is REPORTED and skipped: the state table requires an end time for a
-concluded record, and guessing one would assert when a decision was made.
+concluded record, and guessing one would assert when a decision was made. The
+repair it names sets BOTH fields — ``endedAt`` on a record that declares no word
+is itself a fault, so "set the date, then re-run" would walk a caller into a row
+no door accepts.
 
 USAGE
     uv run python tools/migrate_outcome_to_selected.py --dry-run
@@ -56,9 +65,10 @@ row — concluded without choosing, which is complete as it stands) or is OUT OF
 SCOPE (not a decision ``:Event``, which this migration has no opinion on —
 counted and named, never written); 1 = refused, or work left for a caller: an
 unreadable graph, a selection this run TRIED to migrate and could not resolve, an
-empty ``outcome``, a decision with no ``endedAt`` (the date is never invented), or
-a ``deprecated`` decision a selection would make impossible to call off. Every row
-that sets 1 keeps its ``outcome``; 2 = usage.
+empty ``outcome``, a decision with no ``endedAt`` (the date is never invented), a
+record whose ``(endedAt, status)`` has no legal row, or a ``deprecated`` decision
+a selection would make impossible to call off. Every row that sets 1 keeps its
+``outcome``; 2 = usage.
 
 ⚠️ ONE CONCURRENCY RESIDUAL, STATED RATHER THAN HIDDEN. The delete asserts the
 value it erases, so a row whose ``outcome`` moved between the resolution and the
@@ -127,9 +137,10 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
     * ``_BY_DESIGN`` — ``"none"``, the pre-#15195 encoding of *concluded without
       choosing*. Zero ``selectedIn`` edges IS the record, so nothing is wrong;
     * ``_NEEDS_CALLER`` — an empty ``outcome``, a decision with no ``endedAt`` (an
-      invented date would assert when a decision was made), and a ``deprecated``
-      decision a selection would make impossible to call off. The run cannot
-      complete these, so they set the exit code;
+      invented date would assert when a decision was made), a record whose
+      ``(endedAt, status)`` has no legal row, and a ``deprecated`` decision a
+      selection would make impossible to call off. The run cannot complete these,
+      so they set the exit code;
     * ``_OUT_OF_SCOPE`` — a row that is not a decision ``:Event``, or that
       carries no ``id``/``eventId`` to resolve. Counted and named rather than
       dropped: a header that reports ``0`` rows while ``outcome`` is set on the
@@ -143,6 +154,13 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
     """
     migrate: list[tuple] = []
     report: list[tuple] = []
+    # The decision state TABLE, not a second spelling of it: an existing row is
+    # judged by the same predicate the write doors use, and a row with no legal
+    # `(endedAt, word)` row is REPORTED rather than migrated — recording a
+    # selection on it would be a run that says "done" while every door refuses
+    # the row. Imported HERE so the tool's own import stays light.
+    from tortoise.lifecycle_vocabulary import decision_state_violation
+
     for did, outcome, ended_at, kind, status in rows:
         if not isinstance(did, str) or not did:
             report.append((did, outcome,
@@ -186,8 +204,26 @@ def _plan(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
             continue
         if not ended_at:
             # Never invent the decision date: report it and let a caller decide.
-            report.append((did, outcome, "no endedAt — not concluded — set the "
-                                        "decision's `endedAt`, then re-run",
+            # ⛔ BOTH fields, not just the date: `endedAt` on a row that declares
+            # no word is itself a fault ("declares `endedAt` but no lifecycle
+            # word"), so "set `endedAt`, then re-run" would walk a caller into a
+            # row no door accepts.
+            report.append((did, outcome,
+                           "no endedAt — not concluded — set the decision's "
+                           "`endedAt` and `status='live'` (the concluded row), "
+                           "then re-run",
+                           ended_at, _NEEDS_CALLER))
+            continue
+        _fault = decision_state_violation(ended_at, _word or None)
+        if _fault:
+            # The row itself has no legal lifecycle row (a word-less record that
+            # declares `endedAt`, a `draft` that ran, a retired word …). The
+            # migration does not adjudicate it: it names the row's own fault and
+            # the legal row that answers it, and keeps `outcome`.
+            report.append((did, outcome,
+                           f"{_fault} — give the decision a legal row "
+                           f"(`status='live'` with this `endedAt` concludes "
+                           f"it), then re-run",
                            ended_at, _NEEDS_CALLER))
             continue
         migrate.append((did, outcome))

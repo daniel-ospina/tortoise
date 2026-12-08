@@ -239,9 +239,11 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
     `deprecated` record is REPORTED because recording a selection is what makes it
     one the write door refuses to call off; and a `superseded` one MIGRATES — the
     same door keeps a superseded decision's selection, so there is nothing to
-    refuse. A row that is not a decision `:Event` is OUT OF SCOPE: counted and
-    named, never planned for a write (and never in the by-design bucket, which
-    means "complete as it stands").
+    refuse. A row whose `(endedAt, status)` has NO legal row in the table (a
+    word-less record that declares `endedAt`, a `draft` that ran) is REPORTED too:
+    every door refuses it as it stands. A row that is not a decision `:Event` is
+    OUT OF SCOPE: counted and named, never planned for a write (and never in the
+    by-design bucket, which means "complete as it stands").
     """
     import importlib.util
     from pathlib import Path
@@ -261,6 +263,10 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
         ("d4", "opt-d", "2026-01-01T00:00:00Z", "decision", "deprecated"),
         # replaced, which KEEPS the choice — so it migrates like any other
         ("d5", "opt-e", "2026-01-01T00:00:00Z", "decision", "superseded"),
+        # no legal lifecycle row: a word-less record that declares `endedAt`
+        ("d6", "opt-f", "2026-01-01T00:00:00Z", "decision", None),
+        # …and a `draft` that ran
+        ("d7", "opt-g", "2026-01-01T00:00:00Z", "decision", "draft"),
     ]
     migrate, report = module._plan(rows)
 
@@ -270,6 +276,8 @@ def test_the_migration_plans_an_edge_only_for_a_recorded_selection():
         "d3": module._NEEDS_CALLER,
         "m1": module._OUT_OF_SCOPE,
         "d4": module._NEEDS_CALLER,
+        "d6": module._NEEDS_CALLER,
+        "d7": module._NEEDS_CALLER,
     }, report
     assert not ({row[0] for row in report} & {did for did, _ in migrate}), (
         "a row cannot be both migrated and reported")

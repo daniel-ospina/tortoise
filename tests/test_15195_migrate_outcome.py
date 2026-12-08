@@ -236,6 +236,9 @@ def test_a_row_that_needs_a_caller_EXITS_1_and_keeps_its_outcome(sdk, capsys):
         "invented — so the run must say it needs a caller")
     out = capsys.readouterr().out
     assert "need a caller" in out
+    assert "`status='live'`" in out, (
+        "the repair must name the lifecycle word too — `endedAt` alone on a "
+        "word-less record is itself a fault, so the named repair would dead-end")
     assert _props(sdk, eid).get("outcome") == option, (
         "the row's only record of the choice was erased instead of reported")
     assert _selected_in(sdk, eid) == 0
@@ -281,6 +284,42 @@ def test_a_value_written_between_the_resolve_and_the_delete_is_NOT_erased(
         "naming it")
     assert _selected_in(sdk, eid) == 1, (
         "the older selection edge the run DID migrate is missing")
+
+
+def test_a_row_with_NO_legal_lifecycle_row_is_REPORTED_and_never_migrated(
+        sdk, capsys):
+    """The state TABLE decides which rows may be migrated, not a hand list.
+
+    `decision_state_violation` is the authority the write doors use, and these
+    rows have no legal `(endedAt, status)` row AS THEY STAND: a legacy record that
+    declares `endedAt` but no lifecycle word (the pre-#15147 shape is legal only
+    while nothing is declared), and a `draft` that ran. Recording a selection on
+    one would move `outcome` onto a row every door refuses and report success —
+    the same false PASS as the `deprecated` class, one row over.
+
+    ⛔ The repair names BOTH fields: `endedAt` alone on a word-less record is
+    itself a fault, so "set the date, then re-run" would dead-end in a row no
+    door accepts.
+    """
+    option = sdk.create_entity("object", "postgres")["node"]["id"]
+    word_less = _decision_with_legacy_outcome(sdk, "Decision-word-less", option)
+    g = sdk._get_proj().g
+    g.query("MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+            "REMOVE e.status", params={"e": word_less})
+    draft = _decision_with_legacy_outcome(sdk, "Decision-draft", option)
+    g.query("MATCH (e:Event) WHERE e.id = $e OR e.eventId = $e "
+            "SET e.status = 'draft'", params={"e": draft})
+
+    assert main(["--graph", "test"], sdk=sdk) == 1, (
+        "the run reported success for rows whose lifecycle has no legal row")
+    for eid in (word_less, draft):
+        assert _selected_in(sdk, eid) == 0, (
+            f"a selection was recorded on a row every door refuses ({eid!r})")
+        assert _props(sdk, eid).get("outcome") == option
+    out = capsys.readouterr().out
+    assert "no lifecycle word" in out and "`draft` means planned" in out, out
+    assert out.count("`status='live'` with this `endedAt` concludes it") == 2, (
+        "both rows must name the legal row that answers them")
 
 
 def test_a_deprecated_row_is_REPORTED_and_not_turned_into_an_uncallable_off_row(
