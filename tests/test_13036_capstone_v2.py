@@ -3,7 +3,7 @@
 WHAT THIS FILE OWNS, AND WHAT IT DELIBERATELY DOES NOT
 ======================================================
 
-``#13036`` is the capstone over the 27/40 surface (owner ruling 2026-09-18,
+``#13036`` is the capstone over the 28/40 surface (owner ruling 2026-09-18,
 ``pr=4120``). It is split into separate rows so that a green row cannot stand in for
 a row nobody ran:
 
