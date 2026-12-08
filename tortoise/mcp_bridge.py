@@ -108,17 +108,33 @@ CLIENT does not use one value. The pi harness's `mcp-client` extension gives
 `initialize` its entry's `timeoutMs` (60 000 ms for `tortoise`), `tools/list` the
 MCP python SDK's `DEFAULT_REQUEST_TIMEOUT_MSEC = 60000` — the entry's `timeoutMs`
 is NOT applied to it — and `callTool` 3 600 000 ms, passed explicitly. So the
-bridge runs TWO legs: a SHORT one for handshake and enumeration (`initialize`,
-`tools/list`, `notifications/*`; default half the client's 60 s, knob
-`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`) and the LONG one for everything else,
-notably `tools/call` (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s).
+bridge runs TWO legs, split on the only question the client answers differently —
+is this a tool CALL?
 
-The short leg exists so that the bridge is NEVER THE SILENT PARTY: a budget at or
-above the client's means the client gives up first, and the named error this
-module writes for a timeout — naming the leg, the budget and the knob that raises
-it — is then unreachable by construction, which is exactly what the harness's
-generic `-32001` hid on 2026-12-07. The startup log prints both resolved budgets
-beside the credential line, so a lane's log makes the arithmetic visible.
+* SHORT (`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`, default 45 s, a WALL-CLOCK
+  budget) for everything else: `initialize`, `tools/list`, `notifications/*`,
+  `ping`, `resources/*`, `prompts/*`, a relayed client response.
+* LONG (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s, an IDLE budget) for
+  `tools/*` except `tools/list` — a call the client waits an hour for and a
+  streaming call that keeps moving must not be truncated.
+
+The short leg exists so that the bridge is NEVER THE SILENT PARTY, and the
+wall-clock part is load-bearing rather than pedantic: httpx's per-request
+`timeout` is a per-READ bound, while the endpoint's Streamable-HTTP response
+carries an SSE keepalive comment every 15 s (sse_starlette's
+`DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream that is open
+but not answering, an idle bound never fires and the bridge waits until the
+client abandons the request. Measured: an 18 s bridge budget and a 25 s tool call
+returned the result after 28 s. A keepalive is not progress, so the short leg is
+a clock. 45 s is the client's 60 s minus the 15 s this bridge keeps to write and
+have read its own error frame, and it also clears the one measured slow handshake
+(15.55 s cold, a 35.4 s stall after ~100 s idle).
+
+A budget at or above the client's means the client gives up first, and the named
+error this module writes for a timeout — naming the leg, the budget and the knob
+that raises it — is then unreachable by construction, which is exactly what the
+harness's generic `-32001` hid on 2026-12-07. The startup log prints both resolved
+budgets beside the credential line, so a lane's log makes the arithmetic visible.
 
 ⛔ These are the CLIENT's numbers, not ours, and they are not versioned with this
 repo (they live in agent-infra's `extensions/mcp-client`). If a harness lowers its
@@ -133,8 +149,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import sys
+import time
 from typing import Any
 
 import httpx
@@ -150,10 +168,12 @@ from tortoise.mcp_client import (
 #: the named code for "a credential resolved but this request carried none".
 NOT_CARRIED_CODE = "MCP-CREDENTIAL-NOT-CARRIED"
 
-#: Seconds per forwarded `tools/call` — the LONG leg. A `tortoise_search` carries
-#: the server's wait budget, so this is deliberately generous; raise it with
-#: `TORTOISE_MCP_BRIDGE_TIMEOUT` when a call is legitimately slow. Handshake and
-#: enumeration do NOT use this value (`_DEFAULT_HANDSHAKE_TIMEOUT`, #15535).
+#: Seconds per forwarded `tools/call` — the LONG leg, and an IDLE budget: it is
+#: handed to httpx, so every byte (including a keepalive comment) resets it. A
+#: `tortoise_search` carries the server's wait budget, so this is deliberately
+#: generous; raise it with `TORTOISE_MCP_BRIDGE_TIMEOUT` when a call is
+#: legitimately slow. Handshake and enumeration do NOT use this value
+#: (`_DEFAULT_HANDSHAKE_TIMEOUT`, #15535).
 _DEFAULT_TIMEOUT = 120.0
 
 #: The smallest per-request budget any KNOWN client gives this server, in seconds
@@ -169,22 +189,34 @@ _DEFAULT_TIMEOUT = 120.0
 #: already stopped waiting for (#15535).
 _CLIENT_REQUEST_BUDGET = 60.0
 
-#: Seconds allowed for `initialize`, `tools/list` and `notifications/*` — HALF the
-#: client's budget, so the bridge's own named timeout frame is written with ~30 s
-#: of the client's clock still running: the bridge must never be the silent party
-#: (#15535). Raise it with `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` — never above
-#: `_CLIENT_REQUEST_BUDGET`, or the diagnosis becomes unreachable again.
-_DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET / 2
+#: How much of the client's budget the bridge keeps for ITSELF, so its named
+#: timeout frame is written and READ before the client gives up. 15 s is ~4× the
+#: fastest handshake ever measured here (0.62–0.72 s warm), and ~25× the time the
+#: bridge itself needs to write one line.
+_DIAGNOSIS_MARGIN = 15.0
 
-#: The methods that are a handshake or an enumeration rather than a tool CALL.
-#: Everything else — notably `tools/call` — takes the long leg, because the
-#: harness allows a tool call 3 600 000 ms and truncating one is the more serious
-#: half of #15535.
-_SHORT_METHODS = frozenset({"initialize", "tools/list"})
+#: Seconds allowed for `initialize`, `tools/list`, `notifications/*` and every
+#: other non-tool-call message — a WALL-CLOCK budget (see `_response_messages`),
+#: because the endpoint emits an SSE keepalive every 15 s and an idle bound would
+#: never fire on a stream that is alive but not answering.
+#:
+#: `_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN` = 45 s, and it must also stay ABOVE
+#: a legitimate slow handshake: the one measured cold start in the fleet's own
+#: harness source (`agent-infra/extensions/mcp-client/index.ts`, the file the 60 s
+#: numbers come from) is **15.55 s** after ~45 s idle, with a **35.4 s** stall
+#: observed after ~100 s idle. 45 s clears that stall and still leaves the client
+#: 15 s to receive the diagnosis. Raise it with
+#: `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` — never to `_CLIENT_REQUEST_BUDGET` or
+#: above, or the diagnosis becomes unreachable again.
+_DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN
 
-#: The notification namespace: sent with no id, expecting no reply, budgeted with
-#: the handshake rather than with a tool call.
-_SHORT_METHOD_PREFIXES = ("notifications/",)
+#: The namespace of a tool CALL — the ONLY thing the harness allows an hour for
+#: (`callTool`, 3 600 000 ms, passed explicitly). Everything else runs under the
+#: client's ~60 s, so everything else takes the short leg: `initialize`, `ping`,
+#: `resources/*`, `prompts/*`, `notifications/*`, a relayed client response — and
+#: `tools/list`, which is in this namespace but is an ENUMERATION, not a call.
+_TOOL_CALL_PREFIX = "tools/"
+_TOOL_ENUMERATION_METHODS = frozenset({"tools/list"})
 
 #: The knob that governs each leg, named in a timeout error so the operator knows
 #: what to raise rather than guessing which of the two budgets they hit.
@@ -208,10 +240,18 @@ _METHOD_PRESERVING_REDIRECTS = frozenset({307, 308})
 _MAX_REDIRECT_HOPS = 3
 
 
-def _is_short_method(method: Any) -> bool:
-    """True for a handshake/enumeration method — the ones a client gives ~60 s."""
-    return isinstance(method, str) and (
-        method in _SHORT_METHODS or method.startswith(_SHORT_METHOD_PREFIXES))
+def _is_tool_call(method: Any) -> bool:
+    """True for a method the client allows a LONG budget — a tool CALL only.
+
+    A whitelist of short methods would leave every method it does not name (`ping`,
+    `resources/*`, `prompts/*`, a future verb) on the long leg, where the client
+    gives up at ~60 s and the bridge's diagnosis is unreachable — the very defect
+    this split exists to remove. The client states ONE long-budget request kind,
+    so that is what is named here and everything else is short.
+    """
+    return (isinstance(method, str)
+            and method.startswith(_TOOL_CALL_PREFIX)
+            and method not in _TOOL_ENUMERATION_METHODS)
 
 
 def _budget_kind(payload: Any) -> str:
@@ -220,24 +260,32 @@ def _budget_kind(payload: Any) -> str:
     Read from `payload["method"]` — the field `_headers()` already reads, so there
     is ONE parser for "what is this message", not a second one beside it.
 
-    A JSON-RPC BATCH is classified by its members: short only when EVERY member is
-    short, because one `tools/call` inside a batch is still a call the client will
-    wait an hour for. A message with no readable method (a client RESPONSE relayed
-    upstream) takes the long leg: nothing identifies it as a handshake.
+    A JSON-RPC BATCH takes the long leg as soon as ONE member is a tool call: that
+    member is a request the client will wait an hour for, and truncating it is the
+    worse error. A batch of nothing but handshakes is short. A message with no
+    readable method (a client RESPONSE relayed upstream) is short — no client is
+    waiting on it with an hour, and the endpoint answers it immediately.
     """
     members = payload if isinstance(payload, list) else [payload]
     methods = [member.get("method") for member in members if isinstance(member, dict)]
-    if methods and all(_is_short_method(method) for method in methods):
-        return "handshake"
-    return "call"
+    return "call" if any(_is_tool_call(method) for method in methods) else "handshake"
 
 
 def _seconds_from_env(name: str, default: float) -> float:
-    """`name` as seconds, or `default` — a malformed value never fails a session."""
+    """`name` as positive finite seconds, or `default`.
+
+    A malformed value never fails a session — and "malformed" has to include the
+    values `float()` accepts but httpx does not: measured on httpx 0.29.0, `nan`
+    raises `ValueError`, a negative value raises `ValueError: Timeout value out of
+    range` and `inf` raises `OverflowError` — none of them an `httpx.HTTPError`, so
+    each would escape `forward()`'s arms and answer EVERY request of the session
+    with an internal failure instead of falling back.
+    """
     try:
-        return float(os.environ.get(name, default))
+        value = float(os.environ.get(name, default))
     except ValueError:
         return default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 def resolve_budgets() -> dict[str, float]:
@@ -254,6 +302,43 @@ def resolve_budgets() -> dict[str, float]:
             "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", _DEFAULT_HANDSHAKE_TIMEOUT),
         "call": _seconds_from_env("TORTOISE_MCP_BRIDGE_TIMEOUT", _DEFAULT_TIMEOUT),
     }
+
+
+class _BudgetExpired(Exception):
+    """The short leg's WALL-CLOCK budget ran out mid-stream.
+
+    Deliberately not an `httpx` error: httpx's per-request `timeout` is a per-READ
+    (idle) bound, and the endpoint emits an SSE keepalive every 15 s, so a stream
+    that is open but not answering never trips it. This exception is how the read
+    loop says "the clock, not the socket, is what expired", and `forward()` turns
+    it into the same named timeout any other exhausted budget produces.
+    """
+
+
+def _timeout_message(
+    kind: str, budget: float, url: str, detail: str, *, delivered: bool,
+) -> str:
+    """The named error for a budget the bridge exhausted — never silence.
+
+    `delivered` separates two states that must not be conflated: a timeout on a
+    request that REACHED the endpoint (the server may still be working on it) and
+    a connect/pool timeout where nothing was sent at all. Reporting the second as
+    "the server may still be working" is this module's own complaint in mirror
+    image — a bridge timeout indistinguishable from a dead endpoint.
+    """
+    if delivered:
+        cause = (
+            f"this {kind} request to {url} exceeded the bridge's {budget:g}s "
+            f"budget ({detail}). This is the BRIDGE's cap, not the endpoint's "
+            f"verdict — the server may still be working on the request."
+        )
+    else:
+        cause = (
+            f"this {kind} request to {url} could not be DELIVERED within "
+            f"{budget:g}s ({detail}) — the endpoint never accepted it, so nothing "
+            f"was sent and the server has no work in flight for it."
+        )
+    return f"MCP bridge timeout: {cause} Raise {_KNOBS[kind]} to wait longer."
 
 
 def _log(message: str) -> None:
@@ -358,6 +443,7 @@ def _errors_for_ids(ids: list[Any], code: int, message: str) -> list[dict]:
 
 def _response_messages(
     response: httpx.Response, expected_ids: list, sent: Connection,
+    deadline: float | None = None,
 ) -> tuple[list[Any], str]:
     """The JSON-RPC messages the response carries, read WITHOUT waiting for EOF.
 
@@ -367,6 +453,15 @@ def _response_messages(
     read timeout. We therefore stream, collect events, and stop as soon as every
     id we asked about has been answered (which also closes the connection, the
     same way fastmcp's own transport does it).
+
+    `deadline` is a `time.monotonic()` value the caller's WALL-CLOCK budget
+    expires at, and it exists because httpx's per-request `timeout` is a per-READ
+    (idle) bound: the endpoint's Streamable-HTTP response carries an SSE keepalive
+    comment every 15 s (sse_starlette's `DEFAULT_PING_INTERVAL`, started
+    unconditionally), so a stream that is ALIVE but not answering resets the idle
+    clock forever while the CLIENT's own budget runs down — measured, not
+    reasoned: an 18 s bridge budget and a 25 s tool call returned the result after
+    28 s. A keepalive is not progress, so the short leg is a wall clock.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -401,6 +496,10 @@ def _response_messages(
         return [], ""
     data: list[str] = []
     for line in response.iter_lines():
+        if deadline is not None and time.monotonic() > deadline:
+            # Checked at the TOP of every line — a keepalive is a line too, and it
+            # is exactly what an idle bound would mistake for progress.
+            raise _BudgetExpired()
         if line.strip():
             if line.startswith("data:"):
                 data.append(line[len("data:"):].lstrip())
@@ -667,6 +766,10 @@ def forward(
         budgets = resolve_budgets()
     kind = _budget_kind(payload)
     budget = budgets[kind]
+    # WALL CLOCK on the short leg only. The long leg stays IDLE-based on purpose:
+    # a >120 s `tools/call` that keeps streaming is exactly the Direction-2 case
+    # this split exists to stop truncating, so its budget may be reset by traffic.
+    deadline = (time.monotonic() + budget) if kind == "handshake" else None
     expected_ids = _request_ids(payload)
     connection = resolve_connection()
     url = connection.url
@@ -752,7 +855,8 @@ def forward(
                         f"{redact(response.read().decode('utf-8', 'replace'), connection.key)[:400]}",
                     )
 
-                messages, snippet = _response_messages(response, expected_ids, connection)
+                messages, snippet = _response_messages(
+                    response, expected_ids, connection, deadline)
                 # ANSWERED AS A SET, not as "any". `not any(...)` treated one answered
                 # id as a complete answer, so a BATCH whose second id went unanswered
                 # produced no output for it at all — the harness then waits on that id
@@ -814,18 +918,32 @@ def forward(
                         ),
                     ]
                 break
+    except _BudgetExpired:
+        return _errors_for(
+            payload, -32603,
+            _timeout_message(
+                kind, budget, url,
+                f"the stream stayed open for {budget:g}s without answering "
+                f"(keepalives are not progress)",
+                delivered=True),
+        )
     except httpx.TimeoutException as exc:
         # A BUDGET THE BRIDGE EXHAUSTED IS STILL A DIAGNOSIS, and it is the one
         # the harness cannot reconstruct: it either emits its own generic -32001
         # or waits out a budget an order of magnitude larger. Naming the leg, the
         # budget and the knob is what makes the next occurrence quotable (#15535).
+        #
+        # `ConnectTimeout`/`PoolTimeout` are `TimeoutException`s too, and nothing
+        # was DELIVERED when they fire: calling a host that never accepted the
+        # connection "the bridge's cap, the server may still be working" is the
+        # inverse of this module's own complaint (a bridge timeout indistinguishable
+        # from a dead endpoint), so the two get different messages.
+        undelivered = isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout))
         return _errors_for(
             payload, -32603,
-            f"MCP bridge timeout: this {kind} request to {url} exceeded the "
-            f"bridge's {budget:g}s budget ({redact(str(exc), connection.key)}). "
-            f"This is the BRIDGE's cap, not the endpoint's verdict — the server "
-            f"may still be working on the request. Raise "
-            f"{_KNOBS[kind]} to wait longer.",
+            _timeout_message(
+                kind, budget, url, redact(str(exc), connection.key),
+                delivered=not undelivered),
         )
     except httpx.HTTPError as exc:
         return _errors_for(
