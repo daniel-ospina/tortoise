@@ -169,11 +169,11 @@ jobs:
     # server RE-EVALUATES the `if` conditions of unfinished steps on cancellation,
     # so an `always()` step DOES get a chance inside the cancellation grace window
     # — which that workflow's note calls "the grace window" and does not size. The
-    # only size this repo's measurements support is the one below: 365 min elapsed
-    # against a 360-min bound, so ~5 min.
-    # step below may therefore emit its block for a bound kill; that is why the
-    # block tells the reader to read `job.status` first instead of assuming the
-    # block means a healthy terminal state.
+    # only size this repo's measurements support is the one above: 365 min elapsed
+    # against a 360-min bound, so ~5 min. The step below may therefore emit its
+    # block for a bound kill; that is why the block tells the reader to read
+    # `job.status` first instead of assuming the block means a healthy terminal
+    # state.
     #
     # What the bound is unambiguously good for: the durable artifact of a bound
     # kill is the check-run annotation
@@ -365,9 +365,9 @@ jobs:
           } >> "$summary" || printf '::warning title=step summary write FAILED::the summary could not be written (%s) — this job still reports its outcome through the run, but the attribution block is missing from it.\n' "$summary" >&2 || true
           # ⛔ BOTH `|| …` guards are load-bearing, and the second one is not
           # decoration: (a) an unopenable or full "$summary" (a missing dir,
-          # ENOSPC — the measured cause of two of this job's kills) gives the block
-          # a NON-ZERO exit status, and as the last command of the step that would
-          # red `build-and-publish` on a write failure alone; (b) swallowing that
+          # ENOSPC — the measured cause of TEN of this job's 13 kills) gives the
+          # block a NON-ZERO exit status, and as the last command of the step that
+          # would red `build-and-publish` on a write failure alone; (b) swallowing that
           # silently would make the reporter's own failure invisible, which is the
           # defect class #15589 is about. So a failed write warns, and still exits
           # 0. The step reports and never gates.
