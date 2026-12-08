@@ -2477,6 +2477,20 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
         "an ambient key that beats the key in `.env` must SAY so, and say WHICH "
         "key is in force: otherwise capture posts with a replaced key in "
         f"silence. warnings={warnings}")
+    # ⛔ THE HAND-WRITTEN NAME IS "STORED", TOO. The docstring promises a loud
+    # divergence "exactly as it is when the two `.env` names disagree", and gating
+    # the warning on the MANAGED name alone left the state this module explicitly
+    # supports silent: a hand-edited `TORTOISE_API_KEY` line beside a stale ambient
+    # export returned the ambient key with no warning at all.
+    hermes_config.env_path().write_text("TORTOISE_API_KEY=tt_hand_edited\n")
+    caplog.clear()
+    url, key = module._capture_config()
+    assert key == "tt_env_wins", key
+    hand = [r.getMessage() for r in caplog.records]
+    assert any("differs from the TORTOISE_API_KEY line" in m for m in hand), (
+        "a hand-written .env line beaten by the ambient export must SAY so, and "
+        f"not read `X differs from X`. warnings={hand}")
+
     # ⛔ AND THE REMEDY MUST NAME BOTH SOURCES, because the VALUE cannot tell them
     # apart: `TORTOISE_API_KEY` reaches `os.environ` from the launching shell OR
     # from the `.env` Hermes re-exports — and this generator sets it in the shell

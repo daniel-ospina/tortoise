@@ -459,7 +459,15 @@ def _capture_config() -> tuple[str, str] | None:
     written = stored.get("MCP_TORTOISE_API_KEY", "").strip()
     handwritten = stored.get("TORTOISE_API_KEY", "").strip()
     if env_key:
-        if written and written != env_key:
+        # ⛔ THE STORED KEY, EITHER NAME — not just the managed one. The docstring
+        # above promises a loud divergence "exactly as it is when the two `.env`
+        # names disagree", and gating on `written` alone left the state the module
+        # explicitly supports (`TORTOISE_API_KEY` IS "the hand-written form",
+        # below) silent: a hand-edited `.env` line beside a stale ambient export
+        # returned the ambient key with no warning at all. False-positive-free in
+        # the other direction, because when the file wins `env_key == handwritten`
+        # and neither name differs.
+        if (written or handwritten) and (written or handwritten) != env_key:
             # ⛔ THE REMEDY NAMES BOTH SOURCES, because the VALUE cannot tell them
             # apart: `TORTOISE_API_KEY` reaches `os.environ` either from the
             # launching SHELL or from the `.env` Hermes loads into the
@@ -469,12 +477,17 @@ def _capture_config() -> tuple[str, str] | None:
             # changed nothing with the line present; "remove the line" changed
             # nothing with the export present), and this arm returns before the
             # sibling `.env`-divergence warning whose remedy IS right.
+            # Name the STORED side as it is actually written, so the sentence never
+            # reads "TORTOISE_API_KEY differs from TORTOISE_API_KEY": the same
+            # name on both sides is the hand-written case, and the thing being
+            # compared is then the `.env` line against the exported variable.
+            stored_desc = ("MCP_TORTOISE_API_KEY" if written
+                           else "the TORTOISE_API_KEY line")
             logger.warning(
                 "Hermes capture is using TORTOISE_API_KEY, which differs from "
-                "MCP_TORTOISE_API_KEY in the Hermes .env (the key `tortoise "
-                "install hermes --api-key` manages). Unset TORTOISE_API_KEY in "
-                "the shell that launched Hermes, and remove any "
-                "TORTOISE_API_KEY line from the Hermes .env.")
+                "%s in the Hermes .env. Unset TORTOISE_API_KEY in the shell "
+                "that launched Hermes, and remove any TORTOISE_API_KEY line "
+                "from the Hermes .env.", stored_desc)
         url = os.environ.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL
         return url.rstrip("/"), env_key
     # ⛔ BOTH NAMES, and the one the product WRITES is checked FIRST:
