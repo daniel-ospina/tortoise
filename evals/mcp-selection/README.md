@@ -76,14 +76,14 @@ answers `tortoise_approve_merge` correctly on both wordings in all four conditio
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
 Only **in aggregate** does it under-report, and only against the SAME condition: scripted
-`long` is 26/62 (13 easy + 13 confusable) where graded `long` is 57–58/62 across the three
+`long` is 26/62 (13 easy + 13 confusable) where graded `long` is 55–56/62 across the three
 runs below. ⛔ Do not pair the scripted long row with the best cell of another condition —
 that comparison is the one this paragraph forbids. Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 34% against 92–98% shows the deterministic number is not a
-proxy for the graded one here.
+does **not** transfer to this eval: 42% (scripted, across conditions: 26–29 of 62) against
+89–97% (graded) shows the deterministic number is not a proxy for the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
 the prompt as `name :: description` lines, tool names out. ⛔ That is not quite the
@@ -97,7 +97,9 @@ attention alone, and the two bands are interleaved before batching — the easy 
 exactly 24 wordings, so concatenating them would make batch 1 all-easy and every later
 batch all-confusable, and any per-call effect would land 1:1 on the band comparison. ⛔ The
 last batch is still confusable-only (14 of 38): round-robin exhausts the 24 easy wordings
-first, so a call that fails there costs that band alone. That is reported as
+first, so a call that fails there costs that band alone. It is also not cluster-even (`write
+6 / find 4 / relate 4 / source 0` in that last call), so the same call is reported per
+cluster beside the table rather than read as a per-cluster verdict on its own. That is reported as
 `answered`/`expected` and never scored, and it does not touch the long↔short comparison,
 whose two arms are batched identically.
 
@@ -136,15 +138,21 @@ below) — it is not a reason to delete argument documentation.
 2. **"the write cluster is where the misses are" was, until this cut, inseparable from a
    CALL-ORDER effect** — the confusable band concatenated its clusters too, putting the whole
    write cluster in call 1 and the whole source cluster in the last call. The plan now
-   round-robins ACROSS clusters (~3 write / 3 find / 3 relate / 2 source per call) and
-   `check()` refuses a plan in which any cluster sits wholly inside one call. **The three runs
-   above are the first measured under that plan, and the finding survives it.**
+   round-robins ACROSS clusters and `check()` refuses a plan in which any cluster sits wholly
+   inside one call. ⛔ It is not an even deal, and the residual is measured rather than
+   described as balanced: at the default batch the three calls are `write 3/find 3/relate
+   3/source 3`, `3/3/3/3` and **`write 6/find 4/relate 4/source 0`** — the last call carries
+   half of `write`'s confusable trials and none of `source`'s, so a single bad call lands on
+   `write` at 6/12 weight and on `source` at 0/6. **The three runs above are the first
+   measured under that plan, and the finding survives it**; the concentration means the
+   call-order effect is spread across clusters, not eliminated.
 
 What the table does **not** cover, stated because each is a limit of the reading:
 
-- **The distractor tax did not reproduce**: 33.7 (`long`) against 33.7 (`long + distractors`).
-  Consistent with the mixed field evidence (22 → 110 *distinct* tools < 1 point; overlap is
-  what hurts).
+- **The distractor tax did not reproduce**: 31.3 (`long`) against 33.7 (`long + distractors`)
+  — and the 2.3 difference is in the direction OPPOSITE to a tax, inside the 1–2 wording
+  noise band this eval declares, so no cost is claimed from it either way. Consistent with
+  the mixed field evidence (22 → 110 *distinct* tools < 1 point; overlap is what hurts).
 - **`args ok` does not separate the variants and is NOT argument correctness**: `--transport pi`
   pastes `name :: description` into the prompt and passes `-nt`, so the model gets **no
   parameter schemas** and this column is name recall from prose. Neither necessary nor safe is

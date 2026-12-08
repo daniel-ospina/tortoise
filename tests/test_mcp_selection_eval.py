@@ -43,6 +43,19 @@ def _cases():
     return module
 
 
+
+def _module():
+    """`run.py` as a module, for the two figures that are pure functions of its inputs.
+
+    The CLI is still driven for every behaviour a user sees; these two are the ones a fake
+    transport cannot reach without also faking the convention it is meant to test.
+    """
+    spec = importlib.util.spec_from_file_location("mcp_selection_run", RUN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _wordings(band) -> int:
     """Trial count per band, with `arguable` items excluded — `run.py::trials`' own rule."""
     return sum(len(c["queries"]) for c in band if not c.get("arguable"))
@@ -179,3 +192,33 @@ def test_a_bad_short_file_is_refused_rather_than_ignored():
     assert proc.returncode == 2, f"expected the tool's refusal, got {proc.returncode}:\n{proc.stderr}"
     assert "--short-file unreadable" in proc.stderr
     assert "Traceback" not in proc.stderr
+
+
+def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
+    """The call-plan guard and the `arg_hits` rule, driven as functions — both are figures.
+
+    ⛔ Both were UNASSERTED when this gate was written (measured by mutation: reverting either
+    left all three tests green), and both change what the delivered table says:
+
+    * the plan guard reasoned about `DEFAULT_BATCH` while the run batches by `--batch`, so
+      `--batch 62` put all four clusters in ONE call and every instrument stayed green;
+    * `arg_hits` credited a prose echo (`"args": "limit=10"`) because `k in "limit=10"` is a
+      SUBSTRING match — inflating the one column that is already name recall, not arguments.
+    """
+    run = _module()
+
+    # A batch the plan cannot survive is REFUSED, at the batch it is given — not at 24.
+    assert run.check() == [], f"the shipped plan is refused at the default batch: {run.check()}"
+    refused = run.check(62)
+    assert refused and any("entirely inside one model call" in b for b in refused), (
+        f"--batch 62 puts all four clusters in one call and was not refused: {refused}")
+    assert run.check(0), "--batch 0 divides the call plan by zero and was not refused"
+
+    # An argument echo that is not an OBJECT is not an argument hit; the same call as an
+    # object is. Both directions, so a `{}`-always scorer cannot pass this.
+    case, query = {"tool": "tortoise_poll_events", "args": {"limit": 10}}, "recent events"
+    prose = run.score([(case, query)], {1: {"tool": "tortoise_poll_events", "args": "limit=10"}})
+    as_obj = run.score([(case, query)], {1: {"tool": "tortoise_poll_events", "args": {"limit": 10}}})
+    assert prose["hits"] == as_obj["hits"] == 1, "the door was not credited in both shapes"
+    assert prose["arg_hits"] == 0, f"a prose `args` echo was credited as an argument hit: {prose}"
+    assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"

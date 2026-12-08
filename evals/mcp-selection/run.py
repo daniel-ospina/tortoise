@@ -221,13 +221,16 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
     return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
 
 
-def check() -> list[str]:
+def check(batch: int = DEFAULT_BATCH) -> list[str]:
     """Self-checks, run on EVERY invocation — no model, no cost.
 
     The scorer check is load-bearing: an instrument that cannot report a miss is not a
     measurement, so the scorer is driven with an answer that picks a sibling.
     """
     bad: list[str] = []
+    if batch < 1:
+        # `--batch 0` would make the call-plan slice below divide by zero; a refusal names it.
+        return [f"--batch must be >= 1 (got {batch}) — a call plan of zero queries is not a plan"]
     live = live_descriptions()
     items = C.EASY + C.CONFUSABLE
     stale = sorted({c["tool"] for c in items} - set(live))
@@ -279,7 +282,10 @@ def check() -> list[str]:
     # ⛔ No cluster may sit wholly inside ONE model call, or a per-call effect is read as a
     # cluster effect — the confound that made the concatenated-band table wrong, one level down.
     plan = _plan()
-    calls = [plan[i:i + DEFAULT_BATCH] for i in range(0, len(plan), DEFAULT_BATCH)]
+    # ⛔ The plan is graded at the batch the RUN will use, not at the default: `--batch 62`
+    # puts all four clusters in ONE call, and a check that reasons about 24 would report the
+    # plan fair while the run restored the exact confound this guard exists to refuse.
+    calls = [plan[i:i + batch] for i in range(0, len(plan), batch)]
     totals = {n: sum(1 for _, cl, _ in plan if cl == n) for n in C.CLUSTERS}
     for name, total in totals.items():
         widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
@@ -298,12 +304,25 @@ def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
     land 1:1 on the band comparison the table reports as two separate columns.
 
     ⛔ RESIDUAL, measured rather than claimed away: round-robin cannot mix the LAST batch,
-    because 24 easy against 38 confusable trials exhausts the easy band first — at the
-    default `--batch` the three calls are 12/12, 12/12 and 0 easy / 14 confusable. A call
-    that fails there therefore costs the confusable band only. The long↔short comparison
-    (the headline) is unaffected, since both arms are batched identically, and a short call
-    is reported by `answered`/`expected` and never read as accuracy — which is the guard
-    that matters.
+    because 24 easy against 38 confusable trials exhausts the easy band first. At the
+    default `--batch` the three calls measure 12 easy + 12 confusable, 12 easy + 12
+    confusable, and 0 easy + 14 confusable. A call that fails there therefore costs the
+    confusable band only. The long↔short comparison (the headline) is unaffected, since
+    both arms are batched identically, and a short call is reported by `answered`/`expected`
+    and never read as accuracy — which is the guard that matters.
+
+    ⛔ SECOND RESIDUAL, and it is why the guard below is a REFUSAL OF ONE SHAPE and not a
+    fairness bound: at the default batch the last call is UNEVEN ACROSS CLUSTERS too, since
+    the round-robin deals the same per-cluster order three times and only the first two calls
+    consume all four. Measured: call 3 is `write 6, find 4, relate 4, source 0` — so `source`
+    has no trials in the call that carries half of `write`'s confusable band, and a single
+    bad call would land on `write` at 6/12 weight and on `source` at 0/6. The per-cluster row
+    is this eval's delivered finding, so the concentration is stated here and beside the
+    table rather than papered over: a cluster at 0 in one call means the first-call/last-call
+    effect is spread across clusters, NOT that it is eliminated. Any fairness bound tight
+    enough to forbid it (`widest <= ceil(total/n_calls) + 1` gives `6 <= 5` for `write`) would
+    refuse the plan this eval actually ships, so the guard refuses the strictly-degenerate
+    shape — one cluster wholly inside one call — and the residual is disclosed.
 
     ⛔ The CONFUSABLE band is round-robined ACROSS CLUSTERS as well as against `easy`, for the
     same reason one level down. Concatenating clusters (write 12, find 10, relate 10, source 6)
@@ -435,7 +454,7 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
     args = ap.parse_args()
-    bad = check()
+    bad = check(args.batch)
     if bad:
         print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
         for b in bad:
