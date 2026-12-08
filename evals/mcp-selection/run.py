@@ -37,6 +37,9 @@ import cases as C  # noqa: E402
 from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
+#: The default `--batch`. Named because `check()` reasons about the CALL PLAN at this size,
+#: and an unnamed literal there would drift from the CLI default silently.
+DEFAULT_BATCH = 24
 
 
 def live_descriptions() -> dict[str, str]:
@@ -162,7 +165,7 @@ def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) 
 
 
 def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
-              batch: int = 24) -> tuple[dict[int, dict], int]:
+              batch: int = DEFAULT_BATCH) -> tuple[dict[int, dict], int]:
     """Answer in batches, renumbered per batch and mapped back to the global index.
 
     Returns `(answers_by_global_index, malformed)`. A malformed answer is COUNTED, never
@@ -202,7 +205,14 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
         got = answers.get(i) or {}
         if got.get("tool") == case["tool"]:
             hits += 1
-            want, got_args = case.get("args") or {}, got.get("args") or {}
+            want = case.get("args") or {}
+            # ⛔ `args` must be an OBJECT. A model that echoes the call as prose or a list
+            # (`"args": "limit=10"`) would otherwise satisfy `k in got_args` by SUBSTRING and
+            # be credited as an argument hit — inflating the one column that is already a
+            # name-recall proxy rather than argument correctness.
+            got_args = got.get("args")
+            if not isinstance(got_args, dict):
+                got_args = {}
             if not want or all(k in got_args for k in want):
                 arg_hits += 1
         else:
@@ -266,6 +276,16 @@ def check() -> list[str]:
     if listed != sorted(id(c) for c in C.CONFUSABLE):
         bad.append("CLUSTERS do not tile CONFUSABLE exactly — the per-cluster table would "
                    "drop or double a case")
+    # ⛔ No cluster may sit wholly inside ONE model call, or a per-call effect is read as a
+    # cluster effect — the confound that made the concatenated-band table wrong, one level down.
+    plan = _plan()
+    calls = [plan[i:i + DEFAULT_BATCH] for i in range(0, len(plan), DEFAULT_BATCH)]
+    totals = {n: sum(1 for _, cl, _ in plan if cl == n) for n in C.CLUSTERS}
+    for name, total in totals.items():
+        widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
+        if total and widest == total:
+            bad.append(f"cluster {name!r} sits entirely inside one model call — a per-call effect "
+                       f"would be reported as a cluster effect; round-robin ACROSS clusters too")
     return bad
 
 
@@ -284,11 +304,22 @@ def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
     (the headline) is unaffected, since both arms are batched identically, and a short call
     is reported by `answered`/`expected` and never read as accuracy — which is the guard
     that matters.
+
+    ⛔ The CONFUSABLE band is round-robined ACROSS CLUSTERS as well as against `easy`, for the
+    same reason one level down. Concatenating clusters (write 12, find 10, relate 10, source 6)
+    puts the ENTIRE write cluster in call 1 and the ENTIRE source cluster in the last call at
+    the default batch — and the per-cluster row is this eval's delivered finding, so a
+    first-call/last-call effect of the same ~3-wording magnitude the batch order was shown to
+    move would have been read as "the write cluster is undifferentiated". `check()` refuses a
+    plan in which any cluster sits wholly inside one call.
     """
     easy: list[tuple[str, str | None, tuple[dict, str]]] = [
         ("easy", None, t) for t in trials(C.EASY)]
+    by_cluster = [[("confusable", name, t) for t in trials(cluster)]
+                  for name, cluster in C.CLUSTERS.items()]
     conf: list[tuple[str, str | None, tuple[dict, str]]] = [
-        ("confusable", name, t) for name, cluster in C.CLUSTERS.items() for t in trials(cluster)]
+        group[k] for k in range(max(map(len, by_cluster), default=0))
+        for group in by_cluster if k < len(group)]
     out: list[tuple[str, str | None, tuple[dict, str]]] = []
     for k in range(max(len(easy), len(conf))):
         if k < len(easy):
@@ -310,7 +341,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
     plan = _plan()
     queries = [q for _, _, (_, q) in plan]
     report: dict = {"transport": transport, "graded": graded,
-                    "model": model if graded else None,
+                    "model": model if graded else None, "batch": batch,
                     "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE),
                               "easy_wordings": sum(len(c["queries"]) for c in C.EASY),
                               "confusable_wordings": sum(len(c["queries"]) for c in C.CONFUSABLE)},
@@ -399,7 +430,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--transport", choices=("scripted", "pi"), default="scripted")
     ap.add_argument("--model", default="deepseek-flash")
-    ap.add_argument("--batch", type=int, default=24, help="queries per model call")
+    ap.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="queries per model call")
     ap.add_argument("--short-file", help="{tool: description} replacing the projection rule")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")

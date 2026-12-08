@@ -36,6 +36,11 @@ artifact), so the file must say for itself that it is not a measurement: it carr
 `"complete": false` and the per-condition `gaps`, and the exit is non-zero. No model call —
 the `pi` transport is faked on `PATH` — so it is safe on every PR.
 
+⛔ **The suppression applies to the TEXT table only.** `--json > r.json` still carries the
+scored numbers, so on that path the `"complete": false` flag and its `"gaps"` are the guard:
+a consumer that reads `conditions` without checking `complete` is quoting a non-measurement.
+The gate asserts the flag on the misaligned transport.
+
 ## The four comparisons
 
 1. **Distractor condition** — accuracy with and without the fixed 30-tool set. The
@@ -70,11 +75,14 @@ the ranker, not about our tools. **Never quote it as our selection accuracy.**
 answers `tortoise_approve_merge` correctly on both wordings in all four conditions while a
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
-Only **in aggregate** does it under-report (26/62 against ~61/62). Every condition carries
+Only **in aggregate** does it under-report, and only against the SAME condition: scripted
+`long` is 26/62 (13 easy + 13 confusable) where graded `long` is 57–58/62 across the three
+runs below. ⛔ Do not pair the scripted long row with the best cell of another condition —
+that comparison is the one this paragraph forbids. Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 34% against ~98% shows the deterministic number is not a
+does **not** transfer to this eval: 34% against 92–98% shows the deterministic number is not a
 proxy for the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
@@ -95,9 +103,9 @@ whose two arms are batched identically.
 
 ## Measured — 3 graded runs, re-measured on the interleaved batching
 
-A single model run is **not** a point estimate: the same condition moved by up to 4 of 38
-wordings with nothing changed. So: three full runs of every condition (12 calls each, ~3.5
-min per run), read as a range.
+A single model run is **not** a point estimate: the same condition moved by up to 3 of 38
+wordings across the three runs in this table (4 across the four runs recorded here). So:
+three full runs of every condition (12 calls each, ~3.5 min per run), read as a range.
 
 | condition | easy (of 24) | confusable (of 38) | args ok (of 62) | our tokens | share |
 |---|---|---|---|---|---|

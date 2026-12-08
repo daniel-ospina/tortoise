@@ -20,6 +20,7 @@ one (`--transport pi` costs money and is never invoked here).
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -131,6 +132,12 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     # (`long 0/24 … 2/38`), and a caller capturing stdout quotes the table, not the code.
     assert not _has_condition_row(proc.stdout), (
         f"a misaligned transport still printed a scored table:\n{proc.stdout}")
+    # `--json > r.json` still carries the numbers (only the TEXT table is suppressed), so the
+    # self-describing flag is what makes that path safe — and nothing else asserts it.
+    js = _run("--transport", "pi", "--json", path_prefix=off_by_one.parent)
+    assert js.returncode != 0
+    assert json.loads(js.stdout)["complete"] is False, "an incomplete --json run claimed completeness"
+    assert json.loads(js.stdout)["gaps"], "an incomplete --json run named no gaps"
     # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
     # lands in range), so a positive count proves this ran the misalignment path. Zero would
     # mean the fake saw no requests — the vacuity this assertion exists to catch.
