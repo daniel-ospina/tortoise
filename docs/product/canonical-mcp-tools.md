@@ -79,7 +79,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
 moves the other way: the **MCP target count was 27** at that ruling (26 before it; 28 since
-#15147, see the 2026-12-04 amendment below), because the two retired
+**#15147**, see the 2026-12-04 amendment below), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints

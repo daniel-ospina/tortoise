@@ -10290,6 +10290,19 @@ surfaces:
   # so leaving it unregistered would leave those bounds unenforced. Registered via
   # `tools/ci_selection.py --register` (default surface).
   - test_tool_risk_tiers.py
+  # #15147 (the served surface follows the decision model — S6 entities, S7 reads,
+  # S9 rank_options): the `core` subject exactly — `tool_registry.py` and
+  # `sdk.py`, which is where this diff lands. ⛔ REGISTERED BECAUSE `--integrity`
+  # REDS WITHOUT IT (#15163 review P1-1's class), and the expensive half is the
+  # second consequence: `select()` computes `test_files` FROM the surfaces, so
+  # the behaviour this PR adds would run in NO CI leg at all. Measured on this
+  # head: `tools/ci_selection.py --integrity` printed
+  # `manifest drift: ['test_15147_surface.py']`, and `classify_test_file()`
+  # returned `None` for the file — no surface, no durations row required. The
+  # module takes the embedded `sdk` fixture (a throwaway FalkorDB per test),
+  # which a lane with `TORTOISE_DB_URI` redirects to that server; it is NOT
+  # `uri_requiring` (it collects URI-less).
+  - test_15147_surface.py
   # #4282 (Node A scoreboard): every registered tool + SDK binding must RESOLVE to a
   # live callable. The test executes the resolution (getattr / mcp._list_tools), never
   # greps source. The five known-dead entries are carried as xfail(strict=True) bound

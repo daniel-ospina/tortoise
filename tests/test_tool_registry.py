@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import ClassVar
 
 import pytest
 from fastmcp import FastMCP
@@ -952,7 +953,7 @@ class TestDescriptionCap:
     #: S6/S7/S9), with the length measured then. ⛔ ADD NOTHING HERE — a new or
     #: changed description must fit the cap; these are pre-existing incumbents
     #: whose rewrite is not this issue's work.
-    OVER_CAP = {
+    OVER_CAP: ClassVar[dict[str, int]] = {
         "tortoise_mine_knowledge_from_directory": 324,
         "tortoise_refresh_confidence": 363,
         "tortoise_review_link_candidates": 406,
@@ -1012,7 +1013,7 @@ class TestDescriptionCap:
         from tortoise.tool_registry import TOOL_REGISTRY
 
         by_name = {t.name: t for t in TOOL_REGISTRY}
-        for name, recorded in self.OVER_CAP.items():
+        for name in self.OVER_CAP:
             assert name in by_name, (
                 f"{name} is no longer live — drop its OVER_CAP exception")
             actual = len(by_name[name].description)

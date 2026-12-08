@@ -76,7 +76,7 @@ def _decision_event(sdk, decision_id) -> dict:
 
 def _menu(sdk, decision_id) -> dict:
     """{option_id: role} read through the ONE derived-role reader."""
-    from tortoise.decide_wiring import participation_roles, PARTICIPATION_PREDICATE
+    from tortoise.decide_wiring import PARTICIPATION_PREDICATE, participation_roles
 
     edges = {row[0] for row in _graph(sdk).ro_query(
         f"MATCH (o)-[:{PARTICIPATION_PREDICATE}]->(e:Event) "

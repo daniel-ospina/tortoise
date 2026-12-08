@@ -2103,7 +2103,7 @@ class TestThe12120ReadersOutsideTheEntityModule:
         `belief_timeline("Widget")` answered — an empty list read as "no beliefs",
         which is the exact class #12047 exists to remove."""
         sdk = sdk_factory()
-        obj = sdk._create_object("Widget", "document")["id"]
+        sdk._create_object("Widget", "document")
         # #15147 S7: the timeline serves concluded decision EVENTS, so the
         # fixture is one — the fold-resolving property this test owns is the
         # topic coordinate, not the retired Point shape.
