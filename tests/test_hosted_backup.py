@@ -848,11 +848,17 @@ def test_restore_copy_failure_leaves_temp_intact(monkeypatch):
         # foreign exception's text, so the assertion names the contract rather
         # than the leak. `test_dr_endpoints.py` pins the 503 half of the same
         # contract ("names the verified temp graph as intact").
-        with pytest.raises(RuntimeError, match="verified temp graph .* intact"):
+        # `match=` is an `re.search`, so the POSITIVE half alone cannot prove
+        # the foreign text was dropped (review round 2 P2) — assert its absence
+        # explicitly, or re-interpolating `: {e}` stays green here.
+        with pytest.raises(
+            RuntimeError, match=r"verified temp graph .* intact"
+        ) as excinfo:
             restore_backup(
                 proj.db, registry, store, dump_key,
                 org_id="team_x", graph_name="tortoise",
             )
+        assert "copy boom" not in str(excinfo.value), excinfo.value
         # live graph is GONE (deleted before copy) and the verified temp graph
         # survives with full content — the documented recovery copy. The
         # pre-restore safety copy of the original live graph also survives.

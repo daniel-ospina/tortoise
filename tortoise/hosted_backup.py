@@ -166,11 +166,16 @@ class RestoreVerificationError(RuntimeError):
 
 
 class StorageUnavailable(RuntimeError):
-    """A FOREIGN storage fault — boto/S3/R2, or a DB copy that failed.
+    """A FOREIGN storage fault — a boto/S3/R2 transport failure.
 
     The message INTERPOLATES the caught exception and a storage identifier
     (object key, prefix, bucket), so it describes our storage layout and must
     never reach a tenant-facing body (#15356).
+
+    ⛔ It is deliberately NOT used for the graph-copy/swap arms
+    (`Restore swap failed … verified temp graph … intact`): those stay plain
+    ``RuntimeError`` so the SAFETY statement they carry is relayed to the
+    customer, with the foreign text removed from the message instead.
 
     This module raises two very different populations as ``RuntimeError``, and
     they need opposite treatment at an API boundary:
@@ -2554,10 +2559,15 @@ def create_backup(
         coverage = verify_ledger(storage, ledger)
     except Exception as e:
         _delete_backup_objects(storage, backup_id)
+        # #15356: this class is a plain `RuntimeError`, which the tenant-facing
+        # `backups_create` arm RELAYS (it is the curated population there). An
+        # interpolated `{type(e).__name__}: {e}` would therefore put a foreign
+        # exception's text in the response body — the channel the split exists
+        # to keep closed. The cause still travels via `from e`, and the
+        # boundary logs it with `exc_info=True`.
         raise BackupVerificationError(
             f"backup {backup_id}: read-back verification could not complete "
-            f"({type(e).__name__}: {e}) — refusing to report a backup whose "
-            "coverage was never read back"
+            "— refusing to report a backup whose coverage was never read back"
         ) from e
     if not coverage.ok:
         _delete_backup_objects(storage, backup_id)
