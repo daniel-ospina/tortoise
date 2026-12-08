@@ -1164,11 +1164,12 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
     assert.doesNotMatch(done, deleted,
       `#14907 wave 3 (DECISION 12) deleted this from the last page: ${deleted}`)
   }
-  // the exact copy, from the ONE constant, so a re-typed block reds here. Sliced to
-  // the LIVE done branch (`done` above): a file-wide match is satisfied by the
-  // archived rollback render, which is exactly what the slice exists to exclude.
-  assert.match(done, /text=\{DECIDE_PROMPT\}/, "the block renders DECIDE_PROMPT")
-  assert.match(done, /label=\{COPY_PROMPT_LABEL\}/, 'the one control is labelled from the constant')
+  // ⛔ The two assertions that used to sit here (`text={DECIDE_PROMPT}` and
+  // `label={COPY_PROMPT_LABEL}`, matched file-wide) are DELETED, not re-pointed:
+  // `<WizardPromptCard ... text={DECIDE_PROMPT}` inside the `done` slice, asserted
+  // above, already covers the first, and the second was satisfiable from the
+  // ARCHIVED rollback render — the very thing the slice exists to exclude. A weaker
+  // duplicate beside a stronger pin is the pin-that-cannot-red class.
 })
 
 test('#14907/#14918: the pick-established gate requires a real PICK — no fork term, no default', () => {
