@@ -833,6 +833,23 @@ def _partial_reply(
     return [*relayed, *_errors_for_ids(missing, code, message)]
 
 
+#: How many `data:` lines one SSE event may accumulate before a passed deadline is
+#: allowed to cut it. An SSE event is ONE JSON-RPC message and the multi-line form
+#: exists so a payload can carry newlines (`chunk = "".join(data)`), so a handful of
+#: lines is the whole legitimate range — the limit is set far above it because the
+#: only thing it must catch is a stream that is growing a single event without bound.
+#: ⛔ WHAT IT IS FOR: without it, a server that writes `data:` lines and never a blank
+#: line reaches NO deadline check (the three checks need a payload-less line, an empty
+#: accumulator, or a completed event), so the loop ran past the budget by an unbounded
+#: amount and `data` grew with it — measured 2.18 s on a 0.3 s budget, 2000 lines
+#: (#15587). ⛔ WHAT IT MUST NOT DO: cut a reply that is already on its way. The FIRST
+#: data line past the deadline is always kept, and up to this many lines may arrive
+#: before the clock cuts the event — a reply spanning two or three lines is relayed
+#: (pinned by `test_a_reply_split_across_data_lines_is_still_relayed`), and only a
+#: runaway event is dropped into `_EVENTS_WITHOUT_A_REPLY`.
+_MAX_EVENT_LINES = 32
+
+
 def _response_messages(
     response: httpx.Response, expected_ids: list, sent: Connection,
     deadline: float | None = None,
@@ -859,9 +876,9 @@ def _response_messages(
     Two rules keep the clock from destroying work it should deliver: a `data:`
     line never triggers it ON ITS OWN — the event is parsed at its closing blank
     line, so a reply that arrived in hand is returned rather than replaced by a
-    timeout, and a first data line past the deadline is still granted that
-    terminator — and what was already collected travels out on `_BudgetExpired`,
-    so a timeout answers only the ids the server did NOT answer.
+    timeout, and an event may still span `_MAX_EVENT_LINES` lines past the deadline
+    before the clock cuts it — and what was already collected travels out on
+    `_BudgetExpired`, so a timeout answers only the ids the server did NOT answer.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -916,17 +933,16 @@ def _response_messages(
                     # event is parsed at its closing blank line, which is reached
                     # before any check below.
                     #
-                    # ⛔ "PARSED at its closing blank line" is an assumption, and a
-                    # stream that never writes one used to break it: with a payload
-                    # already open and no terminator, NONE of the three checks below
-                    # was reachable (this branch skipped them, the next one needs a
-                    # payload-less line, the third a completed event) — so the clock
-                    # was inert AND `data` grew without bound (measured: 2000 data
-                    # lines, 2.18 s on a 0.3 s budget, answered as "no reply"). A
-                    # SECOND data line past the deadline proves no terminator
-                    # arrived, so the deferral is worth exactly one line: the first
-                    # data line past the deadline still gets to complete (#15587).
-                    if (data and deadline is not None
+                    # ⛔ THE ONE-LINE DEFERRAL HAS A LIMIT, and this is it. A stream
+                    # that never writes the closing blank line used to reach NO check at
+                    # all (this branch skipped them, the next needs a payload-less line,
+                    # the third a completed event), so the clock was inert AND `data`
+                    # grew without bound (measured: 2000 lines, 2.18 s on a 0.3 s
+                    # budget, answered as "no reply"). An event may still span lines —
+                    # a reply split across `data:` lines, or an event that started
+                    # inside the budget — so the cut waits until the open event has
+                    # outgrown `_MAX_EVENT_LINES` AND the deadline has passed (#15587).
+                    if (len(data) >= _MAX_EVENT_LINES and deadline is not None
                             and time.monotonic() > deadline):
                         raise _BudgetExpired(
                             messages, _silence_detail(events)) from None
