@@ -181,13 +181,15 @@ ratio     = cache line ÷ record disk line, in DOLLARS (the closed form's input)
   the RECORD repaired is recorded as the QUESTION only, never as a `read` (§17.4.6).
 
 - **read paths the ledger cannot count** — a NAMED set, deliberately not claimed exhaustive (an
-  exhaustive list would date the moment a reader is added): **`diary_read`, `session_context`, `list_dedup_candidates`,
-  `list_drafts`, `belief_timeline`, `get_org_structure`** (caller-facing `RETURN properties(n)`
-  readers — FOUR of these six are registered MCP tools (`tortoise_diary_read`,
+  exhaustive list would date the moment a reader is added): **`diary_read`, `session_context`,
+  `list_dedup_candidates`, `belief_timeline`** (caller-facing `RETURN properties(n)`
+  readers — FOUR names, and every one of them is a registered MCP tool (`tortoise_diary_read`,
   `tortoise_session_context`, `tortoise_list_dedup_candidates`, `tortoise_belief_timeline`); several
   return `Point.id`, so their rows WOULD be joinable and only the missing hook excludes them); **`list_sources`** (a `Source` projection
   returning `url`/`sourceKind`/count — not a `properties(n)` reader, and the single most joinable row
-  shape of the set); **the state and traversal paths** (`traverse`, `recall_state`'s related-point/
+  shape of the set); `list_drafts` and `get_org_structure` were REMOVED from this collection by
+  DELETING them (#4282, two of the 26 dead public SDK methods), so naming them would overstate the
+  blind spot; **the state and traversal paths** (`traverse`, `recall_state`'s related-point/
   object readers, `get_historical_knowledge`); **a POOL read of the FTS funnel** — its internal pool
   callers opt out (`_record_reads=False`) and record the slice they SERVE — `recall_state` its
   Point rows, as every hooked path does (§17.4.6 names them) — but a caller that hands the funnel a `limit` far above what it
