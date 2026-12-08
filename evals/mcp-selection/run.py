@@ -76,6 +76,19 @@ def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str])
     return cat + (list(C.DISTRACTORS) if with_distractors else [])
 
 
+def _variant_reach() -> tuple[list[tuple[str, str, str]], list[str], int, int]:
+    """What the SHORT variant actually reaches: moved doors, manual-bearing doors, char totals.
+
+    ONE derivation, taken from `build_catalogue` itself, so the self-check and the `--check`
+    line cannot disagree about which doors the variant treats or how much it moves on them.
+    """
+    long_pairs = build_catalogue("long", False, {})
+    short_map = dict(build_catalogue("short", False, {}))
+    moved = [(n, d, short_map[n]) for n, d in long_pairs if short_map[n] != d]
+    manuals = [n for n, d in long_pairs if _MANUAL.search(d)]
+    return moved, manuals, sum(len(d) for _, d, _ in moved), sum(len(s) for _, _, s in moved)
+
+
 def tokens(text: str) -> int:
     return round(len(text) / CHARS_PER_TOKEN)
 
@@ -270,11 +283,36 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
         bad.append("shorten() kept the declared response shape — the variant measures nothing")
     if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
         bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
-    long_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
-    short_chars = sum(len(d) for _, d in build_catalogue("short", False, {}))
-    if not 0 < short_chars < long_chars * 0.95:
-        bad.append(f"the short variant does not shrink the corpus ({short_chars}/{long_chars}) — "
-                   f"it would be measuring `long` against itself")
+    # ⛔ NON-VACUITY IS MEASURED ON THE DOORS THE VARIANT TREATS, NOT ON THE WHOLE CORPUS
+    # (#15595). `shorten()` is a PROVISIONAL projection — its own comment says lane E1 owns the
+    # authored short descriptions and `--short-file` supersedes it — so this guard is about the
+    # PLACEHOLDER measuring something, not a product decision about the surface.
+    # The corpus-wide denominator conflated two different events: "the variant stopped cutting"
+    # and "the product got leaner". #15563 moved the how-to out of the descriptions and into
+    # `docs/ax/state-question-routing.md` — the very operation `shorten()` performs — so the
+    # surface now carries 2 manuals where it carried many, while the treatment that remains is
+    # unchanged and real: 834 chars over 6 doors, which is 4.7% of the corpus but 23% of the
+    # doors it actually touches. A corpus ratio therefore reds MONOTONICALLY as that rewrite
+    # reaches more doors, i.e. it forbids the intended direction of travel.
+    # Two properties are what the A/B actually needs, and each fails a different way:
+    #   * every door carrying a ⛔ manual IS moved — a manual `shorten()` silently stops cutting
+    #     is the precise regression this projection exists to catch, and it leaves any ratio
+    #     looking healthy because the other doors carry the number;
+    #   * the doors it DOES move are moved materially (the same 95% bound, applied where the
+    #     treatment exists) — otherwise the "short" arm is `long` under another name.
+    # The corpus share is reported by `--check`, never gated: it falls as the surface gets
+    # leaner, which is the direction the product chose.
+    moved, manuals, moved_long, moved_short = _variant_reach()
+    uncut = sorted(set(manuals) - {n for n, _, _ in moved})
+    if uncut:
+        bad.append(f"`shorten()` left the ⛔ manual in place on {uncut} — those doors would be "
+                   f"measuring `long` against itself")
+    if not moved:
+        bad.append("the short variant removes nothing from any door — it would be measuring "
+                   "`long` against itself")
+    elif not 0 < moved_short < moved_long * 0.95:
+        bad.append(f"the short variant barely shrinks the doors it treats "
+                   f"({moved_short}/{moved_long}) — it would be measuring `long` against itself")
     # The per-cluster table may neither drop nor double a case.
     listed = sorted(id(c) for cluster in C.CLUSTERS.values() for c in cluster)
     if listed != sorted(id(c) for c in C.CONFUSABLE):
@@ -474,8 +512,17 @@ def main() -> int:
             print(f"  - {b}")
         return 1
     if args.check:
+        # The variant's REACH is printed beside the pass, so a reader can see how much of the
+        # surface the long↔short comparison still covers instead of inferring it from a pass.
+        moved, manuals, moved_long, moved_short = _variant_reach()
+        corpus_pairs = build_catalogue("long", False, {})
+        corpus = sum(len(d) for _, d in corpus_pairs)
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
-              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss")
+              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; "
+              f"the short variant moves {len(moved)}/{len(corpus_pairs)} doors "
+              f"({moved_short}/{moved_long} chars where it moves, "
+              f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
+              f"{corpus}-char corpus), {len(manuals)} door(s) carrying a ⛔ manual")
         return 0
     try:
         short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
