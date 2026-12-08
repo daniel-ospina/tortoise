@@ -327,8 +327,10 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   erroring, and buries the message carrying the failure count.
 - The elevation test reads `worst <= that arm's own idle` and blames *"the probe(s) that overlapped
   the window did not span the block (they finished before it began, began after it ended, or nothing
-  was rebuilt — the post-restore population check runs next)"* —
-  also **false** when the block's own sample was the one discarded. ✅ The message names **all three**,
+  was rebuilt —"* … —
+  also **false** when the block's own sample was the one discarded. ⚠️ **The quote stops there on
+  purpose**: long verbatim quotes of a message drift from the f-string that prints it, and every one
+  in this § is checked against the code. ✅ The message names **all three**,
   and the third is the one this record exists to catch: an arm whose RESTORE loses the index data
   comes back with **no rebuild**. ⚠️ **What its probe then reads depends on the size, and the record's
   own floor cells say so** — at **5 000** nodes the floor's restore is `18 ms`, well under the 50 ms
