@@ -363,11 +363,29 @@ def _stock_section(args) -> dict:
     recorded = 0
     try:
         for label, prop in read_ledger.KEY_FIELDS.items():
+            # ⛔ `ro_query` — the `GRAPH.RO_QUERY` verb, deliberately NOT
+            # `query`. Two durable reasons, and NEITHER of them is "the verb
+            # says read-only, so it is safe": `cypher_guard` records that the
+            # write refusal is ENGINE POLICY (measured on the docker lane's
+            # pinned v4.20.6, unmeasured on the 6.x/embedded engines this
+            # package runs in production), and the handle `_connection`
+            # returns is RAW — there is no guard behind it to refuse anything.
+            #   * `GRAPH.QUERY` MINTS the graph when the name does not exist,
+            #     so a typo'd `--graph` would be CREATED and then measured as
+            #     an empty stock (measured in `tools/engine_probe.py`; it is
+            #     why `tools/entity_vector_parity_census.py` reads through this
+            #     verb). `RO_QUERY` answers "Invalid graph operation on empty
+            #     key" and creates nothing — the refusal this section needs.
+            #   * The statement stays a pure `MATCH … RETURN` read, so the
+            #     read-only-ness rests on THIS TEXT, not on the verb's name.
+            # (It also keeps `query` — a privatised SDK door NAME — off a plain
+            # FalkorDB handle, where the surface ratchet counts it as an untyped
+            # receiver and reds on growth.)
             # ⛔ The label is interpolated as CYPHER STRUCTURE (a label name is
             # not a bindable parameter); it comes from the ledger's own closed
             # map, never from a caller.
             try:
-                rows = handle.query(
+                rows = handle.ro_query(
                     f"MATCH (n:{label}) WHERE n.{prop} IS NOT NULL "
                     f"RETURN n.{prop} LIMIT $limit",
                     params={"limit": limit + 1},
