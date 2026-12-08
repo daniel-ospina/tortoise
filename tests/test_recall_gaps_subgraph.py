@@ -711,3 +711,145 @@ def test_tortoise_recall_gaps_preset_limit_is_20():
     finally:
         mcp_mod.sdk = orig_sdk
         sdk.close()
+
+
+# ── #15546: the residency ROUTER decides the seed's repair ─────────────────
+
+def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
+        monkeypatch, tmp_path):
+    """§17.3 through the real door: a seed the CACHE cannot see is the RECORD's.
+
+    ONE behaviour, two consequences, because they are the same decision read at
+    two layers:
+
+    * **the answer** — `_recall_subgraph` on a node that is in the record and not
+      in the graph returns that node, WITH its content, labelled `faulted-in`
+      (it used to return an EMPTY subgraph, which is `"no such node"`);
+    * **the measurement** — the door records its own START key, so the census's
+      seed hit rate stops reading `n/a` and becomes a number.
+
+    The decision is `residency_router`'s, asserted from both sides: with the
+    marker ARMED over a PARTIAL declaration the door fetches, and with the
+    marker UNARMED (the default) the very same call is byte-identical to what
+    shipped before — no declaration read, no record read, an empty answer.
+    """
+    from tortoise import read_ledger, record_serve, record_writer
+    from tortoise.residency import (
+        COVERAGE_COMPLETE,
+        COVERAGE_PARTIAL,
+        ResidencyDeclaration,
+        declare_residency,
+    )
+
+    sdk = _fresh_sdk()
+    try:
+        g = _build_subgraph_graph(sdk)
+        cold_key = "p-cold-15546"
+        # The seed resolves by NEITHER door the cache has: it is in no graph node
+        # (it was demoted) and it is an id, not a phrase, so the topic fallback
+        # must not rescue it. Pinned, so the branch under test is the one taken.
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+
+        # ── arm 1: the marker is OFF (the default) — nothing changes ────────
+        import tortoise.residency as _residency
+        with monkeypatch.context() as m:  # scoped: arm 3 must still read it
+            m.delenv("TORTOISE_RESIDENCY", raising=False)
+            m.setattr(record_serve, "open_record", lambda *a, **k: pytest.fail(
+                "unarmed: the record must not be opened"))
+            # …and the DECLARATION is not read either: "byte-identical" is a
+            # claim about the whole seam, and the record read is only half of
+            # it. `_fault_in_seed` imports it at call time, so the patch bites.
+            m.setattr(_residency, "read_declaration", lambda *a, **k: pytest.fail(
+                "unarmed: nothing is assessed"))
+            unarmed = sdk._recall_subgraph(cold_key)
+        # The door keeps its pre-#15546 answer EXACTLY: the graph answers, the
+        # record is never asked, and no node is labelled from it.
+        assert unarmed["nodes"] == [] and unarmed["edges"] == []
+
+        # ── arm 2: ARMED but the cache declares itself COMPLETE ─────────────
+        # The fault-in is licensed by the MARKER's verdict, and a complete
+        # declaration says "this cache is not a projection, so a miss here is a
+        # real absence" (§17.2). That is the boundary #13989's eviction has to
+        # keep truthful by re-declaring after a sweep — pinned here so the
+        # precondition is visible rather than assumed, and so no later change
+        # makes the record answer on a cache that never claimed partiality.
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(sdk._get_proj().g,
+                          ResidencyDeclaration(coverage=COVERAGE_COMPLETE))
+        complete = sdk._recall_subgraph(cold_key)
+        assert complete["nodes"] == [], (
+            "a COMPLETE declaration must keep the cache's answer: the router's "
+            "`serve` branch, not the record's")
+
+        # ── arm 3: a PARTIAL declaration — the router routes to the record ──
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(sdk._get_proj().g,
+                          ResidencyDeclaration(coverage=COVERAGE_PARTIAL))
+        opened = []
+
+        class _Cold:
+            """The record's answer for one cold Point — a DB seam, not product."""
+            closed = False
+
+            def cursor(self, *a, **k):
+                raise AssertionError("read_node opens its own cursor")
+
+            def close(self):
+                self.closed = True
+
+        real_read_node = record_serve.read_node
+
+        def _read_node(conn, *, org_id, graph_id, label, key):
+            if key == cold_key:
+                return {"id": cold_key, "content": "the demoted claim's words",
+                        "pointKind": "statement"}
+            return real_read_node(conn, org_id=org_id, graph_id=graph_id,
+                                  label=label, key=key)
+
+        def _open(*a, **k):
+            opened.append(1)
+            return _Cold()
+
+        monkeypatch.setattr(record_serve, "open_record", _open)
+        monkeypatch.setattr(record_serve, "read_node", _read_node)
+        record_serve.reset_fallback_counts()
+        # The ledger is armed for BOTH arms below, so the cold traversal is
+        # recorded as the call it was.
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(cold_key)
+
+        assert opened, "the router's fetch-record route must reach the record"
+        assert len(res["nodes"]) == 1, "a cold seed must not answer an empty map"
+        node = res["nodes"][0]
+        assert node["id"] == cold_key
+        assert node["content"] == "the demoted claim's words"
+        assert node["residency"] == "faulted-in"
+        assert node["servedFrom"] == "record"
+        assert node["fallbackReason"] == "record-not-resident"
+        # NOT an escalation: residency outranks sufficiency (§17.3 rule 2), so
+        # the route carries no measured verdict and no tier was bought.
+        assert res["stats"]["seed_count"] == 1
+        assert res["stats"]["residency"] == "faulted-in"
+        assert record_serve.fallback_counts() == {"record-not-resident": 1}
+        # …and the label is a COMPLETE answer, not the recorded `degraded` term.
+        assert "degraded" not in res["stats"].values()
+
+        # ── the census: the door's start key makes the rate a NUMBER ────────
+        # What an operator's stock census registers (`--record-stock`), and what a
+        # prior SEARCH of the same node records as a read — the two facts the
+        # seed question joins on.
+        read_ledger.record_stock("Point", g["c1"], path=ledger)
+        read_ledger.record_rows("Point", [{"id": g["c1"]}], path=ledger)
+        sdk._recall_subgraph(g["c1"])            # a RESIDENT seed → a trial
+        folded = read_ledger.fold(ledger)
+        rate = read_ledger.seed_hit_rate(folded)
+        assert rate.trials == 1, "the door must record its START key"
+        assert rate.rate == 1.0, "the seed hit rate must stop reading n/a"
+        # The cold seed is NOT stock (it left the cache) — named as a hole, never
+        # counted as a miss (§17.4.6: "not stock" is not "stock but cold").
+        assert rate.unstocked == 1
+    finally:
+        sdk.close()
