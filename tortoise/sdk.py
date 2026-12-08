@@ -1639,7 +1639,9 @@ def _record_node_entry(label: str, key: str, props: dict) -> dict:
     # an ABSENT status READS `live` (#9974 R1), including the `:Event`/`:Source`
     # carve-out that reports `""`. Mirroring `ranking.py`'s guard (drop the key
     # when the rendered value is empty) rather than always emitting it is what
-    # keeps the two stores indistinguishable BY SHAPE: `_fault_in_seed` is scoped
+    # keeps `status`'s PRESENCE identical on both paths — a key the two stores
+    # cannot differ by, which is NOT the retracted claim that they are
+    # indistinguishable: `_fault_in_seed` is scoped
     # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
     # but a parity decision that widened that set would otherwise make the record
     # path grow a key the resident path omits, for exactly the label the carve-out
@@ -1647,16 +1649,20 @@ def _record_node_entry(label: str, key: str, props: dict) -> dict:
     reported_status = status_as_reported(props.get("status"), label=label)
     if reported_status:
         entry["status"] = reported_status
-    # ⛔ NOT fabricated, and that is the difference between parity and a lie:
-    # `confidence`/`ep_state` are the EP projection's, and `is_operator` is a
-    # graph-side shape. The record is authoritative for the ONTOLOGY ROW and not
-    # for the belief state, so a faulted node carries `confidence` ONLY when the
-    # row actually holds one, and carries no `ep_state` at all. Emitting
-    # `ep_state: "absent"` here would be a claim about a posterior nobody
-    # measured — the same parity lie this module's `read_node` refuses for
-    # `:Event`/`:Source`.
-    if props.get("confidence") is not None:
-        entry["confidence"] = props["confidence"]
+    # ⛔ NEITHER `confidence` NOR `ep_state` IS CARRIED — not "only when the row
+    # holds one", and this branch used to try. They are the EP projection's and
+    # `is_operator` is a graph-side shape, so the record is authoritative for the
+    # ONTOLOGY ROW and not for the belief state. And the row CANNOT hold a
+    # `confidence` for the only label whose resident shape prints it: the schema
+    # refuses it as a column AND as a props key for `:Point`
+    # (`chk_point_props_no_derived`), which is why `record_serve`'s own
+    # `point-by-id` entry declares that the record answer omits it. Conversely a
+    # props `confidence` on an `:Object`/`:Subject` WOULD have been emitted here
+    # while `ranking._enrich` prints `confidence` only where it prints
+    # `ep_state` — i.e. on `:Point` — so the branch could add a key the resident
+    # path omits, and only for labels that can never legitimately carry it.
+    # Omitting both is the parity rule; emitting `ep_state: "absent"` would be a
+    # claim about a posterior nobody measured.
     # The reason obligation #13103 carries: an answer that came from outside the
     # window is a COMPLETE answer from the source of truth, and the caller is
     # entitled to know it did not come from the fast tier.
@@ -14542,7 +14548,8 @@ _LEDGER_ENTITY_TYPE_TO_LABEL: dict[str, str] = {
 def _ledger_record(label: str | None, rows: list[dict], *,
                    kind: str | None = None,
                    seed: str | None = None,
-                   rows_by_type: dict[str, list[dict]] | None = None) -> None:
+                   rows_by_type: dict[str, list[dict]] | None = None,
+                   returned: int | None = None) -> None:
     """#7983/#13084: feed the READ LEDGER (the instrument for `f` and the mix).
 
     Called from EVERY caller-facing row-returning read path that has a known
@@ -14621,6 +14628,14 @@ def _ledger_record(label: str | None, rows: list[dict], *,
     `tests/test_recall_gaps_subgraph.py` (the ledger module itself is only
     imported inside the gate below). ``label`` still names the QUESTION for the
     query event (the door's seed label) and may be given with empty ``rows``.
+
+    ⛔ ``returned`` IS FOR AN ANSWER SERVED BUT NOT A CACHE READ — the subgraph
+    door's faulted-in seed. The row must not be recorded as a `read` (a `read`
+    event means the CACHE served that coordinate, and this one came from the
+    record, so recording it made a repeated cold seed read `hot`), while the call
+    did serve one node, so `returned=1` keeps the mix honest rather than
+    reporting "asked, served nothing". Defaults to the rows recorded, which is
+    what every other caller means.
     """
     rows = rows or []
     by_type = {t: list(group) for t, group in (rows_by_type or {}).items()
@@ -14636,7 +14651,8 @@ def _ledger_record(label: str | None, rows: list[dict], *,
     _usage_record(label, rows)
     for _type, group in by_type.items():
         _usage_record(_ledger_label_for_type(_type), group)
-    total_rows = len(rows) + sum(len(group) for group in by_type.values())
+    total_rows = (len(rows) + sum(len(group) for group in by_type.values())
+                  if returned is None else returned)
     if not is_truthy(os.environ.get("TORTOISE_READ_LEDGER")):
         return
     try:
@@ -53652,9 +53668,18 @@ class TortoiseSDK:
             if faulted is not None:
                 node = _record_node_entry(faulted["label"], faulted["key"],
                                           faulted["props"])
-                # A REAL start key: the node the answer was fetched by.
-                _ledger_record(faulted["label"], [node], kind="traversal",
-                               seed=faulted["key"])
+                # A REAL start key: the node the answer was fetched by. ⛔ AND THE
+                # QUESTION ONLY — the node is NOT recorded as a READ. A `read`
+                # event means the CACHE served that `(label, key)`, and this node
+                # came from the RECORD because the cache could not see it: the
+                # fold answers "was the seed already resident" from the reads ABOVE
+                # the query line, so a read line here made a REPEATED cold seed
+                # read `hot` (measured: trials 1/hot 0, then trials 2/hot 1) and
+                # counted the node into `f`'s touched share for a traversal the
+                # cache had just proved it cannot answer. `returned` still says 1:
+                # the call served one node, and the mix counts what was served.
+                _ledger_record(faulted["label"], [], kind="traversal",
+                               seed=faulted["key"], returned=1)
                 from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
 
                 return {

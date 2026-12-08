@@ -915,6 +915,32 @@ def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
         assert (cold.trials, cold.hot, cold.rate) == (1, 0, 0.0), (
             "a stock seed with no EARLIER read is a MISS, not a hit by "
             "construction")
+        # ⛔ AND IT STAYS COLD ON REPEAT. A record-repaired node must not be
+        # recorded as a cache READ: the cache could not see it, so counting the
+        # repair as a serve would make the SECOND call on the same cold seed read
+        # `hot` — the seed rate would then report residency for a node that is
+        # provably NOT resident, and `f` would count it as a cache touch.
+        twice = tmp_path / "ledger-cold-twice.jsonl"
+        read_ledger.record_stock("Point", cold_key, path=twice)
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(twice))
+        with record_writer.use_record_tenant("org1", "g1"):
+            sdk._recall_subgraph(cold_key)
+            sdk._recall_subgraph(cold_key)
+        repaired = read_ledger.seed_hit_rate(read_ledger.fold(twice))
+        assert (repaired.trials, repaired.hot) == (2, 0), (
+            "a repaired seed is not RESIDENT: two cold trials are two misses, "
+            f"got {repaired.as_dict()}")
+        assert ("Point", cold_key) not in {
+            (e.get("label"), e.get("key"))
+            for e in (json.loads(line)
+                      for line in twice.read_text().splitlines())
+            if e.get("event") == "read"}, (
+            "the record's answer must not be recorded as a cache read")
+        # …while the CALL still counts as one traversal that served a node.
+        assert [q["returned"] for q in (
+            json.loads(line) for line in twice.read_text().splitlines())
+            if q.get("event") == "query" and q.get("kind") == "traversal"] \
+            == [1, 1], "the mix counts what was served"
     finally:
         sdk.close()
 
@@ -936,7 +962,7 @@ def test_the_seed_query_names_its_labels_as_a_LITERAL():
     import re
     import textwrap
 
-    from tortoise.sdk import TortoiseSDK, _SUBGRAPH_SEED_LABELS
+    from tortoise.sdk import _SUBGRAPH_SEED_LABELS, TortoiseSDK
 
     source = textwrap.dedent(
         inspect.getsource(TortoiseSDK._resolve_subgraph_seed))

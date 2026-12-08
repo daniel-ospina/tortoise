@@ -412,6 +412,21 @@ def _stock_section(args) -> dict:
             + " — the per-label query did not run, so the stock is UNMEASURED "
               "for those labels (not empty), and a rate computed over it reads "
               "low. Fix the query/permissions and re-run")
+    elif out["enumerated"] and not recorded:
+        # ⛔ AND A TOTAL REFUSAL IS THE SAME FAIL-OPEN ONE STEP OVER, which the
+        # `shortfall` field and its ⚠️ line do NOT close: every key was
+        # enumerated and NONE landed, so the ledger is refusing every write (its
+        # byte bound, or an unwritable path) and the stock the seed rate and `f`
+        # are divided by does not exist. A partial shortfall is a PARTIAL census
+        # and keeps its warning; a total one exits `EXIT_UNMEASURABLE`, because a
+        # runbook checks the EXIT STATUS and 0 reads as "measured, genuinely
+        # empty graph" — the opposite of what happened.
+        out["error"] = (
+            f"the ledger REFUSED every stock write ({out['enumerated']} "
+            f"enumerated, 0 recorded) — the stock is UNMEASURED, not empty, and "
+            f"every rate divided by it reads n/a. Check "
+            f"TORTOISE_READ_LEDGER_MAX_BYTES and that {out['ledger']} is "
+            f"writable")
     return out
 
 

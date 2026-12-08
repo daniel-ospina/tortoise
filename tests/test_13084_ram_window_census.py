@@ -472,6 +472,15 @@ def test_a_ledger_that_REFUSES_stock_is_reported_not_rendered_as_a_small_census(
 
     Mutation this REDs: return `recorded < enumerated` without `shortfall`, or
     delete the ⚠️ line — the operator then re-reads a short stock as a clean one.
+
+    ⛔ AND A TOTAL REFUSAL IS UNMEASURABLE, not a smaller census: here every key
+    is enumerated and NONE lands, so the stock those rates divide by does not
+    exist at all. That case exits `EXIT_UNMEASURABLE` — a runbook reads the exit
+    status, and 0 would tell it the graph was genuinely empty.
+
+    Mutation this REDs: drop the `enumerated and not recorded` arm from
+    `_stock_section` — the exit status then says "measured" over an empty
+    denominator.
     """
     ledger = tmp_path / "l.jsonl"
     ledger.write_text("", encoding="utf-8")  # exists, so only the STOCK fails
@@ -483,7 +492,7 @@ def test_a_ledger_that_REFUSES_stock_is_reported_not_rendered_as_a_small_census(
     from tortoise import read_ledger
     monkeypatch.setattr(read_ledger, "record_stock", lambda *a, **k: False)
 
-    assert census.main(_stock_argv(ledger)) == 0
+    assert census.main(_stock_argv(ledger)) == census.EXIT_UNMEASURABLE
     out = capsys.readouterr().out
     # ⛔ The operator must learn WHAT TO CHANGE, not that a sentence exists:
     # the environment variable the remedy is "raise or rotate" is the datum.
