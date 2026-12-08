@@ -395,15 +395,15 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "wizardStep",
   // #14907: the harness page's live-connection poll (a separate, simpler effect
   // than the done step's stall/backoff one), and the announcement's deps.
-  // ⛔ #14907 wave 3 (code-review P2): the harness page's poll now stops on its own
-  // SURFACE's fact (`anyPendingEvidence` — any TICKED recorder leaf still without
-  // evidence), not the Organization-wide edge: the strip it serves is per-harness,
-  // so an org that already carries the edge left a SECOND ticked harness never
-  // polling at all.
+  // ⛔ #14907 wave 3 (code-review P2, fifth + sixth rounds): the harness page's poll
+  // now runs whenever its PICKER is on screen — not on the Organization-wide edge
+  // (which left a second ticked harness frozen) and not on "every recorder leaf is
+  // seen" (unsatisfiable: `install_probe_*` exists only for claude and pi). Its
+  // lifetime is bounded inside the effect (in-flight guard, backoff, cap).
   // ⛔ #14907 wave 3 removed `doneHarnessHeadingName` from the announcement's dep
   // list with the label arm it fed (the last page no longer names a harness): a
   // dep nothing reads is the #3728 hazard in reverse.
-  "wizardStep, welcomeMode, authed, anyPendingEvidence",
+  "wizardStep, welcomeMode, authed, isBuildFork, capNotice",
   "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
   "",
   "tab",

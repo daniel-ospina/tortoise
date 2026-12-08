@@ -2001,10 +2001,10 @@ test('#2865: the live connect step makes the two Claude leaves key-less OAuth', 
   const connect = connectStep()
   // the live branch keys off the shared vocabulary, not a second literal list
   // #14907 wave 3: the group's leaf decides (`wizardKeyless`).
-  // ⛔ code-review P2: the advance label now reads the WHOLE selection
-  // (`primaryKeyless` — every ticked leaf key-less), not the primary pick: with
-  // Claude Web ticked first and Cursor second, "no API key is needed" sat above a
-  // group that opens with "Get your API key". Same vocabulary, wider subject.
+  // ⛔ code-review P2: the key-less rule reads the WHOLE selection (`allKeyless` —
+  // every ticked leaf key-less), not the primary pick: with Claude Web ticked first
+  // and Cursor second, "no API key is needed" sat above a group that opens with
+  // "Get your API key". One derivation, read by the lede and the advance label.
   assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(leaf\)/,
     'the live OAuth branch reads HARNESS_OAUTH (one vocabulary with harnesses.js)')
   assert.match(stripComments(mainJsx),

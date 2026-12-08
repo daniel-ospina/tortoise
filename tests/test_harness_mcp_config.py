@@ -2258,8 +2258,12 @@ _KEYLESS_BRANCH = "wizardKeyless ? ("
 _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
                    "Give it its first job")
 
-# Any harness selector in the connect ternary. `_chatgpt_block` requires exactly ONE
-# of these between the card's own selector and the end of each block: a unique title
+# Any harness ARM OPENER in the connect chain — the condition AND the `? (`, so a
+# card branching on its own leaf inside its body (`{leaf === 'x' && …}`) is not
+# mistaken for a sibling arm (code-review nit: `"leaf === '"` alone matched those,
+# which would false-red the first legitimate in-card conditional).
+# `_chatgpt_block` requires exactly ONE of these between the card's own selector and
+# the end of each block: a unique title
 # proves where a block STARTS, never that it belongs to this arm, so a sibling arm
 # inserted between two titles would otherwise be swallowed by the slice — and its
 # copy would satisfy the pins for a card that lost them (#9895 review). It is a
@@ -2270,7 +2274,10 @@ _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
 # `leaf === '<name>'` is this model's spelling of a harness arm (#14907 wave 3,
 # multi-select): the single `wizardConnectHarness` is the PAGE's choice, and each
 # selected leaf renders its own card from `renderHarnessGroup(leaf)`.
-_ARM_SELECTOR = "leaf === '"
+_ARM_SELECTOR = re.compile(
+    r"(?:\{|\}\s*:|\}\s*\)|\}\s*:\s*|^\s*\)\s*:"      # the opener position
+    r"|\}\s*:\s*)leaf === '[A-Za-z]+' \? \(",                # …then the arm shape
+    re.MULTILINE)
 
 # An arm-boundary CONTINUATION token, read BY POSITION and never by the shape of a
 # condition. Two shapes count:
@@ -2485,11 +2492,12 @@ def _chatgpt_block(main: str, index: int) -> str:
     # Exactly one harness selector — the card's own — may precede the end of this
     # block. Two means a SIBLING arm was inserted between the card's start and the
     # block's end, and the slice spans it.
-    assert main.count(_ARM_SELECTOR, arm_at, end_pos) == 1, (
+    arm_openers = len(list(_ARM_SELECTOR.finditer(main[arm_at:end_pos])))
+    assert arm_openers == 1, (
         "another harness arm sits between the chatgpt card's start and the end of "
-        f"block {index + 1} ({main.count(_ARM_SELECTOR, arm_at, end_pos)} harness "
-        "selectors before that bound): this slice spans a sibling arm, so the copy "
-        "pinned inside it could be satisfied by the wrong card")
+        f"block {index + 1} ({arm_openers} arm openers before that bound): this slice "
+        "spans a sibling arm, so the copy pinned inside it could be satisfied by the "
+        "wrong card")
     return main[start_pos:end_pos]
 
 
@@ -2742,8 +2750,8 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     last_at = main.index(_CHATGPT_BLOCKS[2])
     last_end = last_at + len(first_job)
     card = main[card_from:last_end]
-    assert _ARM_SELECTOR not in main[card_from:first_at], (
-        "another harness selector sits between the plan note and the chatgpt card's "
+    assert not _ARM_SELECTOR.search(main[card_from:first_at]), (
+        "another harness arm opener sits between the plan note and the chatgpt card's "
         "blocks — the note has moved into a sibling arm")
 
     def in_block(block: str, marker: str) -> int:

@@ -462,18 +462,29 @@ test('#4646 (F): both effects that consume the derivation list it as a dependenc
   // a SECOND ticked harness in an org that already carried the edge. The dep is
   // `anyPendingEvidence` now; the property this pin exists for is unchanged (the
   // poll must re-run when the fact it displays changes), so the pin follows it.
-  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*anyPendingEvidence\s*\]/,
-    'the connect poll must re-run when the evidence it displays changes')
+  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*isBuildFork,\s*capNotice\s*\]/,
+    'the connect poll must re-run when the picker mounts or unmounts')
   // …and the GUARD and lifetime, not just the dep list. Without these, the exact
   // line whose bug this fixes (`… || serverHarnessConnected) return`) could come
   // back with every suite green — the deps array is identical either way
   // (code-review P2, fifth round).
   assert.match(code,
-    /if \(!\(welcomeMode && authed\) \|\| wizardStep !== 2 \|\| !anyPendingEvidence\) return/,
-    'the harness-page poll must stop on its own surface fact, not the org-wide edge')
+    /if \(!\(welcomeMode && authed\) \|\| wizardStep !== 2 \|\| isBuildFork \|\| capNotice\) return/,
+    'the harness-page poll must run while the picker is on screen — not on the '
+    + 'Organization-wide edge, which left a second ticked harness frozen')
   assert.match(code, /wizardHarnessPageTick, 5000\)/, 'the pinned interval is 5 s')
-  assert.match(code, /active = false; clearInterval\(handle\)/,
+  assert.match(code, /active = false; if \(handle\) clearInterval\(handle\)/,
     'the effect must clear its own interval')
+  // ⛔ the LIFETIME is the property that makes this safe to run on the picker: an
+  // in-flight guard, a growing backoff and a hard cap. Without the cap the page polls
+  // forever for a harness whose only possible evidence is a capture receipt most
+  // users never produce (`install_probe_*` exists for claude and pi only).
+  assert.match(code, /HARNESS_PAGE_POLL_MAX = 30/,
+    'the poll is capped — the strip\'s Re-check control is the manual path after it')
+  assert.match(code, /if \(!active \|\| document\.hidden \|\| inflight\) return/,
+    'the tick must not stack: one read in flight at a time')
+  assert.match(code, /delay = Math\.min\(Math\.round\(delay \* 1\.5\), 30000\)/,
+    'and it backs off instead of hammering the projection every 5 s')
   const call = code.indexOf('setWizardStepAnnounce(')
   assert.notEqual(call, -1, 'the step-announcement effect must exist')
   const depsStart = code.indexOf('}, [', call)

@@ -2468,48 +2468,53 @@ function claimIntentInFlight() {
   // draws the evidence tick on every family and surface row, ticked or not — so
   // without a poll the tick would only ever appear after some unrelated refresh.
   // The status strip and block 4 read the same projection once a leaf is picked.
-  // (The rationale here used to describe a deleted Organization-wide `
-  // serverHarnessConnected` line; that line is gone, the poll is not.)
-  // Deliberately a separate, simpler effect from the done step's poll: that one
-  // owns a stall/backoff contract for a standing promise, which this page makes
-  // with one sentence and no timing claim.
+  // (The rationale here used to describe a deleted Organization-wide
+  // `serverHarnessConnected` line; that line is gone, the poll is not.)
+  // A separate effect from the done step's poll: that one owns a stall NOTICE for a
+  // standing promise, which this page does not make. Its lifetime contract (in-flight
+  // guard, backoff, cap) is shared — see below.
 
-  // ⛔ #14907 wave 3 (code-review P2, fourth round): the STOP condition follows the
-  // evidence the surfaces display, not the Organization-wide edge. Keeping the
-  // org-wide guard left the strip frozen for a SECOND ticked harness in any org that
-  // already carries `harness-connected` — every returning org — on the page whose
-  // whole point is several harnesses at once. It now polls while any TICKED recorder
-  // leaf has no evidence yet (the teach-human leaves have none to wait for, so they
-  // are excluded exactly as the strip's Re-check is).
-  //
-  // ⛔ SCOPE, and why it is the TICKED set and not every recorder leaf (code-review
-  // P2, fifth round): widening the population made the stop condition
-  // UNSATISFIABLE — `install_probe_<h>` is only ever registered for claude and pi,
-  // so codex and cursor need a real capture receipt, which most users never produce;
-  // the page would then poll every 5 s from mount until the step is left (~720
-  // GETs/hour, with no backoff or in-flight guard — the defect the step-4 poll was
-  // already fixed for). The ticked set is the honest population because evidence
-  // only moves for a harness whose install the user is actually running; an unticked
-  // row's tick cannot change while they sit here. It also keeps the fix this
-  // narrowing exists FOR: ticking a second harness flips the derived value, the
-  // effect restarts, and that leaf's strip updates.
-  const pendingRecorderLeaves = (wizardStep === 2 && !isBuildFork && !capNotice)
-    ? wizardHarnesses.filter((h) => Boolean(HARNESS_RECORDER[h]))
-    : []
-  const anyPendingEvidence = pendingRecorderLeaves.some(
-    (h) => !harnessConnectionEvidence(onboarding, h))
+  // ⛔ #14907 wave 3 (code-review P2, fifth + sixth rounds): this poll is BOUNDED,
+  // and its lifetime is the step-4 poll's contract — because neither a "stop when
+  // everything is seen" nor a "stop on the Organization-wide edge" terminator is
+  // correct here:
+  //   * the org-wide edge left the strip frozen for a SECOND ticked harness in any
+  //     org that already carries `harness-connected` (every returning org);
+  //   * "every recorder leaf has evidence" is UNSATISFIABLE — `install_probe_<h>`
+  //     is registered only for claude and pi (`hosted_api.py`), so a ticked cursor /
+  //     codex / codexDesktop can only be seen by a real capture receipt most users
+  //     never produce — and it also silenced the picker's ticks for the whole visit
+  //     in the page's INITIAL state, where nothing is picked yet.
+  // So the effect runs whenever the picker is on screen, with an in-flight guard, a
+  // growing backoff and a hard cap; after the cap the strip's own Re-check control
+  // is the manual path (it already exists, and it is the same read). A long stay is
+  // a bounded handful of requests, not ~720/hour.
+  const HARNESS_PAGE_POLL_MAX = 30
   React.useEffect(() => {
-    if (!(welcomeMode && authed) || wizardStep !== 2 || !anyPendingEvidence) return
+    if (!(welcomeMode && authed) || wizardStep !== 2 || isBuildFork || capNotice) return
     let active = true
+    let handle = null
+    let inflight = false
+    let ticks = 0
+    let nextAt = 0
+    let delay = 5000
     const wizardHarnessPageTick = () => {
-      if (!active || document.hidden) return
-      Promise.resolve(refreshOnboarding()).catch(() => {})
+      if (!active || document.hidden || inflight) return
+      if (ticks >= HARNESS_PAGE_POLL_MAX) { if (handle) clearInterval(handle); handle = null; return }
+      if (Date.now() < nextAt) return
+      inflight = true
+      ticks += 1
+      // The backoff grows on EVERY attempt (applied or not): the question is "has
+      // anything changed for us yet", and a failing read answered no as well.
+      delay = Math.min(Math.round(delay * 1.5), 30000)
+      nextAt = Date.now() + delay
+      Promise.resolve(refreshOnboarding()).catch(() => {}).finally(() => { inflight = false })
     }
     wizardHarnessPageTick()
-    const handle = setInterval(wizardHarnessPageTick, 5000)
-    return () => { active = false; clearInterval(handle) }
+    handle = setInterval(wizardHarnessPageTick, 5000)
+    return () => { active = false; if (handle) clearInterval(handle) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardStep, welcomeMode, authed, anyPendingEvidence])
+  }, [wizardStep, welcomeMode, authed, isBuildFork, capNotice])
 
   const [wizardStepAnnounce, setWizardStepAnnounce] = React.useState('')
 

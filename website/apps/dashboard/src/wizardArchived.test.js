@@ -1738,11 +1738,11 @@ const COPY_READ_CENSUS = Object.freeze({
   // status strip's Re-check control, which now renders only where a recorder
   // exists — the control was offered on the three teach-human leaves, whose line
   // it could never change.
-  // …and the sixth (code-review P2, same review) is the harness page's poll, whose
-  // stop condition now asks whether any TICKED recorder leaf still lacks evidence
-  // instead of reading the Organization-wide edge — the strip it serves is
-  // per-harness, so the org-wide edge left a second ticked harness never polling.
-  HARNESS_RECORDER: [6, 0],
+  // The harness page's poll no longer reads this map at all (code-review P2, sixth
+  // round): its population argument is gone — it runs while the PICKER is on screen
+  // and is bounded by an in-flight guard, a backoff and a cap — so the read that
+  // was the fifth belongs to the warning's filter and the block-4 derivation only.
+  HARNESS_RECORDER: [5, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
