@@ -217,11 +217,20 @@ SCOPE_CURRENT_LINE = (
 #: measured). "prefer `scope=`" was FALSE on the two enumeration arms: `full_text` and
 #: `tag` APPLY `include_retracted` and REFUSE `scope=`, so the label sent a caller to a
 #: call the same tool rejects. A label has to say where the synonym is a synonym.
+#:
+#: ⛔ AND "REFUSE `scope=`" WAS ITSELF TOO BROAD (#15583 review round 3, P2 —
+#: measured). Those arms refuse `scope='all'` and `scope='history'`, but they SERVE
+#: `scope='current'` — the schema's advertised `default`, which an arm without
+#: `scope` already answers (see `search_knowledge`'s `_scope_as_guard`, which is
+#: cleared for exactly that word) and which `main` served. So the reason clause names
+#: the two values it actually refuses, because a caller who materialises the
+#: advertised default must not read this sentence as "my call will error".
 INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
     f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` in `mode='hybrid'` — same read "
     f"there; on the enumeration arms (`full_text`/`tag`) it is the ONLY ended-rows "
-    f"switch, because those arms refuse `scope='history'`/`scope='{SCOPE_ALL}'` — the "
-    f"advertised default `current` IS served there. Kept for a deprecation window.")
+    f"switch, because those arms refuse `scope='{SCOPE_ALL}'` and "
+    f"`scope='{SCOPE_HISTORY}'` (the advertised default `scope='{SCOPE_CURRENT}'` is "
+    f"served there and reads the live graph). Kept for a deprecation window.")
 
 
 def history_with_query_refusal() -> str:

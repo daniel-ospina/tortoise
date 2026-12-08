@@ -3510,35 +3510,49 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # changed no result. The label now claims something BEHAVIOURAL — that
     # `include_retracted` is the deprecated spelling of `scope='all'` only in
     # `mode='hybrid'`, and that on the enumeration arms it is the ONLY ended-rows switch
-    # BECAUSE those arms refuse `scope=`. A claim nothing can redden is worse than an
-    # absent one, because the next reader takes the green as evidence.
+    # BECAUSE those arms refuse `scope='all'` and `scope='history'` (they SERVE the
+    # advertised default `scope='current'` — see the behavioural half below). A claim
+    # nothing can redden is worse than an absent one, because the next reader takes the
+    # green as evidence.
     #
-    # ⛔ EVERY ASSERTION BELOW IS SENTENCE-SCOPED, and both times that was learned by
-    # MEASUREMENT rather than by reading:
-    #   * the first cut of the arm clause split on `"; "`, which let a mutant pass that
-    #     moved the arm names into a PERIOD-separated follow-on sentence;
-    #   * the first cut of THIS clause was a label-wide `in`, which let a mutant pass
-    #     that KEPT the token in a trailing parenthetical ("(`mode='hybrid'` is
-    #     unaffected.)") while widening the synonymy back to "same read everywhere" —
-    #     re-creating the exact pre-round defect the sentence exists to prevent.
-    # So the label is split on both sentence terminators once, and each claim is
-    # required in ITS OWN sentence rather than anywhere in the label.
-    sentences = re.split(r"(?<=[.;])\s+", label)
-    synonymy_sentence = next((part for part in sentences if "DEPRECATED" in part), "")
-    assert synonymy_sentence, (
-        f"the label no longer makes the deprecation/synonymy claim: {label!r}")
-    assert "`mode='hybrid'`" in synonymy_sentence, (
-        "the sentence that calls `include_retracted` a deprecated spelling does not "
-        "name the ONE arm where the replacement exists, so it reads as true on every "
-        f"mode: {synonymy_sentence!r}")
-    claim_sentence = next(
-        (part for part in sentences if "ONLY ended-rows switch" in part), "")
-    assert claim_sentence, (
-        f"the label no longer makes the arm-scoped exclusivity claim: {label!r}")
-    for arm in ("full_text", "tag"):
-        assert f"`{arm}`" in claim_sentence, (
-            f"the exclusivity claim does not NAME `{arm}`, so a caller on that arm "
-            f"cannot tell whether the claim covers it: {claim_sentence!r}")
+    # ⛔ THE SERVED SENTENCE IS AN APPROVED ARTIFACT, SO IT IS PINNED LITERALLY
+    # (#15583 review rounds 1-4 — every hole below MEASURED, not argued).
+    #
+    # Four cuts of this pin tried to enforce a SHAPE — first the same `; `-segment,
+    # then the same sentence, then the same sentence plus each named value — and each
+    # was defeated by one more separator or one more word:
+    #   * arms moved into a PERIOD-separated follow-on sentence -> green (round 1);
+    #   * `mode='hybrid'` kept in a trailing parenthetical while the synonymy widened
+    #     back to "same read everywhere" -> green (round 2);
+    #   * round 3, each green against `re.split(r"(?<=[.;])\s+")`: an EM DASH (which
+    #     this label uses TWICE), `! `, `? `, `: `, a bare newline, an APPENDED
+    #     "On every other mode too it is the ONLY ended-rows switch.", and a NOT-inverted
+    #     claim ("it is NOT the ONLY ended-rows switch") — and `next(...)` took only the
+    #     first matching segment, so an appended claim was never read at all.
+    # That is the treadmill of pinning WORD SHAPE instead of the fact being served.
+    # So the pin is EXACT: any edit reddens, which is the right trade for a string that
+    # IS the served customer contract (decision condition 2), not incidental prose. A
+    # deliberate rewording must update this assertion in the SAME commit — and no
+    # separator, polarity flip, or trailing blanket claim can slip past it.
+    #
+    # The FACTS the sentence asserts are pinned separately and behaviourally below, so
+    # this is a contract pin, never the only evidence that the sentence is true.
+    from tortoise.state_intent import SCOPE_ALL, SCOPE_CURRENT, SCOPE_HISTORY
+
+    expected_label = (
+        f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` in `mode='hybrid'` — same read "
+        f"there; on the enumeration arms (`full_text`/`tag`) it is the ONLY ended-rows "
+        f"switch, because those arms refuse `scope='{SCOPE_ALL}'` and "
+        f"`scope='{SCOPE_HISTORY}'` (the advertised default `scope='{SCOPE_CURRENT}'` is "
+        f"served there and reads the live graph). Kept for a deprecation window.")
+    assert label == expected_label, (
+        "the served `include_retracted` label is a CONTRACT sentence (decision cond. 2) "
+        "and no longer matches it. If the rewording is deliberate, change this pin in "
+        "the same commit — a shape-based pin was tried for four rounds and every "
+        "separator, polarity flip and appended claim defeated it. Note the label must "
+        "still name `mode='hybrid'` as the ONE arm where the synonym exists, both "
+        "enumeration arms, the two values they refuse, and that they SERVE the "
+        f"advertised default. Served: {label!r}")
 
     # ⛔ THE BEHAVIOURAL HALF, on the REAL guard — the door's stub never raises, so
     # asserting this through `ms` would read as "served" and silently retire the half
@@ -3548,39 +3562,59 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # `scope`, this reddens and the label must be re-argued instead of left claiming a
     # refusal that no longer happens.
     #
-    # ⛔ EVERY EXIT IS ATTRIBUTABLE (#15583 review round 2, P2 — measured). The first cut
-    # was `with pytest.raises(ValueError)` around a bare `__new__` instance, and deleting
+    # ⛔ EVERY EXIT IS ATTRIBUTABLE (#15583 review rounds 2 and 3, P2 — measured). The first
+    # cut was `with pytest.raises(ValueError)` around a bare `__new__` instance, and deleting
     # the drop-guard's `scope` entry reddened it as
     # `AttributeError: 'TortoiseSDK' object has no attribute '_proj'` — the call walked
     # into the arm body. The test DID redden, so it was not a false PASS, but it reddened
     # through an UNRELATED row, and the two messages below were unreachable on the very
-    # mutation they describe. A catch that lands on the wrong row is not a proof
-    # (AGENTS.md mutation-attribution rule 2), so the exits are separated here.
-    from tortoise.state_intent import SCOPE_ALL
-
+    # mutation they describe. A catch that lands on the wrong row is not a proof (the
+    # mutation-attribution contract's rule 2, as printed by
+    # `brief-gate.sh --mutation-section`), so the exits are separated here.
+    # ⛔ AND THE CLASS IS CLOSED, NOT ENUMERATED (round 3, P2 — measured: re-spelling the
+    # guard's `ValueError` as `TypeError` reddened with a BARE traceback and no attribution,
+    # because only two exception types were named). A terminal `except Exception` makes every
+    # exit carry this test's own message; naming a third type would leave a fourth.
+    # ⛔ `scope='current'` IS SERVED THERE (#15583 review round 3, P2 — measured). The
+    # clause used to say "because those arms refuse `scope=`", which is FALSE for the
+    # schema's advertised `default`: `_scope_as_guard` is cleared for exactly that word,
+    # and `test_a_materialised_default_is_served_on_the_arms_without_scope` pins that
+    # the call `main` served is still served. So the label names the two values it
+    # actually refuses, and this probes BOTH of them — probing only `all` left the
+    # false half of the clause unpinned.
     real = TortoiseSDK.__new__(TortoiseSDK)
     for arm in ("full_text", "tag"):
         assert "scope" not in TortoiseSDK.SEARCH_ARM_ARGUMENTS[arm], (
             f"mode={arm!r} now applies `scope`, so the label's claim that it is the "
             f"ONLY ended-rows switch there no longer describes the arm")
-        try:
-            real.search_knowledge(None, mode=arm, scope=SCOPE_ALL)
-        except ValueError as refused:
-            assert "cannot be applied on mode" in str(refused), (
-                f"mode={arm!r} refused `scope='all'` with a different error, so the "
-                f"label's stated REASON for its exclusivity is not what code does: "
-                f"{refused}")
-        except AttributeError as walked:
-            # The un-stubbed `__new__` instance has no collaborators, so a refusal that
-            # is GONE is observed as the arm body being entered. Named, not swallowed.
-            raise AssertionError(
-                f"mode={arm!r} walked into the arm body instead of refusing "
-                f"`scope='all'` — the drop-guard no longer refuses it, so the label's "
-                f"stated REASON is false: {walked}") from walked
-        else:
-            raise AssertionError(
-                f"mode={arm!r} SERVED `scope='all'` instead of refusing it, so the "
-                f"label's stated REASON for its exclusivity is false")
+        for refused_word in (SCOPE_ALL, SCOPE_HISTORY):
+            try:
+                real.search_knowledge(None, mode=arm, scope=refused_word)
+            except ValueError as refused:
+                assert "cannot be applied on mode" in str(refused), (
+                    f"mode={arm!r} refused `scope={refused_word!r}` with a different "
+                    f"error, so the label's stated REASON for its exclusivity is not "
+                    f"what code does: {refused}")
+            except AttributeError as walked:
+                # The un-stubbed `__new__` instance has no collaborators, so a refusal
+                # that is GONE is observed as the arm body being entered. Named, not
+                # swallowed.
+                raise AssertionError(
+                    f"mode={arm!r} walked into the arm body instead of refusing "
+                    f"`scope={refused_word!r}` — the drop-guard no longer refuses it, "
+                    f"so the label's stated REASON is false: {walked}") from walked
+            except Exception as other:
+                # The class is CLOSED here rather than enumerated: a refusal re-spelled as
+                # `TypeError` (a defensible spelling for a bad-argument combination) used to
+                # leave this block as a bare traceback — red, but naming no assertion.
+                raise AssertionError(
+                    f"mode={arm!r} raised {type(other).__name__} instead of the guard's "
+                    f"`ValueError` for `scope={refused_word!r}`, so nothing here can be "
+                    f"attributed to the label's stated reason: {other}") from other
+            else:
+                raise AssertionError(
+                    f"mode={arm!r} SERVED `scope={refused_word!r}` instead of refusing "
+                    f"it, so the label's stated REASON for its exclusivity is false")
 
 
 def test_an_explicit_current_says_which_read_it_forced(monkeypatch):
