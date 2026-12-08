@@ -92,6 +92,18 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15195, owner ruling 2026-12-07 (`docs/product/canonical-mcp-tools.md`,
+    # "Amended 2026-12-07": "the target grows 27 → 28"). The 28th door is the
+    # ONE writer for a choice set, and it is a target in its own right rather
+    # than an arm of `link_entities` — the recorded #4282 shape is one door per
+    # question, and the reason `link_entities` now REFUSES a bare `hasMember`
+    # edge is that such an edge carries no journal record. It has no public SDK
+    # twin (the door is served by the private `_choice_set_write` seam, which is
+    # how the owner approved a 28th TOOL without minting a 40th public method),
+    # so — exactly like `manage_sources` — it is declared in
+    # `docs/product/beta-sdk-surface.md`'s "MCP-only addition" table and shows
+    # up in Part C1 as a target with no `def` of its own.
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -283,6 +295,12 @@ DESTINATION = {
     # `REMOVED_IN_LAST_THREE` below, which a reader searching "why can't I call X?"
     # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
+    # ── Choice sets (#15195) ────────────────────────────────────────
+    # A live door whose destination is itself, on the same rule every container
+    # above follows. It is NOT absorbed by another target: the write path is a
+    # journaled set primitive, not an entity write or a link, and its own
+    # description points a caller AWAY from `link_entities` for membership.
+    "tortoise_choices": "choices",
     # ── Analytics ───────────────────────────────────────────────────
 }
 
