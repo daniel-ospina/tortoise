@@ -50,21 +50,41 @@ def live_descriptions() -> dict[str, str]:
 
 # --- the SHORT variant ---------------------------------------------------------
 # Text earns context if omitting it would cause a WRONG TOOL CHOICE or a REFUSED
-# CALL. Keep the lead paragraph (what the tool is, its dispatch values, its sibling
-# pointer); drop the `⛔` how-to block (routing tables, worked examples, refused knobs)
-# and the declared response shape. Deliberately blunt: a door carrying no manual is
-# unchanged, so the variant moves only where a manual exists — the honest shape of
+# CALL. Keep the identity sentence (what the tool IS) plus any sentence that carries
+# a dispatch value; drop the rest, the `⛔` how-to block and the declared response
+# shape. Deliberately blunt: a door already reduced to one such sentence is
+# unchanged, so the variant moves only where prose exists — the honest shape of
 # "are the how-to tokens load-bearing for SELECTION".
+#
+# ⛔ THE PROJECTION MOVED WITH THE PRODUCT (#15563). It used to be "keep the lead
+# paragraph, drop the `⛔` block", which worked only while the shipped surface
+# CARRIED manuals: after the trim, 26 of 28 doors have none, so the split removed
+# 4.7% of the corpus and the self-check below correctly refused the table as
+# `long` measured against itself. The contrast is now the one the trimmed surface
+# still supports — everything after the identity sentence — and the guard is
+# unchanged, so a projection that stops shrinking still refuses to measure.
+#
 # ⛔ NOT the final wording: lane E1 owns the authored short descriptions, and
 # `--short-file` takes its `{tool: description}` output in place of this projection.
 _MANUAL = re.compile(r"\n?\s*⛔")
 _RETURN_SHAPE = re.compile(r"\s*Returns \{[^}]*\}")
+#: A sentence boundary, minus the abbreviations this prose actually uses — a split
+#: after `e.g.` would leave a variant reading `… (e.g.` , which is a ruin.
+_SENTENCE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<=[.!?])\s+")
+#: What must SURVIVE a projection: a named argument/value pair (`operation=a|b`,
+#: `kind=`, `mode=`, a property filter). A variant that cuts one is a ruin, not a
+#: short description — the self-check's third probe pins exactly this.
+_DISPATCH_VALUE = re.compile(r"\b[a-z_]+=[^\s,.;)]+")
 
 
 def shorten(desc: str) -> str:
     head = _MANUAL.split(desc.strip(), maxsplit=1)[0]
-    head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".")
-    return head.strip()
+    head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".").strip()
+    parts = [p for p in _SENTENCE.split(head) if p.strip()]
+    if len(parts) < 2:
+        return head
+    kept = [parts[0]] + [p for p in parts[1:] if _DISPATCH_VALUE.search(p)]
+    return " ".join(k.strip() for k in kept)
 
 
 def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str]) -> list[tuple[str, str]]:

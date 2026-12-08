@@ -32284,7 +32284,17 @@ class TortoiseSDK:
         # ⛔ NOT-SET SPELLINGS STAY SERVED: `None`/`""` are how a migrated caller
         # whose argument list carries a default spells "absent" — the same rule as
         # every named argument in the guard below.
-        _scope_given = isinstance(scope, str) and bool(scope.strip())
+        # ⛔ BUT A NON-STRING IS NOT A NOT-SET SPELLING (#15563 review, P2 — measured).
+        # `isinstance(scope, str) and bool(scope.strip())` collapsed EVERY non-str to
+        # "never named", so `scope=123` / `True` / `['current']` were served as the
+        # default read with nothing said — where `origin/main` refused them with the
+        # three-part sentence. That is #10183 Rule 2's silence class, on the one value
+        # no enum can describe. A sent-but-empty STRING is still absent; anything sent
+        # that is not a string is refused below.
+        _scope_given = not (scope is None or (isinstance(scope, str)
+                                             and not scope.strip()))
+        if _scope_given and not isinstance(scope, str):
+            raise ValueError(unknown_scope_refusal(scope))
         scope_word = scope.strip().lower() if _scope_given else SCOPE_CURRENT
         if scope_word not in SCOPES:
             raise ValueError(unknown_scope_refusal(scope))
@@ -32293,13 +32303,21 @@ class TortoiseSDK:
         # refused it with a sentence naming a parameter this door does not expose and
         # never mentioning `scope`). Refused HERE, through the shared three-part
         # sentence, so the caller is told about the word they passed and what to pass
-        # instead. `query and` keeps the not-set spellings served, like every other
-        # guard in this method.
-        # `query is not None`, not truthiness — `""` was SENT, and `_retrieval_knobs`
+        # instead.
+        #
+        # ⛔ `query is not None`, not truthiness: `""` was SENT, and `_retrieval_knobs`
         # counts it as sent, so a truthy gate let `query=""` reach the arm and meet
         # the `ended_scope` sentence naming a parameter this method does not expose
         # (#15563 review, P2).
-        if scope_word == SCOPE_HISTORY and query is not None:
+        #
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured). This
+        # guard sits ABOVE the arm guard, so on `sessions`/`entry_points`/
+        # `issue_insight` it pre-empted the one sentence a caller can act on: its own
+        # remedy (`scope='all'`) is refused on those arms too, making a TWO-hop repair
+        # where `main` gave one. There the arm guard below speaks instead, and it names
+        # the mode.
+        if (scope_word == SCOPE_HISTORY and query is not None
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
             raise ValueError(history_with_query_refusal())
         # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
         # schema help says so (owner decision 2026-12-07, condition 2). It stays

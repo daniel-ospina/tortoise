@@ -863,10 +863,16 @@ def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_rep
     # `include_terminal`), and must label it as the deprecated spelling of the value
     # that now owns the axis, so a caller reading a bare `switch` cannot mistake it
     # for a capability of its own.
-    assert "include_terminal" in served, (
-        "the note no longer states the AXIS on which `include_retracted` acts (it "
-        "forwards as `include_terminal`); a caller reading a bare `switch` cannot "
-        "tell which one the sentence means")
+    # ⛔ AND THE AXIS ASSERTION IS SCOPED TO ITS OWN SENTENCE (#15563 review, P2 —
+    # measured): `"include_terminal" in served` was satisfied by the REFUSED list
+    # further down the note (“… as are `ended_scope=` and `include_terminal=`”), so
+    # deleting the clause that actually states the axis left this test GREEN.
+    retracted_clauses = [c for c in re.split(r"(?<=[.!?]) ", served)
+                         if "include_retracted" in c]
+    assert any("include_terminal" in c for c in retracted_clauses), (
+        "the note no longer states, in the sentence about `include_retracted`, the "
+        "AXIS it acts on (that it forwards as `include_terminal`); a caller reading "
+        "a bare `switch` cannot tell which one the sentence means")
     assert "DEPRECATED" in served and "scope='all'" in served, (
         "the note names `include_retracted` without saying it is the DEPRECATED "
         "spelling of `scope='all'` — the overlap the owner's decision requires to "
@@ -3138,6 +3144,99 @@ def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
     assert "ended_scope" not in str(refused.value), (
         "the SDK let `query=\"\"` through to the arm's sentence: "
         f"{refused.value}")
+
+
+def test_a_non_string_scope_is_refused_not_read_as_absent(monkeypatch):
+    """A SENT value that is not a string is refused, exactly as `main` refused it.
+
+    ⛔ `#15563` review, P2, measured: `_scope_given = isinstance(scope, str) and …`
+    collapsed EVERY non-str to "never named", so `scope=123` / `True` / `['current']`
+    were served as the default read with nothing said — where `origin/main` refused
+    them with the three-part sentence. That is #10183 Rule 2's silence class, and no
+    test covered it: the unknown-value test only probes a string.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    reached: list[dict] = []
+    sdk._tortoise_fts_query = lambda **kw: reached.append(kw) or []
+
+    for sent in (123, 1.5, True, ["current"], {"scope": "all"}):
+        with pytest.raises(ValueError) as refused:
+            sdk.search_knowledge("launch", mode="hybrid", scope=sent)
+        assert "not a population this read can answer from" in str(refused.value), (
+            f"a non-string scope ({sent!r}) did not get the three-part refusal: "
+            f"{refused.value}")
+    assert reached == [], (
+        "a refused `scope` still ran the read — the value was accepted and dropped")
+
+    # The not-set spellings are still served, and still mean "today's read".
+    for absent in (None, "", "   "):
+        sdk.search_knowledge("launch", mode="hybrid", scope=absent)
+    assert all(r["suppress_state_route"] is False for r in reached), (
+        "a not-set `scope` spelling was read as NAMED, which would suppress the "
+        "router on the default call")
+
+
+def test_history_on_an_arm_without_scope_names_the_mode_not_a_dead_end(monkeypatch):
+    """The first refusal a caller meets must be the one they can act on.
+
+    ⛔ `#15563` review, P2, measured: the shared `history`+`query` sentence sits ABOVE
+    the arm guard, so on `sessions`/`entry_points`/`issue_insight` it pre-empted the
+    sentence that names the mode — while its own remedy (`scope='all'`) is refused on
+    those very arms, making a TWO-hop repair where `main` gave one.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._search_sessions = lambda *a, **kw: []
+    sdk._suggest_entry_points = lambda *a, **kw: []
+    sdk._issue_insight = lambda *a, **kw: []
+
+    for mode in ("sessions", "entry_points", "issue_insight"):
+        with pytest.raises(ValueError) as refused:
+            sdk.search_knowledge("launch contract", mode=mode, scope=SCOPE_HISTORY)
+        assert f"mode={mode!r}" in str(refused.value), (
+            f"mode={mode!r} answered with a sentence that does not name the mode, so "
+            f"the fix it prescribes (`scope='all'`) is refused on this same arm: "
+            f"{refused.value}")
+        assert "ENUMERATION of the ended records" not in str(refused.value), (
+            f"mode={mode!r} got the `scope`-level sentence instead of the arm's, "
+            f"re-introducing the two-hop repair: {refused.value}")
+
+    # …and the door must not pre-empt it either: it forwards, and the arm speaks.
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    payload = ms.tortoise_search_knowledge(query="launch contract", mode="sessions",
+                                           scope=SCOPE_HISTORY)
+    assert "ENUMERATION of the ended records" not in str(payload), (
+        f"the door pre-empted the arm's sentence with one whose remedy it refuses: "
+        f"{payload!r}")
+    assert calls, "the door neither refused nor forwarded the call"
+
+
+def test_a_capitalised_mode_still_gets_the_uncertainty_line(monkeypatch):
+    """`mode` is normalised by the SDK, so the note's lookup must normalise too.
+
+    ⛔ `#15563` review, P2, measured: `search_knowledge` does
+    `(mode or "hybrid").strip().lower()`, and the served `mode` is an unconstrained
+    string — so `mode='Hybrid'` / `' hybrid '` route and serve the ended rows. An
+    un-normalised lookup in the door dropped the note for those spellings, which is
+    condition 1's silence for a value the SDK accepts.
+    """
+    ms, _calls = _door_with_a_recording_sdk(monkeypatch)
+    history_question = "has anything we relied on been withdrawn"
+
+    for spelling in ("Hybrid", " hybrid ", "HYBRID"):
+        assert _note_of(ms.tortoise_search_knowledge(query=history_question,
+                                                     mode=spelling)) is not None, (
+            f"mode={spelling!r} is the same routed arm as `hybrid` and served the "
+            f"ended rows, but carried no notice — the caller is never told the word "
+            f"exists")
 
 
 def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):

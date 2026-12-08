@@ -8554,7 +8554,13 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # `query is not None`), so a truthy gate let `query=""` slip past this sentence
     # and reach `ended_scope`'s — the "parameter this door does not expose" sentence
     # this guard exists to prevent (#15563 review, P2).
-    if _scope_word == SCOPE_HISTORY and query is not None:
+    # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured): on the arms
+    # that refuse `scope`, this sentence's own remedy is refused as well, so firing it
+    # there costs a second round trip where the arm's sentence names the mode. Read
+    # from the SDK's table, never a literal, so the two cannot drift.
+    _scope_applies = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(
+        (mode or "hybrid").strip().lower(), frozenset())
+    if _scope_applies and _scope_word == SCOPE_HISTORY and query is not None:
         return _SafeError({"error": history_with_query_refusal()})
     if include_retracted and not scope_omitted and _scope_word != SCOPE_ALL:
         return _SafeError({"error": include_retracted_conflict_refusal(scope)})
@@ -8633,8 +8639,12 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # REFUSED there, so the reply that told a caller to act handed them an error.
     # The table is READ, not re-typed: a second literal would be a second home, and
     # the note would outlive the set it describes.
-    _scope_arm = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
-    if _scope_arm and scope_omitted and query and _scope_word == SCOPE_CURRENT:
+    # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
+    # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
+    # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and
+    # serve the ended rows — and an un-normalised lookup here dropped the note, which
+    # is condition 1's silence for a spelling the SDK accepts.
+    if _scope_applies and scope_omitted and query and _scope_word == SCOPE_CURRENT:
         from tortoise.state_intent import ENDED, detect_state_question
         if detect_state_question(query).population == ENDED:
             payload = _with_scope_note(payload, SCOPE_OMITTED_LINE)
