@@ -2046,45 +2046,88 @@ def test_the_served_description_predicts_every_row_of_the_issue_table():
             f"caller cannot predict a phrasing the note does not list")
 
 
-def test_the_served_note_rides_the_live_search_door_and_stays_inside_the_budget():
-    """The note must REACH a caller: served, on the tool that actually routes.
+def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_path():
+    """The guidance must still REACH a caller — but no longer on every call (#15521).
 
-    Two independent ways this pin can fail, both measured failures before it:
+    What changed and why, so this pin is not re-widened by a reader who only sees the
+    assertions: the state-question note was served in the live door's description, where
+    it cost ~832 of that door's ~1,019 tokens on EVERY call — a per-call cost for text a
+    caller reads once. Measured 2026-12-08 at `origin/main` `261feb04116f`: the door's
+    description was 4,077 chars and the whole 28-tool surface's descriptions were
+    ~5,256 tokens. So the how-to moved to `state_intent.ROUTING_DOC` (a repo page the
+    shipped `how-to-use-tortoise` skill links to) and the description carries
+    `ROUTING_POINTER` instead: which wordings route, and that an empty reply is not
+    evidence.
 
-    * served from a docstring — FastMCP uses an explicit `ToolDefinition.description`
-      INSTEAD of the docstring, so the note must be in the description. This asserts
-      the served string, never `__doc__`.
-    * served on a door that does not route — `tortoise_search` is a RETIRED name
-      (its replacement is `tortoise_search_knowledge`), and on the retired shim the
-      note would reach only callers who are being told to stop using the tool. The
-      LIVE door is the one a caller reads, and its `mode="hybrid"` arm is what
-      forwards to the state router, so BOTH halves are pinned here.
+    Three ways this pin can fail, all of them the same defect from a different side:
 
-    ⛔ AND THE LENGTH IS PART OF THE CONTRACT (#14203): a client that loads this tool
-    upfront shows the first 4096 characters, so a description that runs past that
-    budget is served-cut and the tail reaches nobody. The number is the primary
-    source's, not a preference.
+    * the description stops carrying the pointer, so a caller cannot learn that a
+      declined state question is not an empty graph;
+    * the note is served NOWHERE — a move that deleted the guidance rather than
+      relocating it;
+    * the pointer names a page that does not carry the note, or a skill that does not
+      link the page — a dangling pointer, which is worse than the verbose version.
+
+    ⛔ The BUDGET is now the #15521 target (≤250 tokens ≈ 1,000 chars), not the 4,096
+    client cutoff: the cost is paid per call, so the number is a product number, not a
+    formatting preference.
     """
-    from tortoise.state_intent import ROUTING_NOTE
+    from pathlib import Path
+
+    from tortoise.state_intent import ROUTING_DOC, ROUTING_NOTE, ROUTING_POINTER
     from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 
     live = {t.name: t for t in TOOL_REGISTRY}
     retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
     assert "tortoise_search_knowledge" in live, (
-        "the live search door moved — this pin, the served note's own text and "
-        "`ROUTING_NOTE`'s home all name it")
+        "the live search door moved — this pin, the served pointer's own text and "
+        "`ROUTING_DOC` all name it")
     assert "tortoise_search" in retired, (
-        "`tortoise_search` is live again — then the note belongs on it too (it is "
+        "`tortoise_search` is live again — then the pointer belongs on it too (it is "
         "the door this issue's measurements were taken through)")
 
     served = live["tortoise_search_knowledge"].description
-    assert ROUTING_NOTE.strip() in served, (
-        "the routing note is NOT in the served description of the live search door, "
-        "so no caller can read it (#14033 acceptance 3 — the whole item)")
-    assert len(served) < 4096, (
-        f"the served description is {len(served)} chars and Claude Code shows only the "
-        f"first 4096 for a tool that loads upfront (#14203) — the tail, including "
-        f"this note's closing paragraph, would reach nobody")
+    assert ROUTING_POINTER.strip() in served, (
+        "the served description no longer carries `ROUTING_POINTER`, so a caller "
+        "cannot tell a DECLINED state question from 'nothing has ended' — the "
+        "misread #14033 exists to prevent")
+    assert ROUTING_NOTE.strip() not in served, (
+        "the state-question note is back in the served description (#15521): it is "
+        "how-to, it is ~830 tokens, and a description is read on every call — move "
+        "it to `ROUTING_DOC` and keep the pointer")
+    assert ROUTING_DOC in served, (
+        f"the description does not name {ROUTING_DOC!r} — the pointer has to say "
+        "where the wordings live or it is an unexplained warning")
+    assert len(served) <= 1024, (
+        f"the served description is {len(served)} chars (~{len(served) // 4} tokens) "
+        "and the #15521 target is ≤250 tokens; selection fits, how-to does not")
+
+    # ⛔ The MOVE, not a deletion: the page the description names must carry the note,
+    # whitespace-normalised (the page is markdown; the constant is a python string).
+    root = Path(__file__).resolve().parents[1]
+    page = root / ROUTING_DOC
+    assert page.is_file(), (
+        f"`ROUTING_DOC` points at {ROUTING_DOC!r} and no such file is in the tree — "
+        "a served pointer to a missing page is worse than the prose it replaced")
+    page_text = " ".join(page.read_text(encoding="utf-8").split())
+    assert " ".join(ROUTING_NOTE.split()) in page_text, (
+        f"{ROUTING_DOC} does not publish `ROUTING_NOTE` — the guidance was "
+        "relocated from the description to a page that does not hold it")
+
+    # ⛔ And the SKILL must link that page (not copy it): this is the reachability
+    # half. The served copy is a pinned mirror of
+    # `daniel-ospina/tortoise-skills-and-integrations`, so a red here means the
+    # upstream skill was re-cut without the link, or the link was removed.
+    skill = (root / "website/apps/dashboard/public/skills/how-to-use-tortoise"
+             / "SKILL.md")
+    assert skill.is_file(), (
+        "the served `how-to-use-tortoise` copy is gone — re-derive this pin rather "
+        "than dropping it: it is the only path the guidance reaches an agent by")
+    assert ROUTING_DOC in skill.read_text(encoding="utf-8"), (
+        f"the shipped how-to-use-tortoise skill does not link {ROUTING_DOC!r}, so the "
+        "guidance #15521 moved off the description is reachable from nothing an "
+        "agent loads")
+
 
     # The live door's default mode reaches the state router. Without this the note
     # would describe a route the serving tool never takes.

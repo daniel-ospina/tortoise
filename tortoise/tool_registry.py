@@ -27,11 +27,11 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
-# #14033: the caller-facing predictability block is owned by the recogniser module
-# (`tortoise/state_intent.py`, stdlib-only — so this import cannot cycle). The
-# SERVED text and the routing test read the same string; see `ROUTING_NOTE`'s own
-# note on why it is not served from a docstring.
-from tortoise.state_intent import ROUTING_NOTE
+# #14033 / #15521: the caller-facing state-question guidance is owned by the
+# recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
+# cycle). The DOOR serves the short pointer; the guidance itself is published from
+# `ROUTING_DOC` (see `ROUTING_POINTER`'s own note on why it left the description).
+from tortoise.state_intent import ROUTING_POINTER
 
 
 @dataclass(frozen=True)
@@ -1615,28 +1615,25 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_search_knowledge",
         id="surface.search_knowledge",
         description="Find things by text — ONE search door (#4282 row 3). mode selects "
-                    "which question: hybrid (default) = meaning-ranked RRF fusion of "
-                    "full-text + vector + structural, EP-annotated (omit query and set "
-                    "kind to enumerate a kind); full_text = exact pointKind/property "
-                    "matching with NO ranking, paged over a total order and returning "
-                    "{results,total,hasMore} (`query` refused here); tag = "
-                    "the Points reachable through one "
-                    "Tag (page sliced from a full scan — approximate when walked); "
-                    "sessions = indexed agent sessions (agent/topics/after/before); "
-                    "entry_points = natural-language query → matching entities; "
-                    "issue_insight = 'there is more in the graph' for a would-be issue "
-                    "(title/body/repo), call BEFORE filing. For a single known id use "
+                    "the question: hybrid (default) = meaning-ranked RRF of full-text + "
+                    "vector + structural, EP-annotated (omit query, set kind to enumerate "
+                    "a kind); full_text = exact pointKind/property match, NO ranking, "
+                    "paged over a total order, returns {results,total,hasMore} "
+                    "(`query` refused here); "
+                    "tag = Points reachable through one Tag (full scan, sliced); "
+                    "sessions = indexed agent sessions "
+                    "(agent/topics/after/before); entry_points = query → matching "
+                    "entities; issue_insight = 'more in the graph' for a would-be issue "
+                    "(title/body/repo) — call BEFORE filing. One known id → "
                     "tortoise_get_entity.\n\n"
-                    # ⛔ #14033: the state-question routing table is part of the SERVED
-                    # description, on the LIVE door. `mode="hybrid"` forwards to
-                    # `_tortoise_fts_query`, which is where the state router lives, so
-                    # this is the description a caller reads to predict whether their
-                    # ending question will be answered from the ended population. It is
-                    # owned in `state_intent` (a stdlib-only module, so no cycle) and
-                    # served from here rather than from a handler docstring: FastMCP
-                    # uses an explicit `description=` INSTEAD of the docstring, so
-                    # prose in `mcp_server.tortoise_search.__doc__` reaches no caller.
-                    + ROUTING_NOTE,
+                    # ⛔ #15521: the how-to left this description. The state-question routing
+                    # note (#14033) is ~832 of the ~1,019 tokens this row used to spend, and a
+                    # description is read on EVERY call while the guidance is read once — so
+                    # the guidance moved to `state_intent.ROUTING_DOC` (linked from the shipped
+                    # `how-to-use-tortoise` skill) and the served text keeps only what changes
+                    # what a caller DOES: which wordings route, and that an empty reply is not
+                    # evidence (#10183 — a legible intent, so no refusal, just the fact).
+                    + ROUTING_POINTER,
         # ⛔ maintenance, NOT read: its `full_text` arm delegates to `list_knowledge`,
         # whose `source_reliability` arm reaches the caching `get_source_reliability` —
         # and #4122 refuses a read-only hint over a declared read-through write (the

@@ -1134,28 +1134,29 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: #14491 (two new shapes); this constant is the PREDICTABILITY half, and it is
 #: read by a caller who has no access to this module.
 #:
-#: ⛔ IT IS SERVED FROM ``tool_registry`` — NOT from a docstring. ``FastMCPAdapter``
-#: hands FastMCP ``ToolDefinition.description`` and an explicit ``description=``
-#: OVERRIDES the handler's docstring, so prose added to ``tortoise_search.__doc__``
-#: reaches NO caller. ``ToolDefinition.description`` for the LIVE door
-#: ``tortoise_search_knowledge`` is built from THIS string; ``tortoise_search`` is
-#: RETIRED and its description carries none of it — measured, the retired entry's
-#: description is 262 chars and does not contain this block. So the served text,
-#: the caller and the test read one value, and it is the live door's.
+#: ⛔ IT IS NOT SERVED FROM THE TOOL DESCRIPTION ANY MORE (#15521). It WAS, and
+#: ``FastMCPAdapter`` made that work (an explicit ``ToolDefinition.description``
+#: OVERRIDES the handler's docstring, so prose added to a handler ``__doc__``
+#: reaches NO caller). But a tool description is read on EVERY call and this note
+#: is how-to, not selection: measured 2026-12-08, it was ~832 of the live door's
+#: ~1,019 description tokens, on a surface of ~5,900. The guidance now lives in
+#: :data:`ROUTING_DOC`, which the shipped ``how-to-use-tortoise`` skill links to,
+#: and the description carries :data:`ROUTING_POINTER` — the two facts a caller
+#: cannot afford to get wrong (which wordings route, and that an empty reply is
+#: not evidence).
 #:
-#: ⛔ AND THE ROWS ARE A CONTRACT, NOT PROSE: ``tests/test_14033_state_cue_gap.py``
+#: ⛔ AND THE ROWS ARE STILL A CONTRACT, NOT PROSE: ``tests/test_14033_state_cue_gap.py``
 #: parses the two headed sections below and asserts each row's stated routing
 #: against :func:`detect_state_question` on the real detector — a row that goes
-#: stale reds instead of quietly misleading a caller. So a phrasing added here
-#: must be a phrasing whose behaviour the module actually has; the parsers are
-#: the format this constant has to keep (a row is `` \u0060<question>\u0060 `` under
-#: one of the two headings, one per line).
+#: stale reds instead of quietly misleading a caller. It also asserts this text is
+#: the one :data:`ROUTING_DOC` publishes, so the doc cannot drift from the contract.
+#: So a phrasing added here must be a phrasing whose behaviour the module actually
+#: has; the parsers are the format this constant has to keep (a row is
+#: `` \u0060<question>\u0060 `` under one of the two headings, one per line).
 #:
-#: ⛔ KEPT SHORT ON PURPOSE (#14203): every served description competes for the
-#: client's budget (Claude Code shows the first 4096 characters of a tool that
-#: loads upfront), so the pairing of a phrasing with its status carries the whole
-#: argument and the reasoning lives in this module's prose, which costs a caller
-#: nothing. The length is pinned by a test.
+#: ⛔ KEPT SHORT ON PURPOSE (#14203): the pairing of a phrasing with its status
+#: carries the whole argument, and the reasoning lives in this module's prose,
+#: which costs a caller nothing. The length is pinned by a test.
 ROUTING_NOTE = """\
 \u26d4 WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An ENDING question
 is answered from the ended records only when the ending word IS the question's own
@@ -1206,6 +1207,33 @@ population; `hint` is the
 remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool cannot
 report the distinction, the hosted route can.
 """
+
+#: Where the guidance :data:`ROUTING_NOTE` holds is PUBLISHED — repo-relative, so a
+#: caller can build the URL from the repo it is already reading. The shipped
+#: ``how-to-use-tortoise`` skill links to this path, and the live door's
+#: description names it in :data:`ROUTING_POINTER`; ``tests/test_14033_state_cue_gap.py``
+#: asserts all three still agree, so a moved page cannot leave a dangling pointer
+#: on the surface a caller reads.
+ROUTING_DOC = "docs/ax/state-question-routing.md"
+
+#: The served half (#15521). TWO FACTS, both of which change what a caller does,
+#: and nothing else: which wordings are answered from the ended population, and
+#: that a declined one looks exactly like a normal search — so an EMPTY reply is
+#: not evidence that nothing has ended. Everything else (the shapes, the nine
+#: determiners, the report keys) is prose a caller reads once and pays for on
+#: every call, so it lives in :data:`ROUTING_DOC`.
+#:
+#: ⛔ It ships the DOC PATH rather than pointing at "the skill" by name because a
+#: path is checkable: the test resolves it and reads the file, and the skill's own
+#: link is pinned against the same value.
+ROUTING_POINTER = (
+    "\u26d4 ENDING/state questions (\"what ended\") answer from the ended "
+    "population only in mode='hybrid', and only for the wordings in "
+    f"{ROUTING_DOC} (linked from the how-to-use-tortoise skill); any other phrasing "
+    "gets the relevance read — an EMPTY reply is NOT evidence that nothing ended. "
+    "`include_retracted` is the only ended-rows switch."
+)
+
 
 #: What a caller is told when a state CUE was seen and no shape applied. ONE
 #: string, owned here, so the read path, the served description and the routing
@@ -1601,7 +1629,9 @@ __all__ = [
     "MISSED_ROUTE_KIND_HINT",
     "MISSED_ROUTE_REASONS",
     "POPULATIONS",
+    "ROUTING_DOC",
     "ROUTING_NOTE",
+    "ROUTING_POINTER",
     "StateQuestion",
     "detect_state_question",
     "missed_route_payload",
