@@ -5690,7 +5690,13 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
     # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
     # 28 − 1 = the approved 27.
-    assert live["mcp"] == manifest["counts"]["tools"] == 27
+    # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
+    # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
+    # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so
+    # this is a target ADDITION: +1 with no retirement and no SDK movement, because it is
+    # served by the SDK's private `_choice_set_write` seam and the public count stays 39.
+    # The approved target is 28.
+    assert live["mcp"] == manifest["counts"]["tools"] == 28
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
