@@ -2751,6 +2751,98 @@ def test_the_scope_default_is_exactly_todays_read(monkeypatch):
         "the live graph, not the widened read")
 
 
+def _arm_that_records_kwargs(sink: dict):
+    """A stand-in for the hybrid arm that RECORDS the kwargs it is handed.
+
+    Typed on purpose: an untyped `.update(` receiver would raise
+    `tools/sdk_privatise.py --check`'s ratchet (that walk counts them and reds on
+    a rise), and the count is a signal about the SDK's call sites, not a place to
+    spend headroom for a four-line stub.
+    """
+
+    def _record(**kwargs):
+        for name, value in kwargs.items():
+            sink[name] = value
+        return []
+
+    return _record
+
+
+def test_the_omitted_scope_translates_to_the_live_population():
+    """The DEFAULT's TRANSLATION is the live population, read at the arm (#15582).
+
+    `test_the_scope_default_is_exactly_todays_read` above pins what the DOOR
+    FORWARDS (a `scope=` kwarg); `test_history_reaches_the_ended_population` and
+    `test_all_includes_both` pin the two NAMED words at the arm. Nothing read the
+    kwargs an OMITTED word produces, so a translation that handed the default to
+    the ended population — `ended_scope=(scope_word != SCOPE_ALL)` — left all 315
+    tests in this file's neighbourhood green while every default hybrid search
+    served ended rows. The EFFECT had one indirect grader
+    (`test_13036_capstone_v2.py::TestSearchReturnsSeededClaim` reds 2 rows under
+    that mutant, measured), but a translation that still serves the live row — the
+    `""`/`"   "`/`" CURRENT "` folds narrowing or breaking — reds nothing there, and
+    no test read the kwargs at all. That is a wrong answer presented as a true
+    one, so it is pinned here rather than argued in a comment: the carve-out in
+    `test_15429_search_wire_shape.py::IN_METHOD_APPLICATION` exempts `scope` from
+    the forwarding probe on the strength of this file measuring its translation.
+
+    Every spelling the SDK FOLDS to the default is covered — deliberately named as
+    the branch, not counted, because a cardinality here has drifted twice: the
+    approved default itself (OMITTED), `None` and `""` (the `if scope_word in
+    (None, ""):` branch), and the whitespace/padding forms that branch only
+    receives because `sdk.py` `.strip()`s first (`"   "` folds to absent;
+    `" CURRENT "` folds to the default word). Each is a separate Python binding
+    that can regress on its own: narrowing the branch to `is None:` left `""`
+    raising a hard refusal with the rest of the suite green, and dropping
+    `.strip()` refused the padded forms — both green everywhere else (#15582
+    reviews, P3).
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    seen: dict = {}
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = _arm_that_records_kwargs(seen)
+
+    sdk.search_knowledge("launch event", mode="hybrid")  # scope OMITTED
+
+    assert seen.get("ended_scope") is False, (
+        f"a hybrid search with `scope` OMITTED reached the arm with "
+        f"ended_scope={seen.get('ended_scope')!r} — the default is `current`, the "
+        f"LIVE graph, so the ended population must not be what an omission means "
+        f"(#15582)")
+    assert seen.get("include_terminal") is False, (
+        f"a hybrid search with `scope` OMITTED reached the arm with "
+        f"include_terminal={seen.get('include_terminal')!r} — an omission is the "
+        f"`current` read, not the widened `all` one")
+
+    #: Only genuinely distinguishable spellings: `scope`'s signature default IS
+    #: `"current"` (`sdk.py`), so passing it explicitly binds the same value as
+    #: omitting it and could never disagree — a case that cannot go red is
+    #: ceremony, not coverage (#15582 review P3). The rest are separate bindings
+    #: that the SDK normalizes itself, so they CAN regress.
+    for spelling, call in (
+        ("explicit None",
+         lambda: sdk.search_knowledge("launch event", mode="hybrid", scope=None)),
+        ("explicit ''",
+         lambda: sdk.search_knowledge("launch event", mode="hybrid", scope="")),
+        ("whitespace-only '   '",
+         lambda: sdk.search_knowledge("launch event", mode="hybrid", scope="   ")),
+        ("padded ' CURRENT '",
+         lambda: sdk.search_knowledge("launch event", mode="hybrid",
+                                      scope=" CURRENT ")),
+    ):
+        other: dict = {}
+        sdk._tortoise_fts_query = _arm_that_records_kwargs(other)
+        call()
+        assert other == seen, (
+            f"`scope` {spelling} reached the arm as "
+            f"(ended_scope={other.get('ended_scope')!r}, "
+            f"include_terminal={other.get('include_terminal')!r}) but an OMITTED "
+            f"word reached it as (ended_scope={seen.get('ended_scope')!r}, "
+            f"include_terminal={seen.get('include_terminal')!r}) — the approved "
+            f"default says every not-set spelling is the SAME read")
+
+
 def test_history_reaches_the_ended_population():
     """`scope="history"` REPLACES the read with the ended population.
 

@@ -468,8 +468,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                         counts[_role] = counts.get(_role, 0) + 1
                     print("  ✓ roles (derived): " + ", ".join(
                         f"{n} {role}" for role, n in sorted(counts.items()))
-                        + (" — outcome not in the menu"
-                           if derived["outcome_not_in_menu"] else ""))
+                        + (" — selection not in the menu"
+                           if derived["selected_not_in_menu"] else ""))
             except Exception as e:
                 print(f"  ⚠ roles {ctx}: {e}")
 

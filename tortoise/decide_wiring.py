@@ -33,7 +33,7 @@ duplicate the very edge this guards.
 
 #15147 — EVERY READ HERE IS `ro_query`, NEVER `query`
 
-All four Cypher statements in this module are READS (a menu, an outcome, an
+All four Cypher statements in this module are READS (a menu, a selection, an
 operator lookup and its edge count). They use `GRAPH.RO_QUERY`, because
 `GRAPH.QUERY` CREATES the graph when the key is absent — the rule `sdk.py` states
 for every read (`tortoise/sdk.py:22035`) — and because RO_QUERY refuses a write
@@ -214,9 +214,13 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
 #: is `Subject -> Event`, means `schema:attendee`, and the event write path mints
 #: it automatically from the participant list (ONTOLOGY §3.6/:203).
 PARTICIPATION_PREDICATE = "consideredIn"
+#: The SELECTION predicate (#15195) — `(entity)-[:selectedIn]->(:Event)`. The
+#: counterpart of the menu, pointing the same way, so the pair reads
+#: symmetrically: the menu says what was weighed, this says what was chosen.
+SELECTION_PREDICATE = "selectedIn"
 
 #: The design's three role words (`docs/plans/2026-12-03-decision-process-and-
-#: options.md` §3) — DERIVED from the outcome slot, never stored on an edge.
+#: options.md` §3) — DERIVED from the menu and selection edges, never stored.
 NOT_WEIGHED = "considered"
 SELECTED = "selected"
 PASSED_OVER = "rejected"
@@ -226,7 +230,15 @@ def participation_roles(sdk, decision_id: str) -> dict:
     """Each option's role IN THIS DECISION — **derived, never stored** (#15147 S4).
 
     ``{"roles": {entity_id: "considered" | "selected" | "rejected"},
-       "outcome": <str|None>, "outcome_not_in_menu": <bool>}``
+       "selected": [entity_id, ...], "selected_not_in_menu": [entity_id, ...]}``
+
+    ⛔ **THE SELECTION IS EDGES, NOT A FIELD (#15195).** A decision's menu is its
+    ``consideredIn`` edges and its selection is its ``selectedIn`` edges — one per
+    selected option, so a decision that chose three and a decision that chose
+    nothing are both ordinary records, with no sentinel for "chose nothing" and
+    no single-valued slot that could only hold one. This replaced the ``outcome``
+    property, which conflated three facts (concluded?, which option?, none?) in
+    one string.
 
     WHY THERE IS NO ROLE ON THE EDGE, and this is not a shortcut. `#15147`'s S4
     originally specified the role as an attribute of the participation edge.
@@ -238,7 +250,7 @@ def participation_roles(sdk, decision_id: str) -> dict:
     already recorded:
 
       * which entities are in the menu — the ``consideredIn`` edges;
-      * what the decision resolved to — the event's ``outcome`` slot.
+      * which of them were chosen — the ``selectedIn`` edges.
 
     A stored role would be a CACHE of this derivation, and all a cache can do is
     disagree with its inputs. PROV-O §3.3 states the same preference from the
@@ -248,16 +260,20 @@ def participation_roles(sdk, decision_id: str) -> dict:
 
     THE DERIVATION, and why it has three values rather than two. The design's
     §3 table defines three words — *considered* (weighed in this decision, no
-    verdict here), *selected* (the option this decision resolved to), *rejected*
-    (weighed and passed over) — and it is the OUTCOME SLOT that decides between
-    them (invariant 5: *"The predicate keys on the outcome slot, never on the
-    word"*):
+    verdict here), *selected* (an option this decision chose), *rejected*
+    (weighed and passed over) — and it is the PRESENCE OF A SELECTION EDGE that
+    decides between them, gated by whether the decision has ended:
 
-      | outcome | role |
-      |---|---|
-      | absent — the decision is open, or ended without concluding | ``considered`` |
-      | the literal ``none`` — concluded, nothing chosen | ``rejected`` |
-      | an option's id | that option ``selected``, every other member ``rejected`` |
+      | selection edge | ended? | role |
+      |---|---|---|
+      | present | either | ``selected`` |
+      | absent | no — open, or not opened | ``considered`` |
+      | absent | yes — concluded or called off | ``rejected`` |
+
+    \u26d4 MULTI-SELECTION IS ORDINARY: several ``selectedIn`` edges mean several
+    chosen, which is what a pool is. There is no single-selection special case
+    and no sentinel for "chose nothing" \u2014 that is simply zero selection edges
+    on an ended decision.
 
     ⛔ A TWO-WAY ``rejected = in the menu and not the selection`` would make
     ``considered`` unreachable, so it would silently assert that an OPEN decision
@@ -268,56 +284,64 @@ def participation_roles(sdk, decision_id: str) -> dict:
     "rejected" flag, and nothing is deprecated on loss (design §3). This read is
     the only place the word exists.
 
-    An ``outcome`` that names an entity with no ``consideredIn`` edge is an
+    A ``selectedIn`` edge to an entity with no ``consideredIn`` edge is an
     INCOMPLETE record, not a fourth role. It is reported as
-    ``outcome_not_in_menu`` so a caller can tell "nothing was selected" from "the
-    menu and the outcome disagree" instead of reading the same ``{}`` for both.
+    ``selected_not_in_menu`` so a caller can tell "nothing was selected" from
+    "the menu and the selection disagree" instead of reading the same ``{}`` for
+    both. The ``selectedIn`` write door prevents the shape (a selection writes
+    the menu edge when it is missing), so a record in this state was written some
+    other way or before that rule.
     """
     proj = sdk._get_proj()
-    # The menu and the outcome in ONE read, so the decision node is the one the
-    # menu actually points at — never a same-`id` neighbour reached by a second
-    # guess (two Events can share a candidate `id`; `eventId` is the identity).
+    # The menu, the selection and the decision's own end state in ONE read, so
+    # the decision node is the one the edges actually point at — never a
+    # same-`id` neighbour reached by a second guess (two Events can share a
+    # candidate `id`; `eventId` is the identity).
     rows = proj.g.ro_query(
         f"MATCH (o)-[:{PARTICIPATION_PREDICATE}]->(d:Event) "
         "WHERE d.id = $did OR d.eventId = $did "
-        "RETURN coalesce(o.id, o.name), d.outcome",
+        "OPTIONAL MATCH (s)-[sel:" + SELECTION_PREDICATE + "]->(d) "
+        "RETURN coalesce(o.id, o.name), coalesce(s.id, s.name), d.endedAt "
+        "LIMIT 10000",
         params={"did": decision_id},
     ).result_set
     members: list[str] = []
-    outcome = None
-    for member_id, member_outcome in rows:
+    selected_in_menu: set[str] = set()
+    ended = False
+    for member_id, selected_id, ended_at in rows:
         if isinstance(member_id, str) and member_id and member_id not in members:
             members.append(member_id)
-        if isinstance(member_outcome, str) and member_outcome:
-            outcome = member_outcome
-    if not rows:
-        # No menu (an empty decision, or an id that is not one). Still read the
-        # outcome: "concluded with no options" is a real record and must not be
-        # indistinguishable from "no such decision".
-        found = proj.g.ro_query(
-            "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-            "RETURN d.outcome LIMIT 1",
-            params={"did": decision_id},
-        ).result_set
-        if found and isinstance(found[0][0], str) and found[0][0]:
-            outcome = found[0][0]
-    # `none` is the literal the design gives a concluded decision that chose
-    # nothing — a RECORDED absence, which is why it is not `None` here.
-    concluded_without_choice = outcome == "none"
+        if isinstance(selected_id, str) and selected_id:
+            selected_in_menu.add(selected_id)
+        if ended_at:
+            ended = True
+    # The selections THEMSELVES, whether or not the option is in the menu: a
+    # selection outside the menu is an INCOMPLETE record and must be reported,
+    # not silently folded into the menu.
+    sel_rows = proj.g.ro_query(
+        f"MATCH (s)-[:{SELECTION_PREDICATE}]->(d:Event) "
+        "WHERE d.id = $did OR d.eventId = $did "
+        "RETURN coalesce(s.id, s.name) LIMIT 10000",
+        params={"did": decision_id},
+    ).result_set
+    selected = [r[0] for r in sel_rows if isinstance(r[0], str) and r[0]]
+    selected_set = set(selected)
+    # ⛔ THE ROLE IS A FUNCTION OF TWO FACTS, both of which are edges: whether the
+    # option is in the MENU and whether it carries a SELECTION edge. The
+    # decision's end state decides only whether an unselected option has been
+    # passed over (`rejected`) or is still under consideration (`considered`).
     roles: dict[str, str] = {}
     for member_id in members:
-        if outcome is not None and outcome == member_id:
+        if member_id in selected_set:
             roles[member_id] = SELECTED
-        elif concluded_without_choice or outcome is not None:
+        elif ended:
             roles[member_id] = PASSED_OVER
         else:
             roles[member_id] = NOT_WEIGHED
     return {
         "roles": roles,
-        "outcome": None if concluded_without_choice else outcome,
-        "outcome_not_in_menu": bool(
-            outcome is not None and not concluded_without_choice
-            and outcome not in members),
+        "selected": selected,
+        "selected_not_in_menu": sorted(selected_set - set(members)),
     }
 
 

@@ -1136,7 +1136,7 @@ def _event_state_declarations(props) -> tuple[list, list]:
 
 
 def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
-                                stored=None) -> None:
+                                stored=None, selected_count: int = 0) -> None:
     """Refuse an ILLEGAL lifecycle write on an ``:Event`` (#15147 S2/S3).
 
     Write-side ONLY. Two arms, and they answer different questions:
@@ -1300,12 +1300,26 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
         _ended_at = _stored.get("endedAt")
         if "endedAt" in _mapping:
             _ended_at = _mapping.get("endedAt")
-        _outcome = _stored.get("outcome")
-        if "outcome" in _mapping:
-            _outcome = _mapping.get("outcome")
         if not _word_declared:
             _effective_word = _stored.get("status")
-        read_decision_state(ended_at=_ended_at, outcome=_outcome,
+        # ⛔ A DECISION THAT ALREADY CHOSE CANNOT BE CALLED OFF (#15195). The
+        # selection is EDGES, so the table cannot see it; the caller passes the
+        # count. Retracting the selection is the reopen path, and its own door.
+        # ⛔ ONLY `deprecated`. A CONCLUDED decision may be SUPERSEDED — its row in
+        # the table says so — and superseding it keeps the selection it made. What
+        # cannot happen is a decision that CHOSE becoming a called-off record: that
+        # is a deliberative act undone, and the repair is to retract the choice.
+        if selected_count and _effective_word == "deprecated" \
+                and _ended_at:
+            raise ValueError(
+                f"Refused at `{door}`: this decision already SELECTED "
+                f"{selected_count} option(s), and a decision that chose cannot be "
+                "CALLED OFF (`deprecated`). WHAT TO DO: retract the selection(s) "
+                "first (each `selectedIn` edge), then mark it called off — or "
+                "leave it concluded and SUPERSEDE it, which keeps the choice.")
+        # #15195: the SELECTION is `selectedIn` edges, not a field — this gate
+        # judges the lifecycle only (see `decision_state_violation`).
+        read_decision_state(ended_at=_ended_at,
                             word=_effective_word, door=door)
     for _value in outdated_values:
         if _value is None or isinstance(_value, bool):

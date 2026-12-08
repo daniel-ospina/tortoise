@@ -1565,9 +1565,20 @@ class EventAPI:
                     "stored event lifecycle unreadable at %s (%s); judging the "
                     "declared half alone", door, exc)
                 _stored = None
+        # ⛔ #15195: the selection is EDGES, so the door cannot see it. The count is
+        # passed in, and the rule it feeds is "a decision that already chose
+        # cannot be called off" — retracting the selection is the reopen path.
+        # A read failure here must not turn a write into a refusal: the count is
+        # best-effort, exactly like the stored-half read above.
+        from .decision_lifecycle import selected_count as _sel_count
+        try:
+            _selected = _sel_count(
+                getattr(self.projection, "g", None), _id)
+        except Exception:
+            _selected = 0
         refuse_event_lifecycle_state(
             props, door=door, event_kind=record_map.get("eventKind"),
-            stored=_stored)
+            stored=_stored, selected_count=_selected)
 
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:

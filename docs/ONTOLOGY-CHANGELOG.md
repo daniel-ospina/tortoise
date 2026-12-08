@@ -33,6 +33,41 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.41 (2026-12-08 — a decision's SELECTION is edges, not a field — #15195):**
+>
+> **Owner approval of the exact changes:** granted in session 2026-12-08 and recorded on **#15195**;
+> the three edits were presented verbatim and approved as written before any code moved.
+>
+> **What changed.** The `outcome` property is removed from a decision `:Event`. A decision's
+> **menu** is `(any entity)-[:consideredIn]->(:Event)` (unchanged, #15147 S4) and its **selection**
+> is `(any entity)-[:selectedIn]->(:Event)` — one edge per chosen option, so zero and several are
+> both ordinary. The state table now reads `(status, endedAt)` only, and its `selectedIn` column
+> says what a selection may be. `decide_wiring.participation_roles` derives the three roles from
+> those two edge sets plus `endedAt`.
+>
+> **Why (and what it overrides).** `outcome` was a single-valued string carrying THREE facts at
+> once — whether the decision concluded, which option it chose, and the sentinel `"none"` for
+> "concluded without choosing" — and it could not express a decision that ratified more than one
+> option, which the product needs: `decide_wiring` would have labelled the second and third chosen
+> options as **rejected**. Edges make each selection its own fact (auditable, retractable, any
+> number), and "concluded without choosing" becomes zero edges rather than a stored sentinel.
+>
+> **OVERRIDES:** the #15147 S3 decision state table's `outcome` column and its
+> *"a finished live decision MUST carry an outcome"* rule (`ONTOLOGY.md`, owner-approved 2026-12-04,
+> comment `7396045737`) — a concluded decision is `endedAt` set and `live`, with the selection held
+> by `selectedIn` edges; the per-decision outcome string cannot represent multi-selection, which the
+> product requires.
+>
+> **Write-path consequences, all measured:** recording a selection CONCLUDES the decision (an unset
+> `endedAt` is stamped with the current UTC time and the reply ECHOES it, per AX rule 1 — a
+> supplied meaning is never silent); a caller-supplied `endedAt` wins; further selections on an
+> already-concluded decision add to the selection without moving that date; a selection on a
+> `deprecated` or `superseded` decision is REFUSED (reopening is a separate act); and a selection
+> writes the `consideredIn` edge when it is missing, because a selected option was necessarily
+> weighed. Records written with the old `outcome` field are not re-read: the ontology states the
+> current model, and `graph-scripts/decide.py` gained a one-shot migration for the graphs that carry
+> them.
+>
 > **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
 >
 > **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`

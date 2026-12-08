@@ -75,23 +75,18 @@ def _edge_pairs(sdk, predicate="consideredIn"):
     return {(row[0], row[1]) for row in rows}
 
 
-def _conclude_decision(sdk, decision_id, outcome, at="2026-12-04T00:00:00Z"):
-    """Close a decision event by its `outcome` slot — the ONLY write in this file.
+def _select(sdk, decision_id, option_ids, at="2026-12-04T00:00:00Z"):
+    """Conclude a decision by SELECTING options — the #15195 write.
 
-    There is deliberately no SDK seam for "this decision concluded with this
-    outcome": the role is DERIVED from `outcome`, never stored (#15147), so the
-    fixture writes the event's own slot. It is the one `GRAPH.QUERY` here because
-    it IS a write — `GRAPH.RO_QUERY` refuses writes outright, which is why every
-    read in this file uses `ro_query` and only this one does not. Called with the
-    literal `"none"` it records the concluded-with-no-choice case (§5), the same
-    way a caller would.
+    Since #15195 a decision's selection is its `selectedIn` EDGES, not an
+    `outcome` slot: one edge per chosen option, so several (a pool) and none
+    (concluded without choosing) are both ordinary. This goes through the public
+    door, so the fixture exercises the same path a caller does — the door also
+    stamps `endedAt` and self-heals the menu edge.
     """
-    proj = sdk._get_proj()
-    proj.g.query(
-        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-        "SET d.outcome = $o, d.endedAt = $at",
-        params={"did": decision_id, "o": outcome, "at": at},
-    )
+    for option_id in option_ids:
+        sdk.link_entities("selectedIn", option_id, decision_id)
+    return at
 
 
 class TestTheMenuIsOnePredicate:
@@ -152,8 +147,8 @@ class TestTheRoleIsDerived:
 
         client, _journal = sdk
         ids = _menu_world(client)
-        # Close the decision, naming the POINT option.
-        _conclude_decision(client, ids["decision"], ids["point"])
+        # Conclude the decision by SELECTING the POINT option.
+        _select(client, ids["decision"], [ids["point"]])
 
         derived = participation_roles(client, ids["decision"])
         assert derived["roles"] == {
@@ -161,8 +156,8 @@ class TestTheRoleIsDerived:
             ids["object"]: "rejected",
             ids["subject"]: "rejected",
         }, derived
-        assert derived["outcome"] == ids["point"]
-        assert derived["outcome_not_in_menu"] is False
+        assert derived["selected"] == [ids["point"]]
+        assert derived["selected_not_in_menu"] == []
 
         # ⛔ The derivation is a READ: nothing wrote a role anywhere.
         stored = client._get_proj().g.ro_query(
@@ -190,34 +185,107 @@ class TestTheRoleIsDerived:
             ids["point"]: "considered",
             ids["subject"]: "considered",
         }, derived
-        assert derived["outcome"] is None
+        assert derived["selected"] == []
 
-    def test_concluded_with_the_literal_none_rejects_the_whole_menu(self, sdk):
-        """`none` is a RECORDED absence (§5's table), so it is not the same
-        record as "still open" — and every weighed option was passed over."""
+    def test_concluded_with_NO_selection_rejects_the_whole_menu(self, sdk):
+        """⛔ "Concluded without choosing" is ZERO selection edges (#15195).
+
+        It is a DIFFERENT record from "still open" — the difference is
+        `endedAt` — and every weighed option was passed over.
+        """
         from tortoise.decide_wiring import participation_roles
 
         client, _journal = sdk
         ids = _menu_world(client)
-        _conclude_decision(client, ids["decision"], "none")
+        # End it without selecting anything: `live` + `endedAt` is legal, and
+        # the absence of selection edges is the "chose nothing" record.
+        client.update_knowledge(ids["decision"], status="live",
+                                endedAt="2026-12-04T00:00:00Z")
 
         derived = participation_roles(client, ids["decision"])
         assert set(derived["roles"].values()) == {"rejected"}, derived
-        assert derived["outcome"] is None
+        assert derived["selected"] == []
 
-    def test_an_outcome_outside_the_menu_is_reported_not_silently_dropped(self, sdk):
-        """An incomplete record must not read as "nothing was selected"."""
+    def test_a_POOL_selects_several_out_of_one_menu(self, sdk):
+        """⛔ The case the removed `outcome` string could not express.
+
+        A decision that ratifies more than one option is ordinary: several
+        `selectedIn` edges. Under the old single-valued field the second choice
+        was derived as `rejected` — which is why the field is gone.
+        """
+        from tortoise.decide_wiring import participation_roles
+
+        client, _journal = sdk
+        ids = _menu_world(client)
+        _select(client, ids["decision"], [ids["point"], ids["object"]])
+
+        derived = participation_roles(client, ids["decision"])
+        assert derived["roles"] == {
+            ids["point"]: "selected",
+            ids["object"]: "selected",
+            ids["subject"]: "rejected",
+        }, derived
+        assert sorted(derived["selected"]) == sorted([ids["point"], ids["object"]])
+
+    def test_selecting_something_not_weighed_SUPPLIES_the_menu_edge(self, sdk):
+        """⛔ AX rule 1: a legible intent in an illegible form is SELF-HEALED.
+
+        "We selected X" is legible and unambiguous — X was necessarily weighed —
+        so the door SUPPLIES the missing `consideredIn` edge and ECHOES it, rather
+        than refusing or writing an inconsistent record.
+        """
         from tortoise.decide_wiring import participation_roles
 
         client, _journal = sdk
         ids = _menu_world(client)
         stranger = client._create_object("never weighed",
                                         objectKind="WorkItem")["id"]
-        _conclude_decision(client, ids["decision"], stranger)
+
+        result = client.link_entities("selectedIn", stranger, ids["decision"])
+
+        assert result["added_to_menu"]["relation"] == "consideredIn", result
+        derived = participation_roles(client, ids["decision"])
+        assert derived["selected"] == [stranger], derived
+        assert derived["selected_not_in_menu"] == [], (
+            "the door supplied the menu edge, so the record is CONSISTENT")
+        # …and the supplied option is not read as passed over
+        assert derived["roles"][stranger] == "selected", derived
+
+    def test_a_SELECTION_with_no_menu_edge_is_still_REPORTED_by_the_read(self, sdk):
+        """⛔ The read keeps its distinct state, so rule 2's "do not flatten" holds.
+
+        The door prevents the shape; a record written some other way (a raw edge,
+        or a record older than the rule) must not read as "nothing was selected".
+        """
+        from tortoise.decide_wiring import participation_roles
+
+        client, _journal = sdk
+        ids = _menu_world(client)
+        stranger = client._create_object("never weighed",
+                                        objectKind="WorkItem")["id"]
+        # The RAW write the door refuses to make — no `consideredIn` edge.
+        client._get_proj().g.query(
+            "MATCH (s:Object {id:$sid}),(d:Event {id:$did}) "
+            "MERGE (s)-[:selectedIn]->(d)",
+            params={"sid": stranger, "did": ids["decision"]},
+        )
 
         derived = participation_roles(client, ids["decision"])
-        assert derived["outcome_not_in_menu"] is True, derived
-        assert set(derived["roles"].values()) == {"rejected"}, derived
+        assert derived["selected_not_in_menu"] == [stranger], derived
+        assert stranger not in derived["roles"], (
+            "a selection outside the menu is NOT a menu role")
+
+    def test_a_selection_on_a_CALLED_OFF_decision_is_refused(self, sdk):
+        """The one state the edge write refuses: reopening is a separate act."""
+        client, _journal = sdk
+        ids = _menu_world(client)
+        client.update_knowledge(ids["decision"], status="deprecated",
+                                endedAt="2026-12-04T00:00:00Z")
+        with pytest.raises(ValueError) as excinfo:
+            client.link_entities("selectedIn", ids["point"], ids["decision"])
+        message = str(excinfo.value)
+        assert "deprecated" in message, message
+        assert "reopen" in message.lower(), message
 
 
 class TestTheDecideWriterUsesTheMenu:
