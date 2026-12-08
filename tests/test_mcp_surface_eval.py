@@ -19,8 +19,8 @@ and the overlap is deliberate, not drift: it is the only way the coarse table st
 complete while the depth row stays cheap to run on every `core`-selected PR.
 
 Two assertions, no third: every line's `expect` holds, and the table covers the
-live registry exactly (`TOOL_REGISTRY`), so tool #28 fails here until it gets a
-line. A failure names the tool, and it means one of two things, which the `why`
+live registry exactly (`TOOL_REGISTRY`), so a tool the registry gains fails here until it
+gets a line. A failure names the tool, and it means one of two things, which the `why`
 line distinguishes: the tool stopped answering what its contract states, or the
 contract changed and the line is now stale.
 
