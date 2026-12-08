@@ -362,7 +362,9 @@ def _seed(db: str):
     # `TORTOISE_EVENT_LOG_BASE_DIR` — NOT from the seed's `event_log_path`, which is a
     # different object. A journal-less seed therefore made the 28th door answer a documented
     # REFUSAL on every call, and counting that as "answered" reports a door that WROTE NOTHING
-    # as measured. The dir lives in the probe's own temp tree, so no data dir is touched.
+    # as measured. The dir lives in the probe's own temp tree, so no data dir is touched —
+    # and that sentence is TRUE only because the line below ASSIGNS rather than
+    # `setdefault`s; see the next paragraph.
     #
     # ⛔ NOT `setdefault`. On a capture-armed deployment the shell already exports a REAL base
     # dir, and an instrument that inherits it writes a throwaway graph's journal into
