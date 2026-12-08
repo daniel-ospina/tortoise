@@ -31,6 +31,7 @@ import re
 import threading
 import time
 import unicodedata
+import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +86,9 @@ from tortoise.auth import (
     last_used_due,
     release_last_used,
 )
+from tortoise.backup_ledger import (  # #15356: a RuntimeError whose TEXT names object keys
+    BackupVerificationError,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -136,6 +140,7 @@ from tortoise.hosted_backup import (
     MemoryStorage,
     R2Storage,
     RestoreVerificationError,
+    StorageUnavailable,
     _r2_config_from_env,
     _restore_into_temp_verify_swap,
     create_backup,
@@ -319,6 +324,20 @@ USER_ACCOUNT_DELETE_GRACE_HOURS = _RESTORE_WINDOW_HOURS
 ACCOUNT_DELETION_IN_FLIGHT_SECONDS = 900.0
 
 _logger = logging.getLogger(__name__)
+
+
+def _error_ref() -> str:
+    """A quotable reference for a tenant-facing refusal (#15356).
+
+    A route that catches a FOREIGN exception (boto/S3/R2, httpx, a control-
+    plane client) must not put that exception's own text in the response — the
+    text can carry a storage key, a bucket, a host:port or a URL query string.
+    The customer gets a generic message plus this id, and the server-side log
+    line carries the SAME id beside the full text, so a report quoting it can
+    be matched to the failure it describes. ``err_`` so an id pasted into a
+    support ticket reads as a server-side reference, not a key or graph id.
+    """
+    return "err_" + uuid.uuid4().hex[:12]
 
 
 # Embedded-fallback keep-alive: one anchored SDK per namespace (the FIRST
@@ -12192,11 +12211,18 @@ def _carry_allowances(org: dict, resource: str) -> dict:
         # one-state-two-answers class this PR exists to remove.
         _logger.error(
             "allowance gate unavailable (fail-closed): team=%s "
-            "resource=%s error=%r", org.get("org_id"), resource, e)
+            "resource=%s error=%r", org.get("org_id"), resource, e,
+            exc_info=True)
         raise QuotaCheckError(
-            f"the allowance gate could not be loaded "
-            f"({type(e).__name__}: {e}) — refusing rather than checking a "
-            f"limit whose guard cannot be imported") from e
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above,
+            # which is the same repair `allowance_gate.py`'s resolver arm carries.
+            "the allowance gate could not be loaded "
+            "— refusing rather than checking a "
+            "limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         return org
     return carry_resolved_allowances(org)
@@ -20087,8 +20113,28 @@ async def register_user(request: Request, response: Response):
     await _check_turnstile(request, body if isinstance(body, dict) else {})
     try:
         reg = RegisterRequest.model_validate(body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=str(e))  # noqa: B904
+    except ValidationError as exc:
+        # ⛔ NEVER echo str(ValidationError) (#15356): pydantic v2 renders the
+        # REJECTED INPUT VALUE into its message, and on this public route the
+        # rejected field is the password the caller just submitted. Name the
+        # fields and the rule; never the value.
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_REGISTER_BODY",
+                # The rejected field NAMES, structured: a client (and the pin in
+                # `tests/test_hosted_api.py`) reads `detail["fields"]` rather than
+                # parsing the sentence below, so the prose can be reworded without
+                # reddening a test for an unchanged outcome. NAMES only — the
+                # rejected VALUE is never echoed (#15356).
+                "fields": fields,
+                "message": (f"the registration body is not valid "
+                            f"({', '.join(fields) or 'body'}) — email must be "
+                            "a valid address and password must be 8-128 "
+                            "characters"),
+            }) from None
 
     email = reg.email
     password = reg.password  # noqa: F841 — validated, not stored (Supabase handles auth)
@@ -33186,10 +33232,13 @@ async def _graph_quota_gate(org: dict) -> None:
     try:
         count = _make_sdk(namespace="registry")._graph_count(org["id"])
     except Exception as e:
-        _logger.error("graph count failed (fail-closed #686): team=%s error=%s",
-                      org["id"], e)
-        raise HTTPException(status_code=500,
-                            detail=f"Quota check failed: {e}") from None
+        ref = _error_ref()
+        _logger.error("graph count failed (fail-closed #686): team=%s ref=%s error=%s",
+                      org["id"], ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Quota check failed ({ref}). Nothing was created; quote "
+                    "the reference if you report this.")) from None
     if count >= int(max_graphs):
         raise HTTPException(
             status_code=409,
@@ -33315,12 +33364,24 @@ def _provision_graph(org: dict, name: str,
             try:
                 after = sdk._graph_count(org["id"])
             except Exception as e:
+                ref = _error_ref()
                 _logger.error(
                     "post-insert re-count failed (fail-closed #686): "
-                    "team=%s error=%s", org["id"], e)
+                    "team=%s ref=%s error=%s", org["id"], ref, e,
+                    exc_info=True)
                 _rollback_graph(org["id"], graph)
-                raise HTTPException(status_code=500,
-                                    detail=f"Quota check failed: {e}") from None
+                # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
+                # and `_rollback_graph` is best-effort by its own contract (a
+                # failed rollback only logs "leak risk"), so the graph CAN
+                # survive. Say what is TRUE — the rollback was ATTEMPTED, not
+                # that it succeeded — and tell the caller what to do if it did
+                # not take (review P2: the previous wording asserted the fact).
+                raise HTTPException(
+                    status_code=500,
+                    detail=(f"Quota check failed ({ref}). Rollback of the new "
+                            "graph was attempted; if it still appears in your "
+                            "graph list, quote the reference when you report "
+                            "this.")) from None
             if after > int(max_graphs):
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
@@ -37395,8 +37456,22 @@ async def accept_invite(body: dict, request: Request,
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
         # Create the active membership (route through membership_create for the max_users gate)
+        # #15356 review round 9 P2: `ControlPlaneError` is OUR type and its messages
+        # are built from our own strings (`Team at max users (N)…` via
+        # `with_limit_contact`, `Team {id!r} not found`) — never a foreign
+        # exception's text. Relaying it keeps the capacity remedy (upgrade /
+        # contact support) that the generic arm below would swallow; that arm
+        # still covers the transient/registry faults, which CAN carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(invite["org_id"], user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", invite["org_id"], invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             # #1880: the accepted_at write above ran BEFORE membership_create, so a
             # membership_create failure (non-capacity: org deleted between the
@@ -37406,7 +37481,15 @@ async def accept_invite(body: dict, request: Request,
             # a max_users rejection is caught BEFORE the accepted_at write, so
             # this except-path only fires for genuinely exceptional failures.
             _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", invite["org_id"], invite["id"], ref, e,
+                exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
     # #1880: drop the fake invite-{iid} membership row (ghost-members bug)
     _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
     # #2003 (W7): arm the invitee's member slot (fail-soft; never masks the
@@ -37848,11 +37931,28 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arm above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, invite["id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, invite["id"])  # #1880
     return {"org_id": org_id, "role": invite["role"]}
 
@@ -38380,11 +38480,28 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arms above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], role)
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, iid)
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, iid, e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, iid)
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, iid, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, iid)  # #1880 ghost cleanup
     return {"org_id": org_id, "role": role}
 
@@ -39999,7 +40116,30 @@ async def import_org(org_id: str, request: Request,
                 await _quarantine_import(
                     request, org_id, user, sha256=sha, reason=str(e)
                 )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356 round-3 P1: this arm RELAYS, exactly like
+                # `/backups/restore` — which reaches the SAME
+                # `_restore_into_temp_verify_swap` seam and answers
+                # `detail=f"Restore failed: {e}"`. The population here is
+                # CURATED by our own layer and its text IS the customer's
+                # remedy: `RestoreCopyTimeoutError` says the server-side copy
+                # may still be running, names the intact temp graph and states
+                # the live graph was NOT restored; the swap arms carry the same
+                # safety statement. Genericising this one dropped the
+                # retry-safety statement on `/import` while `/backups/restore`
+                # kept it, so the two routes described the same failure
+                # differently. The pack-apply arm below DOES interpolate a
+                # foreign exception and is separately genericised.
+                # ⛔ NOT a residual: `org_graph_name` runs in the SIBLING `try`
+                # above (its own `except GraphLocatorRefused` already answers
+                # 409), so a control-plane transport fault escapes `import_org`
+                # entirely and gets the global handler's generic 500 — it never
+                # reaches this body. (A previous round "corrected" this into an
+                # invented residual; that correction was wrong and is reverted.
+                # Contrast the three `/backups` arms, where the lookup IS inside
+                # the guarded `try` and #15569 is real.)
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Import failed: {e}") from e
 
             # Rebuild indexes on the swapped graph (best-effort — a rebuild
             # failure must not fail an already-durable import).
@@ -40103,7 +40243,20 @@ async def import_org(org_id: str, request: Request,
                         "(double-write failure — already-fast-path may fire "
                         "with vocab not live): %s", org_id, ex,
                     )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356: both caught types are generic builtins — an `OSError`
+                # message routinely carries an absolute path (`[Errno 28] No
+                # space left on device: '/var/tmp/…'`), and this arm's
+                # `RuntimeError` is a registry/query/tempdir fault, not one of
+                # our contract types — so the detail is logged, never echoed.
+                ref = _error_ref()
+                _logger.error(
+                    "import pack-apply failure: team=%s ref=%s error=%s",
+                    org_id, ref, e, exc_info=True)
+                raise HTTPException(
+                    status_code=503,
+                    detail=(f"Import failed ({ref}) — the server could not "
+                            "apply the pack; quote the reference if you "
+                            "report this.")) from None
             # Idempotency ledger stamp — best-effort; a crash between the swap
             # and this stamp is the documented double-import convergence case
             # (#1230: idempotency is convergence, not strict-once). Runs only
@@ -47290,7 +47443,14 @@ async def _create_onboarding_org_lane(org: dict, name: str,
             if "HTTP 409" in str(e):
                 raise HTTPException(status_code=409,  # noqa: B904
                                     detail="Organization name already exists")
-            raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "onboarding team create failed (control plane): org=%s ref=%s "
+                "error=%s", org["org_id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=400,
+                detail=(f"Team create failed ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _update_onboarding_state(org["org_id"], org_created=True)
         await _track_onboarding_event(org, "question_answered",
                                       question_id="create_team", answer="yes")
@@ -47310,7 +47470,32 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         result = sdk._org_create(name, mint_key=False,
                                  owner_user_id=owner_user_id)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+        # The SAME duplicate-name contract as the Supabase lane above (409 is
+        # the closer status — the sibling registry route keeps a dedicated arm
+        # for exactly this). `ControlPlaneError` is OUR OWN type: every message
+        # it carries is built from our own strings (the duplicate name, the
+        # name-shape rules, `_membership_create`'s role / not-found / capacity
+        # text), never from a foreign exception's — which is exactly why the
+        # invite-accept arms elsewhere relay it. Here only the duplicate name is
+        # a reason the USER can act on; the rest report a registry fault they
+        # cannot, so those stay on the genericising path below with the `err_`
+        # reference rather than being promoted to a confidently-wrong 409.
+        # (`name` is validated against the same pattern before this lane is
+        # called, and the detail below is a constant string anyway, so nothing
+        # user- or server-supplied rides it.)
+        from tortoise.exceptions import ControlPlaneError
+
+        if isinstance(e, ControlPlaneError) and "already exists" in str(e):
+            raise HTTPException(status_code=409,
+                                detail="Organization name already exists") from e
+        ref = _error_ref()
+        _logger.error(
+            "onboarding team create failed (registry lane): org=%s ref=%s "
+            "error=%s", org["org_id"], ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(f"Team create failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     _update_onboarding_state(org["org_id"], org_created=True)
     await _track_onboarding_event(org, "question_answered",
                                   question_id="create_team", answer="yes")
@@ -49380,7 +49565,13 @@ async def _exchange_github_token(code: str) -> str:
             }, headers={"Accept": "application/json"})
             tok = r.json()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"GitHub token exchange failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.error("GitHub token exchange failed: ref=%s error=%s",
+                      ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail=(f"GitHub token exchange failed ({ref}). Quote the "
+                    "reference if you report this.")) from None
     access_token = tok.get("access_token")
     if not access_token:
         raise HTTPException(status_code=502, detail="GitHub token exchange failed")
@@ -51995,8 +52186,34 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
         ]}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"List rejected: {e}")  # noqa: B904
+    except StorageUnavailable as e:
+        # #15356: a FOREIGN storage fault — `R2Storage` puts the key/prefix
+        # inside the message (`R2 list failed for backups/<org>/: …`), so this
+        # is the production-reachable echo. Generic detail + an `err_` ref;
+        # the full text stays in the log under the same ref.
+        ref = _error_ref()
+        _logger.error("backup list failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup storage unavailable ({ref}). Quote the reference "
+                    "if you report this.")) from None
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup storage unavailable: {e}")  # noqa: B904
+        # #15356 review P1: on THIS handler a plain `RuntimeError` can only be
+        # `_backup_storage()`'s CURATED config text (a missing `R2_*` /
+        # `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES (never values) and
+        # is the operator's only remedy — so it is RELAYED. Genericising it was
+        # the regression the `StorageUnavailable` split exists to prevent.
+        # (Verified: the control-plane lookup is ABSORBED here —
+        # `_legacy_graph_overrides` catches and returns `{}`, and
+        # `_control_plane_source()` has its own guard — so no foreign text
+        # reaches this arm. `list_backups` is storage-only and raises
+        # `StorageUnavailable` for faults, caught above.)
+        _logger.error("backup list unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backup storage unavailable: {e}") from None
 
 
 def _registry_sdk() -> TortoiseSDK:
@@ -52351,11 +52568,61 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Backup rejected: {e}")  # noqa: B904
+    except StorageUnavailable as e:
+        # #15356: the storage layer's FOREIGN-fault type carries the object key
+        # inside the message (`R2 upload failed for backups/<org>/…: …`) — log
+        # it, never echo it.
+        ref = _error_ref()
+        _logger.error("backup failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
+    except BackupVerificationError as e:
+        # #15356 review P1: the ledger's coverage text names the OBJECT KEYS it
+        # failed on (`objects=backups/<org>/<graph>/…:unreadable`), so it
+        # describes our storage layout exactly like `StorageUnavailable` does —
+        # it must be logged, never echoed. Different module's fault, so a
+        # different arm; the RELAY below cannot be widened without re-opening
+        # this leak.
+        ref = _error_ref()
+        _logger.error(
+            "backup ledger verification failed: team=%s ref=%s error=%s",
+            org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup failed: {e}")  # noqa: B904
+        # #15356 review P1: this arm RELAYS, because its population is curated
+        # by our own layer — `hosted_backup`'s config text (a missing `R2_*` /
+        # bad `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES, never a
+        # bucket or object key. `create_backup` never reaches the restore/swap
+        # machinery, so none of that path's statements can arrive here (they
+        # are on `backups_restore`'s arm, where they are true). The ledger's
+        # coverage text DOES name object keys and is carved out above.
+        # ⚠️ RECORDED RESIDUAL, #15569: the control-plane graph-name lookup this
+        # `try` also performs (`org_graph_name`) re-wraps a transport cause
+        # verbatim, so a Supabase/httpx blip reaches this body with our table
+        # names plus the transport text. PRE-EXISTING, a DIFFERENT sub-class.
+        # ALSO in this population and NOT yet reconciled across routes:
+        # `GraphLocatorRefused` (a curated `RuntimeError` carrying the stored
+        # `teams.graph_name`). `/import` withholds that value deliberately
+        # (409), while this route relays it — a cross-route inconsistency, with
+        # no bucket/key/credential/path in it, tracked in #15569.
+        _logger.error("backup unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503, detail=f"Backup failed: {e}") from None
     except Exception as e:
-        _logger.exception("backup failed for team %s", org_id)
-        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.exception("backup failed for team %s ref=%s error=%s",
+                          org_id, ref, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     finally:
         if sdk is not None:
             sdk.close()
@@ -52479,11 +52746,43 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
             raise HTTPException(status_code=409, detail=f"Restore rejected: {e}")  # noqa: B904
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=400, detail=f"Restore rejected: {e}")  # noqa: B904
+        except StorageUnavailable as e:
+            # #15356: `R2 download failed for {key}: …` — the bucket/key must be
+            # logged, never echoed.
+            ref = _error_ref()
+            _logger.error("restore failed (storage): team=%s ref=%s error=%s",
+                          org_id, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         except RuntimeError as e:
-            raise HTTPException(status_code=503, detail=f"Restore failed: {e}")  # noqa: B904
+            # #15356 review P1: CURATED by our own layer — the fork-wedged
+            # restore state ("verified temp graph … intact") and the missing-`R2_*`
+            # config are the customer's only remedy, so they are RELAYED. The
+            # foreign text that used to ride along with them is no longer
+            # interpolated (see `hosted_backup.py`'s swap arms).
+            # ⚠️ Deliberately NO `err_` reference here: these carry no foreign
+            # fault to correlate server-side, so a ref would point at nothing.
+            # That asymmetry with the arms above is intentional — do not
+            # "fix" it by genericising the operator's only remedy.
+            # ⚠️ RECORDED RESIDUAL — the control-plane lookup this `try` also
+            # performs (`resolve_active_graph` → `_sweep_graph_list` →
+            # `org_graph_name`) re-wraps a transport cause verbatim, so a
+            # Supabase/httpx blip can reach this body with our table names plus
+            # the transport text. PRE-EXISTING, a DIFFERENT sub-class — #15569.
+            _logger.error("restore unavailable (state): team=%s error=%s",
+                          org_id, e, exc_info=True)
+            raise HTTPException(
+                status_code=503, detail=f"Restore failed: {e}") from None
         except Exception as e:
-            _logger.exception("restore failed for team %s", org_id)
-            raise HTTPException(status_code=500, detail=f"Restore failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.exception("restore failed for team %s ref=%s error=%s",
+                              org_id, ref, e)
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         finally:
             if sdk is not None:
                 sdk.close()
