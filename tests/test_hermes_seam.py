@@ -163,10 +163,15 @@ def _make_live_wal_state_db(path: Path, rows: list[tuple[int, str, str]]) -> Pat
     """A Hermes store in WAL mode with `-wal`/`-shm` ON DISK — the LIVE shape.
 
     SQLite deletes the sidecars when the last connection closes (it checkpoints
-    on close), so they are saved while the connection is open and restored
-    afterwards. The rows are committed with ``wal_autocheckpoint=0``, so their
-    pages live ONLY in the `-wal` file: a reader that ignores the WAL returns
-    nothing for them. ``rows`` are ``(id, role, content)``.
+    on close), so every file is saved while the connection is open and restored
+    afterwards. ⛔ ALL THREE FILES, FROM THE SAME INSTANT — main included. Saving
+    only the sidecars let the close checkpoint the rows into the MAIN file first,
+    so the restored `-wal` was a stale copy: a reader that ignored it returned
+    the turns anyway and "reachable only through the WAL" was false (measured:
+    the main file alone answered `SELECT count(*) FROM messages` with 2). With
+    the same-instant images written back, the DDL and the rows exist ONLY in the
+    `-wal` and a reader that ignores it sees no tables at all. The rows are
+    committed with ``wal_autocheckpoint=0``. ``rows`` are ``(id, role, content)``.
     """
     conn = sqlite3.connect(path)
     try:
@@ -182,13 +187,15 @@ def _make_live_wal_state_db(path: Path, rows: list[tuple[int, str, str]]) -> Pat
                 "timestamp) VALUES (?, 's1', ?, ?, ?)",
                 (row_id, role, content, float(row_id)))
         conn.commit()
-        sidecars = {p: p.read_bytes()
-                    for p in (path.with_name(path.name + "-wal"),
-                              path.with_name(path.name + "-shm")) if p.exists()}
+        image = {p: p.read_bytes()
+                 for p in (path,
+                           path.with_name(path.name + "-wal"),
+                           path.with_name(path.name + "-shm")) if p.exists()}
     finally:
         conn.close()
-    assert sidecars, "the WAL fixture produced no sidecars to pin"
-    for p, data in sidecars.items():
+    assert any(str(p).endswith(("-wal", "-shm")) for p in image), (
+        "the WAL fixture produced no sidecars to pin")
+    for p, data in image.items():
         p.write_bytes(data)
     return path
 
