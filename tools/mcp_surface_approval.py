@@ -97,10 +97,10 @@ class ApprovalUnreadable(Exception):
 # it silently — the same redundancy `tools/surface-target-check.py` relies on. These are
 # the same two patterns, kept as its sibling copy (that file is not importable):
 #
-#   * canonical: `the MCP target count is 27` — PRESENT TENSE only (`is`, never `was`),
+#   * canonical: `the MCP target count is 28` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 27 tools**`.
+#   * beta: `**MCP: 28 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(
