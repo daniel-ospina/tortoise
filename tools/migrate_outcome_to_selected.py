@@ -73,10 +73,16 @@ a selection would make impossible to call off. Every row that sets 1 keeps its
 ⚠️ ONE CONCURRENCY RESIDUAL, STATED RATHER THAN HIDDEN. The delete asserts the
 value it erases, so a row whose ``outcome`` moved between the resolution and the
 delete keeps the NEWER value — and this run does not re-read it, so it exits 0
-while a row still carrying ``outcome`` remains. That row is untouched, not lost:
-the next run's ``_plan`` migrates it. Making the run notice would need a second
-read pass; the trade is stated here so the contract above is not read as covering
-it.
+while a row still carrying ``outcome`` remains. The row is NOT untouched, though:
+the two edge writes run BEFORE the delete and are not value-guarded, so the run
+has already written ``selectedIn``/``consideredIn`` for the value it RESOLVED
+(the older one). A later run then migrates the newer value too, and the decision
+ends recording a POOL that includes an option the record no longer names; the
+stale edge is never retracted. Fixing that needs either a value-guarded write and
+a reported deferral, or a retraction that can tell an edge this run wrote from one
+that already existed — a semantics call this tool does not make. The window
+requires a concurrent writer mid-run; stated here so the contract above is not
+read as covering it.
 """
 from __future__ import annotations
 
@@ -321,9 +327,10 @@ def main(argv: list[str] | None = None, *, sdk=None) -> int:
             # statement: an ingest re-record of the same Event id in that seam
             # writes a NEWER `outcome`, and an identity-only `REMOVE` erased it
             # (no edge named it, exit 0). A value that moved is a record this run
-            # never migrated, so it is left in place for the next run — and this
-            # run does NOT re-read it, so the exit code cannot see it (the module
-            # docstring states that residual rather than claiming 0 covers it).
+            # never migrated, so it is left in place for the next run — but the
+            # two edge writes above are NOT value-guarded, so they have already
+            # recorded the OLDER option: the module docstring states that residual
+            # rather than calling the row untouched.
             graph.query(
                 "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did) "
                 "AND d.outcome = $oid "
@@ -367,9 +374,10 @@ def _print_report(report: list[tuple]) -> None:
 
     ⛔ A run cannot both say "nothing to fix" and "set the field, then re-run" for
     the same row. ``none`` needs no action (zero ``selectedIn`` edges IS the
-    record); an empty value, a missing ``endedAt`` or a ``deprecated`` row needs a
-    caller, and it also sets the exit code. The class is CARRIED on the row, so
-    this pass and ``_exit_code`` cannot disagree about which is which.
+    record); an empty value, a missing ``endedAt``, a record whose
+    ``(endedAt, status)`` has no legal row, or a ``deprecated`` row needs a caller,
+    and it also sets the exit code. The class is CARRIED on the row, so this pass
+    and ``_exit_code`` cannot disagree about which is which.
     """
     fixable = [row for row in report if row[4] == _NEEDS_CALLER]
     if fixable:
@@ -398,8 +406,9 @@ def _exit_code(unresolved: list[tuple[str, str, int, int]],
     """1 when a row needs a caller, else 0.
 
     Rows that need one: a selection that could not be resolved, an empty
-    ``outcome``, a decision with no ``endedAt`` (the date is never invented), and
-    a ``deprecated`` decision a selection would make impossible to call off.
+    ``outcome``, a decision with no ``endedAt`` (the date is never invented), a
+    record whose ``(endedAt, status)`` has no legal row, and a ``deprecated``
+    decision a selection would make impossible to call off.
     ⛔ A ``"none"`` row does NOT — it is complete as it stands — and neither does
     an out-of-scope row: fixing one is not this tool's job.
     """

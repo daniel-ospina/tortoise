@@ -253,8 +253,14 @@ def test_a_value_written_between_the_resolve_and_the_delete_is_NOT_erased(
     ordinary `_upsert_event` re-record of the same Event id — leaves a NEWER
     `outcome` naming an option this run never migrated; an identity-only `REMOVE`
     erased it and exited 0, which is the narrower copy of the defect this file
-    exists for. The value clause leaves the newer record in place, so the next run
-    migrates it properly.
+    exists for. The value clause leaves the newer record in place.
+
+    ⚠️ DISCLOSED RESIDUAL, pinned below rather than hidden: the two edge writes
+    are NOT value-guarded, so this run has already recorded the OLDER option — a
+    later run adds the newer one and the decision ends recording a pool including
+    an option its record no longer names, and the stale edge is never retracted.
+    Stated in the module docstring; making the run retract or defer is a semantics
+    call this one-shot tool does not make.
     """
     import tools.migrate_outcome_to_selected as tool
 
@@ -283,7 +289,15 @@ def test_a_value_written_between_the_resolve_and_the_delete_is_NOT_erased(
         "REMOVE matched by identity only, so the newer record has no edge "
         "naming it")
     assert _selected_in(sdk, eid) == 1, (
-        "the older selection edge the run DID migrate is missing")
+        "the older selection edge the run DID write is missing")
+    # ⚠️ THE DISCLOSED RESIDUAL, pinned so the next editor sees it as a known
+    # limit and not as an accident: the edge recorded the OLDER option (written
+    # before the value-checked delete), a second run adds the NEWER one, and the
+    # decision then reads as having selected both.
+    assert main(["--graph", "test"], sdk=sdk) == 0
+    assert _props(sdk, eid).get("outcome") is None
+    assert _selected_in(sdk, eid) == 2, (
+        "the residual changed shape — update the module docstring's disclosure")
 
 
 def test_a_row_with_NO_legal_lifecycle_row_is_REPORTED_and_never_migrated(
