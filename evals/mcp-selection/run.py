@@ -81,7 +81,7 @@ def _variant_reach(short: dict[str, str] | None = None
     """What the SHORT projection reaches: moved doors, manual-bearing doors, char totals.
 
     ONE derivation, taken from `build_catalogue` itself, so the reach line and the self-check
-    cannot compute it two ways.
+    share one implementation and cannot DRIFT apart.
 
     ⛔ A `short` MAP EXCLUDES THE DOORS IT AUTHORS — and that is the REACH LINE's convention,
     not the function's invariant: `check()` passes NO map, so its arms see every door
@@ -572,26 +572,33 @@ def main() -> int:
         corpus_pairs = build_catalogue("long", False, {})
         corpus = sum(len(d) for _, d in corpus_pairs)
         projected = len(corpus_pairs) - len(short)
-        # ⛔ THREE SEPARATE FACTS, because they are three different quantities. `gated` is what
-        # the 95% bound at the materiality arm actually compares (share of the treated doors'
-        # chars left); `corpus_share` is the whole-surface figure the comment block says is
-        # REPORTED and never gated; and when the projection resolves no door there is no gated
-        # ratio at all. Printing `0.0% — the ratio the 95% bound compares` there was a
-        # plausible-looking wrong number in the eval's own stated end state, and `100.0% of the
-        # corpus is left` read as the guard failing its own bar on a run it passed (#15595).
+        # ⛔ TWO SCOPE-DEPENDENT FACTS PLUS THE CORPUS SHARE, and no two of them are the same
+        # quantity. `moved_*` is over the doors THIS RUN leaves to the projection; the 95% bound
+        # is evaluated over EVERY door `shorten()` can cut (the arms are unscoped), so with a
+        # `--short-file` those are different numbers — calling the first "the ratio the 95% bound
+        # compares" named a figure the gate never used, measured 74.6% vs 77.1%. Third time this
+        # class appeared here, so both are now printed and each is named. When they coincide the
+        # second clause is omitted. And when the projection resolves no door there is no ratio at
+        # all: `0.0% — the ratio the 95% bound compares` was a plausible-looking wrong number in
+        # the eval's own stated end state (#15595).
         if not projected:
             reach = (f"the built-in projection resolves NO door — all {len(corpus_pairs)} are "
                      f"authored by `--short-file`, so its arms are skipped and there is no "
                      f"reach to report")
         else:
-            gated = (f"{round(moved_short / moved_long * 100, 1)}% — the ratio the 95% bound "
-                     f"compares" if moved_long else
-                     "n/a — the projection moves no door it resolves")
+            _bm, _bmn, bound_long, bound_short = _variant_reach()
+            scoped = round(moved_short / moved_long * 100, 1) if moved_long else None
+            bound = round(bound_short / bound_long * 100, 1) if bound_long else None
+            share = (f"{scoped}% of the doors this run leaves to the projection"
+                     if scoped is not None else "no door it resolves is moved")
+            # Only when the two genuinely differ — otherwise the clause is noise on every run.
+            gated_clause = (f"; the 95% bound compares {bound}% over every door it can cut"
+                            if bound is not None and bound != scoped else "")
             corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
             reach = (
                 f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and "
                 f"moves {len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
-                f"({gated}); {corpus_share}% of the {corpus}-char corpus is left, "
+                f"({share}{gated_clause}); {corpus_share}% of the {corpus}-char corpus is left, "
                 f"{len(manuals)} door(s) it resolves carrying a ⛔ manual"
                 + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
