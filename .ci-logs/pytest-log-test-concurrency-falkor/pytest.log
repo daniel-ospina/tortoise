@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: base-url-2.1.0, xdist-3.8.0, timeout-2.4.0, playwright-0.9.0, anyio-4.14.2, asyncio-1.4.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 3 items
+
+tests/test_event_store.py::test_seq_is_monotonic_under_concurrency_live_falkor PASSED [ 33%]
+tests/test_event_store.py::test_next_seq_ceiling_is_atomic_across_workers_live_falkor PASSED [ 66%]
+tests/test_embedded_concurrency.py::test_concurrent_writers_live_falkor_no_lost_writes PASSED [100%]
+
+============================= slowest 15 durations =============================
+12.86s call     tests/test_embedded_concurrency.py::test_concurrent_writers_live_falkor_no_lost_writes
+6.82s call     tests/test_event_store.py::test_seq_is_monotonic_under_concurrency_live_falkor
+2.90s setup    tests/test_event_store.py::test_seq_is_monotonic_under_concurrency_live_falkor
+0.16s teardown tests/test_embedded_concurrency.py::test_concurrent_writers_live_falkor_no_lost_writes
+0.08s call     tests/test_event_store.py::test_next_seq_ceiling_is_atomic_across_workers_live_falkor
+0.01s setup    tests/test_embedded_concurrency.py::test_concurrent_writers_live_falkor_no_lost_writes
+
+(3 durations < 0.005s hidden.  Use -vv to show these durations.)
+============================== 3 passed in 23.23s ==============================

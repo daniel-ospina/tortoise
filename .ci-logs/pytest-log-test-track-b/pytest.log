@@ -1,0 +1,18 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: base-url-2.1.0, xdist-3.8.0, timeout-2.4.0, playwright-0.9.0, anyio-4.14.2, asyncio-1.4.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 13 items / 9 deselected / 4 selected
+
+tests/test_ingest_safety.py::test_track_b_e2e3_zombie_operator_resolution PASSED [ 25%]
+tests/test_ingest_safety.py::test_track_b_e2e7_1_draft_invisible_to_ep PASSED [ 50%]
+tests/test_ingest_safety.py::test_track_b_e2e7_2_direct_edge_subgraph_converges PASSED [ 75%]
+tests/test_ingest_safety.py::test_track_b_e2e7_promote_point_reviewer_gated PASSED [100%]
+
+------------ generated xml file: /home/runner/work/_temp/junit.xml -------------
+======================= 4 passed, 9 deselected in 6.45s ========================

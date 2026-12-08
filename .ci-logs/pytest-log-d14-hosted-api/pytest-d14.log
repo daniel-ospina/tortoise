@@ -1,0 +1,436 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: base-url-2.1.0, xdist-3.8.0, timeout-2.4.0, playwright-0.9.0, anyio-4.14.2, asyncio-1.4.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 67814 items / 67465 deselected / 40 skipped / 349 selected
+
+tests/test_10121_recency_tie.py::test_the_tie_corpus_is_one_the_identifier_tokenizer_is_SILENT_on PASSED [  0%]
+tests/test_10121_recency_tie.py::test_fresh_match_survives_the_tie_at_every_corpus_size PASSED [  0%]
+tests/test_10121_recency_tie.py::test_the_tie_ranks_the_fresh_match_first_not_last PASSED [  0%]
+tests/test_10121_recency_tie.py::test_id_less_rows_do_not_reach_the_head_of_the_window PASSED [  1%]
+tests/test_10121_recency_tie.py::test_legacy_ids_do_not_outrank_a_freshly_minted_point PASSED [  1%]
+tests/test_10121_recency_tie.py::test_updated_at_beats_created_at PASSED [  1%]
+tests/test_10121_recency_tie.py::test_recency_tie_clause_is_one_shared_expression PASSED [  2%]
+tests/test_10121_recency_tie.py::test_an_empty_updated_at_falls_through_to_created_at PASSED [  2%]
+tests/test_10121_recency_tie.py::test_writers_stamp_zero_padded_iso_timestamps PASSED [  2%]
+tests/test_10121_recency_tie.py::test_bm25_arm_keeps_the_newest_match_in_its_own_window PASSED [  2%]
+tests/test_10121_recency_tie.py::test_vector_scan_branch_breaks_equal_distance_ties_newest_first PASSED [  3%]
+tests/test_10121_recency_tie.py::test_hop_expansion_breaks_equal_hop_ties_newest_first PASSED [  3%]
+tests/test_10121_recency_tie.py::test_the_recency_key_normalises_an_absent_identity PASSED [  3%]
+tests/test_10121_recency_tie.py::test_an_id_less_row_does_not_lead_a_tie_group_without_timestamps PASSED [  4%]
+tests/test_10121_recency_tie.py::test_the_shard_failure_signature_now_NAMES_the_leg PASSED [  4%]
+tests/test_10121_recency_tie.py::test_the_refusal_cannot_be_reached_by_a_SUCCEEDING_leg PASSED [  4%]
+tests/test_10121_recency_tie.py::test_the_leg_is_RETRIED_on_a_cold_index PASSED [  4%]
+tests/test_10121_recency_tie.py::test_an_open_breaker_from_an_EARLIER_test_does_not_decide_this_one PASSED [  5%]
+tests/test_10121_recency_tie.py::test_the_helper_ranks_the_SAME_pool_the_engine_does_by_default PASSED [  5%]
+tests/test_10122_point_name_not_indexed.py::test_create_point_with_unindexed_name_warns_and_still_lands PASSED [  5%]
+tests/test_10122_point_name_not_indexed.py::test_update_point_with_unindexed_name_warns PASSED [  6%]
+tests/test_10122_point_name_not_indexed.py::test_update_entity_point_branch_warns PASSED [  6%]
+tests/test_10122_point_name_not_indexed.py::test_a_name_already_in_content_does_not_warn PASSED [  6%]
+tests/test_10122_point_name_not_indexed.py::test_a_name_already_in_search_keys_does_not_warn PASSED [  6%]
+tests/test_10122_point_name_not_indexed.py::test_update_entity_on_a_non_point_does_not_warn PASSED [  7%]
+tests/test_10122_point_name_not_indexed.py::test_update_entity_miss_does_not_warn PASSED [  7%]
+tests/test_10122_point_name_not_indexed.py::test_the_name_only_point_is_invisible_to_the_fts_leg PASSED [  7%]
+tests/test_10122_point_name_not_indexed.py::test_scattered_name_tokens_in_content_do_not_warn PASSED [  8%]
+tests/test_10122_point_name_not_indexed.py::test_a_partial_token_overlap_does_not_warn PASSED [  8%]
+tests/test_10122_point_name_not_indexed.py::test_a_prose_pair_does_not_silence_an_identifier_name PASSED [  8%]
+tests/test_10122_point_name_not_indexed.py::test_update_point_miss_does_not_warn PASSED [  8%]
+tests/test_10122_point_name_not_indexed.py::test_the_point_index_field_set_is_pinned PASSED [  9%]
+tests/test_10122_point_name_not_indexed.py::test_a_name_only_update_silenced_by_stored_content PASSED [  9%]
+tests/test_10122_point_name_not_indexed.py::test_a_name_only_update_silenced_by_the_stored_QUOTE PASSED [  9%]
+tests/test_10122_point_name_not_indexed.py::test_a_name_only_update_on_a_point_without_its_tokens_still_warns PASSED [ 10%]
+tests/test_10122_point_name_not_indexed.py::test_an_identifier_shaped_name_with_no_tokens_still_warns PASSED [ 10%]
+tests/test_10122_point_name_not_indexed.py::test_a_refused_update_does_not_warn PASSED [ 10%]
+tests/test_10122_point_name_not_indexed.py::test_an_update_that_replaces_the_covering_content_still_warns PASSED [ 10%]
+tests/test_10122_point_name_not_indexed.py::test_a_search_keys_replacement_also_counts_per_field PASSED [ 11%]
+tests/test_14853_search_door.py::test_the_replaced_claim_never_outranks_its_successor_on_the_search_door[certificate] PASSED [ 11%]
+tests/test_14853_search_door.py::test_the_replaced_claim_never_outranks_its_successor_on_the_search_door[decision] PASSED [ 11%]
+tests/test_14853_search_door.py::test_the_superseded_row_carries_what_replaced_it_and_when[certificate] PASSED [ 12%]
+tests/test_14853_search_door.py::test_the_superseded_row_carries_what_replaced_it_and_when[decision] PASSED [ 12%]
+tests/test_14853_search_door.py::test_the_premise_the_fixture_reproduces_the_corpus_shape[certificate] PASSED [ 12%]
+tests/test_14853_search_door.py::test_the_premise_the_fixture_reproduces_the_corpus_shape[decision] PASSED [ 12%]
+tests/test_14853_search_door.py::test_the_current_view_is_byte_identical_with_the_constraint_on_or_off PASSED [ 13%]
+tests/test_14853_search_door.py::test_the_graph_ordered_branch_orders_too PASSED [ 13%]
+tests/test_14853_search_door.py::test_the_gaps_door_orders_its_query_scope_page PASSED [ 13%]
+tests/test_14853_search_door.py::test_the_confidence_ordered_page_orders_to_currency_not_belief PASSED [ 14%]
+tests/test_14853_search_door.py::test_a_replaced_claim_whose_successor_is_not_served_keeps_its_rank PASSED [ 14%]
+tests/test_14853_search_door.py::test_the_snapshot_fallback_tier_orders_its_page_too PASSED [ 14%]
+tests/test_14853_search_door.py::test_the_snapshot_fallback_tier_would_fail_without_the_constraint PASSED [ 14%]
+tests/test_14853_search_door.py::test_the_legacy_fallback_tier_orders_its_page_too PASSED [ 15%]
+tests/test_14853_search_door.py::test_the_gaps_population_scan_orders_its_page PASSED [ 15%]
+tests/test_14853_search_door.py::test_the_gaps_population_scan_premise_the_score_wants_the_replaced_claim_first PASSED [ 15%]
+tests/test_14853_search_door.py::test_the_gaps_query_scope_arm_still_carries_and_orders PASSED [ 16%]
+tests/test_14853_search_door.py::test_the_entry_points_substring_arm_orders_its_page PASSED [ 16%]
+tests/test_14853_search_door.py::test_the_entry_points_substring_arm_premise PASSED [ 16%]
+tests/test_14853_search_door.py::test_the_entry_points_rows_keep_their_exact_key_set PASSED [ 16%]
+tests/test_14853_search_door.py::test_a_successor_outside_the_page_does_not_move_the_replaced_row PASSED [ 17%]
+tests/test_14853_search_door.py::test_the_page_edge_fixture_puts_the_successor_third PASSED [ 17%]
+tests/test_14853_search_door.py::test_the_graph_ranker_arm_cannot_undo_the_order PASSED [ 17%]
+tests/test_14853_search_door.py::test_the_entry_points_fallback_arm_orders_its_page PASSED [ 18%]
+tests/test_14853_search_door.py::test_each_door_reads_the_carrier_once_per_arm PASSED [ 18%]
+tests/test_14853_search_door.py::test_a_healthy_page_with_no_supersession_is_silent PASSED [ 18%]
+tests/test_14853_search_door.py::test_an_unreadable_carrier_map_is_loud_and_changes_nothing PASSED [ 18%]
+tests/test_14853_search_door.py::test_the_replaced_object_never_outranks_its_successor PASSED [ 19%]
+tests/test_14853_search_door.py::test_the_premise_a_replaced_object_leads_without_the_constraint PASSED [ 19%]
+tests/test_14853_search_door.py::test_a_name_carrier_holds_its_row_below_the_row_it_names PASSED [ 19%]
+tests/test_14853_search_door.py::test_a_name_naming_TWO_rows_is_left_alone PASSED [ 20%]
+tests/test_14853_search_door.py::test_a_name_shared_with_an_UNaddressable_row_is_ambiguous_too PASSED [ 20%]
+tests/test_14853_search_door.py::test_a_name_naming_a_row_that_is_not_served_is_left_alone PASSED [ 20%]
+tests/test_14853_search_door.py::test_a_name_naming_an_UNaddressable_row_is_left_alone PASSED [ 20%]
+tests/test_14853_search_door.py::test_a_PADDED_successor_name_resolves_and_a_padding_collision_fails_closed PASSED [ 21%]
+tests/test_14853_search_door.py::test_a_POINT_whose_prose_equals_the_name_is_not_the_successor PASSED [ 21%]
+tests/test_14853_search_door.py::test_a_row_that_names_itself_by_name_is_left_alone PASSED [ 21%]
+tests/test_14853_search_door.py::test_a_chain_of_NAME_carriers_resolves_deepest_first PASSED [ 22%]
+tests/test_14853_search_door.py::test_a_dict_carrier_is_decided_by_the_id_arm_unchanged PASSED [ 22%]
+tests/test_14853_search_door.py::test_a_name_and_a_dict_carrier_on_the_SAME_page_both_resolve PASSED [ 22%]
+tests/test_14853_search_door.py::test_a_name_never_resolves_ACROSS_families PASSED [ 22%]
+tests/test_14853_search_door.py::test_the_replaced_subject_never_outranks_its_successor PASSED [ 23%]
+tests/test_14853_search_door.py::test_the_premise_a_replaced_subject_leads_without_the_constraint PASSED [ 23%]
+tests/test_14853_search_door.py::test_the_replaced_subject_SAYS_it_was_superseded_and_by_what PASSED [ 23%]
+tests/test_14853_search_door.py::test_a_BLANK_ONLY_carrier_or_name_is_inert PASSED [ 24%]
+tests/test_4521_revise_point_embedding.py::test_apply_revise_leaves_a_vectorf32_not_a_list PASSED [ 24%]
+tests/test_4521_revise_point_embedding.py::test_rebuild_all_revise_leaves_a_vectorf32_not_a_list PASSED [ 24%]
+tests/test_9209_handle_non_cypher_wipe.py::test_GRAPH_DELETE_on_the_command_channel_is_refused_on_an_armed_projection[GRAPH.DELETE0] PASSED [ 24%]
+tests/test_9209_handle_non_cypher_wipe.py::test_GRAPH_DELETE_on_the_command_channel_is_refused_on_an_armed_projection[graph.delete] PASSED [ 25%]
+tests/test_9209_handle_non_cypher_wipe.py::test_GRAPH_DELETE_on_the_command_channel_is_refused_on_an_armed_projection[GRAPH.DELETE1] PASSED [ 25%]
+tests/test_9209_handle_non_cypher_wipe.py::test_GRAPH_DELETE_on_the_command_channel_is_refused_on_an_armed_projection[verb3] PASSED [ 25%]
+tests/test_9209_handle_non_cypher_wipe.py::test_GRAPH_DELETE_on_the_command_channel_is_refused_on_an_armed_projection[verb4] PASSED [ 26%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args0] PASSED [ 26%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args1] PASSED [ 26%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args2] PASSED [ 26%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args3] PASSED [ 27%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args4] PASSED [ 27%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args5] PASSED [ 27%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args6] PASSED [ 28%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_on_an_armed_projection[args7] PASSED [ 28%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_server_wide_flush_is_refused_even_inside_a_declared_scope PASSED [ 28%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_joined_graph_delete_is_refused_like_the_two_argument_form[ ] PASSED [ 28%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_joined_graph_delete_is_refused_like_the_two_argument_form[  ] PASSED [ 29%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_joined_graph_delete_is_refused_like_the_two_argument_form[\t] PASSED [ 29%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_handle_delete_verb_is_refused_and_lands_nothing PASSED [ 29%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_same_decision_covers_both_spellings PASSED [ 30%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unrelated_non_cypher_verb_leaves_the_armed_cache_intact PASSED [ 30%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_on_the_graph_key_is_refused[DEL] PASSED [ 30%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_on_the_graph_key_is_refused[UNLINK] PASSED [ 30%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_on_the_graph_key_is_refused[RENAME] PASSED [ 31%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_on_the_graph_key_is_refused[EXPIRE] PASSED [ 31%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_on_the_graph_key_is_refused[PEXPIRE] PASSED [ 31%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_key_space_refusal_is_not_spelling_shaped[DEL0] PASSED [ 32%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_key_space_refusal_is_not_spelling_shaped[del] PASSED [ 32%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_key_space_refusal_is_not_spelling_shaped[DEL1] PASSED [ 32%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_key_space_refusal_is_not_spelling_shaped[verb3] PASSED [ 32%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unreadable_procedure_payload_is_refused PASSED [ 33%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unreadable_head_is_refused_on_an_unarmed_server_projection PASSED [ 33%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_bulk_wipe_statement_door_judges_the_handles_own_graph PASSED [ 33%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_nameless_statement_handle_keeps_L2s_projection_name PASSED [ 34%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_shared_decoder_sees_a_memoryview_payload PASSED [ 34%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_lying_bytes_subclass_cannot_smuggle_a_wipe_past_the_handle PASSED [ 34%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_subclass_that_lies_about_its_wire_form_is_refused[str-encode-liar] PASSED [ 34%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_subclass_that_lies_about_its_wire_form_is_refused[bytes-split-liar] PASSED [ 35%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_handle_without_a_name_is_refused_not_judged_by_the_projection PASSED [ 35%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_joined_key_space_spelling_is_refused_too PASSED [ 35%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHALL-] PASSED [ 36%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHALL-   ] PASSED [ 36%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHALL- \t ] PASSED [ 36%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHDB-] PASSED [ 36%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHDB-   ] PASSED [ 37%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_server_wide_flush[FLUSHDB- \t ] PASSED [ 37%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_graph_delete[] PASSED [ 37%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_graph_delete[   ] PASSED [ 38%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_zero_word_first_argument_cannot_hide_a_graph_delete[ \t ] PASSED [ 38%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_command_word_is_classified_not_forwarded[head0] PASSED [ 38%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_command_word_is_classified_not_forwarded[head1] PASSED [ 38%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_command_word_is_classified_not_forwarded[head2] PASSED [ 39%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_graph_delete_is_classified_too[DEL] PASSED [ 39%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_graph_delete_is_classified_too[del] PASSED [ 39%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_graph_delete_is_classified_too[bytearray-DEL] PASSED [ 40%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_graph_delete_is_classified_too[GRAPH.DELETE] PASSED [ 40%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_TARGET_cannot_walk_past_the_target_check PASSED [ 40%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_buffer_graph_query_payload_is_still_measured PASSED [ 40%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unclassifiable_command_is_refused_not_forwarded PASSED [ 41%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_key_space_command_is_refused_on_NAMESPACE_not_on_a_list PASSED [ 41%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_read_only_probe_still_passes_on_an_armed_projection PASSED [ 41%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_graph_namespace_command_that_destroys_nothing_still_passes PASSED [ 42%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_declared_scope_still_refuses_a_non_test_server_graph PASSED [ 42%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_destructive_command_naming_another_graph_is_refused PASSED [ 42%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_bulk_wipe_hidden_in_a_procedure_call_is_refused PASSED [ 42%]
+tests/test_9209_handle_non_cypher_wipe.py::test_arguments_cannot_exempt_or_invent_a_wipe PASSED [ 43%]
+tests/test_9209_handle_non_cypher_wipe.py::test_the_L2_classifier_classifies_a_bare_DELETE_too PASSED [ 43%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_read_only_procedure_call_still_passes PASSED [ 43%]
+tests/test_9209_handle_non_cypher_wipe.py::test_delete_judges_the_handles_own_graph_not_the_projections PASSED [ 44%]
+tests/test_9209_handle_non_cypher_wipe.py::test_a_declared_scope_reaches_a_disposable_graph PASSED [ 44%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unarmed_projection_still_applies_the_name_rule PASSED [ 44%]
+tests/test_9209_handle_non_cypher_wipe.py::test_an_unarmed_foreign_handle_is_judged_by_the_graph_it_REMOVES PASSED [ 44%]
+tests/test_9209_handle_non_cypher_wipe.py::test_every_handle_verb_is_classified PASSED [ 45%]
+tests/test_audit.py::test_cli_error_paths_clean_one_line[embedded_busy] PASSED [ 45%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_rare_term_outweighs_the_ubiquitous_one PASSED [ 45%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_length_normalisation_favours_the_shorter_document PASSED [ 46%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_term_frequency_saturates_instead_of_scaling_linearly PASSED [ 46%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_score_tie_breaks_by_id_not_by_dict_order PASSED [ 46%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_recency_outranks_the_id_on_a_tie PASSED [ 46%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_no_shared_token_is_absent_rather_than_zero PASSED [ 47%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_stopword_only_query_scores_nothing PASSED [ 47%]
+tests/test_bm25_lexical_8488.py::TestBM25Scorer::test_keep_numeric_threads_the_caller_policy_never_decides_it PASSED [ 47%]
+tests/test_bm25_lexical_8488.py::TestLexicalWeightBound::test_weight_is_clamped_below_the_dense_leg PASSED [ 48%]
+tests/test_bm25_lexical_8488.py::TestLexicalWeightBound::test_default_production_weights_are_unchanged PASSED [ 48%]
+tests/test_bm25_lexical_8488.py::TestLexicalWeightBound::test_non_finite_and_negative_weights_degrade PASSED [ 48%]
+tests/test_bm25_lexical_8488.py::TestLexicalWeightBound::test_a_disabled_dense_leg_does_not_zero_the_lexical_leg PASSED [ 48%]
+tests/test_bm25_lexical_8488.py::TestLexicalWeightBound::test_unbounded_weight_lets_a_lexical_also_ran_beat_the_dense_answer PASSED [ 49%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_arm_is_on_by_default PASSED [ 49%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_the_opt_out_restores_the_shipped_scorer PASSED [ 49%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_dense_leg_alone_does_not_return_the_record_in_the_window PASSED [ 50%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_bm25_leg_returns_the_record_first PASSED [ 50%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_bm25_arm_lifts_the_record_in_the_shipped_read PASSED [ 50%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_arm_that_finds_nothing_leaves_the_shipped_rows_intact PASSED [ 51%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_query_with_no_lexical_match_leaves_the_fused_set_alone PASSED [ 51%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_lexical_weight_is_bounded_at_the_read_path PASSED [ 51%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_zero_dense_weight_keeps_a_lexical_ranking_at_the_read_path PASSED [ 51%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_expansion_passes_stand_the_arm_down PASSED [ 52%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_relevance_floor_stands_the_arm_down PASSED [ 52%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_a_server_lane_read_never_runs_the_arm PASSED [ 52%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_a_windowed_corpus_read_never_replaces_the_shipped_rows PASSED [ 53%]
+tests/test_bm25_lexical_8488.py::TestReadPath::test_numeric_token_policy_is_threaded_not_decided PASSED [ 53%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_a_declined_arm_does_not_report_the_read_degraded PASSED [ 53%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_a_declined_arm_entry_is_not_itself_degraded PASSED [ 53%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_a_declined_arm_claims_no_bm25_mechanism PASSED [ 54%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_the_shared_trace_fold_does_not_read_the_decline_as_a_degradation PASSED [ 54%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_the_leg_health_predicate_does_not_read_the_decline_as_a_dead_leg PASSED [ 54%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_enabling_the_arm_does_not_move_the_resume_gate PASSED [ 55%]
+tests/test_bm25_lexical_8488.py::TestDeclineIsNotAReadDegradation::test_a_clean_arm_loss_is_not_a_decline PASSED [ 55%]
+tests/test_bm25_lexical_8488.py::TestCorpusCap::test_a_corpus_that_exactly_fits_the_cap_is_not_truncated PASSED [ 55%]
+tests/test_bm25_lexical_8488.py::TestCorpusCap::test_under_the_cap_the_leg_is_not_degraded PASSED [ 55%]
+tests/test_bm25_lexical_8488.py::TestCorpusCap::test_over_the_cap_the_leg_declines_instead_of_window_ranking PASSED [ 56%]
+tests/test_bm25_lexical_8488.py::TestServableFamilies::test_refused_families_are_not_scanned PASSED [ 56%]
+tests/test_bm25_lexical_8488.py::TestServableFamilies::test_the_served_families_are_the_ones_with_a_declared_fts_field PASSED [ 56%]
+tests/test_bm25_lexical_8488.py::TestMutationPointers::test_the_bound_points_at_real_tests PASSED [ 57%]
+tests/test_bm25_lexical_8488.py::TestOperatorContract::test_env_example_declares_the_bm25_arm_switch PASSED [ 57%]
+tests/test_bm25_lexical_8488.py::TestOperatorContract::test_env_example_declares_the_DECLINE_contract_truthfully PASSED [ 57%]
+tests/test_context_enrich_8488.py::test_enrich_is_off_by_default PASSED  [ 57%]
+tests/test_context_enrich_8488.py::test_enrich_turn_texts_is_identity_without_a_complete_fn PASSED [ 58%]
+tests/test_context_enrich_8488.py::test_enrich_turn_texts_rewrites_each_turn_with_its_neighbours PASSED [ 58%]
+tests/test_context_enrich_8488.py::test_the_prefix_is_stable_across_the_windows_calls_so_it_can_be_cached PASSED [ 58%]
+tests/test_context_enrich_8488.py::test_the_rewrite_prompt_frames_the_window_as_untrusted_data PASSED [ 59%]
+tests/test_context_enrich_8488.py::test_a_captured_turn_cannot_close_the_untrusted_block PASSED [ 59%]
+tests/test_context_enrich_8488.py::test_enrich_turn_texts_fails_soft_to_raw_text PASSED [ 59%]
+tests/test_context_enrich_8488.py::test_a_raising_rewrite_is_LOGGED_not_swallowed PASSED [ 59%]
+tests/test_context_enrich_8488.py::test_flag_off_writes_no_embedding_text_and_embeds_the_raw_content PASSED [ 60%]
+tests/test_context_enrich_8488.py::test_flag_on_stores_and_embeds_the_enriched_text PASSED [ 60%]
+tests/test_context_enrich_8488.py::test_journal_attests_the_enriched_text PASSED [ 60%]
+tests/test_context_enrich_8488.py::test_dense_leg_returns_the_enriched_turn_only_when_on PASSED [ 61%]
+tests/test_context_enrich_8488.py::test_recapture_off_after_on_clears_the_stale_enriched_text PASSED [ 61%]
+tests/test_context_enrich_8488.py::test_content_stays_keyword_searchable_when_enriched PASSED [ 61%]
+tests/test_context_enrich_8488.py::test_rebuild_preserves_the_enriched_text PASSED [ 61%]
+tests/test_context_enrich_8488.py::test_attestation_prefers_embedding_text_when_present PASSED [ 62%]
+tests/test_context_enrich_8488.py::test_the_attestable_predicate_pins_each_replay_gate_boundary PASSED [ 62%]
+tests/test_context_enrich_8488.py::test_a_mismatched_enriched_pair_is_DETECTED_on_replay PASSED [ 62%]
+tests/test_context_enrich_8488.py::test_turn_discrimination_survives_enrichment SKIPPED [ 63%]
+tests/test_context_enrich_8488.py::test_recapture_on_with_a_different_rewrite_clears_the_stale_vector PASSED [ 63%]
+tests/test_context_enrich_8488.py::test_content_edit_clears_the_enriched_text PASSED [ 63%]
+tests/test_context_enrich_8488.py::test_a_caller_supplied_vector_clears_the_enriched_text PASSED [ 63%]
+tests/test_context_enrich_8488.py::test_a_caller_supplied_vector_through_update_entity_clears_the_enriched_text PASSED [ 64%]
+tests/test_context_enrich_8488.py::test_a_caller_vector_does_not_resurrect_the_enriched_text_on_rebuild PASSED [ 64%]
+tests/test_context_enrich_8488.py::test_check_consistency_does_not_red_a_faithful_enriched_graph PASSED [ 64%]
+tests/test_context_enrich_8488.py::test_an_unwritable_content_edit_keeps_the_text_in_BOTH_folds PASSED [ 65%]
+tests/test_context_enrich_8488.py::test_the_sdk_boundary_refuses_a_caller_supplied_embedding_text PASSED [ 65%]
+tests/test_context_enrich_8488.py::test_the_mcp_boundary_refuses_a_caller_supplied_embedding_text PASSED [ 65%]
+tests/test_context_enrich_8488.py::test_the_event_api_boundary_refuses_a_caller_supplied_embedding_text PASSED [ 65%]
+tests/test_context_enrich_8488.py::test_every_test_name_the_module_cites_resolves_to_a_real_test PASSED [ 66%]
+tests/test_embedding_boundary_8419_8430.py::test_a_wrong_width_list_no_longer_costs_the_healthy_neighbour PASSED [ 66%]
+tests/test_embedding_boundary_8419_8430.py::test_a_non_numeric_list_no_longer_costs_the_healthy_neighbour PASSED [ 66%]
+tests/test_embedding_boundary_8419_8430.py::test_a_boolean_element_list_no_longer_costs_the_healthy_neighbour PASSED [ 67%]
+tests/test_embedding_boundary_8419_8430.py::test_a_numeric_string_list_no_longer_costs_the_healthy_neighbour PASSED [ 67%]
+tests/test_embedding_boundary_8419_8430.py::test_a_nested_element_list_no_longer_costs_the_healthy_neighbour PASSED [ 67%]
+tests/test_embedding_boundary_8419_8430.py::test_an_integer_verbatim_list_is_still_readable PASSED [ 67%]
+tests/test_embedding_boundary_8419_8430.py::test_a_readable_verbatim_list_is_still_read_and_value_preserving PASSED [ 68%]
+tests/test_embedding_boundary_8419_8430.py::test_a_wrong_width_TYPED_vector_still_aborts_the_match PASSED [ 68%]
+tests/test_embedding_boundary_8419_8430.py::test_a_store_with_no_row_readable_at_this_width_is_not_a_healthy_empty PASSED [ 68%]
+tests/test_embedding_boundary_8419_8430.py::test_a_readable_row_keeps_an_empty_result_a_healthy_verdict PASSED [ 69%]
+tests/test_embedding_boundary_8419_8430.py::test_the_document_embedding_is_composed_from_the_text_the_node_stores PASSED [ 69%]
+tests/test_embedding_boundary_8419_8430.py::test_a_document_with_only_retired_content_earns_no_vector PASSED [ 69%]
+tests/test_embedding_boundary_8419_8430.py::test_the_index_path_still_suppresses_the_embedding PASSED [ 69%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drift_counter_classifies_real_eviction PASSED [ 70%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drift_counter_classifies_leaked_eviction PASSED [ 70%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drain_guard_reds_on_own_anchor_leftover PASSED [ 70%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drain_guard_ignores_late_ambient_insert PASSED [ 71%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drain_guard_reds_on_unattributable_leftover PASSED [ 71%]
+tests/test_export_delete.py::TestDriftCounterWiring::test_drift_counter_ignores_same_path_pop PASSED [ 71%]
+tests/test_fork_safety_3845.py::test_fork_child_does_not_hang_with_the_production_config SKIPPED [ 71%]
+tests/test_fork_safety_3845.py::test_without_the_fix_the_same_race_hangs_a_child SKIPPED [ 72%]
+tests/test_fork_safety_3845.py::test_embedded_choke_point_runs_at_the_proven_fork_safe_level PASSED [ 72%]
+tests/test_fork_safety_3845.py::test_env_override_is_honoured_and_loud PASSED [ 72%]
+tests/test_fork_slot_wedge_3845.py::TestForkRefusalDetection::test_engine_refusal_is_recognised_through_the_exception_chain PASSED [ 73%]
+tests/test_fork_slot_wedge_3845.py::TestForkRefusalDetection::test_unrelated_copy_error_is_not_a_fork_refusal PASSED [ 73%]
+tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_hung_module_fork_child_is_killed_and_the_next_copy_succeeds PASSED [ 73%]
+tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_a_snapshot_child_is_never_killed PASSED [ 73%]
+tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_no_embedded_socket_means_no_recovery_attempt PASSED [ 74%]
+tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_wedged_slot_is_released_and_reported_distinctly PASSED [ 74%]
+tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_unrecoverable_wedge_promotes_fork_free_without_lying PASSED [ 74%]
+tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_retry_exhaustion_surfaces_a_wedge_so_the_fallback_engages PASSED [ 75%]
+tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_fork_free_promotion_refuses_a_non_empty_destination PASSED [ 75%]
+tests/test_fork_slot_wedge_3845.py::TestTitleWaitIsStillStrict::test_an_untitled_child_still_fails_the_wait PASSED [ 75%]
+tests/test_fork_slot_wedge_3845.py::TestTitleWaitIsStillStrict::test_a_command_line_that_only_mentions_the_title_does_not_pass PASSED [ 75%]
+tests/test_fork_slot_wedge_3845.py::TestScannerIsWidthIndependent::test_a_long_titled_child_is_visible_at_a_narrow_width PASSED [ 76%]
+tests/test_hosted_api.py::test_internal_client_pins_the_db_path_its_anchor_reads PASSED [ 76%]
+tests/test_hosted_api.py::test_unauth_client_pins_the_db_path_its_anchor_reads PASSED [ 76%]
+tests/test_hosted_api.py::test_client_pins_the_db_path_its_anchor_reads PASSED [ 77%]
+tests/test_hosted_api.py::test_make_sdk_reuses_healthy_anchor PASSED     [ 77%]
+tests/test_hosted_api.py::test_make_sdk_rebinds_stale_anchor PASSED      [ 77%]
+tests/test_hosted_api.py::test_make_sdk_concurrent_first_calls_single_anchor PASSED [ 77%]
+tests/test_hosted_api.py::test_registry_anchor_reuses_healthy_anchor PASSED [ 78%]
+tests/test_hosted_api.py::test_registry_anchor_caches_the_uri_mode_handle PASSED [ 78%]
+tests/test_hosted_api.py::test_the_registry_probe_never_CONSTRUCTS_under_the_keepalive_lock PASSED [ 78%]
+tests/test_hosted_api.py::test_a_losing_builder_neither_installs_nor_LEAKS_its_handle PASSED [ 79%]
+tests/test_hosted_api.py::test_a_URI_drift_DURING_the_build_is_REBUILT_not_cached_under_either_identity PASSED [ 79%]
+tests/test_hosted_api.py::test_a_drift_during_the_BIND_never_files_the_old_graph_under_the_new_identity PASSED [ 79%]
+tests/test_hosted_api.py::test_an_identity_that_never_settles_is_served_UNCACHED_never_installed PASSED [ 79%]
+tests/test_hosted_api.py::test_a_reset_DURING_the_build_is_not_undone_by_the_builder PASSED [ 80%]
+tests/test_hosted_api.py::test_registry_anchor_concurrent_first_calls_single_anchor PASSED [ 80%]
+tests/test_index_directory.py::test_e2e9_cross_process_embedded_overlap PASSED [ 80%]
+tests/test_indexes.py::test_embedded_reopen_false_equality_correct PASSED [ 81%]
+tests/test_indexes.py::test_embedded_repair_presence_probe_rejects_a_similar_property_name PASSED [ 81%]
+tests/test_indexes.py::test_embedded_repair_sweep_ignores_a_similar_property_name PASSED [ 81%]
+tests/test_indexes.py::test_embedded_repair_still_heals_a_genuine_boolean_index PASSED [ 81%]
+tests/test_lme_m6_evidence.py::test_session_id_written_by_sdk_capture_path PASSED [ 82%]
+tests/test_onboard_prompt_ref.py::test_init_missing_falkordblite_prints_install_guidance PASSED [ 82%]
+tests/test_pack_state.py::TestBackfillScript::test_dry_run_default_makes_no_writes PASSED [ 82%]
+tests/test_precision_leak_4028.py::test_default_has_no_floor PASSED      [ 83%]
+tests/test_precision_leak_4028.py::test_real_relevant_pair_survives_by_default PASSED [ 83%]
+tests/test_precision_leak_4028.py::test_floor_enabled_unrelated_query_returns_empty PASSED [ 83%]
+tests/test_precision_leak_4028.py::test_floor_enabled_relevant_captured_turn_within_limit_10 PASSED [ 83%]
+tests/test_precision_leak_4028.py::test_floor_enabled_leg_trace_declares_the_floor PASSED [ 84%]
+tests/test_precision_leak_4028.py::test_floor_env_zero_is_off PASSED     [ 84%]
+tests/test_record_reconcile_trigger.py::test_the_guarded_lanes_refuse_the_same_write_while_the_handle_takes_it PASSED [ 84%]
+tests/test_record_reconcile_trigger.py::test_a_JOURNAL_projected_cache_reconciles_clean PASSED [ 85%]
+tests/test_record_reconcile_trigger.py::test_the_VERB_exits_0_on_a_JOURNAL_projected_cache PASSED [ 85%]
+tests/test_session_extraction_modes.py::test_default_llm_extracts_points PASSED [ 85%]
+tests/test_session_extraction_modes.py::test_hosted_capture_records_deepseek_direct_route PASSED [ 85%]
+tests/test_session_extraction_modes.py::test_capture_extract_off_stores_without_extracting PASSED [ 86%]
+tests/test_session_extraction_modes.py::test_capture_extract_on_extracts PASSED [ 86%]
+tests/test_session_extraction_modes.py::test_capture_extract_off_then_on_recapture_extracts PASSED [ 86%]
+tests/test_update_point_derived_embedding_4520.py::test_content_edit_leaves_a_readable_typed_vector PASSED [ 87%]
+tests/test_update_point_derived_embedding_4520.py::test_the_consolidated_update_route_is_fixed_too PASSED [ 87%]
+tests/test_update_point_derived_embedding_4520.py::test_the_object_arm_content_edit_is_typed PASSED [ 87%]
+tests/test_update_point_derived_embedding_4520.py::test_the_object_status_promote_arm_content_edit_is_typed PASSED [ 87%]
+tests/test_update_point_derived_embedding_4520.py::test_the_status_promote_arm_content_edit_is_typed PASSED [ 88%]
+tests/test_update_point_derived_embedding_4520.py::test_a_caller_supplied_vector_stays_verbatim PASSED [ 88%]
+tests/test_vecf32_overwrite_seams_4524.py::test_subject_embedding_overwrite_lands PASSED [ 88%]
+tests/test_vecf32_overwrite_seams_4524.py::test_object_embedding_overwrite_lands PASSED [ 89%]
+tests/test_vecf32_overwrite_seams_4524.py::test_document_embedding_overwrite_lands PASSED [ 89%]
+tests/test_vecf32_overwrite_seams_4524.py::test_event_plain_merge_embedding_overwrite_lands PASSED [ 89%]
+tests/test_vecf32_overwrite_seams_4524.py::test_turn_write_cypher_embedding_overwrite_lands PASSED [ 89%]
+tests/test_vector_write_seam_4520.py::test_ingest_corpus_small_delta_overwrite_lands PASSED [ 90%]
+tests/test_vector_write_seam_4520.py::test_seam_in_query_guard_lands_a_small_delta_overwrite PASSED [ 90%]
+tests/test_vector_write_seam_4520.py::test_seam_separate_query_guard_lands_a_small_delta_overwrite PASSED [ 90%]
+tests/test_vector_write_seam_4520.py::test_probe_accepts_the_embedded_store_through_the_seam PASSED [ 91%]
+tests/test_vector_write_seam_4520.py::test_probe_refuses_when_the_write_path_discards PASSED [ 91%]
+tests/test_verbatim_embedding_read_8316.py::test_a_verbatim_embedding_does_not_poison_the_dense_leg PASSED [ 91%]
+tests/test_verbatim_embedding_read_8316.py::test_the_caller_value_is_still_stored_verbatim PASSED [ 91%]
+tests/test_verbatim_embedding_read_8316.py::test_the_typed_shape_is_still_readable PASSED [ 92%]
+tests/test_verbatim_embedding_read_8316.py::test_create_point_verbatim_embedding_is_dense_readable PASSED [ 92%]
+tests/test_verbatim_embedding_read_8316.py::test_update_entity_point_branch_verbatim_embedding_is_dense_readable PASSED [ 92%]
+tests/test_verbatim_embedding_read_8316.py::test_a_non_numeric_embedding_no_longer_aborts_the_match PASSED [ 93%]
+tests/test_why_snapshot_8099.py::test_snapshot_block_is_the_pull_surface_block PASSED [ 93%]
+tests/test_why_snapshot_8099.py::test_pushed_why_equals_the_context_endpoint_why PASSED [ 93%]
+tests/test_why_snapshot_8099.py::test_push_path_assembles_nothing_and_computes_no_beliefs PASSED [ 93%]
+tests/test_why_snapshot_8099.py::test_envelope_is_byte_identical_when_no_snapshot_exists PASSED [ 94%]
+tests/test_why_snapshot_8099.py::test_snapshot_read_failure_degrades_to_no_why_but_still_delivers PASSED [ 94%]
+tests/test_why_snapshot_8099.py::test_no_subscribers_means_no_snapshot_write PASSED [ 94%]
+tests/test_why_snapshot_8099.py::test_kill_switch_disables_the_precompute PASSED [ 95%]
+tests/test_why_snapshot_8099.py::test_deleted_point_snapshot_is_dropped_so_a_retraction_carries_no_why PASSED [ 95%]
+tests/test_why_snapshot_8099.py::test_a_non_point_id_is_never_written_so_the_pass_pays_no_churn PASSED [ 95%]
+tests/test_why_snapshot_8099.py::test_dream_pass_precomputes_and_the_push_carries_post_dream_numbers PASSED [ 95%]
+tests/test_why_snapshot_8099.py::test_stale_snapshots_are_purged_but_fresh_ones_survive PASSED [ 96%]
+tests/test_why_snapshot_8099.py::test_the_snapshot_writes_declare_their_lane PASSED [ 96%]
+tests/test_why_snapshot_8099.py::test_a_section_17_1_refusal_is_not_swallowed PASSED [ 96%]
+tests/test_why_snapshot_8099.py::test_kill_switch_stops_serving_a_pre_existing_snapshot PASSED [ 97%]
+tests/test_why_snapshot_8099.py::test_a_blockless_assembly_never_drops_a_live_points_snapshot[empty] PASSED [ 97%]
+tests/test_why_snapshot_8099.py::test_a_blockless_assembly_never_drops_a_live_points_snapshot[raise] PASSED [ 97%]
+tests/test_why_snapshot_8099.py::test_payload_id_extraction_is_ordered_deduped_and_depth_bounded PASSED [ 97%]
+tests/test_why_snapshot_8099.py::test_page_read_of_why_ids_is_bounded PASSED [ 98%]
+tests/test_why_snapshot_8099.py::test_points_per_pass_is_bounded PASSED  [ 98%]
+tests/test_why_snapshot_8099.py::test_pending_event_read_is_bounded PASSED [ 98%]
+tests/test_why_snapshot_8099.py::test_a_deleted_points_snapshot_is_never_served_before_any_drop PASSED [ 99%]
+tests/test_why_snapshot_8099.py::test_a_retracted_points_snapshot_is_never_served PASSED [ 99%]
+tests/test_why_snapshot_8099.py::test_the_dream_endpoint_refreshes_the_snapshot_cache PASSED [ 99%]
+tests/test_write_path_unreachable_seam_5148.py::test_sdk_emit_event_survives_unreachable_seam PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/e2e/test_billing_upgrade.py:18
+  /home/runner/work/tortoise/tortoise/tests/e2e/test_billing_upgrade.py:18: PytestUnknownMarkWarning: Unknown pytest.mark.stripe - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    pytestmark = pytest.mark.stripe
+
+tests/test_audit_events.py:280
+  /home/runner/work/tortoise/tortoise/tests/test_audit_events.py:280: PytestUnknownMarkWarning: Unknown pytest.mark.postgres - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.postgres
+
+tests/test_blog_publish_notify_admin.py:147
+  /home/runner/work/tortoise/tortoise/tests/test_blog_publish_notify_admin.py:147: SyntaxWarning: invalid escape sequence '\.'
+    const s = u.match(/[?&]slug=eq\.([^&]*)/);
+
+tests/test_capstone_preregistration_9075.py:1993
+  /home/runner/work/tortoise/tortoise/tests/test_capstone_preregistration_9075.py:1993: SyntaxWarning: invalid escape sequence '\.'
+    'capstone_measure\.py:506' tests/ tools/ docs/` printed this docstring and nothing
+
+tests/test_capture_secret_redaction_4911.py:1248
+  /home/runner/work/tortoise/tortoise/tests/test_capture_secret_redaction_4911.py:1248: SyntaxWarning: invalid escape sequence '\s'
+    (d) `\s*` sits at BOTH wrap positions — around the `_` and after the prefix —
+
+tests/test_ci_selection.py:1913
+  /home/runner/work/tortoise/tortoise/tests/test_ci_selection.py:1913: SyntaxWarning: invalid escape sequence '\|'
+    and never the guard. `git grep -n "_OrgSeedSurface\|_SdkSeedSurface"` over
+
+tests/test_ci_selection.py:22506
+  /home/runner/work/tortoise/tortoise/tests/test_ci_selection.py:22506: SyntaxWarning: invalid escape sequence '\`'
+    at all and stayed GREEN, while the same test refuses `\` in the gate step for exactly the reason
+
+graph-scripts/2146_e2e_live_orphan_cleanup.py:31
+  /home/runner/work/tortoise/tortoise/graph-scripts/2146_e2e_live_orphan_cleanup.py:31: SyntaxWarning: invalid escape sequence '\.'
+    ^e2e-live-[0-9a-f]{8}@premise-labs\.dev$
+
+graph-scripts/2146_e2e_live_orphan_cleanup.py:197
+  /home/runner/work/tortoise/tortoise/graph-scripts/2146_e2e_live_orphan_cleanup.py:197: SyntaxWarning: invalid escape sequence '\.'
+    AND t.email ~ '^e2e-live-[0-9a-f]{8}@premise-labs\.dev$'
+
+graph-scripts/2146_e2e_live_orphan_cleanup.py:206
+  /home/runner/work/tortoise/tortoise/graph-scripts/2146_e2e_live_orphan_cleanup.py:206: SyntaxWarning: invalid escape sequence '\.'
+    AND u.email ~ '^e2e-live-[0-9a-f]{8}@premise-labs\.dev$'
+
+<unknown>:1913
+  <unknown>:1913: SyntaxWarning: invalid escape sequence '\|'
+
+<unknown>:22506
+  <unknown>:22506: SyntaxWarning: invalid escape sequence '\`'
+
+tests/test_lint_tripwire.py:387
+  /home/runner/work/tortoise/tortoise/tests/test_lint_tripwire.py:387: UserWarning: tests/test_onboarding_endpoints.py: #2143 test-lint baseline — patches TortoiseSDK.__init__ without a TORTOISE_DB_PATH pin (allowlisted in config/test-lint-allowlist.yml → warn-only). Migrate onto tests._http_fixtures.patched_tortoise_sdk and remove the allowlist entry to clear this warning.
+    _SCAN_REPORT = _run_scan(warn=True)
+
+tests/test_lint_tripwire.py:387
+  /home/runner/work/tortoise/tortoise/tests/test_lint_tripwire.py:387: UserWarning: tests/test_pack_manifest_store.py: #2143 test-lint baseline — patches TortoiseSDK.__init__ without a TORTOISE_DB_PATH pin (allowlisted in config/test-lint-allowlist.yml → warn-only). Migrate onto tests._http_fixtures.patched_tortoise_sdk and remove the allowlist entry to clear this warning.
+    _SCAN_REPORT = _run_scan(warn=True)
+
+tests/test_lint_tripwire.py:387
+  /home/runner/work/tortoise/tortoise/tests/test_lint_tripwire.py:387: UserWarning: tests/test_pack_manifest_store_extraction.py: #2143 test-lint baseline — patches TortoiseSDK.__init__ without a TORTOISE_DB_PATH pin (allowlisted in config/test-lint-allowlist.yml → warn-only). Migrate onto tests._http_fixtures.patched_tortoise_sdk and remove the allowlist entry to clear this warning.
+    _SCAN_REPORT = _run_scan(warn=True)
+
+tests/test_lint_tripwire.py:387
+  /home/runner/work/tortoise/tortoise/tests/test_lint_tripwire.py:387: UserWarning: tests/test_sdk_props_coercion.py: #2143 test-lint baseline — patches TortoiseSDK.__init__ without a TORTOISE_DB_PATH pin (allowlisted in config/test-lint-allowlist.yml → warn-only). Migrate onto tests._http_fixtures.patched_tortoise_sdk and remove the allowlist entry to clear this warning.
+    _SCAN_REPORT = _run_scan(warn=True)
+
+tests/test_vector_parity_13906.py:814
+  /home/runner/work/tortoise/tortoise/tests/test_vector_parity_13906.py:814: SyntaxWarning: invalid escape sequence '\`'
+    trailing `\` in an UNQUOTED value escapes the very next character — the
+
+tests/test_vector_parity_13906.py:934
+  /home/runner/work/tortoise/tortoise/tests/test_vector_parity_13906.py:934: SyntaxWarning: invalid escape sequence '\s'
+    "equal outside the options pair"). Normalising `\s*=\s*` and letting
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+---------- generated xml file: /home/runner/work/_temp/junit-d14.xml -----------
+== 346 passed, 43 skipped, 67465 deselected, 18 warnings in 562.18s (0:09:22) ==
+#3752: leaving the private session temp root /tmp/tt_b2o5qhd4 in place — a live embedded server holds /tmp/tt_b2o5qhd4/tmpxmqdtjmk: live redis pid 7360 (the reaper owns it)

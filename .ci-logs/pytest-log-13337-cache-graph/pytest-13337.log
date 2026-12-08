@@ -1,0 +1,45 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.14.2, base-url-2.1.0, playwright-0.9.0, asyncio-1.4.0, xdist-3.8.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 31 items
+
+tests/test_13337_cache_graph_declaration.py::test_a_stated_name_wins_and_says_so PASSED [  3%]
+tests/test_13337_cache_graph_declaration.py::test_the_control_plane_fact_wins_over_the_registry_spelling PASSED [  6%]
+tests/test_13337_cache_graph_declaration.py::test_no_fact_falls_back_to_the_registry_spelling_and_LABELS_it PASSED [  9%]
+tests/test_13337_cache_graph_declaration.py::test_a_non_fact_answer_is_not_a_fact[None] PASSED [ 12%]
+tests/test_13337_cache_graph_declaration.py::test_a_non_fact_answer_is_not_a_fact[] PASSED [ 16%]
+tests/test_13337_cache_graph_declaration.py::test_a_non_fact_answer_is_not_a_fact[   ] PASSED [ 19%]
+tests/test_13337_cache_graph_declaration.py::test_a_non_fact_answer_is_not_a_fact[7] PASSED [ 22%]
+tests/test_13337_cache_graph_declaration.py::test_a_non_fact_answer_is_not_a_fact[answer4] PASSED [ 25%]
+tests/test_13337_cache_graph_declaration.py::test_a_reader_that_RAISES_is_not_a_fact PASSED [ 29%]
+tests/test_13337_cache_graph_declaration.py::test_a_stated_name_is_whitespace_trimmed_and_a_blank_one_is_not_stated PASSED [ 32%]
+tests/test_13337_cache_graph_declaration.py::test_the_control_plane_read_answers_NONE_when_the_control_plane_is_off PASSED [ 35%]
+tests/test_13337_cache_graph_declaration.py::test_the_control_plane_read_uses_the_SAME_filters_the_ownership_check_does PASSED [ 38%]
+tests/test_13337_cache_graph_declaration.py::test_record_reconcile_REFUSES_an_ASSUMED_coordinate PASSED [ 41%]
+tests/test_13337_cache_graph_declaration.py::test_a_WHITESPACE_only_cache_graph_is_NOT_a_stated_name PASSED [ 45%]
+tests/test_13337_cache_graph_declaration.py::test_record_reconcile_ACCEPTS_a_missing_flag_once_a_FACT_answers PASSED [ 48%]
+tests/test_13337_cache_graph_declaration.py::test_record_reconcile_WARNS_when_a_STATED_name_disagrees_with_the_FACT PASSED [ 51%]
+tests/test_13337_cache_graph_declaration.py::test_the_VERDICT_carries_the_coordinate_and_its_source PASSED [ 54%]
+tests/test_13337_cache_graph_declaration.py::test_record_restore_REFUSES_when_the_name_would_be_DERIVED PASSED [ 58%]
+tests/test_13337_cache_graph_declaration.py::test_the_DERIVED_refusal_precedes_the_WIPE_it_protects PASSED [ 61%]
+tests/test_13337_cache_graph_declaration.py::test_record_restore_HANDS_THE_FACT_to_the_composition PASSED [ 64%]
+tests/test_13337_cache_graph_declaration.py::test_record_restore_STATES_its_target_BEFORE_it_touches_the_graph PASSED [ 67%]
+tests/test_13337_cache_graph_declaration.py::test_a_WHITESPACE_only_cache_graph_cannot_defeat_the_DESTRUCTIVE_refusal PASSED [ 70%]
+tests/test_13337_cache_graph_declaration.py::test_record_reconcile_HANDS_the_declared_name_to_the_CACHE_CONSUMER PASSED [ 74%]
+tests/test_13337_cache_graph_declaration.py::test_the_verbs_never_shadow_the_DSNs_ROLE_with_a_connect_kwarg PASSED [ 77%]
+tests/test_13337_cache_graph_declaration.py::test_the_ONE_misconfiguration_that_reds_is_a_RECORD_without_a_CACHE PASSED [ 80%]
+tests/test_13337_cache_graph_declaration.py::test_the_armed_CI_job_supplies_BOTH_stores PASSED [ 83%]
+tests/test_13337_cache_graph_declaration.py::test_a_PADDED_namespace_fact_does_not_fake_a_disagreement PASSED [ 87%]
+tests/test_13337_cache_graph_declaration.py::test_the_control_plane_read_TRIMS_the_namespace PASSED [ 90%]
+tests/test_13337_cache_graph_declaration.py::test_BOTH_DOORS_write_ONE_cache_graph_and_reconcile_CLEAN_on_it PASSED [ 93%]
+tests/test_13337_cache_graph_declaration.py::test_an_ORG_WIDE_object_write_reconciles_CLEAN_on_the_DECLARED_name PASSED [ 96%]
+tests/test_13337_cache_graph_declaration.py::test_an_ORG_WIDE_event_is_PRESENT_once_the_name_is_READ PASSED [100%]
+
+- generated xml file: /home/runner/work/_temp/record-postgres/junit-13337.xml --
+============================== 31 passed in 5.02s ==============================

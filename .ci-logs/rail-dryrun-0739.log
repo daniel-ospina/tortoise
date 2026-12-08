@@ -1,0 +1,161 @@
+admin-merge: repo daniel-ospina/tortoise (resolved from --repo) — checkout daniel-ospina/tortoise
+admin-merge: lane from the built-in default (NOTHING declared this lane) — 'python-ci.yml'
+admin-merge: shard family from the built-in default (NOTHING declared this family) — 'test*'
+admin-merge: PR #15564 head 92b95287d1dad4c149b5f98a6f0c2873e390062d
+ci-exemption: ids=3 unattributable=0 guard-steps=0 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+admin-merge: lane finished for 92b95287d1dad4c149b5f98a6f0c2873e390062d (1 tested of 1 completed run(s))
+ci-failure-set: · main's 10-run baseline window held 4 MEASURED run(s) of 10 listed — widening to 20 (#9689)
+ci-failure-set: · main's 10-run baseline window held 9 MEASURED run(s) of 20 listed — widening to 40 (#9689)
+ci-exemption: UNATTRIBUTABLE: FAILED token is not a test id and was DROPPED (never in the failure set): tortoise.hosted_api:hosted_api.py:19150 batch batch_6680797e8708 drain failed
+ci-exemption: UNATTRIBUTABLE: FAILED token is not a test id and was DROPPED (never in the failure set): tortoise.hosted_api:hosted_api.py:19214 batch batch_6680797e8708: row repair failed; re-driving
+ci-exemption: ids=46 unattributable=2 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-slow-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=21 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=21 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=41 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=19 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-failure-set: · run 47901664625 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-failure-set: · run 47883784352 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-failure-set: · run 47871660558 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-exemption: ids=22 unattributable=0 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: ids=26 unattributable=0 guard-steps=6 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-slow-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=4 unattributable=0 guard-steps=0 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: ids=9 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=37 unattributable=0 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-failure-set: · main's 10-run baseline window held 4 MEASURED run(s) of 10 listed — widening to 20 (#9689)
+ci-failure-set: · main's 10-run baseline window held 9 MEASURED run(s) of 20 listed — widening to 40 (#9689)
+ci-exemption: UNATTRIBUTABLE: FAILED token is not a test id and was DROPPED (never in the failure set): tortoise.hosted_api:hosted_api.py:19150 batch batch_6680797e8708 drain failed
+ci-exemption: UNATTRIBUTABLE: FAILED token is not a test id and was DROPPED (never in the failure set): tortoise.hosted_api:hosted_api.py:19214 batch batch_6680797e8708: row repair failed; re-driving
+ci-exemption: ids=46 unattributable=2 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-slow-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=21 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=21 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=41 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=19 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-failure-set: · run 47901664625 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-failure-set: · run 47883784352 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-failure-set: · run 47871660558 has NO LOG (GitHub pruned it); its job count DID answer with 33 job(s), so a failure could be hidden in it — falling back to the JOB-LEVEL failure set (#7131): the test-level identity does not exist on any surface, so the run is attributed by failed JOB NAME and, carrying no signature, cannot be exempted
+ci-exemption: ids=22 unattributable=0 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: ids=26 unattributable=0 guard-steps=6 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-slow-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=4 unattributable=0 guard-steps=0 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: ids=9 unattributable=0 guard-steps=4 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::UNKNOWN-STEP::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: ids=37 unattributable=0 guard-steps=5 non-nodeid=0 runner=0 bash-shard=0 pipeline-checks=0
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-ci-introduced-failure-reported-failure-selector-selected---not-a-test-arm-so-it-is-not-delegable-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-carve-out-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Aggregate-matrix-result::leg-test-reported-failure-but-ci-introduced-failure-is-failure-a-failed-arm-with-no-verdict-certifying-it-is-merge-blocking-N-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-introduced-failure-predicate-did-not-certify-this-tree-exit-N-a-NEW-failure-or-a-failure-set-that-could-not-be-measured-merge-blocked
+ci-exemption: guard-step failure ATTRIBUTED (no test nodeid): guard-step::Was-a-leg-s-failure-introduced-by-this-PR-9984::N-the-required-check-could-not-measure-the-failure-set-failing-CLOSED-event-push-does-not-get-the-introduced-failure-predicate-on-push-no-new-failure-relative-to-main-is-vacuous-and-main-s-redness-is-the-baseline-every-PR-is-compared-against
+admin-merge: ⚠️  main's baseline failing set — 2 FAILED token(s) were DROPPED by the parser: they are not
+   test ids, so they are NOT in the failing set. The set is CLIPPED, not empty, and a
+   CLIPPED set is NOT COMPARABLE to a measured zero (the lane-parity gate's
+   vocabulary, #1319). The tokens are named here and carried in the posted evidence.
+      DROPPED: tortoise.hosted_api:hosted_api.py:19150 batch batch_6680797e8708 drain failed
+      DROPPED: tortoise.hosted_api:hosted_api.py:19214 batch batch_6680797e8708: row repair failed; re-driving
+admin-merge: evaluated tree: merge ref refs/pull/15564/merge = 80face35d92504d9abea5f141eccb36bd2a94d6e
+admin-merge: ⚠️  base tree ('main') RED — 8 code-measuring check(s) FAIL on 'main' (261feb04116f750cb4d8126f8537d3e2859733df) (of 83 measured, pending 0); 4 further red check(s) on NON-code events (schedule/issues) — reported, not blocking; 1 further red check(s) on workflows that declare NO pull_request/pull_request_target trigger — NOT pull-request-evaluable, so reported, not blocking (no PR can attach their checks to a head sha, so no PR could ever measure them; #6807)
+admin-merge:    NOT blocking — the base is context. The gate is the PR's OWN tree
+admin-merge:    (step 4.5): a PR that repairs this red must still be able to land.
+         • python-ci-gate — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147203483939
+         • ci-introduced-failure — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147201401920
+         • test (l) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153834
+         • test (f) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153828
+         • test (h) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153781
+         • test (k) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153771
+         • test (j) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153671
+         • test-slow (a) — workflow 'Python CI' — event 'push' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47969504683/job/147163153433
+admin-merge:    Base red(s) reported but NOT blocking:
+         • drive — workflow 'registry-backup-cron' — event 'schedule' — failure — NOT a code measurement, so NOT blocking — https://github.com/daniel-ospina/tortoise/actions/runs/48010290884/job/147286290751
+         • canary — workflow 'release-artifact-canary' — event 'schedule' — failure — NOT a code measurement, so NOT blocking — https://github.com/daniel-ospina/tortoise/actions/runs/48005092074/job/147269288398
+         • upstream — workflow 'skills-parity' — event 'schedule' — failure — NOT a code measurement, so NOT blocking — https://github.com/daniel-ospina/tortoise/actions/runs/48002842417/job/147261869720
+         • main-health / docs — workflow 'Main health (nightly)' — event 'schedule' — failure — NOT a code measurement, so NOT blocking — https://github.com/daniel-ospina/tortoise/actions/runs/47993866272/job/147232347058
+         • validate — workflow 'Post-merge validation' — event 'push' — failure — NOT pull-request-evaluable (this workflow declares no pull_request/pull_request_target trigger, so no PR can attach its checks to a head sha), so NOT blocking — https://github.com/daniel-ospina/tortoise/actions/runs/47969504916/job/147177623768
+admin-merge: ✗ BLOCK — THE TREE THIS PR PRODUCES IS RED.
+   RED — 2 code-measuring check(s) FAIL on '92b95287d1dad4c149b5f98a6f0c2873e390062d' (92b95287d1dad4c149b5f98a6f0c2873e390062d) (of 57 measured, pending 0)
+   CI evaluates a PR as the MERGE of its head into its base — the tree the base
+   becomes if this PR lands — and GitHub reports those checks against the PR's
+   head commit. A CODE-MEASURING check failing there fails the tree this merge
+   lands, whatever the watched lane 'python-ci.yml' says.
+   Failing checks (every workflow and app, not only the watched lane):
+   • test (f) — workflow 'Python CI' — event 'pull_request' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47989762401/job/147222877445
+   • docs — workflow 'CI' — event 'pull_request' — failure — https://github.com/daniel-ospina/tortoise/actions/runs/47989762875/job/147218906836
+   BASE CONTEXT: RED — 8 code-measuring check(s) FAIL on 'main' (261feb04116f750cb4d8126f8537d3e2859733df) (of 83 measured, pending 0); 4 further red check(s) on NON-code events (schedule/issues) — reported, not blocking; 1 further red check(s) on workflows that declare NO pull_request/pull_request_target trigger — NOT pull-request-evaluable, so reported, not blocking (no PR can attach their checks to a head sha, so no PR could ever measure them; #6807)
+   If the base is red and THIS PR is the repair, the red should already be GONE
+   from this tree — a red still here means the repair is incomplete. If this PR is
+   NOT the repair, fix the failing check (here or on the base) and re-run. Landing
+   a red tree on purpose is the audited enforcer override:
+   AGENT_ADMIN_MERGE_OVERRIDE=1. No evidence was posted and no merge attempted.
