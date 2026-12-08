@@ -543,6 +543,65 @@ def test_wedged_swap_salvages_a_legacy_payload_fork_free(monkeypatch):
             proj.close()
 
 
+def test_wedged_swap_does_not_echo_the_promotion_fault(monkeypatch):
+    """#15356: the last-resort promotion's failure message is RELAYED to the
+    tenant (`/backups/restore`, `/import`), so it must carry the safety
+    statement and NOT the fault's own text.
+
+    The sibling generic swap arm is pinned by
+    ``test_restore_copy_failure_leaves_temp_intact``; this arm is the other one
+    a wedged fork reaches, and re-interpolating ``{promo_exc}`` into it used to
+    redden nothing anywhere.
+
+    Mutation (RED): add ``: {promo_exc}`` back to that ``RuntimeError`` and the
+    absence assertion fails.
+    """
+    import contextlib
+
+    import tortoise.hosted_backup as hb
+    from tortoise.fork_slot import ForkSlotRecovery, ForkSlotWedgedError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        proj = _make_proj(tmp, "src.db")
+        payload = {
+            "format": DUMP_FORMAT,
+            "graph_name": "wedged_echo",
+            "nodes": [{"dump_id": 1, "labels": ["Point"], "props": {"id": "p1"}}],
+            "edges": [],
+            "node_count": 1,
+            "edge_count": 0,
+        }
+        live = f"wedged_echo_{uuid4().hex[:8]}"
+        leaked = "redis://internal-cache-7:6379/0 NOAUTH Authentication required"
+
+        def _always_wedged(*args, **kwargs):
+            raise ForkSlotWedgedError(
+                site=kwargs.get("site", "restore swap"), dst_name=live,
+                recovery=ForkSlotRecovery(
+                    wedged=True, recovered=False,
+                    detail="held by a foreign child"),
+            )
+
+        def _promotion_boom(*_args, **_kwargs):
+            raise RuntimeError(leaked)
+
+        monkeypatch.setattr(hb, "_graph_copy_or_diagnose", _always_wedged)
+        monkeypatch.setattr(hb, "_promote_payload_fork_free", _promotion_boom)
+        try:
+            with pytest.raises(RuntimeError) as excinfo:
+                hb._restore_into_temp_verify_swap(proj.db, payload, live_name=live)
+            message = str(excinfo.value)
+            # The remedy survives ...
+            assert "verified temp graph" in message, message
+            # ... and the fault's own text does not ride along with it.
+            assert "internal-cache-7" not in message, message
+            assert "NOAUTH" not in message, message
+        finally:
+            with contextlib.suppress(Exception):
+                proj.db.select_graph(live).delete()
+            proj.close()
+
+
 def test_swap_helper_still_refuses_a_legacy_payload_by_default():
     """Same payload, no opt-in: the swap must refuse (fail closed) so a drill
     keeps reporting the artifact as broken instead of quietly salvaging."""
