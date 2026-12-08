@@ -83,54 +83,61 @@ first, so a call that fails there costs that band alone. That is reported as
 `answered`/`expected` and never scored, and it does not touch the long↔short comparison,
 whose two arms are batched identically.
 
-## Measured — 3 graded runs (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions)
+## Measured — 3 graded runs, re-measured on the interleaved batching
 
-A single model run is **not** a point estimate: two runs of the SAME condition differed
-by up to 3 of 38 wordings. So the table below is three full runs of every condition
-(12 calls each, ~3.5 min per run), and it is read as a range, not a score.
+A single model run is **not** a point estimate: the same condition moved by up to 4 of 38
+wordings with nothing changed. So: three full runs of every condition (12 calls each, ~3.5
+min per run), read as a range.
 
 | condition | easy (of 24) | confusable (of 38) | args ok (of 62) | our tokens | share |
 |---|---|---|---|---|---|
-| long | 24, 24, 24 | 36, 38, 38 | 47, 47, 47 | 5,256 | 100% |
-| long + distractors | 24, 22, 24 | 37, 38, 35 | 45, 45, 44 | 5,256 | 93% |
-| short | 24, 24, 24 | 36, 38, 38 | 49, 44, 44 | 4,310 | 100% |
-| short + distractors | 24, 24, 24 | 36, 34, 36 | 44, 47, 44 | 4,310 | 92% |
+| long | 24, 24, 23 | 34, 33, 34 | 43, 45, 45 | 5,256 | 100% |
+| long + distractors | 24, 24, 24 | 34, 33, 36 | 42, 47, 48 | 5,256 | 93% |
+| short | 24, 24, 24 | 35, 37, 34 | 41, 43, 46 | 4,310 | 100% |
+| short + distractors | 24, 24, 24 | 37, 34, 35 | 50, 44, 46 | 4,310 | 92% |
 
-**The one sentence the numbers support:** the how-to text is free to remove for tool
-CHOICE **in the surface-alone condition** — there `short` and `long` produce the *same*
-confusable scores run for run (36, 38, 38 in both) for 946 fewer tokens (5,256 → 4,310,
-−18%). It is **not** free in the aggregate condition, which is the one this eval exists to
-measure: with the 30 foreign tools loaded, `long` beats `short` in 2 of 3 runs (37/38/35
-against 36/34/36 — higher by 4 on one run), so a reader must not carry the equality across
-to a real user's tool load. The surface's one reproducible selection defect is
-`tortoise_choices` absorbing intents that belong to `write_question`.
+**The sentence these numbers support is a NEGATIVE result, and it is the useful one:** at
+n=38 with a 33–37 run-to-run spread, this eval **cannot resolve the description variant**.
+The confusable means are 33.7 (`long`) against 35.3 (`short`); both sit inside the spread of
+their own cells, and `long` is not ahead in the aggregate condition either. So neither "the
+tokens were free to go" nor "the tokens were load-bearing" is supported here — the honest
+reading is **not measurable at this n**, and the **946-token** trim (5,256 → 4,310) is a
+decision to make on grounds this eval does not test.
 
-What that sentence does **not** cover, stated because each is a limit of the reading:
+⛔ **A stronger claim was recorded here first and is now FALSIFIED — kept as the record.**
+An earlier cut ran this table with the two bands CONCATENATED before batching. Because the
+easy band is exactly `--batch` (24) wordings, batch 1 was all-easy and every later batch
+all-confusable, and it scored `long` and `short` identically run for run (36, 38, 38 both).
+That reading did not survive interleaving: the same `long` condition now scores 34, 33, 34.
+**The batch order moved the number by ~3 wordings, which is larger than the effect it was
+being used to measure** — the bands are interleaved now (bar the confusable-only tail batch,
+whose residual the batching section above states and which is identical for both variants),
+and nothing in this table may be quoted from the concatenated cut.
 
-- **Run-to-run variance is the size of most effects here.** The same condition moved
-  36 → 38 with nothing changed, so a "gain" of 1–2 wordings is not a finding. Only a
-  difference that holds across all three runs is read as one, and the only such
-  difference is `write_question` → `tortoise_choices`. ⛔ The printed table dedupes
-  misses across the four conditions, so it cannot attribute a miss to a particular run
-  or cell; read `--json` for the per-condition misses instead of inferring one. ⛔ `create_entity` appears in
-  the miss lists of some runs but does not hold across all three, so it is **not**
-  called a defect — naming it in a headline would apply a weaker rule than this one.
-- **The distractor tax is small and near the floor.** 36.7 with the 30 foreign tools
-  against 37.3 without is one wording at n=38, and the no-distractor cell is itself
-  unstable (36–38). Honest reading: no tax reproduced at this n — consistent with the
-  mixed field evidence (22 → 110 *distinct* tools < 1 point; **overlap** is what hurts).
-- **The distractor set is a COUNT tax, not a MASS tax.** 58 tools offered, but only
-  390 tokens of foreign context; three real servers would add ~14.5K. So the 93%/92%
-  "our share" is an **upper bound** on our share in a real setup, where it is nearer
-  27%. This eval measures count because count is what we can change.
-- **`args ok` is noisy and does not separate the variants** (long 47/47/47 vs short
-  49/44/44). It is a key-presence proxy, not argument correctness. Do not read the
-  short variant as licensed to delete the argument documentation, and do not read it
-  as proven safe either.
+What the table does **not** cover, stated because each is a limit of the reading:
+
+- **The distractor tax did not reproduce**: 33.7 (`long`) against 34.3 (`long+distractors`)
+  is well inside the spread. Consistent with the mixed field evidence (22 → 110 *distinct*
+  tools < 1 point; overlap is what hurts).
+- **`args ok` does not separate the variants** (41–50 across all sixteen cells) and it is
+  **not argument correctness**: `--transport pi` pastes `name :: description` into the
+  prompt and passes `-nt`, so the model gets **no parameter schemas** and this column is
+  name recall from prose. Neither necessary nor safe is proven for the argument
+  documentation.
+- **The distractor set is a COUNT tax, not a MASS tax.** 58 tools offered, but only 390
+  tokens of foreign context; three real servers add ~14.5K, so the 93%/92% "our share" is
+  an **upper bound** (nearer 27% in a real setup). This eval measures count because count
+  is what we can change.
 - **One failure is not a selection failure at all:** a run answered
-  `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the
-  model completed our verb-only name into a plausible noun. Recorded, not counted as
-  a cluster miss.
+  `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the model
+  completed our verb-only name into a plausible noun. Recorded, not counted as a cluster miss.
+
+### The one finding that survived every cut
+
+`tortoise_choices` — the 28th tool, #15540 — takes `write_question` intents. It appeared in
+every graded cut this eval has produced, including the concatenated one. Read it per cluster
+(the runner renders that row); do not read it off the deduped miss list, which cannot
+attribute a miss to a run.
 
 ## The short variant is a projection, not the final wording
 
