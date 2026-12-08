@@ -59,6 +59,7 @@ import {
   HARNESS_CAPTURE_INSTALL,
   HARNESS_INTRO,
   HARNESS_NAMES,
+  HARNESS_SELF_INSTALL,
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
@@ -69,7 +70,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json'), 'utf8'))
 
 // Harnesses with a live wizard surface (chatgpt renders on none — #2698).
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt']
+const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'claude-desktop', 'claude-web', 'chatgpt']
 // #3430: the ONE config block still rendered (Codex Desktop). The per-harness
 // universal commands for agent-driven harnesses were deleted — they reached no
 // user, and pinning them let the suite assert a claim the product stopped making.
@@ -85,6 +86,7 @@ const REQUIRED_SURFACES = [
   'cursor/1', 'cursor/2',
   'claude/1', 'claude/2',
   'codex/1', 'codex/2',
+  'hermes/1', 'hermes/2',
   'claude-desktop/2', 'claude-web/2',
   // #9660 owner ruling: the ChatGPT journey renders both its first-job prompt
   // and the shared verify/file body, so both are pinned. Listing it here is
@@ -165,7 +167,7 @@ test('#4365: onboarding is delivered on every live surface, as instructions', ()
   // The reach invariant: the four config-writing prompts carry it inline; the
   // two connector leaves (no installer, no skills directory) get it in the
   // workflows prompt — their only delivery surface.
-  for (const harness of ['pi', 'cursor', 'claude', 'codex']) {
+  for (const harness of HARNESS_SELF_INSTALL) {
     assert.ok(wizardPromptText(harness, 1, KEY, 'included').includes(ONBOARDING_INSTRUCTIONS),
       `${harness}: the step-1 prompt must carry the onboarding instructions`)
   }

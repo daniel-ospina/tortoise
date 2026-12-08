@@ -449,10 +449,14 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
 
     The inverse of :func:`merge_config_text`. It removes the entry's own block
     (its key line, its children, and the marker comment above it) and leaves
-    every other server, every comment and the key order untouched. The
-    ``mcp_servers:`` key itself is left in place even when our entry was its only
-    child: this module cannot prove it created that line, and deleting a line it
-    cannot prove it wrote is exactly what the uninstall contract forbids.
+    every other server, every comment and the key order untouched. ⛔ When our
+    entry was the ``mcp_servers:`` key's ONLY child, the key line goes too: an
+    empty ``mcp_servers:`` is YAML ``null``, not an empty mapping, so a loader
+    doing ``config["mcp_servers"].items()`` raises on it — either this installer
+    created that line (the marker was in the block, so the two arrived
+    together) or it was already null, and dropping it leaves the document
+    semantically identical to no key at all. Every OTHER server, comment and
+    key stays exactly where it was.
     """
     lines = text.splitlines(keepends=True)
     index = _mcp_servers_line(lines)
@@ -639,15 +643,17 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
 
     actions: list[str] = []
     changed = False
-    # Whether the `.env` line is NEEDED is decided by the entry that ends up IN
-    # FORCE, never by `result.changed`. An entry that already matches can still
-    # be the bearer form whose `.env` line is missing (that line must be
-    # written), and an entry left alone because it is OAuth needs no token at
-    # all — writing one there puts a secret on disk that nothing references and
-    # tells the user a token is in force when `config.yaml` still says `oauth`.
+    # The `.env` line is the CAPTURE credential, not a property of the config
+    # entry: the plugin resolves it directly
+    # (`hermes-plugin/__init__.py::_capture_config` reads TORTOISE_API_KEY or
+    # MCP_TORTOISE_API_KEY from this file). So it is written whenever the caller
+    # asked for a key — including on the DEFAULT (OAuth) install, where
+    # `merge_config_text` leaves the entry alone and no header interpolates the
+    # variable. Gating this on the config's shape made `--api-key` over an OAuth
+    # entry silently leave capture INACTIVE while reporting success.
     effective = new_text if result.changed else text
     needs_bearer = BEARER_ENV_VAR in effective
-    write_env = needs_bearer and env_result.changed
+    write_env = api_key is not None and env_result.changed
 
     if result.changed:
         if dry_run:
@@ -662,29 +668,40 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         # config carrying `Authorization: Bearer ${MCP_TORTOISE_API_KEY}` for a
         # variable that was never written is a 401 the user cannot see, and
         # there is no rollback between these two writes — so the order is the
-        # failure contract, and both failures are one refusal rather than a
-        # traceback (the plugin half of this same install reports its own
-        # write failures the same way).
-        try:
-            if write_env:
+        # failure contract. Each failure is its own refusal naming the file that
+        # actually failed, never a traceback (the plugin half of this same
+        # install reports its own write failures the same way).
+        if write_env:
+            try:
                 _write(env_file, new_env, mode=0o600)
-            if result.changed:
-                _write(path, new_text)
-        except OSError as exc:
-            return MergeResult(refusal=(
-                f"{path} could not be written ({exc}) — refusing to leave "
-                "a half-written Hermes install"))
+            except OSError as exc:
+                return MergeResult(refusal=(
+                    f"{env_file} could not be written ({exc}) — refusing to "
+                    "leave a half-written Hermes install"))
         if result.changed:
+            try:
+                _write(path, new_text)
+            except OSError as exc:
+                return MergeResult(refusal=(
+                    f"{path} could not be written ({exc}) — refusing to leave "
+                    "a half-written Hermes install"))
             actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
 
     if write_env:
-        actions.extend(env_result.actions)
+        if dry_run:
+            actions.append(f"[dry-run] would set {BEARER_ENV_VAR} in {env_file}")
+        else:
+            actions.extend(env_result.actions)
         changed = True
-    elif api_key is not None and not needs_bearer:
+    elif api_key is not None and not needs_bearer and not dry_run:
+        # The key IS stored (above, for capture), but the config entry keeps the
+        # form the user chose. Say which half is in force rather than implying a
+        # bearer header was written.
         actions.append(
-            f"mcp_servers.{MCP_SERVER_NAME} already exists without the bearer "
-            f"header — the API key was NOT written, because nothing in {path} "
-            "would reference it")
+            f"mcp_servers.{MCP_SERVER_NAME} keeps its existing form (no "
+            f"{BEARER_ENV_VAR} header) — the key is stored for the CAPTURE half "
+            "only; run `tortoise install hermes --uninstall` first to switch "
+            "the MCP entry to the bearer form")
     return MergeResult(changed=changed, actions=tuple(actions))
 
 

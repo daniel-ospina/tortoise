@@ -1963,7 +1963,7 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
   // the agent actually receives. The former source-shape read could not
   // distinguish a reordered interpolation from a rendered reorder, and that
   // mechanism is what produced five false greens (#4880).
-  for (const h of ['pi', 'cursor', 'claude', 'codex']) {
+  for (const h of HARNESS_SELF_INSTALL) {
     const p = wizardPromptText(h, 1, 'tk_test', 'included')
     // the rendered body reads "Then install the Tortoise skills (…)" — the
     // capitalised form belongs to the universal command's claim line.
@@ -2018,7 +2018,7 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
     /cannot reload/i, /can't reload/i, /won't see it until/i,
     /must restart for the client/i, /only at next session start/i,
   ]
-  for (const h of ['pi', 'cursor', 'claude', 'codex']) {
+  for (const h of HARNESS_SELF_INSTALL) {
     const step1 = wizardPromptText(h, 1, 'tk_test', 'included')
     const step2 = wizardPromptText(h, 2, 'tk_test', 'included')
     // (a) the cue block (step 1) carries NEITHER server-dependent call — the

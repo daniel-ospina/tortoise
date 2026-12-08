@@ -1500,12 +1500,11 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_API_URL", raising=False)
     # `_install_and_load` ran `tortoise install hermes`, which wrote the OAUTH
-    # entry. Drop it first: `--api-key` on a machine whose entry is OAuth adds
-    # nothing (the entry is not rewritten, so nothing would interpolate the
-    # variable) and the installer now says so instead of leaving an unreferenced
-    # secret behind. Removing the entry is the documented way to switch, and it
-    # is what makes this a real installer-written `.env` rather than a fixture.
-    assert hermes_config.remove_mcp_entry().ok
+    # entry — the DEFAULT install. That is deliberately the state left in place:
+    # `--api-key` must still provision the capture credential here, because the
+    # plugin reads `$HERMES_HOME/.env` directly and does not care which form the
+    # MCP entry has. Gating the `.env` on the config's shape left capture dead on
+    # this path while reporting success (re-review, P1).
     installed = hermes_config.install_mcp_entry(api_key="tt_from_env_file")
     assert installed.ok, installed.refusal
     env_text = hermes_config.env_path().read_text()
@@ -1516,6 +1515,13 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     assert len(posted) == 1
     url, key, _payload = posted[0]
     assert key == "tt_from_env_file"
+    # The key the installer stored is readable by the CAPTURE half even though
+    # the MCP entry kept its OAuth form — the two halves are independent
+    # credentials, and this assertion is what stops the gate from coming back.
+    assert module._capture_config() is not None, (
+        "--api-key must provision the capture credential on the DEFAULT (OAuth) "
+        "install: the plugin reads $HERMES_HOME/.env directly, so gating that "
+        "write on config.yaml's shape leaves capture silently inactive")
     # A FILE-sourced key resolves its URL from the same file (or the default),
     # never from the ambient environment — the co-source rule.
     assert url == "https://api.premiselabs.co"
