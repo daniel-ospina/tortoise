@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fx-carry28-1796700812-p4014415-18089ee1",
+  "_sha": "6747cf38595029e9823e7af2bc55433805d8590c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fx-carry28.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15540-carry-the-approved-28"
+    },
+    {
+      "kind": "sha",
+      "value": "4876a1c9f81b54918d2743dddd001986b0146c72"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fx-carry28"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2800,
+  "duration_s": 2209,
+  "ended_at": 1796703021,
+  "exit_code": 143,
+  "heartbeat_at": 1796703021,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fx-carry28-1796700812-p4014415-18089ee1",
+  "lease_until": 1796705821,
+  "pid": 4014415,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796700812,
+  "state": "FAILED",
+  "tag": "fx-carry28",
+  "worktree": "/home/cmux/tortoise/.worktrees/fx-carry28"
+}
