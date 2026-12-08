@@ -47,6 +47,10 @@ sha above.
 >
 > **Judge in one line, where a reader reads it:** `judge: deepseek-v4-pro`, **therefore NOT comparable
 > to the published figures, which use `gpt-4o-2024-08-06`.**
+>
+> ⚠️ **The QA figure also carries an unexcluded empty-answer risk of unknown direction — §8.1,
+> [#15550](https://github.com/daniel-ospina/tortoise/issues/15550).** Not a measured bias: see §8.1 for
+> what was fixed (the cause) and what was not (the detection).
 
 ## 0. Why this document exists
 

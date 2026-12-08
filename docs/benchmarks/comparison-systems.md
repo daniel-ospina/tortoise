@@ -92,7 +92,7 @@ reader needs to discount it in the right direction**:
 | The pilot, with its qualifiers | Value |
 |---|---|
 | **Measured** | **2026-10-25** |
-| **Base commit** | `4c63488719540398dc631cb5f5d496150f88e37b` (`origin/main` when the run started). The run's own `methodology.git_sha` records this BASE; the tree it ran on was that commit **plus the lane's uncommitted diff** (disclosed in the pilot README's frontmatter, with the diff digest) |
+| **Base commit** | `4c63488719540398dc631cb5f5d496150f88e37b` (`origin/main` when the run started). The run's own `methodology.git_sha` records this BASE; the tree it ran on was that commit **plus the lane's uncommitted diff** (disclosed in the pilot README's opening paragraph, with the diff digest `sha256:ce74075bc8…`) |
 | **Slice** | **50 questions**, type-stratified across 6 question types; ⛔ **no `_abs`/abstention questions**, so one of the paper's five categories is unmeasured |
 | **Metric family 1 — QA accuracy (end-to-end)** | **0.6600** (33/50), 95% CI **[0.522, 0.776]** |
 | **Metric family 2 — `recall_all@5` (official formula)** | **0.7800** (39/50, non-`_abs` eligible) |
@@ -115,9 +115,7 @@ end-to-end reader accuracy (the *answer model* over retrieved context),
 other, and neither may be set against a published vendor figure — the judge
 differs.
 3. ⛔ **That this is evidence about Tortoise's belief layer.** It is not — and
-while the 500-Q row is PENDING this pilot is the only **LongMemEval score this
-table cites** (research notes elsewhere quote slice figures; none of them is a
-published row here), which makes this boundary the load-bearing caveat on our
+while the 500-Q row is PENDING this boundary is the load-bearing caveat on our
 entire public evaluation story. The pilot ran **`deterministic` ingest with no
 EP active**: no operators, no NANDs, `posture.belief_layer: "inert"`,
 `questions_with_ep: 0`. The two figures — `0.66` and `0.78`, **measured
@@ -381,7 +379,7 @@ file and classify.py / verdict.py is drift and fails review.
 | W3 harness product lane 7-metric snapshot | `tests/eval/harness/baselines/main.json` | `tests/eval/harness/receipts/w3h-llm-bpre-2026-09-04.json` | `e50ae316` | `sha256:ded9706426ba6b9ae541c8753ca5c6fbc22ed0555b559af2cd153fcf25ddff21` | `w3-volunteering-memory-mechanical-v1` |
 | W3 harness m2 CI lane snapshot | `tests/eval/harness/baselines/m2.json` | `tests/eval/harness/receipts/w3h-m2-bpre-2026-09-05.json` | `16d67cab` | same | `w3-volunteering-memory-mechanical-v1` |
 | W7 500-Q `recall_all@5` | — | **pending #2105** | — | — | — |
-| **LongMemEval-S 50-Q pilot** — QA accuracy 0.6600 / `recall_all@5` 0.7800 (§0.1). ⛔ **measured 2026-10-25; 44 days / 117 measured-path commits stale; judge `deepseek-v4-pro`, NOT the official `gpt-4o-2024-08-06`; retrieval + QA only — belief layer `inert`; `deterministic` ingest; §8.1 unexcluded empty-answer risk, direction unknown (#15550)** | — (the run report is **not** committed; the per-question rows it produced are) | `docs/evidence/2026-10-25-longmemeval-pilot-s/per-question-outcomes.tsv` (50 rows — every aggregate in §0.1 is recomputable from it, pilot README §9.2) + `…/w7a-pilot50.variants-and-receipt-INVALID-official-judge-pin.json` (**committed as the artifact of a defect, not as a publication** — pilot README §5/§8.2) | `4c63488` (+ the lane's uncommitted diff, digest disclosed in the pilot README frontmatter) | `sha256:d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (official split digest, re-verified vs `gate-evidence.json`) | **`unpinned:deepseek-v4-pro`** — the correct pin for this run. The receipt in that directory instead says `longmemeval-official-anscheck-gpt4o-2024-08-06-v1` with `verdict: pass`, which is **the defect it was committed to record** (fixed on `main` by #9992) |
+| **LongMemEval-S 50-Q pilot** — QA accuracy 0.6600 / `recall_all@5` 0.7800 (§0.1). ⛔ **measured 2026-10-25; 44 days / 117 measured-path commits stale; judge `deepseek-v4-pro`, NOT the official `gpt-4o-2024-08-06`; retrieval + QA only — belief layer `inert`; `deterministic` ingest; §8.1 unexcluded empty-answer risk, direction unknown (#15550)** | — (the run report is **not** committed; the per-question rows it produced are) | `docs/evidence/2026-10-25-longmemeval-pilot-s/per-question-outcomes.tsv` (50 rows — every aggregate in §0.1 is recomputable from it, pilot README §9.2) + `…/w7a-pilot50.variants-and-receipt-INVALID-official-judge-pin.json` (**committed as the artifact of a defect, not as a publication** — pilot README §5/§8.2) | `4c63488` (+ the lane's uncommitted diff, digest disclosed in the pilot README's opening paragraph) | `sha256:d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (official split digest, re-verified vs `gate-evidence.json`) | **`unpinned:deepseek-v4-pro`** — the correct pin for this run. The receipt in that directory instead says `longmemeval-official-anscheck-gpt4o-2024-08-06-v1` with `verdict: pass`, which is **the defect it was committed to record** (fixed on `main` by #9992) |
 | Battery differentiation profile (§3.2) | `profile.json` (assembled by `battery/report/assemble.py`; producer #1416) | **pending #1416** | — | — | — |
 
 The harness product-lane receipt carries a **reproducibility disclosure**:
