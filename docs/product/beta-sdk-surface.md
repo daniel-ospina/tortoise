@@ -135,7 +135,8 @@ which is inside the tenancy block but is the one tenancy method with an MCP twin
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
 arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**: #3540
 (2026-10-17) added `tortoise_manage_sources` and #15195 (2026-12-07) added `tortoise_choices`,
-neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way, **82 → 81**.
+neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head it is
+**110 = 28 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 28`).
 
 > **Every name here is a target, not a description of today.** **39** of the 40 method rows already
 > exist as live public methods — among them `create_entity`, `get_entity`, `approve_merge` and `close`
