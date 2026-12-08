@@ -332,10 +332,16 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     # that authors every door means `build_catalogue` never calls `shorten()`, so the
     # projection's vacuity has no bearing on that run and must not refuse it (measured: a full
     # authored file on a zero-manual surface exited 1 with no table, #15595 review cycle 4).
-    moved, manuals, moved_long, moved_short = _variant_reach(short)
-    # The projection is in play only for the doors `--short-file` did not author.
+    # ⛔ BUT THE ARMS MEASURE THE PROJECTION UNSCOPED — over every door `shorten()` can cut, not
+    # only the doors this run leaves to it. `shorten()`'s integrity does not depend on which
+    # doors `--short-file` authored, and scoping it did real damage: with a PARTIAL file the arms
+    # saw only the residual door and reported "no door carries a ⛔ manual" (FALSE — two do, the
+    # file just replaced them) plus "barely shrinks (829/868)", sending the reader to edit
+    # `shorten()` for a condition their own file created. Scoping is for the reach LINE only
+    # (#15595 review cycle 5).
     projection_used = any(n not in (short or {}) for n in live)
     if projection_used:
+        moved, manuals, moved_long, moved_short = _variant_reach()
         if not manuals:
             bad.append("no door on the shipped surface carries a ⛔ manual, so the 'left the "
                        "manual in place' arm is vacuously empty — it cannot report a miss and "
@@ -578,11 +584,18 @@ def main() -> int:
         corpus_pairs = build_catalogue("long", False, {})
         corpus = sum(len(d) for _, d in corpus_pairs)
         projected = len(corpus_pairs) - len(short)
+        # ⛔ TWO DIFFERENT RATIOS, so neither is presented as the other. `gated` is what the 95%
+        # bound at the materiality arm actually compares (share of the treated doors' chars left);
+        # `corpus_share` is the whole-surface figure the comment block says is REPORTED and never
+        # gated. An `i.e.` equating them reads as the guard failing its own bar.
+        gated = round(moved_short / max(moved_long, 1) * 100, 1)
+        corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
         reach = (
             f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and moves "
-            f"{len(moved)} of them (leaving {moved_short} of those {moved_long} chars, i.e. "
-            f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
-            f"{corpus}-char corpus), {len(manuals)} door(s) it resolves carrying a ⛔ manual"
+            f"{len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
+            f"({gated}% — the ratio the 95% bound compares); {corpus_share}% of the "
+            f"{corpus}-char corpus is left, {len(manuals)} door(s) it resolves carrying a "
+            f"⛔ manual"
             + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")

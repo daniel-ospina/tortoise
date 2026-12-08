@@ -338,3 +338,52 @@ def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     # ...and the projection's arms are still live for the doors it does resolve, so scoping did
     # not switch them off wholesale.
     assert all_authored.check(24, {}), "a zero-manual surface passed once NO file was authored"
+
+    # 6. The INTERIOR of the scoping, which block 5 above does not reach: block 5 pins the two
+    #    endpoints (no file, full file) and both interior mechanisms measured GREEN under it
+    #    (#15595 review cycle 5):
+    #      M5  `projection_used = not short`  — any file, however partial, disables all three
+    #                                            arms; suite green.
+    #      M6  `_variant_reach(short)` scoring authored doors — the reach line then claims the
+    #                                            projection resolves a door `--short-file` replaced.
+    #    Both are pinned here.
+    #
+    #    Pinning the ARMS: a PARTIAL file must not switch them off. The arms measure `shorten()`
+    #    over every door it can cut — `shorten()`'s integrity does not depend on what the file
+    #    authored — so on a zero-manual surface ONE authored door still leaves 27 resolved by the
+    #    projection and the vacuity arm must fire.
+    partial = _module()
+    monkeypatch.setattr(partial, "live_descriptions", lambda: dict(stripped_all))
+    one_door = {next(iter(stripped_all)): "authored short text"}
+    bad_partial = partial.check(24, one_door)
+    assert any("vacuously empty" in b for b in bad_partial), (
+        "a PARTIAL file switched the projection's arms off — they must gate while the projection "
+        f"still resolves a door: {bad_partial}")
+
+    #    Pinning the REACH LINE's scope: a door the file authored is NOT the projection's, so it
+    #    must not appear among the doors the reach derivation says the projection moved.
+    reach_mod = _module()
+    authored_moved = next(n for n, _, _ in reach_mod._variant_reach()[0])
+    scoped = reach_mod._variant_reach({authored_moved: "authored short text"})
+    assert authored_moved not in {n for n, _, _ in scoped[0]}, (
+        f"`_variant_reach(short)` still scored {authored_moved!r}, which `--short-file` authored")
+
+
+def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tmp_path):
+    """`--check` now loads `--short-file` first, so it refuses `--check --short-file <bad>`
+    with the tool's own exit 2 — before this it exited 0 while printing a reach for a
+    projection the run would not have used (#15595 review cycles 1 and 5). Driving by CLI
+    because the behaviour is the CLI's, not `check()`'s: `check()` takes the map, never a path.
+    """
+    proc = _run("--check", "--short-file", str(tmp_path / "missing.json"))
+    assert proc.returncode == 2, f"`--check` did not fail closed on an unreadable file: {proc}"
+    assert "--short-file unreadable" in proc.stderr and "Traceback" not in proc.stderr
+
+    # A VALID file is accepted, and the reach line names how many doors it authored — the
+    # reader must be able to tell the projection's share from the file's.
+    good = tmp_path / "short.json"
+    good.write_text(json.dumps({"tortoise_choices": "pick a tool"}))
+    ok = _run("--check", "--short-file", str(good))
+    assert ok.returncode == 0, ok.stderr
+    assert "1 door(s) authored by `--short-file`" in ok.stdout, ok.stdout
+    assert "resolves 27/28 doors" in ok.stdout, ok.stdout
