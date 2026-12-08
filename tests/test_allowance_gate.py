@@ -860,6 +860,24 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
     assert "sys.modules" not in mcp_detail, mcp_detail
     assert "halted" not in mcp_detail, mcp_detail
 
+    # The FOURTH body of the same seam (#15559 review cycle 2): the CAPTURE
+    # bridge, which returns the import fault as the tool's own `error` instead
+    # of raising, so it is not behind `_safe`'s scrubbing at all. Same sentinel,
+    # same three assertions — the shape is what has to hold, not the wording.
+    from tortoise.mcp_server import _carry_capture_allowance_keys
+
+    org: dict = {}
+    refusal = _carry_capture_allowance_keys(org, _limits(), "team_x")
+    assert refusal is not None, (
+        "an unimportable allowance gate must REFUSE the capture, never serve a "
+        "capture whose ruled-dimension keys were dropped (a dropped key reads "
+        "as UNLIMITED to the gate)")
+    assert refusal["status"] == 500, refusal
+    capture_detail = refusal["error"]
+    assert "allowance gate unavailable" in capture_detail, capture_detail
+    assert "sys.modules" not in capture_detail, capture_detail
+    assert "halted" not in capture_detail, capture_detail
+
 
 # ── #9567 review round 12 — the CARRY's LANE, and two records that lied ───
 #
