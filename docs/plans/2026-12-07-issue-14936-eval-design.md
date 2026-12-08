@@ -358,5 +358,8 @@ A quality win there has to be priced.
    detectable. **This is the critical path.**
 2. **The Track A subset baseline** — never executed; the 500-Q report is `PENDING`.
 3. **The MDE and tolerances** — set before the first run, not after.
-4. **Whether arm 1 changes the epic.** If skipping the summariser dominates, this becomes a different piece
-   of work with a much smaller surface.
+4. **What arm 1's result can and cannot change.** Arm 1 is a **coverage** measurement (§6): for
+   over-cap documents it reports whether supplying the raw pieces moves recall, and it prices the
+   piece-bounded cap in tokens. It **cannot settle the summariser question** — the raw was already in
+   the prompt in both #7947 arms, so that needs D3's registered two-arm experiment. A strong or weak
+   arm 1 therefore does not re-scope the epic.
