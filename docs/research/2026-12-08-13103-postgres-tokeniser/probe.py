@@ -338,11 +338,30 @@ def run(args: argparse.Namespace) -> int:
     # arm, and the number that answers the question is the one restricted to the
     # rows where our tokeniser actually ran. M3 declared this same break and
     # published its restricted figure beside the full one; so does this lane.
-    def restricted(a: str, b: str) -> None:
+    def restricted(a: str, b: str, *, switch_on: bool) -> None:
         if a not in art["arms"] or b not in art["arms"]:
             return
+        # ⛔ THE DEGENERATE SET IS PER SWITCH STATE, and computing it once at
+        # call time is how the OFF pair got restricted with the ON pair's set
+        # (review cycle 2, P2): the only row whose flag flips is `in_progress`
+        # (`m3-000131`), so the OFF pair was measured over 175 rows where its own
+        # controlled population is 174, and printed +1.14 where M3's committed
+        # subset says +1.15. The switch is therefore set to the state the pair
+        # was measured under BEFORE the set is derived — and the result is
+        # asserted against the arm's OWN recorded `degenerate_n`, which is what
+        # makes the bug unrepeatable rather than merely fixed.
+        _set_switch(switch_on)
         deg = {row["id"] for row in rows
                if m3.arm_terms(m3._sanitise(row["name"]))[1]}
+        for side in (a, b):
+            recorded = art["arms"][side].get("degenerate_n")
+            if recorded is not None and recorded != len(deg):
+                raise SystemExit(
+                    f"REFUSED: the degenerate set derived for "
+                    f"TORTOISE_UNDERSCORE_TERMS={'1' if switch_on else '0'} has "
+                    f"{len(deg)} rows but arm {side!r} recorded {recorded} — the "
+                    f"restricted comparison would be measured over a different "
+                    f"population than the arm it restricts.")
         keep = {row["id"] for row in rows} - deg
         ra = dict(art["arms"][a], ranks={
             i: v for i, v in art["arms"][a]["ranks"].items() if i in keep})
@@ -351,7 +370,9 @@ def run(args: argparse.Namespace) -> int:
         out = m3.compare(ra, rb, ks)
         out["n"] = len(keep)
         out["excluded_degenerate"] = len(deg)
-        out["note"] = ("restricted to the rows where OUR term builder ran; on a "
+        out["switch"] = "on" if switch_on else "off"
+        out["note"] = ("restricted to the rows where OUR term builder ran, "
+                       "using the degenerate set OF THIS SWITCH STATE; on a "
                        "degenerate query both Postgres arms send the raw "
                        "query, so the full-population delta is diluted by "
                        "rows on which the two arms are one arm")
@@ -389,9 +410,9 @@ def run(args: argparse.Namespace) -> int:
                 f"would discard real signal. Re-derive the split before "
                 f"publishing a restricted comparison.")
 
-    restricted("falkordb/tokens_on", "pg/tokens_on")     # ⭐ the honest headline
-    restricted("falkordb/tokens_on", "pg/native")        # the same, vs the ceiling
-    restricted("falkordb/tokens_off", "pg/tokens_off")   # cross-store, both broken
+    restricted("falkordb/tokens_on", "pg/tokens_on", switch_on=True)   # the headline
+    restricted("falkordb/tokens_on", "pg/native", switch_on=True)      # same, vs the ceiling
+    restricted("falkordb/tokens_off", "pg/tokens_off", switch_on=False)  # both broken
 
     # ── the verdict, in the brief's own terms ────────────────────────────────
     def recall(arm: str) -> float | None:

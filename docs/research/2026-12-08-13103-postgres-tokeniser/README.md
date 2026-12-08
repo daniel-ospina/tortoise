@@ -31,25 +31,34 @@ pinned 300 names.
 | `pg/tokens_on` | **Postgres fed the same repaired term list the graph leg emits** — the question | **0.9500** | 0.9700 | 0.9933 | 1.0000 |
 | `pg/native` | Postgres' own analyser on the sanitised query — the ceiling, not a shipping candidate | 0.9633 | 0.9833 | 1.0000 | 1.0000 |
 
-**Does dropping the graph's fulltext index cost measurable search quality? At every width the product
-actually reads: no.**
+**Does dropping the graph's fulltext index cost measurable search quality? Yes at one width, no at the others — and the one where it does is the one this corpus does not model.**
 
-| width | what reads at this width | full population (n=300) | tokens-controlled (n=175) |
-|---|---|---|---|
-| **3** | the derived-entity folds, `extractor_v2._fts_rows` (default `limit=3`; `SDK` calls it at 3 for every derived entity query) | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** |
-| **10** | the search surface, `SDK._tortoise_fts_query` (default `limit=10`) and `tortoise_search` (default 10) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** |
-| **15** | past every product width | **0.00 pts, ZERO discordant pairs** | **0.00 pts, ZERO discordant pairs** |
-| 5 | *not a width the product reads* | −2.67 pts, p = 0.021 | −4.57 pts, p = 0.021 |
+| width | the product path that reads at this width | full population (n=300) | tokens-controlled | verdict |
+|---|---|---|---|---|
+| **3** | the derived-entity folds, `extractor_v2._fts_rows` (default `limit=3`) | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | not distinguishable from zero |
+| **5** | the subgraph seed resolver, `SDK._resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant — and NOT exonerated here (§0.1)** |
+| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero |
+| 15 / 40 / 200 | the point prior window (`_POINT_PRIOR_WINDOW = 40`) and the review pool (`limit=200`) | **0.00 pts, ZERO discordant pairs** | **0.00 pts, ZERO discordant pairs** | **identical** — and because both arms are already 1.0000 at k=15, this bounds 40 and 200 too |
 
-⚠️ **The one statistically significant difference is at `k=5`, which is not a width the product
-reads.** At `k=3` (derived-entity folds) and `k=10` (the search surface) the gap is **not
-distinguishable from zero** with the honest, tokens-controlled sample — p = 0.31 and 0.50 — and by
-`k=15` the two are **identical with zero discordant pairs**, which bounds every wider window too.
+### 0.1 The k=5 residual, stated rather than dismissed
 
-⚠️ **And the residual is concentrated, not diffuse** (§4.3): on Postgres the `definite` and `ident`
+A live, customer-callable path reads the FTS leg at **width 5**: `_resolve_subgraph_seed` (`tortoise/sdk.py`)
+resolves a subgraph seed's topic text with `self._tortoise_fts_query(seed.strip(), entity_type="point", limit=5)`,
+reached from the registered MCP tool `tortoise_recall(mode="subgraph")`. That is the **one width at which this
+run is statistically significant**.
+
+⛔ **This measurement cannot exonerate that path.** The arm measured here is `:Object` **names**; the seed
+resolver queries **Points** by **topic text**. So the −4.57 pts is a real signal at a width the product reads,
+measured on the wrong label to settle it — and an earlier cut of this README called k=5 *"not a width the
+product reads"*, which was simply false and is corrected here rather than quietly reworded.
+
+⇒ **What must be measured before an index is dropped: the point/topic surface at `limit=5`.** The other
+results here (k=3, k=10 not distinguishable from zero; k≥15 identical) do not cover it.
+
+⚠️ **And the residual is concentrated, not diffuse** (§4.4): on Postgres the `definite` and `ident`
 classes are **better** than the graph (`+4` and `+2` rows at k=3) and the `path` class is **much
-worse** (`0.9333 → 0.6000`). The path class is the thing to look at if the index is ever dropped — and
-it is a store/scorer effect, not a tokeniser one (`pg/native` scores the same 0.6333 on paths).
+worse** (`0.9333 → 0.6000`). The path class is the other thing to look at if the index is ever dropped —
+and it is a store/scorer effect, not a tokeniser one (`pg/native` scores the same 0.6333 on paths).
 
 ⛔ **This is a measurement. It does not drop an index, and it does not decide the trade.**
 Residency is governed by `#13989`/`#13082`; the owner rules once this number is in front of them.
@@ -162,6 +171,10 @@ to build an arm for is now the shipped path.*
   re-index window can book a present name as a miss; this lane reproduces four independently-committed
   numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
   says so instead of pretending to a repeat it did not run.
+* **The k=5 width is a live path this corpus does not model** — §0.1. `tortoise_recall(mode="subgraph")`
+  resolves its seed at `limit=5` over **Point topic text**, while every arm here is an `:Object` **name**
+  lookup. The significant −4.57 pts is therefore a real signal about a width the product reads, measured
+  on the wrong label to settle it, and it is carried as an **open residual** rather than dismissed.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
   passes (`native_switch_independence.identical_rank_maps_across_both_passes = true`), which is the
   self-check that it never calls `production_terms`.
@@ -189,7 +202,7 @@ to build an arm for is now the shipped path.*
 | `pg/tokens_on` → `pg/native` | 3 | +1.33 | 4 | 0 | 0.125 |
 | — what our tokeniser still costs vs Postgres' own | 5 | +1.33 | 4 | 0 | 0.125 |
 
-### 4.2 The same, restricted to the 175 tokens-controlled rows
+### 4.2 The same, restricted to the tokens-controlled rows (175; 174 for the `tokens_off` pair)
 
 | comparison | k | Δ pts | gained | lost | exact two-sided p |
 |---|---|---|---|---|---|
@@ -200,12 +213,16 @@ to build an arm for is now the shipped path.*
 | `falkordb/tokens_on` → `pg/native` | 3 | −1.14 | 9 | 11 | 0.824 |
 | — the ceiling on the same rows | 5 | −2.29 | 1 | 5 | 0.219 |
 | | 10 | 0.00 | 0 | 0 | 1.000 |
-| `falkordb/tokens_off` → `pg/tokens_off` | 3 | +1.14 | 5 | 3 | 0.727 |
-| — both *broken* tokenisers, same rows | 5 | −1.14 | 0 | 2 | 0.500 |
+| `falkordb/tokens_off` → `pg/tokens_off` | 3 | +1.15 | 5 | 3 | 0.727 |
+| — both *broken* tokenisers, **n=174** (this pair's OWN controlled population — the OFF state has 126 degenerate rows, not 125) | 5 | −1.15 | 0 | 2 | 0.500 |
 
 ⇒ On the rows where our tokeniser actually runs, Postgres is **3.43 pts behind at k=3 (p = 0.31, not
 significant)** and **1.14 pts behind the ceiling at k=3 (p = 0.82)**. At the search surface's width
-(k=10) the gap is **−1.14 pts, 0 gained / 2 lost, p = 0.50**.
+(k=10) the gap is **−1.14 pts, 0 gained / 2 lost, p = 0.50**. ⚠️ The `tokens_off` pair uses **n=174**:
+the OFF state has its own degenerate set (126 rows), and the single row whose flag flips with the switch
+is `in_progress` (`m3-000131`) — restricting it with the ON set measured **+1.14** where M3's committed
+subset says **+1.15**, which is why the probe now derives the set **per switch state** and refuses if it
+disagrees with the arm's own recorded `degenerate_n`.
 
 ### 4.3 Empty result sets
 
