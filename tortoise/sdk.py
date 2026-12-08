@@ -1446,6 +1446,190 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
     return out
 
 
+#: The labels a subgraph SEED can NAME — the SAME set
+#: `TortoiseSDK._resolve_subgraph_seed`'s Cypher accepts, declared once so the
+#: graph door has one spelling of it. ⛔ NOT the set `_fault_in_seed` may READ: a
+#: seed can name any of these five, but the record answers only the labels whose
+#: row reproduces the cache node (`record_serve.ENTITY_UNION_LABELS`) — see that
+#: function's scope note. Order is the graph query's own.
+_SUBGRAPH_SEED_LABELS: tuple[str, ...] = (
+    "Point", "Object", "Subject", "Event", "Source")
+
+
+def _fault_in_seed(sdk, g, seed: str) -> dict | None:
+    """The RESIDENCY repair for a subgraph seed the CACHE cannot see (#15546).
+
+    `tortoise/residency_router.py` was built for exactly this and had **no
+    production caller** (measured: one docstring mention in `record_serve` and a
+    test file). `_resolve_subgraph_seed` asked the GRAPH for the seed, and a
+    seed that is not resident — evicted by the window (#13989) or never projected
+    — answered `[]`, which `_recall_subgraph` turned into an EMPTY SUBGRAPH: `"no
+    such node"` for a node the record holds. That is §17.3's one wrong answer
+    that is indistinguishable from a right one.
+
+    So the decision here is the ROUTER's, not a local `if not seed in graph`:
+
+    * the marker is the COMPLETENESS MARKER's (``residency.mark_residency``),
+      read over the coordinates ``cache_projection.declared_key`` mints for each
+      served label — the seed names ONE node, which is the per-key case the
+      router exists for, and ``declared_key`` is the same mint
+      ``route_for_coordinate`` performs. A bare id does not say which label it
+      is, so the markers are COALESCED by ``residency.combine_residency`` — the
+      composite rule: the seed is a residency miss when ANY label fell outside
+      the known-hot set. The labels are ``record_serve.ENTITY_UNION_LABELS``
+      (see the scope note below);
+    * ``route_residency`` turns that into ONE route. ``sufficient`` is left
+      UNSET (``None``) on purpose: residency outranks sufficiency (§17.3 rule 2),
+      so nothing here may escalate a tier on a fact nobody measured;
+    * a ``fetch-record`` route is repaired by ``record_serve.read_node`` — the
+      ``node-by-key`` anchored read (#7970), which is the ONE record fetch this
+      tree has. ⛔ No second fetch is written here; this is a second CALL SITE of
+      it, one per door, because a traversal and a search name different things.
+
+    ⛔ **Nothing changes while the marker is unarmed** — the default. With
+    ``TORTOISE_RESIDENCY`` off the declaration is never read and this returns
+    ``None`` before any query, so a default deployment's answer is byte-identical
+    (the §2.0 posture: a complete cache cannot fire the marker). A COMPLETE
+    declaration returns ``None`` too, through the router's own ``serve`` branch —
+    an armed-but-complete cache is one where a miss IS an in-store finding.
+    Returns ``{"label", "key", "props", "route"}`` or ``None``. ``None`` is
+    never an absence claim: it says only that no repair was made, and the door
+    keeps whatever answer it had.
+    """
+    from .cache_projection import declared_key
+    from .record_serve import (
+        ENTITY_UNION_LABELS,
+        FALLBACK_NOT_RESIDENT,
+        note_fallback,
+        open_record,
+        read_node,
+    )
+    from .record_writer import record_tenant_effective
+    from .residency import (
+        combine_residency,
+        mark_residency,
+        read_declaration,
+        residency_enabled,
+    )
+    from .residency_router import route_residency
+
+    if not residency_enabled():
+        # Unarmed: nothing is assessed, so the router is not asked (its
+        # `marker=None` verdict is `serve` anyway) and no declaration query is
+        # issued. This is what keeps the default deployment byte-identical.
+        return None
+    # ⛔ THE FETCH IS SCOPED TO THE LABELS THE DOOR MAY SERVE, not to every label
+    # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
+    # the labels whose record row reproduces the cache node. `Event` and `Source`
+    # are OUT, and not because of an omission — `:Event`'s row loses the fold's
+    # `ON CREATE` defaults (`#9721`, per column), and a `Source`'s contract key is
+    # `url`, so a bare-id seed cannot address it
+    # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring either here would
+    # return a node that is NOT the node the cache would have answered — the
+    # parity lie `record_serve` exists to refuse. So an `Event`/`Source` seed
+    # keeps today's answer, and the marker is coalesced over the SAME set so the
+    # route cannot say "fetch" for a label the repair cannot reach.
+    labels = tuple(ENTITY_UNION_LABELS)
+    declaration = read_declaration(g)
+    marker = combine_residency(*(
+        mark_residency(declaration, hits=0, key=declared_key(label, seed))
+        for label in labels))
+    route = route_residency(
+        marker=marker,
+        # ⛔ `coordinate` is `label:key` in the ROUTER's vocabulary
+        # (`ResidencyRoute.coordinate` — "the coordinate a `fetch-record` repair
+        # must be fetched by"), and a bare seed does not say WHICH label it is:
+        # the door tries each served label in turn and the store, not this
+        # function, decides. So the ONE coordinate the route could honestly
+        # carry is not mintable here — passing `seed:<id>` would hand the next
+        # consumer a key the record cannot be fetched by. The marker above is
+        # still per-coordinate (one `declared_key` per label); only the route's
+        # single label slot is left empty, which is what it is.
+        coordinate=None)
+    if not route.fetches_record:
+        return None
+
+    tenant = record_tenant_effective(
+        carried=getattr(sdk, "_record_tenant", None))
+    if not isinstance(tenant, tuple) or len(tenant) != 2:
+        return None
+    org_id, graph_id = tenant
+    if not isinstance(org_id, str) or not isinstance(graph_id, str):
+        return None
+
+    try:
+        conn = open_record()
+    except Exception:  # noqa: BLE001, RUF100 — no record, no fault-in, no false label
+        _logger.debug("seed fault-in: the record door did not open — the seed "
+                      "stays unresolved", exc_info=True)
+        return None
+    try:
+        for label in labels:
+            try:
+                props = read_node(conn, org_id=org_id, graph_id=graph_id,
+                                  label=label, key=seed)
+            except Exception:  # noqa: BLE001, RUF100 — one label must not cost the repair
+                _logger.debug("seed fault-in: %s %r could not be read from the "
+                              "record", label, seed, exc_info=True)
+                continue
+            if not props:
+                # ⛔ `None` here is NOT an absence claim (§7952's whole rule):
+                # the record holds no row at THIS coordinate. Nothing is
+                # faulted in, and nothing is reported as missing either.
+                continue
+            # ⛔ COUNTED, not merely labelled — `fallback_counts()` is the live
+            # half of the rate the allowance ladder is sized from.
+            note_fallback(FALLBACK_NOT_RESIDENT)
+            return {"label": label, "key": seed, "props": props,
+                    "route": route}
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+    return None
+
+
+def _record_node_entry(label: str, key: str, props: dict) -> dict:
+    """A faulted-in node in the SUBGRAPH's own node shape, plus the label.
+
+    The shape mirrors ``ranking.SubgraphExpander``'s (``id``/``type``/``content``
+    /``kind``/``status``) so a caller cannot tell the two stores apart BY SHAPE —
+    it must be told, in the residency field — and the record's property
+    vocabulary is the cache's own (``cache_projection.node_from_row``), so the
+    content is the same text the resident node would have carried.
+    """
+    from .live import status_as_reported
+    from .record_serve import FALLBACK_NOT_RESIDENT
+    from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+    entry: dict = {
+        "id": key,
+        "type": label.lower(),
+        "content": (props.get("content") or props.get("name")
+                    or props.get("title") or props.get("url") or ""),
+        "kind": props.get(f"{label.lower()}Kind") or "",
+    }
+    # ⛔ THE KEY IS PRESENT EXACTLY WHEN THE RESIDENT PATH WOULD PRINT IT, and its
+    # value comes from `live.status_as_reported` — the ONE home of the rule that
+    # an ABSENT status READS `live` (#9974 R1), including the `:Event`/`:Source`
+    # carve-out that reports `""`. Mirroring `ranking.py`'s guard (drop the key
+    # when the rendered value is empty) rather than always emitting it is what
+    # keeps the two stores indistinguishable BY SHAPE: `_fault_in_seed` is scoped
+    # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
+    # but a parity decision that widened that set would otherwise make the record
+    # path grow a key the resident path omits, for exactly the label the carve-out
+    # covers.
+    reported_status = status_as_reported(props.get("status"), label=label)
+    if reported_status:
+        entry["status"] = reported_status
+    # The reason obligation #13103 carries: an answer that came from outside the
+    # window is a COMPLETE answer from the source of truth, and the caller is
+    # entitled to know it did not come from the fast tier.
+    entry[RESIDENCY_FIELD] = RESIDENCY_FAULTED_IN
+    entry["servedFrom"] = "record"
+    entry["fallbackReason"] = FALLBACK_NOT_RESIDENT
+    return entry
+
+
 def _journal_write_failure_warning(count: int) -> str:
     """#4240 review F1: the additive warning a capture carries when a journal
     append failed on a CONFIGURED journal.
@@ -14232,7 +14416,8 @@ def _drop_vector_props(row: dict) -> dict:
     return {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
 
 
-def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
+def _ledger_record(label: str | None, rows: list[dict], *,
+                   kind: str | None = None,
                    seed: str | None = None) -> None:
     """#7983/#13084: feed the READ LEDGER (the instrument for `f` and the mix).
 
@@ -14265,17 +14450,24 @@ def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
     well, INCLUDING when the call returned nothing (the mix counts calls; a hit
     distribution is a different, flattering question).
 
+    ``label`` may be ``None`` for a CALL that named no node and resolved none —
+    the subgraph door's unresolvable seed (#15546): there is no coordinate to
+    key it by, and inventing one would put a label on a population the ledger
+    never observed. ``rows`` must then be empty; the query event is still
+    recorded, because the mix counts QUESTIONS ASKED.
+
     ⛔ ``seed`` IS THE DOOR'S OWN START KEY, passed by the caller that HAS one —
-    and NOTHING is synthesised when it does not. The two doors wired with
-    ``kind="traversal"`` today (``recall_state``, ``recall_gaps``) are filtered
-    and ranked retrieval over a pool, not seeded walks: they have no start key,
-    so they record none and land in the report's ``unseeded`` holes. Substituting
-    the rank-0 RETURNED row instead would answer a different question — "was the
-    first row I handed back already read", which for ``recall_gaps`` is close to
-    the COMPLEMENT of whether the traversal's origin was resident — and a hook
-    that answers a flattering question in the metric's own name is the failure
-    mode this instrument exists to avoid. A door with a real seed
-    (``recall_subgraph(seed=…)``) passes it once #8877 turns that leg on.
+    and NOTHING is synthesised when it does not. ``recall_state`` and
+    ``recall_gaps`` are filtered and ranked retrieval over a pool, not seeded
+    walks: they have no start key, so they record none and land in the report's
+    ``unseeded`` holes. Substituting the rank-0 RETURNED row instead would answer
+    a different question — "was the first row I handed back already read", which
+    for ``recall_gaps`` is close to the COMPLEMENT of whether the traversal's
+    origin was resident — and a hook that answers a flattering question in the
+    metric's own name is the failure mode this instrument exists to avoid.
+    ``recall_subgraph`` is the one traversal with a REAL start key, and it passes
+    it since #15546 (both for a resolved seed and for a seed the record repaired,
+    where the key is the node that was fetched).
 
     OFF by default and never imported when off: one env lookup (the #4097 truthy
     contract), and a ledger failure is swallowed inside the module (a measurement
@@ -53168,6 +53360,16 @@ class TortoiseSDK:
             edges: [{source, type, target}] — every edge with BOTH endpoints
                 in the node set (the subgraph is closed over its edges).
             stats: {node_count, edge_count, depth, seed_count, truncated}.
+
+        #15546 — a seed the CACHE cannot see is the RECORD's answer, not an
+        empty subgraph. The seed is routed through `residency_router` (armed by
+        the completeness marker; §17.3) and, on a `fetch-record` route, read by
+        `record_serve.read_node`. A faulted-in answer is ONE node with its
+        content, `edges: []` (this unit does not serve `anchored-neighbours`) and
+        `stats` carrying the five classic keys PLUS `residency: "faulted-in"`.
+        The node additionally carries `servedFrom: "record"` and
+        `fallbackReason: "record-not-resident"`, so the two stores are
+        distinguishable at the answer and not only by shape.
         """
         from .ranking import SubgraphExpander
 
@@ -53182,38 +53384,83 @@ class TortoiseSDK:
         if max_nodes < 10 or max_nodes > 5000:
             raise ValueError(f"max_nodes must be 10-5000, got {max_nodes}")
 
+        proj = self._get_proj()
         seeds = self._resolve_subgraph_seed(seed)
         if not seeds:
+            # §17.3's RESIDENCY repair, through the router (not a local check):
+            # the seed named a node the CACHE could not see, so the answer is the
+            # RECORD's — never an empty subgraph, which is what "no such node"
+            # looks like.
+            faulted = _fault_in_seed(self, proj.g, seed.strip())
+            if faulted is not None:
+                node = _record_node_entry(faulted["label"], faulted["key"],
+                                          faulted["props"])
+                _ledger_record(faulted["label"], [node], kind="traversal",
+                               seed=faulted["key"])
+                from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+                return {
+                    "nodes": [node],
+                    # No edges: the record answers NODES, and this unit does not
+                    # serve `anchored-neighbours` (`record_serve.ANCHORED_READS`
+                    # marks it not-served BY NAME). An empty edge list here is a
+                    # statement about what was read, not a claim that the node
+                    # has no edges.
+                    "edges": [],
+                    "stats": {"node_count": 1, "edge_count": 0, "depth": 0,
+                              "seed_count": 1, "truncated": False,
+                              RESIDENCY_FIELD: RESIDENCY_FAULTED_IN},
+                }
+            # No seed resolved AND no repair was made: this traversal has no START
+            # key, so it records NONE (a named hole, never a substituted one) —
+            # and it names no label, because it observed no node.
+            _ledger_record(None, [], kind="traversal")
             return {
                 "nodes": [], "edges": [],
                 "stats": {"node_count": 0, "edge_count": 0,
                            "depth": 0, "seed_count": 0,
                            "truncated": False},
             }
-        expander = SubgraphExpander(self._get_proj())
-        return expander.expand(seeds, depth=depth, completeness=completeness,
-                               max_nodes=max_nodes)
+        expander = SubgraphExpander(proj)
+        answer = expander.expand([key for _label, key in seeds], depth=depth,
+                                 completeness=completeness,
+                                 max_nodes=max_nodes)
+        # Recorded AFTER the expansion, not before it: `returned` is the number of
+        # rows this call actually SERVED, and recording at the top would report 0
+        # for every successful traversal — a mix that says "asked, served
+        # nothing", which is the flattering/metric-blunting error §17.4.6 exists
+        # to prevent. The `seed` is the same either way (the walk's origin).
+        _ledger_record(seeds[0][0], list(answer.get("nodes") or []),
+                       kind="traversal", seed=seeds[0][1])
+        return answer
 
-    def _resolve_subgraph_seed(self, seed: str) -> list[str]:
+    def _resolve_subgraph_seed(self, seed: str) -> list[tuple[str, str]]:
         """Resolve a subgraph seed: exact node id/url match first, then topic
-        text via hybrid retrieval (top 5 points). Returns a list of node ids
-        (empty when nothing resolves)."""
+        text via hybrid retrieval (top 5 points).
+
+        Returns ``[(label, key), …]`` — the seed set as the record's own
+        ``(label, key)`` coordinate, which is what the ledger's seed question
+        joins on and what #15546's fault-in is addressed by. Empty when nothing
+        resolves (the door then asks the router, and only then).
+        """
         if not seed or not seed.strip():
             raise ValueError("recall_subgraph requires a seed "
                              "(node id or topic text)")
         proj = self._get_proj()
+        # The label is part of the coordinate (§17.4.6): two labels may share a
+        # key string, so a key-only seed set would collapse them.
+        label_pattern = ", ".join(f"'{label}'" for label in _SUBGRAPH_SEED_LABELS)
         rows = proj.g.query(
             "MATCH (n) WHERE (n.id = $seed OR n.url = $seed) "
-            "AND labels(n)[0] IN ['Point', 'Object', 'Subject', 'Event', "
-            "                      'Source'] "
-            "RETURN n.id",
+            f"AND labels(n)[0] IN [{label_pattern}] "
+            "RETURN labels(n)[0], coalesce(n.id, n.url)",
             params={"seed": seed.strip()},
         ).result_set
         if rows:
-            return [row[0] for row in rows]
+            return [(str(row[0]), str(row[1])) for row in rows if row[1]]
         # Topic text → hybrid retrieval (points about the topic are the seeds;
         # the expansion pulls in the entities they touch).
-        return [r["id"] for r in self._tortoise_fts_query(
+        return [("Point", r["id"]) for r in self._tortoise_fts_query(
             seed.strip(), entity_type="point", limit=5,
             _record_reads=False,  # #7983: a seed lookup, not a caller read
             # #8487 (review round 6, P2): these ids are an expansion SEED SET

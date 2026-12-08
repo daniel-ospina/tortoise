@@ -81,10 +81,12 @@ def test_a_missing_ledger_is_unmeasurable_not_a_silent_success(tmp_path, capsys)
 def test_the_human_render_prints_the_seed_holes_beside_n_a(tmp_path, capsys):
     """`n/a` alone cannot be told from "no traversals recorded yet" (#13102 F).
 
-    On this tree `n/a` is the EXPECTED reading — no shipped door records a
-    start-key seed (see the tool's own limits) — so the operator running the
-    census must see WHY the rate is missing. The hole count used to be
-    json-only, while the docstring promised it beside the rate.
+    `n/a` here is a property of the FIXTURE (its one traversal carries
+    `seed: None`, the no-start-key shape), not of the tree — `recall_subgraph`
+    records its start key since #15546 (see the tool's own limits). What the
+    operator must be able to see is WHY a given rate is missing, which is the
+    hole count. It used to be json-only, while the docstring promised it beside
+    the rate.
 
     Mutation this REDs: drop the `seed holes` print from the human branch (it
     was json-only until this fix) — the assertion below finds a bare `n/a`.
@@ -376,3 +378,140 @@ def test_the_help_text_does_not_advertise_the_DEL_the_probe_removed(capsys):
     # The word DEL is allowed ONLY as the negation ("NO DEL"); any other mention
     # is the pre-fix claim that the probe deletes the graph's key.
     assert "DEL" not in re.sub(r"no\s+del", "", joined, flags=re.IGNORECASE).upper(), joined
+
+
+# ── the STOCK census: the denominator, and the ledger refusing it ────────────
+
+class _StockGraph:
+    """The per-label key enumeration, faked: one graph per label, per label."""
+
+    def __init__(self, keys: dict[str, list], *, limit_rows: int | None = None,
+                 raises_for: str | None = None) -> None:
+        self.keys = keys
+        self.limit_rows = limit_rows
+        self.raises_for = raises_for
+        self.queries: list[tuple[str, str]] = []
+
+    def query(self, cypher, **kwargs):
+        label = re.search(r"MATCH \(n:(\w+)\)", cypher).group(1)
+        self.queries.append((label, cypher))
+        if label == self.raises_for:
+            raise RuntimeError("query refused")
+        limit = (kwargs.get("params") or {}).get("limit")
+        rows = self.keys.get(label, [])
+        if self.limit_rows is not None and label.startswith("Point"):
+            # A label over the cap: the tool asks for limit+1 to DETECT that.
+            rows = [f"p{i + 1}" for i in range(limit)] + ["OVER"]
+        return type("R", (), {"result_set": [(k,) for k in rows]})()
+
+
+def _stock_argv(ledger: Path, *extra: str) -> list[str]:
+    return ["--record-stock", "--graph-uri", "docker://h:1/g", "--graph", "g",
+            "--tenant", "t1", "--ledger", str(ledger), *extra]
+
+
+def test_record_stock_writes_the_denominator_and_reports_a_partial_census(
+        tmp_path, capsys, monkeypatch):
+    """`record_stock` had NO caller, so the seed rate's denominator was empty.
+
+    This is that caller (#15546). It must be an OPERATOR step, it must register
+    every label's CONTRACT key (`read_ledger.KEY_FIELDS` — the fold's own
+    declaration, so the two cannot disagree), and an enumeration that stopped at
+    the cap must read as PARTIAL rather than as the whole population.
+
+    Mutation this REDs: drop the `record_stock` call (recorded becomes 0 while
+    the graph enumerated keys), or drop the truncation append (a capped label
+    reads as a complete one).
+    """
+    from tortoise import read_ledger
+
+    ledger = tmp_path / "l.jsonl"
+    graph = _StockGraph({"Point": ["p1", "p2"], "Subject": ["s1"]},
+                        limit_rows=3)
+    client = type("C", (), {"close": lambda self: None})()
+    monkeypatch.setattr(census, "_endpoint", lambda uri: type(
+        "E", (), {"graph_name": "g"})())
+    monkeypatch.setattr(census, "_connection", lambda _ep: (client, graph))
+
+    assert census.main(_stock_argv(ledger, "--stock-limit", "2", "--json")) == 0
+    report = json.loads(capsys.readouterr().out)["stock"]
+    # The key comes from the ledger's own declaration, not from this tool.
+    assert graph.queries, "the enumeration never ran"
+    for label, cypher in graph.queries:
+        assert f"n.{read_ledger.KEY_FIELDS[label]}" in cypher, (label, cypher)
+    assert report["recorded"] == report["enumerated"] == 3, report
+    assert report["shortfall"] == 0, report
+    assert report["per_label"]["Point"] == 2, report
+    # Point returned limit+1 rows -> PARTIAL, said out loud.
+    assert report["truncated"] == ["Point"], report
+    # …and a CAP is not a FAILURE: nothing refused a query here.
+    assert report["failed"] == {}, report
+
+    lines = [json.loads(ln) for ln in
+             ledger.read_text().splitlines() if ln.strip()]
+    stock = {(rec["label"], rec["key"]) for rec in lines
+             if rec.get("event") == read_ledger.EVENT_STOCK}
+    assert stock == {("Point", "p1"), ("Point", "p2"), ("Subject", "s1")}, stock
+    assert all(rec["tenant"] == "t1" for rec in lines
+               if rec.get("event") == read_ledger.EVENT_STOCK)
+
+
+def test_a_ledger_that_REFUSES_stock_is_reported_not_rendered_as_a_small_census(
+        tmp_path, capsys, monkeypatch):
+    """The stock sweep can exhaust the ledger's byte bound and end recording.
+
+    `read_ledger` stops at `TORTOISE_READ_LEDGER_MAX_BYTES`, so `record_stock`
+    returns False and the write is DROPPED. Rendering the enumerated counts under
+    a "recorded" headline makes a refused write look like a smaller population —
+    and, worse, it is the instrument silently disabling itself. The shortfall is
+    therefore a first-class field and a printed warning.
+
+    Mutation this REDs: return `recorded < enumerated` without `shortfall`, or
+    delete the ⚠️ line — the operator then re-reads a short stock as a clean one.
+    """
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text("", encoding="utf-8")  # exists, so only the STOCK fails
+    graph = _StockGraph({"Point": ["p1", "p2"]})
+    client = type("C", (), {"close": lambda self: None})()
+    monkeypatch.setattr(census, "_endpoint", lambda uri: type(
+        "E", (), {"graph_name": "g"})())
+    monkeypatch.setattr(census, "_connection", lambda _ep: (client, graph))
+    from tortoise import read_ledger
+    monkeypatch.setattr(read_ledger, "record_stock", lambda *a, **k: False)
+
+    assert census.main(_stock_argv(ledger)) == 0
+    out = capsys.readouterr().out
+    assert "0 of 2 enumerated" in out, out
+    assert "stock shortfall" in out and "MAX_BYTES" in out, out
+
+
+def test_a_REFUSED_enumeration_is_reported_as_its_own_cause_not_as_the_cap(
+        tmp_path, capsys, monkeypatch):
+    """A query that did not RUN is not a label that hit `--stock-limit`.
+
+    Both findings leave the stock PARTIAL, so folding them into one list looked
+    harmless — but the render then asserted one CAUSE for both and told the
+    operator a `RuntimeError` had hit a 1,000,000-key cap it never came near.
+    The remedy differs: raise the cap, versus fix permissions/the engine.
+
+    Mutation this REDs: append a `label:Exc` string to `truncated` again instead
+    of recording it in `failed` — the ⚠️ line then claims a cap.
+    """
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text("", encoding="utf-8")
+    graph = _StockGraph({"Point": ["p1"]}, raises_for="Object")
+    client = type("C", (), {"close": lambda self: None})()
+    monkeypatch.setattr(census, "_endpoint", lambda uri: type(
+        "E", (), {"graph_name": "g"})())
+    monkeypatch.setattr(census, "_connection", lambda _ep: (client, graph))
+
+    assert census.main(_stock_argv(ledger, "--json")) == 0
+    report = json.loads(capsys.readouterr().out)["stock"]
+    assert report["failed"] == {"Object": "RuntimeError"}, report
+    assert report["truncated"] == [], report
+
+    # The human render names the failure and never the cap for it.
+    assert census.main(_stock_argv(ledger)) == 0
+    out = capsys.readouterr().out
+    assert "stock NOT enumerated: Object (RuntimeError)" in out, out
+    assert "stock truncated" not in out, out
