@@ -64,11 +64,13 @@ Exit codes: 0 = done, or every remaining row was skipped BY DESIGN (a ``"none"``
 row — concluded without choosing, which is complete as it stands) or is OUT OF
 SCOPE (not a decision ``:Event``, which this migration has no opinion on —
 counted and named, never written); 1 = refused, or work left for a caller: an
-unreadable graph, a selection this run TRIED to migrate and could not resolve, an
-empty ``outcome``, a decision with no ``endedAt`` (the date is never invented), a
-record whose ``(endedAt, status)`` has no legal row, or a ``deprecated`` decision
-a selection would make impossible to call off. Every row that sets 1 keeps its
-``outcome``; 2 = usage.
+interpreter below the 3.12 floor (the #5128 guard refuses before any other import
+runs, naming both the floor and the invocation that works), an unreadable graph, a
+selection this run TRIED to migrate and could not resolve, an empty ``outcome``, a
+decision with no ``endedAt`` (the date is never invented), a record whose
+``(endedAt, status)`` has no legal row, or a ``deprecated`` decision a selection
+would make impossible to call off. Every row that sets 1 keeps its ``outcome``;
+2 = usage.
 
 ⚠️ ONE CONCURRENCY RESIDUAL, STATED RATHER THAN HIDDEN. The delete asserts the
 value it erases, so a row whose ``outcome`` moved between the resolution and the
