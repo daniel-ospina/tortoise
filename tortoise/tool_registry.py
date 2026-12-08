@@ -2162,7 +2162,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
             "with us, a decision's options and what it settled — call "
             "graph_overview(section=\"choices\")."
         ),
-        risk="write",
+        # ⛔ `destructive`, not `write`: `operation="retire"` DELETES the operators this
+        # set recorded (`_retire` -> `_delete_operators` -> `sdk._delete_point`) along with
+        # the mitigation history lost on them — the #4122 axis is the caller's PERCEIVED
+        # risk, and "ends these memberships and deletes their couplings" is the
+        # `destructiveHint: true` class the add-only `write` tier exists to exclude. It
+        # shipped `write` in #15540; `test_the_write_set_is_additive_only` is the pin that
+        # caught it. `add` (and `merge`'s add half) stay additive, but a tool carries ONE
+        # tier, so its strongest arm decides it.
+        risk="destructive",
         http_policy=True,
         # Served by the SDK's PRIVATE `_choice_set_write` seam on purpose: the
         # surface freeze counts TOOLS and PUBLIC methods, and the owner approved

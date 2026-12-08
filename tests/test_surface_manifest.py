@@ -5687,10 +5687,22 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # ⛔ #14919: 28 -> 27, the approved target reached. `tortoise_ingest` was the LAST door
     # off the target and it left by the same ARCHIVE mechanism as the two above — but only
     # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
-    # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
-    # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
-    # 28 − 1 = the approved 27.
-    assert live["mcp"] == manifest["counts"]["tools"] == 27
+    # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. Then
+    # #15540 registered the 28th door the owner approved on 2026-12-07 (`tortoise_choices`),
+    # so the approved target is 28 — and this assertion is not where that is decided.
+    #
+    # ⛔ The `== 27` this assertion used to end with is GONE. It was a second copy of the
+    # approved target, so every approved door demanded a hand edit HERE as well as where the
+    # target is declared — and a copy that must be retyped to admit an approved change grades
+    # nothing about the change. What THIS test is for is its own docstring: the two
+    # instruments must measure the SAME surface. Two things it is NOT:
+    #   * `manifest["counts"]` is a FREEZE OF WHAT EXISTS, not the approval — its own header
+    #     says so, and the manifest's OVERRIDES line still names the owner's 27;
+    #   * compliance with the target is `tools/surface-target-check.py`, which reads the
+    #     canonical doc. That check is RED at this head (`live 28 != approved target 27`)
+    #     because the doc's PARSED target has not been re-cut yet — fixed by the open #15554,
+    #     not by a re-pin here.
+    assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
