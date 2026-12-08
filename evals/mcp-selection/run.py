@@ -1,29 +1,19 @@
-"""Score `evals/mcp-selection/cases.py` — see that file's META, and this eval's README.
+"""Score `evals/mcp-selection/cases.py`. See this directory's README for what each
+transport can and cannot conclude — the short version:
 
-Two transports, and the difference between them is the point:
+* `--transport scripted` (default) — BM25 over the shipped descriptions. No model, no
+  cost. A **LOWER BOUND**, not a selection accuracy: it cannot follow a synonym.
+* `--transport pi` — a real model, tool definitions in, tool names out, every call made
+  with `-nt -nc -ns -ne` in a scratch cwd so it sees ONLY the catalogue. The graded
+  number.
 
-* ``--transport scripted`` (default) — a deterministic BM25 ranker over the shipped
-  descriptions. **No model, no cost, runs anywhere.** It answers a narrower question
-  than an agent does: *does the description's own vocabulary reach its tool, more
-  than it reaches a sibling or a foreign tool?* That is a LOWER BOUND — an agent
-  disambiguates wording a bag of words cannot, and this ranker misses synonyms
-  ("save that" is not "create"). It is reproducible and it moves when a description
-  moves, which is what the variant comparison needs; it is NOT a selection accuracy
-  and must not be quoted as one. It is also not a replayed transcript: a replayed
-  transcript measures the recording, and this eval exists to measure the description.
-* ``--transport pi`` — a real model call per batch, tool definitions in, tool names
-  out. **This is the graded number.** Every call runs with no builtin tools, no
-  AGENTS.md, no skills and no extensions (``-nt -nc -ns -ne``) in a scratch cwd, so
-  the model sees ONLY the catalogue — the condition an agent is in when the tool
-  list is loaded and nothing else.
-
-    python3 evals/mcp-selection/run.py                     # fast, no cost
-    python3 evals/mcp-selection/run.py --transport pi      # the graded run
+    python3 evals/mcp-selection/run.py                    # fast, no cost
+    python3 evals/mcp-selection/run.py --transport pi     # graded
+    python3 evals/mcp-selection/run.py --check            # self-checks only
     python3 evals/mcp-selection/run.py --json > r.json
 
-⛔ This adds no tool, no resource and no framework. It reads `TOOL_REGISTRY` (the
-same source `evals/mcp-surface/` drives); its only new artifacts are the labelled
-table and this scorer.
+⛔ Adds no tool, no resource, no framework: it reads `TOOL_REGISTRY` (as
+`evals/mcp-surface/` does) and its only new artifacts are the table and this scorer.
 """
 from __future__ import annotations
 
@@ -54,27 +44,19 @@ def live_descriptions() -> dict[str, str]:
 
 
 # --- the SHORT variant ---------------------------------------------------------
-# The projection rule, as the research settled it: text earns its place in context if
-# omitting it would cause a WRONG TOOL CHOICE or a REFUSED CALL. That keeps the lead
-# paragraph — what the tool is, the dispatch values that select its arm, the sibling
-# pointer — and drops the `⛔` how-to block (routing tables, worked examples, which
-# knobs are refused) plus the declared response shape.
-#
-# ⛔ This is NOT the final wording. Lane E1 owns the authored short descriptions;
-# `--short-file` takes its output as `{tool: description}` and replaces this
-# projection, so the experiment re-runs unchanged when E1 lands.
+# Text earns context if omitting it would cause a WRONG TOOL CHOICE or a REFUSED
+# CALL. Keep the lead paragraph (what the tool is, its dispatch values, its sibling
+# pointer); drop the `⛔` how-to block (routing tables, worked examples, refused knobs)
+# and the declared response shape. Deliberately blunt: a door carrying no manual is
+# unchanged, so the variant moves only where a manual exists — the honest shape of
+# "are the how-to tokens load-bearing for SELECTION".
+# ⛔ NOT the final wording: lane E1 owns the authored short descriptions, and
+# `--short-file` takes its `{tool: description}` output in place of this projection.
 _MANUAL = re.compile(r"\n?\s*⛔")
 _RETURN_SHAPE = re.compile(r"\s*Returns \{[^}]*\}")
 
 
 def shorten(desc: str) -> str:
-    """Project a shipped description down to its selection material.
-
-    Deliberately blunt: it keeps whatever authoring put in the lead, so a door that
-    carries no manual (most of them) is unchanged and the variant moves only for the
-    doors that do. That is the honest shape of the question — "are the how-to tokens
-    load-bearing for SELECTION" — not "is a 400-char cut still usable".
-    """
     head = _MANUAL.split(desc.strip(), maxsplit=1)[0]
     head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".")
     return head.strip()
@@ -103,9 +85,8 @@ def _toks(text: str) -> list[str]:
 def _rank(query: str, catalogue: list[tuple[str, str]]) -> str:
     """BM25 (`k1=1.2`, `b=0.75`) over `name name name + description`.
 
-    The name is repeated because it is part of what a model reads, and discounted by
-    nothing else — a server's own prefix (`tortoise_`) is the one token every tool
-    here shares, so its idf is near zero and it separates nothing.
+    The name is repeated because it is part of what a model reads; a server's own
+    prefix (`tortoise_`) has near-zero idf, so it separates nothing.
     """
     docs = {n: _toks(n.replace("_", " ")) * 3 + _toks(d) for n, d in catalogue}
     avg = sum(len(v) for v in docs.values()) / max(len(docs), 1)
@@ -136,17 +117,17 @@ that make it that tool rather than a neighbour. Answer with JSON only — no pro
 no code fence:
 {{"answers": [{{"i": <request number>, "tool": "<tool name>", "args": {{...}}}}]}}"""
 
+_PI = ["pi", "-p", "--no-session", "-nt", "-nc", "-ns", "-ne",
+       "--system-prompt", "You are a deterministic tool-selection function. JSON only."]
+
 
 def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) -> list[dict]:
-    cat = "\n".join(f"{n} :: {d}" for n, d in catalogue)
-    prompt = _PROMPT.format(catalogue=cat,
+    prompt = _PROMPT.format(catalogue="\n".join(f"{n} :: {d}" for n, d in catalogue),
                             requests="\n".join(f"{i}. {q}" for i, q in enumerate(queries, 1)))
-    base = ["pi", "-p", "--no-session", "-nt", "-nc", "-ns", "-ne", "--model", model,
-            "--system-prompt", "You are a deterministic tool-selection function. JSON only."]
     for attempt in range(2):
-        ask = prompt if attempt == 0 else prompt + "\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
-        out = subprocess.run(base + [ask], capture_output=True, text=True, timeout=900,
-                             cwd=tempfile.mkdtemp(prefix="mcp-selection-")).stdout
+        ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
+        out = subprocess.run(_PI + ["--model", model, ask], capture_output=True, text=True,
+                             timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-")).stdout
         body = out[out.find("{"): out.rfind("}") + 1] if "{" in out else ""
         try:
             return json.loads(body).get("answers", [])
@@ -169,7 +150,7 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
 
 # --- scoring -------------------------------------------------------------------
 def trials(cases: list[dict]) -> list[tuple[dict, str]]:
-    """One trial per WORDING; an `arguable` item is excluded, both answers stated."""
+    """One trial per WORDING; `arguable` items are excluded (both answers stated in the table)."""
     return [(c, q) for c in cases if not c.get("arguable") for q in c["queries"]]
 
 
@@ -187,6 +168,41 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
             misses.append({"query": query, "want": case["tool"], "got": got.get("tool"),
                            "why": case.get("why", "")})
     return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
+
+
+def check() -> list[str]:
+    """Self-checks, run on EVERY invocation — no model, no cost.
+
+    The last one is load-bearing: an instrument that cannot report a miss is not a
+    measurement, so the scorer is driven with an answer that picks a sibling.
+    """
+    bad: list[str] = []
+    live = live_descriptions()
+    items = C.EASY + C.CONFUSABLE
+    stale = sorted({c["tool"] for c in items} - set(live))
+    if stale:
+        bad.append(f"labels name tools that are not live: {stale}")
+    for c in items:
+        if len(c["queries"]) < 2 or len(set(c["queries"])) != len(c["queries"]):
+            bad.append(f"{c['tool']}: needs >=2 distinct wordings")
+        if not c.get("why"):
+            bad.append(f"{c['tool']}: no `why` — nothing states what separates it")
+        if not c.get("arguable") and not c.get("args"):
+            bad.append(f"{c['tool']}: no discriminating arg")
+    names = [n for n, _ in C.DISTRACTORS]
+    if len(names) != 30 or len(set(names)) != 30 or set(names) & set(live):
+        bad.append(f"distractors must be 30 distinct non-Tortoise names, got {len(names)}")
+    if len(C.EASY) < 8 or len(C.CONFUSABLE) < 12:
+        bad.append("both bands must be populated — an empty confusable band makes the headline an easy-set accuracy")
+    conf = trials(C.CONFUSABLE)
+    if score(conf, {i: {"tool": "tortoise_choices"} for i in range(1, len(conf) + 1)})["hits"] >= len(conf):
+        bad.append("the scorer reported every case correct — it cannot fail, so it measures nothing")
+    short = shorten(live.get("tortoise_search_knowledge", ""))
+    if "mode selects which question" not in short or "tortoise_get_entity" not in short:
+        bad.append("shorten() cut selection material (dispatch enum or sibling pointer) — the variant is a ruin")
+    if "DOES NOT ROUTE" in short:
+        bad.append("shorten() kept the how-to block — the variant measures nothing")
+    return bad
 
 
 def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
@@ -209,8 +225,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
                 "easy": score(easy, answers),
-                "confusable": score(conf, {i - len(easy): a for i, a in answers.items()
-                                           if i > len(easy)}),
+                "confusable": score(conf, {i - len(easy): a for i, a in answers.items() if i > len(easy)}),
             }
     return report
 
@@ -232,14 +247,12 @@ def render(report: dict) -> str:
     for b in report["conditions"].values():
         for band in ("easy", "confusable"):
             for m in b[band]["misses"]:
-                k = (m["want"], m["got"], m["query"])
-                if k not in seen:
-                    seen.add(k)
+                if (m["want"], m["got"], m["query"]) not in seen:
+                    seen.add((m["want"], m["got"], m["query"]))
                     misses.append(m)
     if misses:
         out += ["", f"misses ({len(misses)} distinct, deduped across conditions):"]
-        for m in misses[:16]:
-            out.append(f"  want {m['want']:38s} got {str(m['got']):38s} <- {m['query'][:56]}")
+        out += [f"  want {m['want']:38s} got {str(m['got']):38s} <- {m['query'][:56]}" for m in misses[:16]]
     return "\n".join(out)
 
 
@@ -250,7 +263,18 @@ def main() -> int:
     ap.add_argument("--batch", type=int, default=24, help="queries per model call")
     ap.add_argument("--short-file", help="{tool: description} replacing the projection rule")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
     args = ap.parse_args()
+    bad = check()
+    if bad:
+        print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
+        for b in bad:
+            print(f"  - {b}")
+        return 1
+    if args.check:
+        print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
+              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss")
+        return 0
     short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
     report = run(args.transport, args.model, short, args.batch)
     print(json.dumps(report, indent=2) if args.json else render(report))
