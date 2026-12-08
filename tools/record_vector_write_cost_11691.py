@@ -15,9 +15,12 @@ line. This is that line:
   1. ms added per record write (p50 / p95), isolated by three tables that differ
      by exactly one feature each;
   2. index + payload bytes per 1,000 writes, from real size deltas;
-  3. the same at current production volume, in the units
-     ``product/pricing.json`` uses (``postgres_storage``: $0.125/GB-month cost
-     basis / $0.30/GB-month overage; ``write_ops``: $5.00 per 10,000).
+  3. the same at current production volume, priced at the rates ``product/pricing.json``
+     publishes (``postgres_storage``: $0.30/GB-month overage; ``write_ops``: $5.00 per
+     10,000). ⛔ The COST BASIS this overage rate is priced above is NOT in that artifact
+     (`#15536`: internal business material, it lives in the private company repo), so this
+     harness is GIVEN it — see :func:`resolve_cost_basis`, which refuses rather than
+     assuming one.
 
 HOW THE THREE SHAPES ARE BUILT, so a control cannot drift from production:
 ``point`` is created with this tree's record columns and then the MIGRATION'S OWN

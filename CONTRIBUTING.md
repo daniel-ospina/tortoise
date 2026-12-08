@@ -470,7 +470,7 @@ doc↔code pins.
 > |---|---|---|
 > | **Third-party or commercial terms** | a contract, an NDA, a draft of one, an equity grant, licence terms, a revenue-share split, the arbitration body or governing-law forum, a definition of an "excluded field" | private — **even unsigned, even unsent**; the counterparty's terms are theirs to disclose |
 > | **Counterparty identity** | who we are negotiating with, what stage it is at, the diligence list | private |
-> | **Cost basis and margins** | what a unit of the service costs us, the multiple we sell it at, the comparables we anchored a price to, "we are ~3% below market" | private |
+> | **Cost basis and margins** | what a unit of the service costs us, the multiple we sell it at, the comparables we anchored a price to, and where that leaves us relative to the market | private |
 > | **Negotiation drafts and positions** | offer terms, walk-away numbers, a draft we have not sent, the reasoning behind a concession | private |
 > | **Customer data** | an export, a transcript, a name, an address, a token — anything that identifies a customer and did not come with consent to publish | private, regardless of how small |
 > | **Internal pricing math** | a budget rule ("a tier's cost ceiling is 30% of its price"), per-tier COGS, a margin floor, a launch go/no-go gate, a break-even or runway figure | private |
@@ -500,12 +500,15 @@ doc↔code pins.
 > it back is the same disclosure with an extra step.
 >
 > **THE GATE IS THE QUESTION, AND THAT IS DELIBERATE.** This is not machine-enforced, and adding
-> a scanner for it would be the wrong fix: a regex can find `$0.125` and cannot tell a
+> a scanner for it would be the wrong fix: a regex can find a dollar figure and cannot tell a
 > published overage rate from a cost basis, so it would either pass the next real leak or block
 > honest work until someone added an allow-list. What makes the rule findable instead is that
-> every place a figure *would* be re-added now carries a pointer to it — the artifact's
+> the places the **artifact and its loader** are re-entered now carry a pointer — the artifact's
 > `billing.storage._internal_basis`, `tortoise/pricing.storage_dimensions()`'s docstring, and
 > the private repo's own README. Keep those pointers when you touch those files.
+> ⚠️ **Those three are not an exhaustive list, and this section does not claim to be one:** several
+> pre-existing sites still publish these figures (see `#15605`, which measures them). A pointer is
+> a signpost where the figure is *re-added*; it is not a certificate that the repo is clean.
 >
 > ⚠️ **THE RESIDUAL, STATED RATHER THAN IMPLIED.** Deleting a file from this repo does not
 > unpublish it: the content remains in the git history and in any clone. Removing it from the

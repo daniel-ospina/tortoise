@@ -183,8 +183,11 @@ bytes below.
 | team | 200,000 | $0.2445 |
 
 > The per-tier **cost-basis** column that used to sit beside that one is gone with `#15536`: it is
-> per-tier COGS, which `CONTRIBUTING.md` classifies as private. It, and the per-tier cost-basis
-> figures it was computed from, are in the private company repo.
+> per-tier COGS, which `CONTRIBUTING.md` classifies as private. ⚠️ **It is not gone from this
+> DIRECTORY** — `measurement.json` records it, and the per-tier cost-basis figures it was computed
+> from, because that artifact is the run's own input and the pin re-derives its money from them.
+> The cost basis itself is `pricing-cost-basis.md` in the private company repo; the recorded values
+> here are a frozen snapshot of one run, not a live figure to quote.
 
 **The TIME**, in the unit `pricing.json` bills on — `overage_unit: write_ops`,
 $5.00 per 10,000 operations. The index does **not** change the number of write ops

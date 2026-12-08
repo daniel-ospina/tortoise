@@ -158,6 +158,60 @@ class TestTheTwoDimensionsExist:
 
 # ── the two meters' units, and the factor that carries real money ──────────
 
+class TestTheInternalEconomicsStayOut:
+    """⛔ THE ONE ASSERTION THAT MAKES THE `#15536` SPLIT UNDOABLE BY ACCIDENT.
+
+    The owner moved the cost basis, the margin multiple, the comparables anchor
+    and the `unit_trap` derivation out of this PUBLIC artifact, because they are
+    internal business material (see `CONTRIBUTING.md`, "May this be committed to
+    a public repo?"). Removing them without a guard leaves the split silent to
+    undo: nothing reads those keys at runtime, so putting one back is green CI
+    with no reader and no red — the change would survive until a human happened
+    to read the diff.
+
+    ⚠️ This asserts **absence**, which is the only thing a test can assert about
+    a figure the artifact is forbidden to carry: it does not need to know what
+    the value *was*, and it does not restate it. The invariant it protects has no
+    number in it, so it cannot leak one.
+
+    Mutation this REDs: re-adding any of these keys to the artifact or to the E2E
+    fixture that mirrors it — the fixture included on purpose, because a fixture
+    that keeps the figure is the same publication with an extra step.
+    """
+
+    FORBIDDEN = (
+        "cost_basis_usd_per_gb_month",
+        "margin_multiple",
+        "market_anchor",
+        "unit_trap",
+        "falkordb_per_gb",
+    )
+
+    @pytest.mark.parametrize("path", [_CANONICAL, _FIXTURE],
+                             ids=["artifact", "e2e-fixture"])
+    def test_no_internal_economics_key_is_published(self, path):
+        text = path.read_text(encoding="utf-8")
+        found = [key for key in self.FORBIDDEN if f'"{key}"' in text]
+        assert not found, (
+            f"{path.relative_to(_REPO_ROOT)} publishes internal economics: "
+            f"{found}. These belong in the private company repo "
+            "(finance-accounting/model/pricing-cost-basis.md); see "
+            "CONTRIBUTING.md, 'May this be committed to a public repo?' (#15536). "
+            "A figure restated is a figure published.")
+
+    def test_the_pointer_that_replaces_them_is_present(self):
+        """The removal is only safe if it leaves a signpost where the figure
+        would be re-added; an empty space reads as an oversight."""
+        data = json.loads(_CANONICAL.read_text(encoding="utf-8"))
+        note = data["billing"]["storage"].get("_internal_basis", "")
+        assert "15536" in note and "pricing-cost-basis.md" in note, (
+            "billing.storage._internal_basis must say where the internal "
+            "economics went, or the next maintainer restores it "
+            "(#15536)")
+
+
+# ── the two meters' units, and the factor that carries real money ──────────
+
 class TestTheUnitTrap:
     """⛔ THE COST-BASIS CASES THAT USED TO LIVE HERE ARE GONE BY DECISION.
 
