@@ -119,10 +119,12 @@ from pathlib import Path
 #: inherit. This is exactly how the asymmetry this scrub closes was introduced (the SCRATCH sibling
 #: was listed, the PRIMARY was not).
 #: ⚠️ `tortoise/selfhost.py`'s `_OFF_BOX_TARGET_ENVS` is the one set that is copied instead of
-#: imported, and the reason is NOT that it cannot be imported: it imports fine. `selfhost.py` is the
-#: SERVER module, so importing it boots the app — `tortoise/auth` runs at import (and raises there
-#: when a hosted key is set with no `TORTOISE_SECRET_PEPPER`), plus the embedded-FalkorDB and
-#: off-box-backup boot warnings — which is a dependency a credential helper should not drag in. So
+#: imported, and the reason is NOT that importing it is always impossible — it is CONDITIONAL, and
+#: the condition holds on the very box this tool runs on: importing `selfhost.py` boots the app
+#: (`tortoise/auth` runs at import and RAISES there when a hosted key is set with no
+#: `TORTOISE_SECRET_PEPPER` — the fleet-box shape), and where it does import it drags in the embedded
+#: FalkorDB and off-box-backup boot warnings. Either way it is a dependency a credential helper
+#: should not take. So
 #: its five names are copied below with a source-level drift test instead.
 from tortoise.backup_config import _MIRROR_REQUIRED
 
@@ -183,16 +185,28 @@ AMBIENT_GRAPH_NAMES = (
 #: service-role Supabase credential mints and revokes API keys and patches org rows
 #: (`tortoise/supabase_control.py` — `POST api_keys`, `revoke_api_key`, the org `PATCH`/`POST`),
 #: so an inherited one lets a child mint a key for the PRODUCTION org. Imported, not re-typed, for
-#: the same drift reason as the record names. `SUPABASE_ANON_KEY` is deliberately NOT here: it is the
-#: public half (`tortoise/consent_token.py`) that every browser holds, it grants nothing beyond what
-#: the anon client already may do, and scrubbing it would break a child that legitimately loads the
-#: public config while closing nothing.
+#: the same drift reason as the record names. `SUPABASE_ANON_KEY` is deliberately NOT here, and the
+#: reason is NOT that it is safe to leak: it is not, by construct, the thing this scrub exists to
+#: withhold. It grants nothing beyond what the anon client already may do (only Row Level Security
+#: bounds it), so an experiment inheriting one cannot address this tenant's data on its own.
+#: Scrubbing it would close nothing here while breaking a child that legitimately loads the
+#: public config once the URL is restored by a stated choice. ⚠️ Do NOT read the `SUPABASE_URL` scrub
+#: above as a fence around the project, and never as "no URL, no backend": `tortoise/session_auth.py`
+#: resolves `SUPABASE_URL` with a HARDCODED production default and fetches the project's JWKS from it,
+#: so a child with no URL still names this backend through that path (server-side token
+#: verification, not a data path — but the address is not withheld, which is the whole claim the scrub
+#: makes). (⚠️ Do NOT justify the anon key's inclusion by calling it "the public half every browser
+#: holds": that claim is stale in this repo — `tortoise/consent_token.py`
+#: records that `#3524` §9 step 4 deleted the only page that ever embedded it and this app does not
+#: ship it at all.)
 AMBIENT_CONTROL_NAMES: tuple[str, ...] = (*_SERVICE_KEY_ENV, "SUPABASE_URL")
 
 #: ⛔ The OFF-BOX OBJECT STORE is a write destination too, and it is the destructive one:
-#: `prune_record_backups` DELETES whole backup artifacts, and `alert_store.upload` writes into
-#: whatever bucket the ambient credentials open — both from `R2Storage()`, which reads the
-#: environment (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
+#: `prune_record_backups` DELETES whole backup artifacts, and `alert_store._write_json` calls
+#: `storage.upload(...)` into whatever bucket the ambient credentials open (`tortoise/alert_store.py` —
+#: a MODULE-level function there, not a method of `AlertStore`; `R2Storage` is defined in
+#: `tortoise/hosted_backup.py`) — both from `R2Storage()`, which reads the environment
+#: (`tortoise/alert_channel.py`, `tortoise/record_backup.py`). The mirror half is
 #: IMPORTED from the product (`tortoise.backup_config._MIRROR_REQUIRED`), so those four cannot
 #: drift. The primary half is copied with a pointer rather than imported because
 #: `tortoise/selfhost.py` is the SERVER module: importing it boots the app (fastapi, env reads, the

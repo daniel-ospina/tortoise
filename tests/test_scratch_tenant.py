@@ -9,7 +9,7 @@ write handlers — is ALREADY pinned against a real minted key by
 `tests/test_tenancy_spine.py::test_read_only_key_write_denied_everywhere` (points, sessions, dream,
 ingest). It is not re-proved here: one behaviour, one test.
 
-What this file proves is the destination half, in two behaviours:
+What this file proves is the destination half, in four behaviours:
 
 1. **A production credential is not a disposable target.** `run` refuses when the store it would put
    in force carries the same KEY as an ambient credential, when it carries the same TEAM as one, and
@@ -20,6 +20,18 @@ What this file proves is the destination half, in two behaviours:
    `TORTOISE_API_URL`, `mcp_client` reads `TORTOISE_MCP_URL` — they are not interchangeable). The
    assertion is made from a child that changes directory, where the cwd-relative `./.tortoise` stops
    resolving and the global store would otherwise answer.
+3. **The credential is not the only door, so `run` scrubs every backend WRITE DESTINATION.** A child
+   can reach a real graph, a real record store, the audit log, the Supabase control plane (which
+   mints and revokes API keys on an org) and an off-box bucket (`prune_record_backups` DELETES whole
+   backup artifacts) with names that are not credential names at all. The scrub set is asserted both
+   by name and by a source-level pin against the product's own tuple, so a rename in the product
+   reds here rather than leaving a destination inherited.
+4. **A failure BEFORE the mint is a `Refused`, never a traceback.** `mkdtemp` ran outside the mint's
+   `try:` while `main()` catches only `Refused`, so an unwritable or full `TMPDIR` escaped as a raw
+   traceback — breaking the contract every other arm of this module states. (The "leaves nothing
+   behind" half is NOT asserted here and cannot be: `mkdtemp` is what raises, so nothing was ever
+   created — asserting absence at that seam would pass vacuously and prove nothing. The stranded-mint
+   arm below is where keeping-vs-discarding is actually observable.)
 """
 from __future__ import annotations
 
@@ -210,26 +222,41 @@ def test_run_does_not_inherit_an_ambient_graph_destination(clean_env, monkeypatc
 def test_the_off_box_targets_are_derived_from_the_product_and_scrubbed():
     """The primary R2 set is copied, so it is checked against the product's OWN tuple at source.
 
-    ⛔ `tools/scratch_tenant.py` cannot IMPORT it: `tortoise/selfhost.py` is the SERVER module, so
-    importing it boots the app — `tortoise/auth` runs at import (and raises there when a hosted key
-    is set with no `TORTOISE_SECRET_PEPPER`), plus the app's boot warnings — which is exactly the box
-    this tool runs on and a dependency a credential helper should not take. So the drift is closed
-    the other way: read `_OFF_BOX_TARGET_ENVS` out of the
-    product file by AST and require every name in it to be scrubbed. A rename or an addition there
-    reds here instead of leaving a bucket reachable — this tuple is destructive in the wrong hands
+    ⛔ `tools/scratch_tenant.py` must not IMPORT it. The reason is conditional, and the condition
+    holds on the very box this tool runs on: importing `tortoise/selfhost.py` boots the app and
+    `tortoise/auth` runs at import, RAISING when a hosted key is set with no
+    `TORTOISE_SECRET_PEPPER` — plus the app's boot warnings. So a credential helper does not take
+    that dependency. Drift is closed the other way: read `_OFF_BOX_TARGET_ENVS` out of the product
+    file by AST and require every name in it to be scrubbed. A rename or an addition there reds here
+    instead of leaving a bucket reachable — this tuple is destructive in the wrong hands
     (`prune_record_backups` deletes artifacts in whatever bucket the ambient creds open).
 
     ⛔ The path comes from THIS file, not from `_repo_root()`: the fixture pins that to `tmp_path`
     so no test can touch the real checkout, so asking it here would read a directory that has no
     `tortoise/` in it and this pin would silently assert nothing.
+
+    ⛔ The reader accepts BOTH `x = (...)` and `x: tuple[str, ...] = (...)`, and refuses any element
+    that is not a literal. A pin that reads only `ast.Assign` reds on a legitimate type annotation
+    (the style this PR itself uses); one that skips non-literal elements passes on a PARTIAL set,
+    so a `(*_SOME_BASE, "R2_BUCKET")` target would drop its head and still be "fully" scrubbed.
     """
     product_file = pathlib.Path(__file__).resolve().parent.parent / "tortoise" / "selfhost.py"
     product: list[str] = []
     for node in ast.parse(product_file.read_text(encoding="utf-8")).body:
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == "_OFF_BOX_TARGET_ENVS"):
-            product = [e.value for e in node.value.elts if isinstance(e, ast.Constant)]
+        target = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign):
+            target = node.target
+        if not (isinstance(target, ast.Name) and target.id == "_OFF_BOX_TARGET_ENVS"):
+            continue
+        elements = list(node.value.elts)
+        non_literal = [e for e in elements if not isinstance(e, ast.Constant)]
+        assert not non_literal, (
+            "`_OFF_BOX_TARGET_ENVS` carries elements this pin cannot read "
+            f"({[type(e).__name__ for e in non_literal]}), so reading it here would assert on a "
+            "PARTIAL set of off-box targets — resolve the name at source, or teach this reader it")
+        product = [e.value for e in elements]
     assert product, (
         "could not read `_OFF_BOX_TARGET_ENVS` from the product — this pin would assert nothing")
     missing = sorted(set(product) - set(scratch_tenant.AMBIENT_NAMES))
@@ -241,7 +268,10 @@ def test_an_unwritable_temp_directory_is_a_refusal_not_a_traceback(clean_env, mo
 
     A full or unwritable `TMPDIR` therefore escaped as a raw traceback — the class this file closes
     for `read_store` (`RecursionError`), `_unlink_store` (`OSError`) and a NUL-bearing key
-    (`ValueError`). Nothing has been minted when this fails, so the refusal must KEEP nothing.
+    (`ValueError`). Nothing has been minted when this fails, so there is nothing for the refusal to
+    keep — and the assertions below therefore stop at the ERROR SURFACE, since an absence check at
+    this seam would pass vacuously (`mkdtemp` is what raises). Where keeping-vs-discarding is
+    observable is the stranded-mint arm below.
     """
     def explode(*_args, **_kwargs):
         raise PermissionError("TMPDIR is not writable or full (ENOSPC)")
