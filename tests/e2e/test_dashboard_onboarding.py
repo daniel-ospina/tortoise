@@ -86,7 +86,7 @@ def _local_preview_servers() -> None:
 # #2698: ChatGPT is key-less OAuth — deliberately NOT a wizard harness choice.
 # #2912: level 1 = the harness family, level 2 = the surface (only Claude and
 # Codex have one).
-WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "ChatGPT"]
+WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "Hermes", "ChatGPT"]
 WIZARD_CLAUDE_SURFACES = ["Claude Code", "Claude Desktop", "Claude Web"]
 WIZARD_CODEX_SURFACES = ["Codex CLI", "Codex Desktop"]
 
@@ -680,9 +680,10 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     _walk_to_connect(page)
     # #2865: the chooser is no longer owner/admin-only — a member reaches every
     # harness family (the OAuth leaves need no mint). #9660 added the ChatGPT
-    # family, so this is FIVE; the count is asserted against the rendered row
-    # rather than derived, so a family disappearing is a failure here.
-    assert page.locator(".harness-family").count() == 5, \
+    # family and #15545 the Hermes one, so this is SIX; the count is asserted
+    # against the rendered row rather than derived, so a family disappearing is
+    # a failure here.
+    assert page.locator(".harness-family").count() == 6, \
         "members must reach the harness chooser (#2865 removed the role gate)"
     # #2912 (test-review P2): the member LEDE, measured rather than inferred.
     # The default Claude Code leaf is KEYED, so the member paste lede stays.
@@ -1753,8 +1754,8 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     _walk_to_connect(page)
 
     # (a) The chooser itself is reachable for a member — the #2865 gate change.
-    # Five families since #9660 added ChatGPT.
-    expect(page.locator(".harness-family")).to_have_count(5, timeout=10_000)
+    # Six families since #9660 added ChatGPT and #15545 added Hermes.
+    expect(page.locator(".harness-family")).to_have_count(6, timeout=10_000)
     expect(page.get_by_role("button", name="Claude", exact=True)).to_be_visible(timeout=5_000)
 
     # Level 1 → level 2: Claude is already the active family; pick the surface.

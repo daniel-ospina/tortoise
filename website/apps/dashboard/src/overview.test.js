@@ -1047,7 +1047,7 @@ test('#2361 vocab anchor: LIVE surfaces (main.jsx) do not drift back to "point"'
   assert.deepEqual(promptsScan.replace(MACHINE_TYPE_POINT, ' ')
     .match(/\bpoints?\b/gi) ?? [], [],
     'new "point" vocabulary in wizardPrompts.js — the live wizard copy')
-  const rendered = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt']
+  const rendered = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt', 'hermes']
     .flatMap((h) => [1, 2].map((s) => wizardPromptText(h, s, 'tk_test', 'included')))
   assert.ok(rendered.some((p) => p.includes('tortoise_create_point')),
     'precondition: a rendered prompt carries the create_point instruction')

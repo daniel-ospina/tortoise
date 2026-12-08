@@ -850,6 +850,16 @@ PI_VOLUNTEER_EXTENSION_NAME = "tortoise-volunteer.ts"
 OPENCLAW_PLUGIN_DIRNAME = "tortoise"
 OPENCLAW_ENTRY_NAME = "index.mjs"
 
+#: The Hermes seam (#15545 stage 2): a plugin DIRECTORY, like OpenClaw's —
+#: ``<hermes home>/plugins/tortoise-volunteer/`` holding ``plugin.yaml`` and
+#: ``__init__.py``. Declared HERE for the same reason as the OpenClaw pair: the
+#: version contract's detector must inspect exactly the file the installer
+#: writes, so writer and reader read one declaration (#4680). The directory
+#: name is also the manifest ``name``, which is what `hermes plugins enable`
+#: takes.
+HERMES_PLUGIN_DIRNAME = "tortoise-volunteer"
+HERMES_ENTRY_NAME = "__init__.py"
+
 
 @dataclass(frozen=True)
 class ArtifactContract:
@@ -1007,6 +1017,32 @@ def _openclaw_artifact_contract() -> ArtifactContract:
         root_relpath=(Path(".openclaw") / "extensions"
                       / OPENCLAW_PLUGIN_DIRNAME),
         root_env="OPENCLAW_STATE_DIR",
+    )
+
+
+def _hermes_artifact_contract() -> ArtifactContract:
+    """Hermes' seam — the native Python plugin at
+    ``~/.hermes/plugins/tortoise-volunteer/`` (#15545 stage 2).
+
+    ``install_name`` is the plugin's ``__init__.py`` — the module Hermes
+    imports when it loads ``plugin.yaml`` — so the contract grades the file
+    whose behaviour actually runs, and ``source.name == install_name`` holds
+    (the registry pins that relation; a plugin whose entry file were renamed
+    would silently drop out of the version contract).
+
+    ``root_relpath`` ends at the PLUGIN DIRECTORY, exactly as OpenClaw's does.
+    ``HERMES_HOME`` relocates the whole state tree (config, ``state.db``, the
+    ``plugins`` directory), so the contract declares it as ``root_env`` and the
+    FIRST component of the relpath is the state directory the variable
+    replaces.
+    """
+    return ArtifactContract(
+        harness="hermes",
+        source=(Path(__file__).resolve().parent / "hermes-plugin"
+                / HERMES_ENTRY_NAME),
+        install_name=HERMES_ENTRY_NAME,
+        root_relpath=(Path(".hermes") / "plugins" / HERMES_PLUGIN_DIRNAME),
+        root_env="HERMES_HOME",
     )
 
 
@@ -1179,6 +1215,9 @@ def artifact_install_scope(harness: str, home: Path) -> Path:
 ARTIFACT_CONTRACTS: dict[str, ArtifactContract] = {
     "pi": _pi_artifact_contract(),
     "openclaw": _openclaw_artifact_contract(),
+    # #15545 stage 2: the Hermes plugin — a directory artifact whose entry file
+    # is the module Hermes loads.
+    "hermes": _hermes_artifact_contract(),
 }
 
 

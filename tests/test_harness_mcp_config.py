@@ -2715,9 +2715,18 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     assert "Object.freeze({ id: 'chatgpt', name: 'ChatGPT', surfaces: Object.freeze([]) })" in harnesses, (
         "the ChatGPT family must be in HARNESS_FAMILIES — without it the connect "
         "step has no ChatGPT option and the flow dead-ends in the docs page")
-    assert "HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt']" in (
-        root / "website" / "apps" / "dashboard" / "scripts" / "gen-wizard-prompts-snapshot.mjs"
-    ).read_text(encoding="utf-8"), (
+    # ⛔ Assert the LIST MEMBERSHIP, not the whole literal: this pins the fact
+    # the ruling needs (the generator covers chatgpt, so its prompts can change
+    # with no pinned diff and no failing test — #4880) without pinning the list's
+    # exact contents, which reds on every legitimate family addition (#15545 and
+    # #9660 both had to extend it, and a literal here is a second, worse copy of
+    # the design the repo's test rule forbids).
+    generator = (root / "website" / "apps" / "dashboard" / "scripts"
+                 / "gen-wizard-prompts-snapshot.mjs").read_text(encoding="utf-8")
+    gen_list = re.search(r"^const HARNESSES = \[([^\]]*)\]", generator, re.M)
+    assert gen_list, "the snapshot generator's HARNESSES list vanished"
+    gen_harnesses = re.findall(r"'([\w-]+)'", gen_list.group(1))
+    assert "chatgpt" in gen_harnesses, (
         "the snapshot generator must cover chatgpt, or its prompts can change "
         "with no pinned diff and no failing test (#4880)")
 
@@ -2995,7 +3004,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
         ("wizard step", step_line(harnesses, "confirm Connect Tortoise in the dialog")),
         ("docs row", span(docs, "chatgpt.com/settings/plugins-settings", "</li>")),
         ("served document",
-         span(skill, "#1701 — ChatGPT is a 7th harness",
+         span(skill, "#1701 — ChatGPT is an 8th harness",
               "installing the three reusable skills")),
     ]
     for label, block in blocks:
