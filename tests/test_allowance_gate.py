@@ -774,6 +774,12 @@ def test_a_resolver_fault_at_the_rest_seam_is_the_documented_500(monkeypatch):
     detail = str(exc.value.detail)
     assert detail.startswith("Quota check failed:"), detail
     assert "allowances could not be resolved" in detail, detail
+    # ⛔ And the resolver's OWN text must not ride the body either (#15356).
+    # The seeded fault text is the sentinel, so a re-interpolated `({e})` — the
+    # round-9 shape — reds THIS line, while the curated phrase asserted above is
+    # a PREFIX of the leaked form and therefore cannot (review round 10 P2:
+    # adding the interpolation back left the whole regression set green).
+    assert "control plane unreachable" not in detail, detail
 
 
 def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
@@ -808,6 +814,15 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
     detail = str(exc.value.detail)
     assert detail.startswith("Quota check failed:"), detail
     assert "allowance gate could not be loaded" in detail, detail
+    # ⛔ And the fault's OWN text must not ride the body (#15356). The import
+    # fault here is the real machinery's: `None` in `sys.modules` makes the
+    # import raise `ImportError("import of tortoise.allowance_gate halted…")`.
+    # Only the curated remedy belongs in the body — an import-time OSError /
+    # SyntaxError carries an absolute server path instead, and a re-interpolated
+    # `({type(e).__name__}: {e})` reds THIS line (the phrase asserted above is a
+    # PREFIX of the leaked form, so it cannot).
+    assert "sys.modules" not in detail, detail
+    assert "halted" not in detail, detail
     # #686: and it must ALERT. The sibling `quota.enforce_org_limit` logs this
     # same fault at ERROR; the REST seam refused without logging anything while
     # the handler below it assumed "quota already logged the refusal" — true on
@@ -817,6 +832,51 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
               if r.levelno == logging.ERROR]
     assert any("allowance gate unavailable (fail-closed)" in m for m in errors), \
         errors
+
+    # The SIBLING site, same fault: `quota.enforce_org_limit` wraps its OWN
+    # import in the same documented refusal, with a whole other message that can
+    # be re-interpolated on its own — the MCP/quota lane reaches that one, not
+    # the REST seam asserted above (review round 10 P2: `({type(exc).__name__}:
+    # {exc})` back in it left 107 + 10 tests green).
+    with pytest.raises(QuotaCheckError) as quota_exc:
+        enforce_org_limit(_limits(), "sessions")
+    quota_detail = str(quota_exc.value)
+    assert "allowance gate is unavailable" in quota_detail, quota_detail
+    assert "sys.modules" not in quota_detail, quota_detail
+    assert "halted" not in quota_detail, quota_detail
+
+    # The THIRD site of the same seam, and the one no arm reached before the
+    # #15559 review round: `mcp_server._carry_allowances` — the MCP write lane's
+    # OWN import guard, whose text rides `_safe`'s
+    # `{"error": str(e), "code": ERR_QUOTA_SERVER}` payload straight back to the
+    # calling agent (the REST lane above is a different copy, with a different
+    # message, so re-interpolating one never reddened the other).
+    from tortoise.mcp_server import _carry_allowances
+
+    with pytest.raises(QuotaCheckError) as mcp_exc:
+        _carry_allowances(_limits(), "points")
+    mcp_detail = str(mcp_exc.value)
+    assert "allowance gate is unavailable" in mcp_detail, mcp_detail
+    assert "sys.modules" not in mcp_detail, mcp_detail
+    assert "halted" not in mcp_detail, mcp_detail
+
+    # The FOURTH body of the same seam (#15559 review cycle 2): the CAPTURE
+    # bridge, which returns the import fault as the tool's own `error` instead
+    # of raising, so it is not behind `_safe`'s scrubbing at all. Same sentinel,
+    # same three assertions — the shape is what has to hold, not the wording.
+    from tortoise.mcp_server import _carry_capture_allowance_keys
+
+    org: dict = {}
+    refusal = _carry_capture_allowance_keys(org, _limits(), "team_x")
+    assert refusal is not None, (
+        "an unimportable allowance gate must REFUSE the capture, never serve a "
+        "capture whose ruled-dimension keys were dropped (a dropped key reads "
+        "as UNLIMITED to the gate)")
+    assert refusal["status"] == 500, refusal
+    capture_detail = refusal["error"]
+    assert "allowance gate unavailable" in capture_detail, capture_detail
+    assert "sys.modules" not in capture_detail, capture_detail
+    assert "halted" not in capture_detail, capture_detail
 
 
 # ── #9567 review round 12 — the CARRY's LANE, and two records that lied ───

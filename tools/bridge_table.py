@@ -92,18 +92,11 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
-    # #15195 — the CHOICE-SET target (owner ruling 2026-12-07, recorded in
-    # `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07": "the target grows
-    # 27 -> 28", approval 1 of 2). It is a TARGET of its own rather than an arm of an
-    # existing one: `tortoise_link_entities` now REFUSES `hasMember` (a bare membership
-    # edge carries no set record, so it prices nothing and never appears in `browse`)
-    # and `tortoise_write_question` keeps its IMPL-support meaning, so membership has
-    # exactly one writer and that writer is this door.
-    #
-    # The NAME is the door minus its `tortoise_` prefix, which is the convention every
-    # self-destination row below follows (`tortoise_graph_overview` -> `graph_overview`).
-    # Approval 2 of that ruling is a SECTION VALUE on an existing door
-    # (`graph_overview(section="choices")`) — it adds no target, so it is not listed.
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
+    # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
+    # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
+    # #4282 shape (one door per question), not an arm of `link_entities`: that
+    # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
     "choices",
 ]
 
@@ -136,6 +129,10 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
+    # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
+    # and its destination is its own target name.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
@@ -297,12 +294,6 @@ DESTINATION = {
     # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
-    # #15195 — the choice-set door is a TARGET, so its destination is its own name
-    # (same contract as the #4282 Phase 2 containers above). Not `link_entities`:
-    # that door refuses `hasMember` now, and this one is the replacement writer, not
-    # an arm of it. Not `write_question`: that records IMPL support, this records the
-    # pick-one belief.
-    "tortoise_choices": "choices",
 }
 
 # Namespaces whose suffix must be a real method name. `tenancy:` = the tenancy block
@@ -317,14 +308,11 @@ NAMESPACES = ("tenancy:", "sdk:")
 # call, and that is what must exist for the target to be implementable.
 MCP_BACKING = {
     "graph_set_recording": "update_memory_graph",
-    # #15195: the choice-set door is served by the SDK's PRIVATE `_choice_set_write`
-    # seam on purpose — the owner approved the TOOL (target 27 -> 28), not a 40th
-    # public method, and `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07"
-    # states exactly that ("the door is served by the SDK's private `_choice_set_write`
-    # seam, so no 40th public method is minted"). Without this row the target resolves
-    # by its own name, finds no public `choices` def, and is reported as an
-    # unimplemented C1 blocker — editing that finding into the artifact instead of
-    # recording the truth here.
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam ON PURPOSE — the freeze counts TOOLS and
+    # PUBLIC methods, and the owner approved the tool, not a 40th public method.
+    # Without this row C1 would report `choices` as "no `def` on TortoiseSDK", i.e.
+    # it would demand the very public method the approval withholds.
     "choices": "_choice_set_write",
 }
 

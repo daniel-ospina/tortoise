@@ -367,21 +367,21 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   assert.ok(mountCode.includes('Connect GitHub to bring issues and repo docs into your Organization as memory sources.'), 'GitHub home copy')
   assert.ok(mountCode.includes('Issues and docs index to this Organization'), 'GitHub connected copy')
   assert.ok(mountCode.includes('filed to this Organization as memory'), 'capture home copy')
-  // #3428/#2937 (lane B3): the done step's copy is DERIVED from the
-  // server-observed connection — the owner-approved success screen when a
-  // connection was observed, an honest not-observed body otherwise.
-  // The old single sentence ("Your agent is connected — it files your
-  // decisions and findings…") is gone: it was the claim the deleted human
-  // writer used to manufacture from a click.
-  assert.ok(mountCode.includes("You can ask your agent to query it, use it to make decisions, and embed it in your workflows."), 'wizard done copy (connected screen)')
-  // review cycle 5 (item 6): the not-connected body states only the MISSING
-  // OBSERVATION (a captured session can already have written points to the
-  // graph while `harness-connected` is absent), never the graph fact.
-  // #14907 slimmed that body to one line and added the way back; the words
-  // "Tortoise ORG-name" rule this sweep enforces is unchanged.
-  assert.ok(mountCode.includes("We haven't seen {doneHarnessName} call Tortoise yet"), 'wizard done copy (not-connected screen)')
-  assert.ok(mountCode.includes('← Go back to the setup steps'), 'wizard done copy offers the way back to the harness step')
-  assert.ok(mountCode.includes('Settings → Setup guide'), 'wizard done copy points at Settings')
+  // ⛔ #14907 WAVE 3 (DECISION 12): the last page is a SUCCESS SCREEN — its
+  // connection-reporting bodies (the connected capture sentence and the
+  // "We haven't seen …" not-connected body) are DELETED, together with the way
+  // back and the Settings pointer. What this sweep still has to check is that the
+  // page's remaining copy names no "workspace", so the assertion follows the copy
+  // that replaced them: the ONE line and the prompt it hands over.
+  // the one line is the step's `sub` (the header lede) and lives in wizardFlow.js,
+  // which this module reads as the copy's source of truth rather than expecting it
+  // inline in main.jsx.
+  assert.ok(readFileSync(join(__dirname, 'wizardFlow.js'), 'utf8').includes('Try giving this prompt to your agent'),
+    'wizard done copy (the success screen\'s one line)')
+  assert.ok(mountCode.includes('text={DECIDE_PROMPT}'), 'wizard done copy (the prompt block)')
+  assert.ok(mountCode.includes('label={COPY_PROMPT_LABEL}'), 'wizard done copy (the one control)')
+  assert.ok(!mountCode.includes("We haven't seen {doneHarnessName} call Tortoise yet"),
+    'the connection report is gone from this page — it lives on the harness step now')
   // #4637: this assertion is the DE2E-2 COPY sweep (vocabulary on the touched
   // surfaces), not the wiring pin — the literal moved into the note module when
   // the shared lead-ins were extracted, and `onboardingEmptyStateKeyNote.test.js`

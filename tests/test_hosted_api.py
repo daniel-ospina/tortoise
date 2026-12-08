@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -4363,7 +4365,12 @@ class TestSessionList:
         # here" from a claim into a fact — a column ADDED to either handler
         # (the likely drift direction) reddens these lines.
         assert set(read) == set(detail) == set(SESSION_READ_FIELDS) | {
-            "actor_display", "turn_points", "extracted_points", "source"}
+            "actor_display", "turn_points", "extracted_points", "source",
+            # #15541: the capture diagnostic is DETAIL-only — served by the
+            # hosted by-id handler AND by the SDK read that mirrors it, and
+            # deliberately NOT by the list (`served`, asserted without it on the
+            # next line). It is in this union because both detail doors carry it.
+            "capture_diagnostics"}
         assert set(served) == set(SESSION_READ_FIELDS) | {"actor_display"}
         for field in SESSION_READ_FIELDS:
             # #3555: `extracted` is compared on ALL THREE surfaces now. It was
@@ -6419,6 +6426,159 @@ class TestBackupEndpoints:
         r = pro_client.get("/backups")
         assert r.status_code == 200
         assert len(r.json()["backups"]) == 1
+
+    def test_backup_failure_does_not_echo_the_exception_text(
+            self, pro_client, monkeypatch, caplog):
+        """#15356 — a foreign exception's own message never reaches the customer.
+
+        The backup seam wraps boto/S3/R2 failures, whose text can carry the
+        bucket, the storage key and the host. The route must answer with a
+        generic message plus a quotable reference, and the full text must go to
+        the server log under the SAME reference — otherwise the customer either
+        sees the storage layout or gets a dead end they cannot report.
+
+        Mutation this REDs: restore ``detail=f"Backup failed: {e}"`` (or drop
+        the ref from either half) and the leaked-markers / reference assertions
+        fail.
+        """
+        from tortoise import hosted_api as _ha
+
+        # The shape the seam ACTUALLY produces: `R2Storage` raises
+        # `StorageUnavailable` (its FOREIGN-fault type) with the object key
+        # inside the message. Injecting an OSError would exercise an arm a
+        # storage failure never reaches (review round 2 on #15356).
+        from tortoise.hosted_backup import StorageUnavailable
+
+        leaked = ("R2 upload failed for backups/team-001/20260101T000000Z_aaaa"
+                  "/dump.enc: An error occurred (AccessDenied) when calling "
+                  "the PutObject operation: s3://acme-prod-backups, "
+                  "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE")
+
+        def _storage_fault(*_args, **_kwargs):
+            raise StorageUnavailable(leaked)
+
+        monkeypatch.setattr(_ha, "create_backup", _storage_fault)
+        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
+            r = pro_client.post("/backups")
+        assert r.status_code == 503, r.text
+        detail = r.json()["detail"]
+        for marker in ("acme-prod-backups", "s3://", "AKIAIOSFODNN7EXAMPLE"):
+            assert marker not in detail, detail
+        ref = re.search(r"err_[0-9a-f]{12}", detail)
+        assert ref is not None, detail
+        # The operator half: the SAME reference beside the full text, so the
+        # customer can quote the id and support can find the cause.
+        logged = [rec.getMessage() for rec in caplog.records
+                  if rec.name == "tortoise.hosted_api"]
+        assert any(ref.group(0) in line and "AKIAIOSFODNN7EXAMPLE" in line
+                   for line in logged), logged
+
+        # The OTHER half of the same split (review P1): a CURATED `RuntimeError`
+        # — a missing `R2_*` config — is the operator's only remedy. It must be
+        # RELAYED, not genericised, or a self-hoster is told nothing actionable.
+        def _config_fault(*_args, **_kwargs):
+            raise RuntimeError(
+                "R2 not configured — set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID")
+
+        monkeypatch.setattr(_ha, "create_backup", _config_fault)
+        r = pro_client.post("/backups")
+        assert r.status_code == 503, r.text
+        assert "R2_ACCOUNT_ID" in r.json()["detail"], r.text
+        assert "err_" not in r.json()["detail"], r.text
+
+        # The THIRD population (review round 6 P1): `create_backup` raises
+        # `BackupVerificationError` — a plain `RuntimeError`, from
+        # `backup_ledger` — whose coverage text names the OBJECT KEYS it failed
+        # on. A relay arm that merely trusted "RuntimeError from our own layer
+        # is curated" echoed `backups/<org>/<graph>/…/dump.enc` straight back to
+        # the tenant, so the ledger fault gets its own arm and this row pins it.
+        from tortoise.backup_ledger import BackupVerificationError
+
+        def _ledger_fault(*_args, **_kwargs):
+            raise BackupVerificationError(
+                "backup team-001/default/20260101T000000Z_aaaa: destination "
+                "contradicts the ledger — coverage=failed; "
+                "objects=backups/team-001/default/20260101T000000Z_aaaa/dump.enc"
+                ":unreadable, backups/team-001/default/20260101T000000Z_aaaa/"
+                "ledger.json:unreadable. Uploaded objects rolled back.")
+
+        monkeypatch.setattr(_ha, "create_backup", _ledger_fault)
+        r = pro_client.post("/backups")
+        assert r.status_code == 503, r.text
+        ledger_detail = r.json()["detail"]
+        assert "backups/team-001" not in ledger_detail, ledger_detail
+        assert "dump.enc" not in ledger_detail, ledger_detail
+        assert re.search(r"err_[0-9a-f]{12}", ledger_detail), ledger_detail
+
+        # The LIST arm, which is a separate `except StorageUnavailable` on a
+        # separate route (review round 7 P2 — the only leg with no pin): a
+        # prefix echo there would restore the leak on `GET /backups` while every
+        # other row stayed green.
+        def _list_fault(*_args, **_kwargs):
+            raise StorageUnavailable(
+                "R2 list failed for backups/team-001/: An error occurred "
+                "(AccessDenied): s3://acme-prod-backups")
+
+        monkeypatch.setattr(_ha, "list_backups", _list_fault)
+        r = pro_client.get("/backups")
+        assert r.status_code == 503, r.text
+        list_detail = r.json()["detail"]
+        for marker in ("backups/team-001", "s3://", "acme-prod-backups"):
+            assert marker not in list_detail, list_detail
+        assert re.search(r"err_[0-9a-f]{12}", list_detail), list_detail
+
+        # The RESTORE arm — the third `except StorageUnavailable`, on a third
+        # route (review round 10 P2: reverting it to `detail=f"Restore failed:
+        # {e}"` left every suite green, so this arm's leak was unpinned while
+        # the create/list rows stayed red-catchable). `restore_backup` is the
+        # seam `R2Storage.download` raises through, and its message carries the
+        # object key and the bucket.
+        def _restore_fault(*_args, **_kwargs):
+            raise StorageUnavailable(
+                "R2 download failed for backups/team-001/default/"
+                "20260101T000000Z_aaaa/dump.enc: An error occurred "
+                "(AccessDenied): s3://acme-prod-backups")
+
+        monkeypatch.setattr(_ha, "restore_backup", _restore_fault)
+        r = pro_client.post(
+            "/backups/restore",
+            json={"backup_key": f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+                  "confirm": True},
+        )
+        assert r.status_code == 503, r.text
+        restore_detail = r.json()["detail"]
+        for marker in ("backups/team-001", "dump.enc", "s3://",
+                       "acme-prod-backups", "AccessDenied"):
+            assert marker not in restore_detail, restore_detail
+        assert re.search(r"err_[0-9a-f]{12}", restore_detail), restore_detail
+
+        # The same class, the other shape: a REJECTED INPUT VALUE. The public
+        # registration route answered `detail=str(ValidationError)`, which
+        # pydantic v2 renders WITH the submitted value — on that route, the
+        # password itself. (The route needs no auth, so this class's client
+        # serves it; the response still names the fields it rejected.)
+        r = pro_client.post("/v1/register",
+                            json={"email": "not-an-email",
+                                  "password": "hunter2"})
+        assert r.status_code == 422, r.text
+        for marker in ("hunter2", "not-an-email"):
+            assert marker not in r.text, r.text
+        # Assert the rejected FIELDS are named, and ONLY them — the outcome the
+        # caller needs — without pinning the sentence or their order: an
+        # exact-wording/ordering pin reddens on any legitimate rewording with no
+        # behaviour change (the re-pin treadmill the test doctrine names).
+        # ⛔ Not `"email" in message`: the static tail ALWAYS says "email must be
+        # … and password must be …", so that assertion cannot red (review round 7
+        # — it had exactly this flaw).
+        # ⛔ Nor a regex over the sentence (`r"not valid \((.*)\)"`) — that version
+        # of this assertion WAS the treadmill: it pinned the prose's exact phrase,
+        # its parentheses and its `", "` separator, so `"invalid fields: …"`
+        # reddened with the caller learning exactly the same thing (#15356 review).
+        # The field list is served STRUCTURED in `detail["fields"]`, so the sentence
+        # is free to be rewritten while this still pins the outcome.
+        reg_detail = r.json()["detail"]
+        assert reg_detail["error_code"] == "INVALID_REGISTER_BODY", reg_detail
+        assert set(reg_detail["fields"]) == {"email", "password"}, reg_detail
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""
@@ -15389,3 +15549,59 @@ class TestBoundedEventCursorBoundaries:
             "/v1/events", params={"limit": 2, "types": "PointAdded", "after": drained["next_cursor"]}).json()
         assert again["events"] == []
         assert again["next_cursor"] == drained["next_cursor"]
+
+
+def test_onboarding_registry_lane_classifies_control_plane_faults(monkeypatch):
+    """The registry lane's broad ``except`` must CLASSIFY, not blanket-genericise.
+
+    #15356 genericised this whole arm, and the population there is not one
+    thing. A DUPLICATE NAME is a reason the user can act on: the Supabase lane
+    of the same function answers it with a dedicated 409 ("HTTP 409" arm), and
+    the sibling registry route keeps the same dedicated arm — without this the
+    onboarding wizard shows "Team create failed (err_…)" for a collision it
+    could name outright. Every OTHER ``ControlPlaneError`` from ``_org_create``
+    reports a registry fault the user cannot act on, so it must stay on the
+    genericising path: a 400 whose only handle is the ``err_`` reference, with
+    the fault's own text kept server-side.
+
+    Both halves are asserted here because both are live: with only the
+    duplicate half pinned, dropping the ``"already exists"`` clause (promoting
+    every control-plane fault to a confidently-wrong 409) reds nothing.
+    """
+    import asyncio
+
+    import tortoise.hosted_api as ha_mod
+    from tortoise.exceptions import ControlPlaneError
+
+    def _lane_raises(exc):
+        class _Sdk:
+            def _org_create(self, *_a, **_kw):
+                raise exc
+
+        # `_get_onboarding_state` reads through the SAME `_make_sdk`, so it must
+        # be stubbed too or the fake SDK is what the state query gets.
+        monkeypatch.setattr(ha_mod, "_get_onboarding_state", lambda _oid: {})
+        monkeypatch.setattr(ha_mod, "_make_sdk", lambda **_kw: _Sdk())
+        org = {"org_id": "org-1", "created_by": "user-1",
+               "session_user_id": "user-1"}
+        with pytest.raises(ha_mod.HTTPException) as excinfo:
+            asyncio.run(
+                ha_mod._create_onboarding_org_lane(org, "Duplicado", "user-1"))
+        return excinfo.value
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: False)
+
+    duplicate = _lane_raises(
+        ControlPlaneError("Team 'Duplicado' already exists"))
+    assert duplicate.status_code == 409, duplicate
+    assert "already exists" in str(duplicate.detail).lower(), duplicate.detail
+
+    # The other half: a control-plane fault that is NOT a name collision must
+    # not be answered with a confidently-wrong 409, and its text must not ride
+    # the body (this one is transport-shaped, the exact class #15356 removes).
+    fault = _lane_raises(ControlPlaneError(
+        "postgresql://cp-db:5432/control_plane relation \"teams\" does not exist"))
+    assert fault.status_code == 400, fault
+    assert "err_" in str(fault.detail), fault.detail
+    assert "cp-db" not in str(fault.detail), fault.detail

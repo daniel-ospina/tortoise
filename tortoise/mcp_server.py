@@ -3898,10 +3898,10 @@ def _carry_allowances(limits: dict | None, resource: str) -> dict | None:
     except Exception as e:  # mapped below, never an unmapped 500
         logging.getLogger("tortoise.allowance_gate").error(
             "allowance gate unavailable on the MCP write lane (fail-closed): "
-            "resource=%s error=%r", resource, e)
+            "resource=%s error=%r", resource, e, exc_info=True)
         raise QuotaCheckError(
             f"the allowance gate is unavailable on the MCP {resource!r} lane "
-            f"({type(e).__name__}: {e})") from e
+            "- refusing rather than checking a limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         # No declared dimension gates this resource (api_keys/users/graphs), so
         # there is nothing to fill and no control-plane read to pay.
@@ -9409,7 +9409,14 @@ def tortoise_mine_conversations(transcript: str | None = None,
         api = EventAPI(log, initiated_by="extractor", agent_id="mcp",
                        projection=sdk._get_proj())
     except Exception as exc:
-        return _SafeError({"error": f"mine setup failed: {exc}"})
+        # This `try` builds a `tempfile.mkdtemp()` path and opens an `EventLog`,
+        # so an `OSError` here stringifies with an absolute server path.
+        # `_scrub_error` removes hosts, NOT paths — so the fault is logged with
+        # its traceback and the caller gets the curated refusal (#15356).
+        _log.error("mine setup failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "mine setup failed - the miner could not be initialised; "
+                     "the cause is in the server log"})
     return _safe(mine_conversation, transcript, source_id, api,
                  extract_entities=extract_entities,
                  content_dedup=content_dedup,
@@ -9787,7 +9794,14 @@ def tortoise_onboarding_seed(org_name: str | None = None,
         return _SafeError(_detail_envelope(
             getattr(exc, "status_code", 500), exc.detail))
     except Exception as exc:  # pragma: no cover - defensive
-        return _SafeError({"error": f"seed failed: {exc}"})
+        # Not surface-reachable today (see the note above), converted anyway:
+        # leaving one raw `str()` beside the renderer is how a re-registration
+        # reintroduces the defect (#15356). `_scrub_error` removes hosts, not
+        # paths, so the curated refusal is what the caller gets.
+        _log.error("seed failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "seed failed - the seed could not be applied; the "
+                     "cause is in the server log"})
 
 
 def tortoise_onboarding_session_recording(enabled: bool) -> dict:
@@ -10723,32 +10737,13 @@ def tortoise_session_capture(conversation: list[dict],
     # kill, and it would make MCP capture succeed where REST 500s).
     if "max_sessions" in limits:
         org["max_sessions"] = limits["max_sessions"]
-    # #9567 D11/D12: carry the RULED-dimension allowance keys through the SAME
-    # bridge. Enumerated from `ALLOWANCE_KEYS` (declared in `allowance_gate`),
-    # not hand-listed: a hand-list is how the MCP capture lane would keep
-    # spending past a configured token allowance while REST refused — the gate
-    # reads the dict it is GIVEN, so a key this bridge drops reads as UNLIMITED.
-    # Only keys the resolver actually produced are carried (absent = unlimited,
-    # which is the gate's own declared default).
-    # ⚠️ The import is GUARDED, for the reason `quota.enforce_org_limit` states
-    # in-line about the SAME import: the gate's own drift check is deliberately
-    # LOUD at import (a renamed/removed declared dimension raises there), and an
-    # unguarded import would let that loudness escape this tool as an unmapped
-    # 500/ImportError instead of the documented fail-closed refusal (#4051). A
-    # capture whose allowance gate cannot be loaded is REFUSED, never served —
-    # serving is what a dropped key would do.
-    try:
-        from tortoise.allowance_gate import (
-            carry_allowance_keys as _carry_allowance_keys,
-        )
-    except Exception as e:  # mapped to the refusal below, never an unmapped 500
-        logging.getLogger("tortoise.allowance_gate").error(
-            "capture allowance gate unavailable (fail-closed, capture "
-            "refused): team=%s error=%r", org_id, e)
-        return _SafeError({
-            "error": f"capture allowance gate unavailable: {e}",
-            "status": 500})
-    _carry_allowance_keys(org, limits)
+    # #9567 D11/D12: the ruled-dimension keys ride the SAME bridge, and its
+    # import is guarded — see `_carry_capture_allowance_keys` for why a capture
+    # whose gate cannot be loaded is REFUSED rather than served, and why the
+    # import fault is never interpolated into the agent-visible text.
+    _allowance_refusal = _carry_capture_allowance_keys(org, limits, org_id)
+    if _allowance_refusal is not None:
+        return _SafeError(_allowance_refusal)
     try:
         body = SessionRequest(conversation=conversation, harness=harness,
                               session_id=session_id,
@@ -12799,6 +12794,69 @@ def _spend_on_meted_raise_13829(org_id, truth_carried: bool):
 
             _discard_published_cache_fold_denial()
         raise
+
+
+def _carry_capture_allowance_keys(
+        org: dict, limits: dict, org_id: str | None) -> dict | None:
+    """The CAPTURE bridge for #9567 D11/D12, and its guarded import.
+
+    Carries the RULED-dimension allowance keys through the SAME bridge as the
+    write lane. Enumerated from ``ALLOWANCE_KEYS`` (declared in
+    ``allowance_gate``), not hand-listed: a hand-list is how the MCP capture
+    lane would keep spending past a configured token allowance while REST
+    refused — the gate reads the dict it is GIVEN, so a key this bridge drops
+    reads as UNLIMITED. Only keys the resolver actually produced are carried
+    (absent = unlimited, which is the gate's own declared default).
+
+    ⚠️ The import is GUARDED, for the reason ``quota.enforce_org_limit`` states
+    in-line about the SAME import: the gate's own drift check is deliberately
+    LOUD at import (a renamed/removed declared dimension raises there), and an
+    unguarded import would let that loudness escape the tool as an unmapped
+    500/ImportError instead of the documented fail-closed refusal (#4051). A
+    capture whose allowance gate cannot be loaded is REFUSED, never served —
+    serving is what a dropped key would do.
+
+    Returns ``None`` when the keys were carried, or the refusal payload the
+    caller must return.
+
+    ⛔ DEFINED HERE, at the END of the module, for the LINE-COUNT reason stated
+    at the ``_scrub_error`` block above: docs cite ``mcp_server.py:<line>`` by
+    absolute address (the highest is ``:8137``), so a helper placed beside its
+    caller at ~``:3920`` moves every one of them. Nothing mechanically checks
+    that count — the placement IS the control. A module-level helper rather than
+    an inline block inside ``tortoise_session_capture`` makes the refusal's SHAPE
+    reachable from a test without an org/auth context, which is why the fifth
+    arm of this seam sat both unfixed and unpinned (#15559 review cycle 2).
+
+    ⛔ THE SEAM'S RULE, for every arm of it (#15356): the ALLOWANCE-GATE IMPORT
+    FAULT IS NEVER INTERPOLATED into caller-facing text. There are four arms, all
+    pinned by ``tests/test_allowance_gate.py::test_a_missing_allowance_gate_module
+    _is_the_documented_500`` — ``quota.enforce_org_limit``,
+    ``hosted_api._carry_allowances``, ``mcp_server._carry_allowances`` (the write
+    lane) and this capture bridge. Re-adding ``({type(e).__name__}: {e})`` to any
+    one of them reds that test: an import-time ``OSError``/``SyntaxError``
+    carries an absolute server path, and the cause is already logged at ERROR
+    with its traceback.
+    """
+    try:
+        from tortoise.allowance_gate import (
+            carry_allowance_keys as _carry_allowance_keys,
+        )
+    except Exception as e:  # mapped to the refusal, never an unmapped 500
+        logging.getLogger("tortoise.allowance_gate").error(
+            "capture allowance gate unavailable (fail-closed, capture "
+            "refused): team=%s error=%r", org_id, e, exc_info=True)
+        return {
+            # ⛔ NEVER interpolate the import fault (#15356): this text is
+            # returned to the calling agent as the tool's `error`, and an
+            # import-time `OSError`/`SyntaxError` carries an absolute server
+            # path in its message. The cause is already logged at ERROR above.
+            "error": "capture allowance gate unavailable - refusing rather "
+                     "than serving a capture whose guard cannot be imported",
+            "status": 500,
+        }
+    _carry_allowance_keys(org, limits)
+    return None
 
 
 if __name__ == "__main__":

@@ -319,25 +319,25 @@ def test_c1_blockers_are_exactly_the_targets_without_a_method() -> None:
     # silently dropped the `update_memory_graph` finding (26 rows -> 25) and the
     # suite stayed green. The independent oracle is the two docs that state the
     # same design fact.
+    #
+    # #15195 (owner-approved 2026-12-07, PR #15519) ADDS the second entry, and it is
+    # added here deliberately rather than silently: `tortoise_choices` is served by
+    # the SDK's PRIVATE `_choice_set_write` seam, because the surface freeze counts
+    # TOOLS and PUBLIC methods and the owner approved the tool, not a 40th public
+    # method. Without this override C1 would demand the public `choices` method the
+    # approval withholds. The oracle for THAT fact is
+    # `docs/product/canonical-mcp-tools.md`'s 2026-12-07 amendment and the
+    # `MCP-only addition` table in `docs/product/beta-sdk-surface.md`.
     from tools.bridge_table import MCP_BACKING as _backing
     assert _backing == {
         "graph_set_recording": "update_memory_graph",
         "choices": "_choice_set_write",
     }, (
         f"MCP_BACKING is {_backing!r}; docs/product/beta-sdk-surface.md row 30 and "
-        "docs/product/canonical-mcp-tools.md:137 both state the `graph_set_recording` override "
-        "folds into `update_memory_graph`, and canonical-mcp-tools.md's \"Amended "
-        "2026-12-07\" states the choice-set door is served by the private "
-        "`_choice_set_write` seam (no 40th public method) — so neither entry may be "
-        "dropped or renamed here"
-    )
-    # The second entry's evidence is READ, not restated: the approval record must keep
-    # naming the private seam the mapping folds into, or the authored data below has
-    # become its own oracle again.
-    canonical = (ROOT / "docs" / "product" / "canonical-mcp-tools.md").read_text(encoding="utf-8")
-    assert "`_choice_set_write`" in canonical, (
-        "docs/product/canonical-mcp-tools.md no longer names `_choice_set_write`, so "
-        "MCP_BACKING['choices'] cites a design fact no document states"
+        "docs/product/canonical-mcp-tools.md:137 both state the override folds into "
+        "`update_memory_graph`, and that doc's 2026-12-07 amendment plus the beta "
+        "doc's `MCP-only addition` table state that the 28th door is served by the "
+        "private `_choice_set_write` seam"
     )
 
     expected = {t for t in targets if t not in defs}

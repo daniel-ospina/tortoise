@@ -199,7 +199,7 @@ both (108 -> 112 served), and #11609 lane P11 retired nine envelope doors into c
 advertised — a SPLIT move only, so the population holds at 112; then #11609 lane P12 **ARCHIVED**
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
-112 -> 109:
+112 -> 110:
 **28 live + 82 retired shims = 110 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
 (`tools: 28`).
@@ -224,7 +224,8 @@ reason.
 
 † **`run_onboarding` is in the approved 23-tool list — it is tool #23, absorbing the seven
 `onboarding_*` tools — and the beta target drops it in favour of `check_connection`.** That is not a
-contradiction with the bridge table, which describes the **27-tool target** (26 before #3540): `run_onboarding` was
+contradiction with the bridge table, which describes the **28-tool target** (26 before #3540, 27 from
+it, 28 since #15195): `run_onboarding` was
 a proposed merge of seven registry tools, the target drops it, so those seven have no destination and
 are correctly `REMOVED`. **They are one of the genuine retirements** — `check_connection` replaces
 the proposed entry point and absorbs none of them. Two of the seven were **tenant-visible reads**
@@ -234,7 +235,8 @@ loses both reads.
 
 **`98 − 26 = 72 retired` is wrong** (the pre-#3540 numbers) and circulated in earlier drafts: 9 retire, 2 are tenancy-only,
 1 is absorbed into a builder-only SDK method that is not on the MCP, and 88 are
-absorbed into the 27 targets. Many current tools map onto one target, so the two numbers are
+absorbed into the 27 targets (the plan's own figures; today the generator reports **110 absorbed into
+the 28 targets**). Many current tools map onto one target, so the two numbers are
 not complements.
 
 ## The reconciliation — SDK 150 → 40
@@ -334,9 +336,9 @@ handler twice.
 
 | | Deliverable | Why |
 |---|---|---|
-| **0.1** | **The bridge table.** Every MCP `type=` / `mode=` / `section=` discriminator → the exact SDK method and argument it resolves to. | The merged tools dispatch internally. Until that mapping is written down, nobody knows whether the 27 names can be implemented on the frozen SDK — or whether a `type=` value has no SDK method to call. **This is the check that prevents a rewrite.** |
+| **0.1** | **The bridge table.** Every MCP `type=` / `mode=` / `section=` discriminator → the exact SDK method and argument it resolves to. | The merged tools dispatch internally. Until that mapping is written down, nobody knows whether the 28 names can be implemented on the frozen SDK — or whether a `type=` value has no SDK method to call. **This is the check that prevents a rewrite.** |
 | **0.2** | **Name the target.** A short note in both canonical docs stating that **every name is a target, not a description of today.** | The review found the MCP column reads as present tense. A developer following it today calls tools that do not exist. |
-| **0.3** | **The MCP rename table.** old name → new name, per tool. | **Only 5 of the 27 is live at all** — every registered MCP tool carries a `tortoise_` prefix, so no target name matches a served name verbatim; exactly 5 (create_entity, get_entity, approve_merge, graph_set_recording, manage_sources) have a `tortoise_`-prefixed equivalent, and the other 22 have neither. Without this, implementation silently renames the whole MCP surface with no migration note. |
+| **0.3** | **The MCP rename table.** old name → new name, per tool. | **Only 6 of the 28 is live at all** — every registered MCP tool carries a `tortoise_` prefix, so no target name matches a served name verbatim; exactly 6 (create_entity, get_entity, approve_merge, graph_set_recording, manage_sources, `choices` ← `tortoise_choices`) have a `tortoise_`-prefixed equivalent, and the other 22 have neither. Without this, implementation silently renames the whole MCP surface with no migration note. |
 | **0.3b** | **The SDK rename table.** old name → new name, per method — the SDK pair to 0.3. This exists because 0.3 is the *MCP* table; the SDK half would otherwise have had no owner. `beta-sdk-surface.md` and the SDK reconciliation above both delegate their per-name check here. | 0.1 |
 | **0.4** | **`__all__` in `tortoise/__init__.py`.** | The root cause of the 149-method surface of the day (150 when the row was written; 39 today — `tools/surface-guard.py` is the live count). The public surface is declared by *convention*; every design test presupposes a declaration. Without this the surface drifts back. |
 
@@ -368,8 +370,8 @@ mechanism — see 2.5.
 
 | | Deliverable | Depends on |
 |---|---|---|
-| **3.1** | The 27 tools implemented **on the frozen SDK** | Phase 2 |
-| **3.2** | The **4** tools removed. **2** are tenancy-only and **1** is absorbed into a builder-only SDK method that is not on the MCP, so **88 are absorbed** into the 27 targets — many-to-one. Writing "95 − 27 = 68 retired" conflates the two and is wrong. ⚠️ **The `run_onboarding` slice of this row LANDED 2026-11-04** (`#4282 Phase 3.2`, five tools deleted): after it, and after this branch's `graph_overview` container, the registry is **95** tools (**72** advertised + **23** retired shims), **4** of them remain `RETIRED_USE_INSTEAD`, and the absorbed names still wait on 3.1. | 3.1 |
+| **3.1** | The 28 tools implemented **on the frozen SDK** | Phase 2 |
+| **3.2** | The **4** tools removed. **2** are tenancy-only and **1** is absorbed into a builder-only SDK method that is not on the MCP, so **88 were absorbed** into the 27 targets at plan time (**110 into the 28** today) — many-to-one. Writing "95 − 27 = 68 retired" conflates the two and is wrong. ⚠️ **The `run_onboarding` slice of this row LANDED 2026-11-04** (`#4282 Phase 3.2`, five tools deleted): after it, and after this branch's `graph_overview` container, the registry is **95** tools (**72** advertised + **23** retired shims), **4** of them remain `RETIRED_USE_INSTEAD`, and the absorbed names still wait on 3.1. | 3.1 |
 | **3.3** | The `co_firstlineno` guard defect fixed — see *Coordination* | — |
 
 ### Phase 4 — verification

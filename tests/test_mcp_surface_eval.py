@@ -6,9 +6,9 @@ answer correctly** — one line per tool, against the existing seeded fixture (i
 imported, not rebuilt, so there is one seed and one transport in this repo).
 
 ⛔ WHAT THIS IS NOT — and where the deeper row lives. `test_13036_capstone_v2.py` is
-the per-arm DEPTH row over the same fixture: it drives 24 of the 27 live tools
+the per-arm DEPTH row over the same fixture: it drives 25 of the 28 live tools
 `door.call` by `door.call` and records the other 3 in `UNDRIVEN`, each probed for the
-`-32004` tenant-door refusal (measured at this head: 24 driven + 3 `UNDRIVEN` = 27).
+`-32004` tenant-door refusal (measured at this head: 25 driven + 3 `UNDRIVEN` = 28).
 This file is the coarse per-TOOL contract index over it — one line per tool, the
 cheapest assertion that still names the tool and its answer, so a contract change
 that moves a payload reds HERE first and with the tool's name. They are not two
@@ -109,7 +109,7 @@ def test_the_tool_answers_what_its_contract_states(seeded, case):
 
 
 def test_every_live_tool_has_a_line():
-    """The accounting line: 27 tools in the registry, 27 lines in the table.
+    """The accounting line: 28 tools in the registry, 28 lines in the table.
 
     A tool added without a line fails HERE — the surface cannot grow past this
     row — and so does a line whose tool was renamed away."""

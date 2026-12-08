@@ -53,7 +53,8 @@ Seventeen live names were absent from the approved 27-target after lane P6, and 
 live at this head**: the rest left in the batch that made each recorded reason untrue —
 lane P12 ARCHIVED two (`tortoise_query`, `tortoise_org_create`), and **#14919 archived the
 last one** (`tortoise_ingest`) after building the REST ingest route its caller needed. The
-live surface is now the owner's target exactly: **27 MCP tools / 40 SDK methods**.
+live surface is now the owner's target exactly: **28 MCP tools / 40 SDK methods**
+(27 until #15540 registered the 28th door the 2026-12-07 amendment approved).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
@@ -786,10 +787,12 @@ class TestEveryPointerResolvesInOneHop:
             "`tortoise_search_knowledge`'s mode arms) = 28, then 28 − 1 (#14919's "
             "ARCHIVE of `tortoise_ingest`, after the REST ingest route it needed was "
             "built and its only caller moved onto it) = 27 — the owner's target, reached "
-            "— then 27 + 1, because the 2026-12-07 amendment recorded in "
-            "`docs/product/canonical-mcp-tools.md` §\"Amended 2026-12-07\" approved the "
-            "28th door `tortoise_choices` as a target of its own (membership has exactly "
-            "one writer, and this is it) = 28")
+            "until #15540 registered `tortoise_choices`, the choice-set write door, which the "
+            "owner's 2026-12-07 amendment approved (`canonical-mcp-tools.md` → \"Amended "
+            "2026-12-07\": \"**the target grows 27 → 28**\"). That is a target ADDITION — "
+            "+1 with no retirement, and no SDK movement: the door is served by the SDK's "
+            "private `_choice_set_write` seam, so the public count stays 39. 27 + 1 = 28, the "
+            "owner's target")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
