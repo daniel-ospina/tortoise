@@ -494,9 +494,18 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   // this pin matched the cleanup's exact single-line spelling, so a semantically
   // identical reformat reded it (measured by review). What must hold is: release
   // first, restore second, and a landing when there is no trigger to restore to.
-  const cleanupAt = mainJsx.indexOf('const release = applyBackgroundInert(el, document)')
-  assert.notEqual(cleanupAt, -1, 'the advance warning\'s containment effect moved — re-derive this pin')
-  const cleanup = mainJsx.slice(cleanupAt, mainJsx.indexOf('}, [wizardAdvanceWarnArmed])', cleanupAt))
+  // ⛔ ANCHOR BY THE DEP LIST, never by the first `applyBackgroundInert` in the file:
+  // that literal opens TEN effects, and `indexOf` resolves to the first (a
+  // different dialog ~3,800 lines above), which made the slice 226 KB and let the
+  // `wizardCardRef.current.focus()` assertion be satisfied by the step-announcement
+  // effect instead of this fallback — so deleting the fallback left the pin GREEN
+  // (measured by mutation in review). `lastIndexOf` bounded by this effect's own dep
+  // list is the only anchor that identifies THIS cleanup.
+  const depAt = mainJsx.indexOf('}, [wizardAdvanceWarnArmed])')
+  assert.notEqual(depAt, -1, 'the advance warning\'s containment effect moved — re-derive this pin')
+  const cleanupAt = mainJsx.lastIndexOf('const release = applyBackgroundInert(el, document)', depAt)
+  assert.notEqual(cleanupAt, -1, 'the advance warning\'s release moved — re-derive this pin')
+  const cleanup = mainJsx.slice(cleanupAt, depAt + 1)
   const releaseSeq = /return \(\) => \{[\s\S]{0,120}?release\(\)[\s\S]{0,80}?restoreFocus\(wizardAdvanceRestoreRef\)/
   assert.match(cleanup, releaseSeq,
     'advance warning (#14907 w3): the inert background must be released BEFORE the focus restore')
