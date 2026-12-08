@@ -8614,7 +8614,8 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # IS `SCOPE_CURRENT` and `all` agrees with the alias, so `not in (all, current)`
     # was two conjuncts saying what this one value says.
     if (_scope_applies and include_retracted and _scope_word == SCOPE_HISTORY):
-        return _SafeError({"error": include_retracted_conflict_refusal(scope)})
+        return _SafeError({"error": include_retracted_conflict_refusal(
+            scope, history_served=_history_served)})
     # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
     # distinguishes the two (an explicit `current` suppresses the ENDED route, an
     # omission keeps today's behaviour), and collapsing them here would make the

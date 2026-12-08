@@ -3357,7 +3357,8 @@ def test_an_explicit_current_says_which_read_it_forced(monkeypatch):
     `current` is the served schema's `default` (pinned in
     `test_the_deprecated_synonym_still_works_and_is_labelled`), so a client that
     MATERIALISES the advertised default sends the explicit word — and the explicit word
-    SUPPRESSES the state router while an omission keeps it. Two spellings of "the
+    SUPPRESSES the ENDED route while an omission keeps it (the LIVE commitments
+    population still routes: `#15583` review, P1). Two spellings of "the
     default" are therefore two different reads, and the reviewed cut said nothing about
     the difference on the reply: condition 1's silence ("omitting it must never be wrong
     silently"), one spelling over.
@@ -3688,6 +3689,25 @@ def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):
             f"prescription — `scope='history'` — is REFUSED for that family: "
             f"{_note_of(payload)!r}")
 
+    # ⛔ AND THE CONFLICT SENTENCE'S SECOND REMEDY IS OFFERED ONLY WHERE IT WORKS
+    # (#15583 review, P2 — measured): "drop `include_retracted` and keep the scope you
+    # named" sends a caller whose `scope='history'` meets an UNserved family to a call
+    # the read refuses. The guard itself must still fire there (dropping it would serve
+    # the `all` read silently), so only the wording changes.
+    unserved_conflict = ms.tortoise_search_knowledge(
+        entity_type="event", scope=SCOPE_HISTORY, include_retracted=True)
+    assert "conflicting populations" in str(unserved_conflict), (
+        f"the conflict was silently resolved for an unserved family instead of "
+        f"refused: {unserved_conflict!r}")
+    assert "keep the scope you named" not in str(unserved_conflict), (
+        f"the conflict offers a remedy the same call refuses for this family: "
+        f"{unserved_conflict!r}")
+    served_conflict = ms.tortoise_search_knowledge(
+        entity_type="point", scope=SCOPE_HISTORY, include_retracted=True)
+    assert "keep the scope you named" in str(served_conflict), (
+        f"a served family lost the second remedy that DOES work for it: "
+        f"{served_conflict!r}")
+
     refused = ms.tortoise_search_knowledge(query=question, entity_type="event",
                                            scope=SCOPE_HISTORY)
     assert "ENUMERATION of the ended records" not in str(refused), (
@@ -3695,9 +3715,16 @@ def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):
         f"not serve, so its remedy is a call that read rejects: {refused!r}")
     assert calls, "the door neither refused nor forwarded the call"
 
-    # ⛔ ONE LAYER DOWN, and pinned by REACHING THE STORE: for a non-served family the
-    # guards must let the family refusal speak, so the read must get as far as opening
-    # the store. For a SERVED family the shared sentence must still fire first.
+    # ⛔ ONE LAYER DOWN (#15583 review, P2 — measured): the SDK's own family refusal
+    # used to begin "ended_scope answers for the knowledge kinds that have a lifecycle",
+    # naming a parameter this door does not declare — the same class the ranking-knob
+    # sentence was given for. It now renders the shared `scope` sentence, and it does so
+    # BEFORE the store is opened (a caller who must fix `entity_type` should not wait on
+    # a read that cannot answer). A served family keeps the dedicated `history`+`query`
+    # sentence.
+    from tortoise.ended import FAMILIES, enumerate_ended  # noqa: F401  (documents the home)
+    from tortoise.state_intent import history_with_family_refusal
+
     class _ReachedTheStore(Exception):
         pass
 
@@ -3707,9 +3734,16 @@ def test_history_is_not_prescribed_for_a_family_it_cannot_serve(monkeypatch):
     bare = TortoiseSDK.__new__(TortoiseSDK)
     bare._get_proj = _explode
 
-    with pytest.raises(_ReachedTheStore):
+    with pytest.raises(ValueError) as unserved_family:
         bare.search_knowledge(question, mode="hybrid", scope=SCOPE_HISTORY,
                               entity_type="event")
+    assert str(unserved_family.value) == history_with_family_refusal(
+        "event", FAMILIES), (
+        f"the family refusal is not the shared `scope` sentence: "
+        f"{unserved_family.value}")
+    assert "ended_scope" not in str(unserved_family.value), (
+        f"the family refusal names the SDK's internal parameter instead of the "
+        f"caller's word: {unserved_family.value}")
     with pytest.raises(ValueError) as served_family:
         bare.search_knowledge(question, mode="hybrid", scope=SCOPE_HISTORY,
                               entity_type="point")

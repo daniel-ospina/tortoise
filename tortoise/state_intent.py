@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 # ── the populations a question may select ───────────────────────────────────
@@ -239,6 +240,29 @@ def history_with_query_refusal() -> str:
         f"with `entity_type=`/`kind=`, bound with `limit=`).")
 
 
+def history_with_family_refusal(entity_type: object,
+                                families: Iterable[str]) -> str:
+    """The three-part refusal for ``scope='history'`` on a family it does not serve.
+
+    ⛔ IT NAMES THE WORD THE CALLER PASSED (#15583 review, P2 — measured). The read's
+    own sentence begins "ended_scope answers for the knowledge kinds that have a
+    lifecycle …", and `scope='history'` puts that parameter on a surface that does not
+    expose it — the same defect the ranking-knob sentence was given for, left live on
+    the family axis.
+
+    ``families`` is an ARGUMENT rather than an import: this module is stdlib-only on
+    purpose (``tortoise.ended`` is the one home of that table, and importing it here
+    would put a read module on this module's import path for a sentence).
+    """
+    return (
+        f"`scope='{SCOPE_HISTORY}'` was refused: the ended population exists only for "
+        f"the knowledge kinds that have a lifecycle "
+        f"({', '.join(sorted(families))}) — not {entity_type!r}. An Event's ending is "
+        f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator or a Source has "
+        f"no ending here at all. Pass one of those `entity_type=` values, or ask a "
+        f"relevance question with `scope='{SCOPE_ALL}'`.")
+
+
 def history_with_knobs_refusal(applied: list[str]) -> str:
     """The three-part refusal for ``scope='history'`` carried with a RANKING knob.
 
@@ -268,7 +292,8 @@ def history_with_knobs_refusal(applied: list[str]) -> str:
         f"`limit=`), or ask a text question with `scope='{SCOPE_ALL}'`.")
 
 
-def include_retracted_conflict_refusal(value: object) -> str:
+def include_retracted_conflict_refusal(value: object,
+                                       history_served: bool = True) -> str:
     """The three-part refusal for ``include_retracted=True`` beside a scope it contradicts.
 
     `include_retracted` is the deprecated spelling of ``scope='all'``, so naming a
@@ -283,12 +308,19 @@ def include_retracted_conflict_refusal(value: object) -> str:
     a call that worked, against owner decision condition 2, so the advertised default
     is resolved as it always was and this sentence is reserved for a value no client
     can restate by materialising a default.
+    ⛔ ITS SECOND REMEDY IS OFFERED ONLY WHERE IT WORKS (#15583 review, P2 —
+    measured). "drop `include_retracted` and keep the scope you named" sends a caller
+    whose `scope='history'` meets an unserved family (`event`/`operator`/`source`) to a
+    call `enumerate_ended` refuses — the two-hop repair this whole family of sentences
+    exists to remove. The guard itself must still fire there (dropping it would serve
+    the `all` read silently), so the fix is the WORDING: one remedy, which always works.
     """
+    keep = (", or drop `include_retracted` and keep the scope you named"
+            if history_served else ".")
     return (
         f"conflicting populations: `include_retracted=True` is the deprecated "
         f"spelling of `scope='{SCOPE_ALL}'`, but `scope={value!r}` names a "
-        f"different one. Pass `scope='{SCOPE_ALL}'` for both, or drop "
-        f"`include_retracted` and keep the scope you named.")
+        f"different one. Pass `scope='{SCOPE_ALL}'` for both{keep}")
 
 
 def unknown_scope_refusal(value: object) -> str:
@@ -1377,7 +1409,7 @@ SDK's own read.
 
 \u26d4 SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
- \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. \u26d4 THE PARAMETER does: `scope='history'` ENUMERATES the ended records
+ \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. \u26d4 A PARAMETER DOES FORCE IT: `scope='history'` ENUMERATES the ended records
 (omit `query`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
 ROWS either \u2014 this reply is the rows alone. It is NOT reported on every surface: the report rides the
 HOSTED `GET /v1/search` response body \u2014 a SELF-HOST `/v1/search` runs the
@@ -1848,6 +1880,7 @@ __all__ = [
     "SCOPE_OMITTED_LINE",
     "StateQuestion",
     "detect_state_question",
+    "history_with_family_refusal",
     "history_with_knobs_refusal",
     "history_with_query_refusal",
     "include_retracted_conflict_refusal",

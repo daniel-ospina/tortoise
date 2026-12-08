@@ -32372,7 +32372,8 @@ class TortoiseSDK:
         # reason — the arm guard names `scope=`'s own mode, which is the honest answer.)
         if (include_retracted and scope_word == SCOPE_HISTORY
                 and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
-            raise ValueError(include_retracted_conflict_refusal(scope))
+            raise ValueError(include_retracted_conflict_refusal(
+                scope, history_served=entity_type in _ENDED_FAMILIES))
         if include_retracted:
             scope_word = SCOPE_ALL
         # ⛔ `SCOPE_CURRENT` IS NOT A REFUSABLE WORD (#15563 review, P2 — measured).
@@ -48614,7 +48615,9 @@ class TortoiseSDK:
             # so that cause is true whatever the caller named — and with `event` the
             # door says nothing either (its note is gated on the same family table),
             # which left the caller with silence where the unsuppressed read gives an
-            # actionable decline.
+            # actionable decline. (The suppression itself lives on the ENDED branch
+            # below — an `and not _ended_suppressed` here could never fire, because
+            # reaching this branch means `population` is neither ENDED nor COMMITMENTS.)
             from .ended import FAMILIES as _ENDED_FAMILIES
 
             _ended_suppressed = (_state_q.population == ENDED
@@ -48675,7 +48678,7 @@ class TortoiseSDK:
                     # default `point` is what a customer's commitment question gets).
                     _state_question_out["state_question"] = missed_route_payload(
                         _state_q.cue or "", "family", COMMITMENTS)
-            elif _state_question_out is not None and not _ended_suppressed:
+            elif _state_question_out is not None:
                 # #14033: NO shape applied. The relevance read below answers, and
                 # that answer is silent about the fact that the caller's state cue
                 # was seen and declined — so an empty or unrelated page reads as
@@ -48689,6 +48692,20 @@ class TortoiseSDK:
                         _cue, "shape")
 
         if ended_scope:
+            from .ended import FAMILIES as _SERVED_FAMILIES
+            # ⛔ THE FAMILY REFUSAL IS WORDED WITH THE CALLER'S WORD (#15583 review, P2 —
+            # measured). `enumerate_ended`'s own sentence begins "ended_scope answers for
+            # the knowledge kinds that have a lifecycle", and `scope='history'` puts that
+            # parameter on a surface that does not expose it. A caller who passed
+            # `ended_scope=` (or was routed) keeps the read's wording, which IS theirs.
+            # ⛔ IT SITS ABOVE THE KNOB REFUSAL because fixing the family is what makes
+            # the knob question matter — and that sentence's remedy ("keep
+            # `scope='history'`") is refused for a family the ended read does not serve.
+            if entity_type not in _SERVED_FAMILIES and _scope_word == SCOPE_HISTORY:
+                from .state_intent import (
+                    history_with_family_refusal as _family_refusal,
+                )
+                raise ValueError(_family_refusal(entity_type, _SERVED_FAMILIES))
             _refused_ended = _retrieval_knobs()
             # ⛔ A `query` is refused beside an EXPLICIT scope and NOT when this
             # read derived the scope from it: in the second case the text was
