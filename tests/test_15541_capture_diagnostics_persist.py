@@ -66,11 +66,13 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("TORTOISE_SESSION_EXTRACTOR", raising=False)
     with patched_tortoise_sdk(str(tmp_path / "c.db")):
         app.dependency_overrides[get_current_org] = lambda: dict(_TEAM)
-        # The registry Team node — the onboarding-state writers are MATCH…SET.
-        _ha._make_sdk(namespace="registry")._get_registry().query(
-            "CREATE (t:Team {id:$id, onboarding_state:$st})",
-            params={"id": _TEAM["org_id"], "st": "{}"},
-        )
+        # ⛔ NO registry Team node is provisioned, deliberately. The capture path's
+        # only registry write is the per-harness last-error state, which is a
+        # MATCH…SET — a silent no-op without the node — and these tests never read
+        # onboarding state. Creating it would add one more
+        # `_make_sdk(namespace='registry')` residue to the sdk-privatisation
+        # ratchet (`tools/sdk_privatise.py --check` counts them), i.e. a test
+        # fixture paying a gate for nothing.
         with TestClient(app) as tc:
             yield tc
 

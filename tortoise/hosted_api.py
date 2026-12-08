@@ -232,13 +232,13 @@ from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flu
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
 )
 from tortoise.sdk import (
+    _CAPTURE_DIAGNOSTICS_KEY,  # #15541: the key the #15473 diagnostic rides under, on both surfaces
     _CAPTURE_EXTRACTION_DISABLED_MODE,  # #4258: extraction-turned-off receipt mode
     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,  # #4258: its M2-replay sibling (never the keyless one)
     _CAPTURE_EXTRACTION_DISABLED_WARNING,  # #4258: its canonical "stored, not extracted" notice
     _CAPTURE_EXTRACTOR_LANE_DISABLED,  # #4258: the setting-disabled Session lane value
     _CAPTURE_EXTRACTOR_LANES_RETRYABLE,  # #4258: the shared retry-eligible lane set
     _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,  # #3892: shared "stored, never extracted" disclosure
-    _CAPTURE_DIAGNOSTICS_KEY,  # #15541: the key the #15473 diagnostic rides under, on both surfaces
     _CAPTURE_NO_PROVIDER_MODE,  # #3892: keyless-capture receipt mode (reused, not reinvented)
     _CAPTURE_NO_PROVIDER_WARNING,  # #3892: the canonical "stored, not extracted" notice
     _WRITER_CLOCK,  # #3985: the resolution's "falls to the writer's clock" sentinel
@@ -26728,7 +26728,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
-            if _terminal_written:
+            if _terminal_written and _diag_text is not None:
                 # #15541: the journal carrier for the property the SET above
                 # wrote. ⛔ REQUIRED, not optional: a raw graph SET on the capture
                 # path with no trailing `SessionRecorded` leaves a journal-only
@@ -26738,15 +26738,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # a no-collection attempt must not journal a null that clears
                 # what an earlier attempt persisted. Non-fatal, like every other
                 # additive bookkeeping write on this tail.
-                if _diag_text is not None:
-                    try:
-                        sdk._emit_event(
-                            "SessionRecorded", id=session_id,
-                            capture_diagnostics=_diag_text)
-                    except Exception:  # pragma: no cover - graph hiccup
-                        _logger.exception(
-                            "capture diagnostic journal append failed (session "
-                            "%s) — a journal-only rebuild loses it", session_id)
+                try:
+                    sdk._emit_event(
+                        "SessionRecorded", id=session_id,
+                        capture_diagnostics=_diag_text)
+                except Exception:  # pragma: no cover - graph hiccup
+                    _logger.exception(
+                        "capture diagnostic journal append failed (session "
+                        "%s) — a journal-only rebuild loses it", session_id)
             if state is not None and _terminal_written:
                 # #3129: the outcome is recorded — an abandonment from here on can
                 # no longer leave the NULL→replay shape (nothing below suspends).
