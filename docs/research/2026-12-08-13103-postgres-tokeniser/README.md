@@ -31,34 +31,47 @@ pinned 300 names.
 | `pg/tokens_on` | **Postgres fed the same repaired term list the graph leg emits** — the question | **0.9500** | 0.9700 | 0.9933 | 1.0000 |
 | `pg/native` | Postgres' own analyser on the sanitised query — the ceiling, not a shipping candidate | 0.9633 | 0.9833 | 1.0000 | 1.0000 |
 
-**Does dropping the graph's fulltext index cost measurable search quality? Yes at one width, no at the others — and the one where it does is the one this corpus does not model.**
+**Does dropping the graph's fulltext index cost measurable search quality? On the `:Object`-name surface
+this corpus measures: not at k=3 or k=10, and identical from k=15 up — but there IS a significant gap at
+k=5 (−4.57 pts, p=0.021), and every product path that reads these widths queries *Points*, which no arm
+here measures. So this run does not decide the trade-off; it narrows what remains to the point surface.**
 
-| width | the product path that reads at this width | full population (n=300) | tokens-controlled | verdict |
-|---|---|---|---|---|
-| **3** | the derived-entity folds, `extractor_v2._fts_rows` (default `limit=3`) | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | not distinguishable from zero |
-| **5** | the subgraph seed resolver, `SDK._resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant — and NOT exonerated here (§0.1)** |
-| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero |
-| 15 / 40 / 200 | the point prior window (`_POINT_PRIOR_WINDOW = 40`) and the review pool (`limit=200`) | **0.00 pts, ZERO discordant pairs** | **0.00 pts, ZERO discordant pairs** | **identical** — and because both arms are already 1.0000 at k=15, this bounds 40 and 200 too |
+| width | the product path that reads here | **its `entity_type`** | full pop. (n=300) | tokens-controlled | verdict on the **`:Object`-name** surface |
+|---|---|---|---|---|---|
+| **3** | the derived-entity folds, `extractor_v2._fts_rows` (default `limit=3`) | `point` for the point leg, else the caller's | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | not distinguishable from zero |
+| **5** | the subgraph seed resolver, `_resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | **`point`** (explicit) | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant** |
+| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | **`point`** (the default) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero |
+| 15 / 40 / 200 | `_POINT_PRIOR_WINDOW = 40` (point prior) and the review pool, `limit=200` | **`point`** (both) | **0.00, ZERO discordant** | **0.00, ZERO discordant** | **identical** |
 
-### 0.1 The k=5 residual, stated rather than dismissed
+### 0.1 The surface mismatch — the reason this run does not decide the trade-off
 
-A live, customer-callable path reads the FTS leg at **width 5**: `_resolve_subgraph_seed` (`tortoise/sdk.py`)
-resolves a subgraph seed's topic text with `self._tortoise_fts_query(seed.strip(), entity_type="point", limit=5)`,
-reached from the registered MCP tool `tortoise_recall(mode="subgraph")`. That is the **one width at which this
-run is statistically significant**.
+⛔ **Every row above measures one thing: an `:Object` `name` looked up by its own text.** `arm_falkordb`
+writes through `_upsert_object` and queries `entity_type="object"`; `arm_postgres` queries a flat
+`(id, name)` table. That is the corpus — and it is **not** the surface the product paths read.
 
-⛔ **This measurement cannot exonerate that path.** The arm measured here is `:Object` **names**; the seed
-resolver queries **Points** by **topic text**. So the −4.57 pts is a real signal at a width the product reads,
-measured on the wrong label to settle it — and an earlier cut of this README called k=5 *"not a width the
-product reads"*, which was simply false and is corrected here rather than quietly reworded.
+**Every path whose width this run measured queries Points**, not Objects:
 
-⇒ **What must be measured before an index is dropped: the point/topic surface at `limit=5`.** The other
-results here (k=3, k=10 not distinguishable from zero; k≥15 identical) do not cover it.
+* `_resolve_subgraph_seed` passes `entity_type="point"` explicitly at `limit=5` (the subgraph seed
+  resolver, reached from the registered MCP tool `tortoise_recall(mode="subgraph")`);
+* `_tortoise_fts_query`'s `entity_type` **default is `"point"`**, and so is `tortoise_search`'s — so
+  the "search surface at width 10" row is a **Point** surface unless the caller overrides it;
+* the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes, and the review
+  pool reads at `limit=200` — both Points.
 
-⚠️ **And the residual is concentrated, not diffuse** (§4.4): on Postgres the `definite` and `ident`
-classes are **better** than the graph (`+4` and `+2` rows at k=3) and the `path` class is **much
-worse** (`0.9333 → 0.6000`). The path class is the other thing to look at if the index is ever dropped —
-and it is a store/scorer effect, not a tokeniser one (`pg/native` scores the same 0.6333 on paths).
+⇒ An earlier cut of this brief scoped that caveat to **k=5 alone** and let the k=3/k=10/40/200 rows read as
+if they cleared those paths. They do not: they are name-surface results, and asserting them of the point
+surface is the same mismatch — just quieter. The zero-discordant identity at k=15 is a genuine bound on
+**recall saturation** (both arms are already 1.0000, so they stay identical at 20/40/200) but it is a bound
+on the **`:Object`-name** surface, and it does **not** transfer to Points.
+
+⇒ **What must be measured before an index is dropped: the `:Point` surface (content / topic text) at the
+widths the product reads — 3, 5, 10, 40 and 200.** This run covers none of them, and the k=5 significance
+is the one sign that the answer may not be free.
+
+⚠️ **Within its own surface the residual is concentrated, not diffuse** (§4.4): on Postgres the `definite`
+and `ident` classes are **better** than the graph (`+4` and `+2` rows at k=3) and the `path` class is
+**much worse** (`0.9333 → 0.6000`) — a store/scorer effect, not a tokeniser one (`pg/native` scores the
+same 0.6333 on paths).
 
 ⛔ **This is a measurement. It does not drop an index, and it does not decide the trade.**
 Residency is governed by `#13989`/`#13082`; the owner rules once this number is in front of them.
@@ -171,10 +184,14 @@ to build an arm for is now the shipped path.*
   re-index window can book a present name as a miss; this lane reproduces four independently-committed
   numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
   says so instead of pretending to a repeat it did not run.
-* **The k=5 width is a live path this corpus does not model** — §0.1. `tortoise_recall(mode="subgraph")`
-  resolves its seed at `limit=5` over **Point topic text**, while every arm here is an `:Object` **name**
-  lookup. The significant −4.57 pts is therefore a real signal about a width the product reads, measured
-  on the wrong label to settle it, and it is carried as an **open residual** rather than dismissed.
+* **The whole corpus is the `:Object`-name surface** — §0.1. Every product path whose width this run
+  measured reads **Points** (`entity_type="point"` is the default on both `_tortoise_fts_query` and
+  `tortoise_search`, explicit at `limit=5`, and both `_POINT_PRIOR_WINDOW`=40 and the `limit=200` review
+  pool are point-only). So none of these deltas may be read as a statement about point-surface quality, and
+  the k=5 significance is the one sign the answer there may not be free. **The `:Point` surface at the
+  widths the product reads is the open measurement.**
+* **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) and is carried as an
+  **open residual**, not dismissed.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
   passes (`native_switch_independence.identical_rank_maps_across_both_passes = true`), which is the
   self-check that it never calls `production_terms`.
@@ -252,11 +269,17 @@ is the **store/scorer**, not our term builder.
 
 ### 4.5 Cost
 
-**1.17–1.97 ms/query** across arms on this box (Postgres arms 1.17–1.21, graph arms 1.88–1.97).
-⚠️ This is **not** a latency measurement: the same arms measured 1.08–1.64 ms/q on an earlier run when
-the box was less loaded, so the figures track box load, not the stores. This measurement is about
-**quality**; the speed argument belongs to M4 (`docs/evidence/12766-fulltext-restore/`) and is about the
-*instance block*, not query latency.
+The committed run measured **1.20–1.88 ms/query** (Postgres arms 1.20–1.22, graph arms 1.87–1.88), i.e.
+both stores are within ~1 ms of each other at 300 documents.
+
+⛔ **This is not a latency measurement, and the number must not be quoted as a result.** The SAME five arms
+measured **1.08–1.64**, then **1.17–1.97**, then **1.20–1.88** across three runs — the spread tracks **box
+load**, not the stores, and a static figure here goes stale on the next run. (An earlier cut of this section
+quoted one run's range while the artifact in the tree held another, and a commit message claimed every
+README number re-derived from the artifact when this one did not. Both are corrected rather than reworded.)
+
+The speed argument that actually matters belongs to M4 (`docs/evidence/12766-fulltext-restore/`) and is
+about the **instance block** on restore, not query latency.
 
 ---
 

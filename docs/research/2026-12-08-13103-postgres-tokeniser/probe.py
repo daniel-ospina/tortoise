@@ -354,7 +354,9 @@ def run(args: argparse.Namespace) -> int:
         deg = {row["id"] for row in rows
                if m3.arm_terms(m3._sanitise(row["name"]))[1]}
         for side in (a, b):
-            recorded = art["arms"][side].get("degenerate_n")
+            arm = art["arms"][side]
+            recorded = arm.get("degenerate_n")
+            recorded_ids = arm.get("degenerate_ids")
             if recorded is not None and recorded != len(deg):
                 raise SystemExit(
                     f"REFUSED: the degenerate set derived for "
@@ -362,6 +364,21 @@ def run(args: argparse.Namespace) -> int:
                     f"{len(deg)} rows but arm {side!r} recorded {recorded} — the "
                     f"restricted comparison would be measured over a different "
                     f"population than the arm it restricts.")
+            # ⛔ CARDINALITY IS NOT IDENTITY (review cycle 3, P2): a derivation
+            # with the right COUNT but different MEMBERS would pass the check
+            # above and restrict over the wrong rows — silently, and looking
+            # healthy. The per-arm ids are already recorded, so compare the
+            # SETS. An earlier cut of this guard claimed the cycle-2 bug was
+            # "unrepeatable" on a count check alone, which was an overclaim.
+            if recorded_ids and set(recorded_ids) != deg:
+                raise SystemExit(
+                    f"REFUSED: the degenerate set derived for "
+                    f"TORTOISE_UNDERSCORE_TERMS={'1' if switch_on else '0'} has "
+                    f"the same size but different MEMBERS than arm {side!r} "
+                    f"recorded (derived-only: "
+                    f"{sorted(deg - set(recorded_ids))[:3]}, recorded-only: "
+                    f"{sorted(set(recorded_ids) - deg)[:3]}) — restricting on "
+                    f"it would drop the wrong rows.")
         keep = {row["id"] for row in rows} - deg
         ra = dict(art["arms"][a], ranks={
             i: v for i, v in art["arms"][a]["ranks"].items() if i in keep})

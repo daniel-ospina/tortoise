@@ -2,7 +2,7 @@
  "arms": {
   "falkordb/tokens_off": {
    "arm": "falkordb_tfidf[off]",
-   "elapsed_s": 2.0,
+   "elapsed_s": 2.2,
    "engine": "FalkorDB db.idx.fulltext.queryNodes (RediSearch TF-IDF scorer; index created with no OPTIONS)",
    "identifier_fixture": {
     "PASS": false,
@@ -63,7 +63,7 @@
    },
    "index_numDocuments": 300,
    "index_wait_s": 0.0,
-   "ms_per_query": 1.71,
+   "ms_per_query": 1.87,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -432,7 +432,7 @@
   },
   "falkordb/tokens_on": {
    "arm": "falkordb_tfidf[on]",
-   "elapsed_s": 2.0,
+   "elapsed_s": 2.3,
    "engine": "FalkorDB db.idx.fulltext.queryNodes (RediSearch TF-IDF scorer; index created with no OPTIONS)",
    "identifier_fixture": {
     "PASS": true,
@@ -493,7 +493,7 @@
    },
    "index_numDocuments": 300,
    "index_wait_s": 0.0,
-   "ms_per_query": 1.68,
+   "ms_per_query": 1.88,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -862,7 +862,7 @@
   },
   "pg/native": {
    "arm": "postgres_bm25/native",
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.5,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": true,
@@ -921,7 +921,7 @@
      }
     ]
    },
-   "ms_per_query": 1.08,
+   "ms_per_query": 1.22,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -1419,7 +1419,7 @@
     "m3-000296"
    ],
    "degenerate_n": 126,
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.4,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": false,
@@ -1478,7 +1478,7 @@
      }
     ]
    },
-   "ms_per_query": 1.12,
+   "ms_per_query": 1.2,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -1975,7 +1975,7 @@
     "m3-000296"
    ],
    "degenerate_n": 125,
-   "elapsed_s": 1.3,
+   "elapsed_s": 1.4,
    "engine": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2), ParadeDB pg_search 0.26.6, USING bm25 (id, name); query `name ||| <terms>` with ORDER BY paradedb.score(id) DESC, id DESC LIMIT k",
    "identifier_fixture": {
     "PASS": true,
@@ -2034,7 +2034,7 @@
      }
     ]
    },
-   "ms_per_query": 1.08,
+   "ms_per_query": 1.21,
    "per_class": {
     "definite": {
      "10": 1.0,
@@ -2847,7 +2847,7 @@
   15
  ],
  "measure": "does Postgres text search hold the shipped recall when fed OUR tokeniser? (the quality half of the M4 fulltext-index trade-off)",
- "measured_at": "2026-12-08T11:50:52Z",
+ "measured_at": "2026-12-08T11:59:14Z",
  "metric": "recall@k of the FTS leg in isolation, paired by population id",
  "native_switch_independence": {
   "identical_rank_maps_across_both_passes": true,
