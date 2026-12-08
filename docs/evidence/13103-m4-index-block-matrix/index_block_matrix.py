@@ -67,8 +67,9 @@ query overlapped the restore window **or** that arm's worst overlapping query wa
 above its OWN idle baseline — which is fail-closed for BOTH
 "the instrument missed the block" and "the restore was shorter than the 50 ms poll",
 i.e. below this instrument's own resolution — **or** that arm's idle BASELINE itself
-recorded no query sample, which is its own refusal because a missing baseline is not a
-disabled gate.
+recorded no query sample (a missing baseline is not a disabled gate) or LOST one to an
+exception (the baseline is the DENOMINATOR of every elevation test, so a partial loss
+there can only understate it — the one direction that makes a gate pass).
 
 ⛔ THE ELEVATION HALF IS NOT REDUNDANT WITH THE COUNT HALF, and a count gate alone was
 the record's own defect. Attribution is by OVERLAP, so a probe that completed BEFORE
@@ -266,6 +267,27 @@ def idle_baseline() -> dict:
         time.sleep(IDLE_SECONDS)
     summary = bystander.summary()
     summary["baseline_seconds"] = IDLE_SECONDS
+    # ⛔ THE BASELINE IS A DENOMINATOR, so a PARTIALLY-lost baseline set is the one place where a
+    # lost probe makes a gate EASIER to pass instead of harder: `worst` is a MAX over the SURVIVORS,
+    # so a lost probe can only UNDERSTATE it, and an understated baseline is exactly what lets an arm
+    # that measured nothing clear `_blocked <= _idle_worst` and print a `RESTORE blk`. An arm-level
+    # partial loss gets the opposite refusal (:401) for the same MAX reason. So this refuses too —
+    # the whole reason `idle_baseline()` used to check nothing is that a `None` worst is handled
+    # downstream, and `None` is not the only degraded shape. PING is opportunistic here as
+    # everywhere else, so its partial loss is a stderr note.
+    if bystander.query_failures:
+        h._invalid_harness(
+            f"the idle-baseline QUERY probe lost {bystander.query_failures} sample(s) and kept "
+            f"{len(bystander.query_samples)} — the baseline is the DENOMINATOR of every elevation "
+            f"test this run makes, and a lost probe can only UNDERSTATE its worst reading, which "
+            f"would make an arm that measured nothing look blocked"
+        )
+    if bystander.ping_failures:
+        print(
+            f"⚠️ idle baseline: the PING probe lost {bystander.ping_failures} sample(s); its "
+            f"reading rests on the survivors only (no row's verdict rests on this column)",
+            file=sys.stderr,
+        )
     return summary
 
 

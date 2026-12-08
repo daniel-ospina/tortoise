@@ -230,7 +230,7 @@ supports, and the distinction is the point of this section:
 
 ### ⛔ Contradiction test
 
-The recorded decision in scope is **`SEARCH-ARCHITECTURE.md` §6.2 / §7 decision item 2: the fulltext index STAYS in the
+The recorded decision in scope is **`SEARCH-ARCHITECTURE.md` §6.2 decision item 2: the fulltext index STAYS in the
 graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
 cost, and the measurement supports keeping it: the kept path is the cheap index, its **RESTORE** is
 5.5× cheaper than the one the decision removes, and there is a mitigation that moves the pause out
@@ -326,9 +326,14 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   was rebuilt — the post-restore population check runs next)"* —
   also **false** when the block's own sample was the one discarded. ✅ The message names **all three**,
   and the third is the one this record exists to catch: an arm whose RESTORE loses the index data
-  comes back at roughly floor speed with no rebuild, so its overlapping query sits at the arm's idle
-  and the *probe* is correct — the diagnosis is a missing rebuild, which
-  `assert_indexes_populated(..., "after restore")` then names. Of the two **probe** misses, the
+  comes back with **no rebuild**. ⚠️ **What its probe then reads depends on the size, and the record's
+  own floor cells say so** — at **5 000** nodes the floor's restore is `18 ms`, well under the 50 ms
+  poll, so the overlapping query can sit at the arm's idle and the elevation test fires; at
+  **20 000** and **90 000** the floor *itself blocks* (`62.8 ms` and `237.4 ms` against a `2.4` /
+  `3.6 ms` idle), so a floor-speed restore is still **26× / 66×** idle and the elevation test does
+  **not** fire — there the post-restore population check is the catcher, which
+  `assert_indexes_populated(..., "after restore")` names ("present and not populated"). So the third
+  cause is real at every size; **which gate catches it is not**. Of the two **probe** misses, the
   likelier at these sizes is the second: at a
   50 ms poll inside a 77 ms restore, an overlapping sample that began *after* the block ended is
   counted by the overlap filter and sits at idle. The
@@ -438,12 +443,16 @@ refuses rather than printing `—` or a non-elevated block.
   it cannot yield a p99. Zero samples failed in any arm (checked in every JSON line). The harness
   now **refuses (exit 2)** on an INDEX arm that records zero overlapping restore samples, on an arm
   whose worst overlapping query is not above that arm's own idle baseline, on an arm whose **idle
-  baseline itself collected no query sample** (a missing baseline is not a disabled gate), **or** on
+  baseline itself collected no query sample** (a missing baseline is not a disabled gate) or **lost a
+  QUERY sample to an exception** — ⚠️ the baseline is the **denominator** of every elevation test, so
+  a partial loss there can only *understate* it, which is the one direction that makes a gate pass
+  that should not — **or** on
   an arm that **lost** a QUERY sample to an exception (a partial set is not a reading either — §7:
   the block is a MAX, so a lost probe can only understate it) — the first is exactly the cell
   the verdict rests on and would otherwise print `—` and exit 0; the second catches the overlap
   filter counting a probe that finished before the block began (or one that began after it ended),
-  which would print a *calm* number and exit 0. None of them fires on any committed arm.
+  which would print a *calm* number and exit 0. None of them fires on any committed arm: not one of
+  the twelve JSON records has a non-zero failure count, in the arm or in `idle_baseline`.
 - **The two phase columns are not a partition of the cycle, and must not be added.** The overlap test
   charges a probe in flight across the boundary to **both** windows, and the `DEL` between them is
   sub-millisecond (0.4–0.8 ms across the committed logs), so the boundary is effectively a point:
@@ -481,12 +490,17 @@ refuses rather than printing `—` or a non-elevated block.
   gave **0.494 s / 0.089 s** for vector / fulltext against the committed **0.468 s / 0.077 s** — a
   **5.6×** ratio against 6.1×, so the shape and direction reproduce while the absolute seconds move
   **+5 % / +16 %**. Do not cite 0.494 / 0.089 as a measurement. ⚠️ **The 20 000 fulltext arm was also
-  run twice by this lane, and that pair moves more:** §7's clean-arm run gave
+  measured twice by this lane, and that pair moves more:** §7's clean-arm run gave
   **0.316 s / 254.7 ms** against the committed **0.346 s / 319.0 ms** — **−9 % / −20 %**. ⚠️ **Its
   provenance, stated once:** real harness, same build and same server, driven from a process that
   patched the query probe's loop to lose **one** sample — armed at process start, so in THAT run the
   loss was consumed by the arm's **pre-cycle idle baseline** and the arm's own loop ran
-  **unmodified**. Nothing about the arm's numbers came from patched code. So **319.0 ms
+  **unmodified**. Nothing about the arm's numbers came from patched code. ⚠️ **That baseline loss is
+  exactly the shape the harness now REFUSES** — the baseline is the denominator of every elevation
+  test, so a partial loss there can only understate it (the refusal was added after this run, and
+  §7 states the rule). The reading stands because the test it feeds was never marginal: the arm's
+  block was **254.7 ms** against a baseline `worst` of **3.6 ms**, two orders of magnitude clear of
+  the `_blocked <= _idle_worst` threshold, so no plausible baseline reading changes the verdict. So **319.0 ms
   carries at least that spread**, and a reader comparing it with
   another day's figure should not read a sub-20 % difference as a signal. ⛔ **The DIRECTION survives
   that move; the multiplier does NOT** — with the vector side held at its committed `1.887 s` /
