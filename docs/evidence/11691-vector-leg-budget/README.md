@@ -227,9 +227,11 @@ starts the container, naming where the figure lives — that refusal is delibera
 default here is how the number gets re-typed into the repo it was removed from.
 
 ```bash
-# a fresh measurement (~35 min) — the basis must be supplied:
+# a fresh measurement (~35 min) — the basis must be supplied. `${VAR:?}` so an
+# UNSET variable fails here with a sentence instead of reaching argparse as an
+# empty string (which would read as a usage bug rather than the refusal):
 uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \
-    --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \
+    --cost-basis-usd-per-gb-month "${TORTOISE_COST_BASIS_USD_PER_GB_MONTH:?export the storage cost basis first}" \
     --json-out docs/evidence/11691-vector-leg-budget/measurement.json
 
 # a RATE in product/pricing.json moved and the measurement did not? The derived

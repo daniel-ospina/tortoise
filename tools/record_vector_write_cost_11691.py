@@ -70,9 +70,15 @@ artifact's ``scale.indexes`` holds exactly TWO keys, and every figure labelled
 "the primary key's" here is the ``id``-only key's cost: treat it as a FLOOR on a
 composite key's growth, never as production's per-write key cost.
 
-Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container):
+Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container).
+⛔ Both forms NEED the storage cost basis, which ``product/pricing.json`` no
+longer publishes (``#15536``): pass ``--cost-basis-usd-per-gb-month <rate>`` or
+export ``TORTOISE_COST_BASIS_USD_PER_GB_MONTH``. With neither, this exits with a
+REFUSAL before any container is started — see :func:`resolve_cost_basis` — so
+the parenthetical above is only true once the basis is supplied:
 
     uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \\
+        --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \\
         --json-out docs/evidence/11691-vector-leg-budget/measurement.json
 
     # …or against a Postgres you already have (it must carry the `vector`
@@ -81,7 +87,12 @@ Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container):
     # record's own DSN would destroy `public.point`/`source`/`event` and replace
     # them with stand-ins; `--allow-non-empty-dsn` is the deliberate override.
     uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \\
+        --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \\
         --dsn postgresql://postgres:pw@127.0.0.1:5432/postgres
+
+    # ``--recompute`` is the exception: it re-derives the DERIVED half of an
+    # EXISTING artifact and sources the basis from that artifact's own record
+    # (a frozen snapshot of the run that used it), so it needs no flag.
 """
 from __future__ import annotations
 

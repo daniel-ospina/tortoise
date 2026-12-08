@@ -156,7 +156,7 @@ class TestTheTwoDimensionsExist:
             pytest.approx(1.75)
 
 
-# ── the two meters' units, and the factor that carries real money ──────────
+# ── the internal economics must not be able to come back ───────────────────
 
 class TestTheInternalEconomicsStayOut:
     """⛔ THE ONE ASSERTION THAT MAKES THE `#15536` SPLIT UNDOABLE BY ACCIDENT.

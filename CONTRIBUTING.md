@@ -461,7 +461,9 @@ doc↔code pins.
 > measurement with it — and each restatement is a second publication that the deletion does
 > not reach. That is what happened here (`tortoise#15536`): a counterparty agreement draft and
 > our storage cost basis were in this repo, and the basis had been restated in a fixture, two
-> test modules, a tool and three documents.
+> test modules, a tool and three documents. ⚠️ **That list is what the removal reached, not a
+> full audit** — several pre-existing sites still carry the same figures, measured and filed as
+> `#15605`. Read it as "the restatement habit is real and it spreads", not as "every site was found".
 >
 > **WHAT TO DO.** Sort the content, then act. This is a test about the *audience*, not about
 > which directory the file is in.
