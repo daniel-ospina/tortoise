@@ -938,6 +938,17 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
         "a foreign __pycache__ must never be recursed into, whatever its pyc is "
         "named — `<entry>.<tags>.pyc` is what ANY plugin here compiles to")
     assert "not provably a copy of ours" in foreign.stdout, foreign.stdout
+
+    # …and OUR bytes as a `.bak` beside a LIVE foreign entry module are still not
+    # proof about the cache: a user who forked the plugin keeps our bytes as the
+    # backup, and the run refused the live module two lines earlier.
+    (plugin_dir / "__init__.py.bak").write_text(
+        (_REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py").read_text())
+    foreign2 = run("record", "off", "--harness", "hermes")
+    assert foreign2.returncode == 0, foreign2.stderr
+    assert (plugin_dir / "__pycache__" / "__init__.cpython-312.pyc").exists(), (
+        "a `.bak` of ours must not license deleting a cache produced by the "
+        "FOREIGN live module the same run just refused:\n" + foreign2.stdout)
     _shutil.rmtree(plugin_dir)
 
     # …while OUR residue in a directory whose entry module is gone is still

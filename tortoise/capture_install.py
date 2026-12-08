@@ -3890,7 +3890,17 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
                             "in place")
         elif (plugin_dir.is_dir() and cache.is_dir()
               and _hermes_cache_is_ours(
-                  cache, ours_proven=dir_is_ours or entry_residue_proven)):
+                  cache,
+                  # ⛔ ONLY IN THE STRANDED STATE. `entry_residue_proven` says the
+                  # `.bak` is OUR entry module; it says nothing about a LIVE
+                  # `__init__.py` beside it. A user who forked the plugin and kept
+                  # our bytes as `.bak` gets both artifacts refused as foreign by
+                  # the lines above — and the cache then went, under a sentence
+                  # ("byte-code written by a previous import of the shipped copy")
+                  # that the same run had just contradicted. Credit the residue
+                  # proof only when there is no live entry module to contradict it.
+                  ours_proven=dir_is_ours
+                  or (entry_residue_proven and not entry_dst.exists()))):
             if dry_run:
                 actions.append(
                     f"[dry-run] would remove {cache} (byte-code written by a "
