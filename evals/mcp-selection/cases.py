@@ -138,6 +138,18 @@ CLUSTER_SOURCE = [
 
 CONFUSABLE = CLUSTER_WRITE + CLUSTER_FIND + CLUSTER_RELATE + CLUSTER_SOURCE
 
+#: The confusable band, by cluster. `run.py` scores and renders each one separately:
+#: averaging 19 items into one denominator is why this eval's own finding
+#: (`write_question` -> `tortoise_choices`) had to be recovered from raw `--json` rather
+#: than read off the table — a whole 5-item cluster collapsing is a -5 move, inside the
+#: run-to-run spread. `run.py --check` asserts these tile `CONFUSABLE` exactly.
+CLUSTERS = {
+    "write": CLUSTER_WRITE,
+    "find": CLUSTER_FIND,
+    "relate": CLUSTER_RELATE,
+    "source": CLUSTER_SOURCE,
+}
+
 # --- the aggregate condition ---------------------------------------------------
 # FIXED and held constant across every variant, so a difference between runs is OUR
 # change and not the distractors. Drawn from servers a user plausibly runs alongside us

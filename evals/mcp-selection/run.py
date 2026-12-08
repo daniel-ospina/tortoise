@@ -4,9 +4,9 @@ transport can and cannot conclude — the short version:
 * `--transport scripted` (default) — BM25 over the shipped descriptions. No model, no
   cost. A **deterministic proxy that under-reports in aggregate**, not a selection
   accuracy: it cannot follow a synonym.
-* `--transport pi` — a real model, tool definitions in, tool names out, every call made
-  with `-nt -nc -ns -ne` in a scratch cwd so it sees ONLY the catalogue. The graded
-  number.
+* `--transport pi` — a real model, our DESCRIPTIONS pasted into the prompt (no parameter
+  schemas), tool names out, every call made with `-nt -nc -ns -ne` in a scratch cwd so it
+  sees ONLY that text. The graded number.
 
     python3 evals/mcp-selection/run.py                    # fast, no cost
     python3 evals/mcp-selection/run.py --transport pi     # graded
@@ -242,11 +242,46 @@ def check() -> list[str]:
     if not 0 < short_chars < long_chars * 0.95:
         bad.append(f"the short variant does not shrink the corpus ({short_chars}/{long_chars}) — "
                    f"it would be measuring `long` against itself")
+    # The per-cluster table may neither drop nor double a case.
+    listed = sorted(id(c) for cluster in C.CLUSTERS.values() for c in cluster)
+    if listed != sorted(id(c) for c in C.CONFUSABLE):
+        bad.append("CLUSTERS do not tile CONFUSABLE exactly — the per-cluster table would "
+                   "drop or double a case")
     return bad
+
+
+def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
+    """Every trial, tagged with its band and — for a confusable one — its cluster.
+
+    ⛔ INTERLEAVED on purpose. `--batch` defaults to 24 and the easy band is exactly 24
+    wordings, so `easy + confusable` would make batch 1 all-easy and every later batch
+    all-confusable: every per-call effect (first-call care, a call short of trials) would
+    land 1:1 on the band comparison the table reports as two separate columns.
+    """
+    easy: list[tuple[str, str | None, tuple[dict, str]]] = [
+        ("easy", None, t) for t in trials(C.EASY)]
+    conf: list[tuple[str, str | None, tuple[dict, str]]] = [
+        ("confusable", name, t) for name, cluster in C.CLUSTERS.items() for t in trials(cluster)]
+    out: list[tuple[str, str | None, tuple[dict, str]]] = []
+    for k in range(max(len(easy), len(conf))):
+        if k < len(easy):
+            out.append(easy[k])
+        if k < len(conf):
+            out.append(conf[k])
+    return out
+
+
+def _answers_for(plan: list[tuple[str, str | None, tuple[dict, str]]],
+                 answers: dict[int, dict], keep) -> dict[int, dict]:
+    """One subset of the plan, re-numbered onto 1..n so `score` sees a normal trial list."""
+    idx = [i for i, entry in enumerate(plan, 1) if keep(entry)]
+    return {n: answers[i] for n, i in enumerate(idx, 1) if i in answers}
 
 
 def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
     graded = transport == "pi"
+    plan = _plan()
+    queries = [q for _, _, (_, q) in plan]
     report: dict = {"transport": transport, "graded": graded,
                     "model": model if graded else None,
                     "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE),
@@ -258,8 +293,6 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
             cat = build_catalogue(variant, with_d, short)
             ours = tokens("".join(d for n, d in cat if n.startswith("tortoise_")))
             other = tokens("".join(d for n, d in cat if not n.startswith("tortoise_")))
-            easy, conf = trials(C.EASY), trials(C.CONFUSABLE)
-            queries = [q for _, q in easy + conf]
             if not graded:
                 answers, malformed = {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}, 0
             else:
@@ -270,8 +303,14 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
                 "tools_offered": len(cat),
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
-                "easy": score(easy, answers),
-                "confusable": score(conf, {i - len(easy): a for i, a in answers.items() if i > len(easy)}),
+                "easy": score([t for b, _, t in plan if b == "easy"],
+                              _answers_for(plan, answers, lambda e: e[0] == "easy")),
+                "confusable": score([t for b, _, t in plan if b == "confusable"],
+                                    _answers_for(plan, answers, lambda e: e[0] == "confusable")),
+                "clusters": {
+                    name: score([t for _, c, t in plan if c == name],
+                                _answers_for(plan, answers, lambda e, _n=name: e[1] == _n))
+                    for name in C.CLUSTERS},
             }
     return report
 
@@ -286,11 +325,19 @@ def render(report: dict) -> str:
            f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
     for key, b in report["conditions"].items():
         e, c = b["easy"], b["confusable"]
+        # ⛔ The scripted transport measures no arguments at all, so a `0/62` there reads as
+        # total argument failure instead of "not measured by this ranker".
+        args = (f"{'—':^9s}" if not report["graded"]
+                else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
         out.append(f"{key:22s} {e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}"
-                   f" {e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}"
-                   f" {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
+                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
     out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
-            "A `long` row minus its `short` twin is what the description tokens bought."]
+            "A `long` row minus its `short` twin is what the description tokens bought.", "",
+            "confusable, per cluster (wordings — the band is one number; a cluster collapse is not):",
+            f"{'condition':22s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
+    for key, b in report["conditions"].items():
+        out.append(f"{key:22s} " + " ".join(
+            f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}" for n in C.CLUSTERS))
     short_ = [k for k, b in report["conditions"].items() if b["answered"] < b["expected"]]
     if short_:
         out += ["", f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked "

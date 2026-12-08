@@ -38,7 +38,9 @@ table of zeros. No model call, so it is safe on every PR.
    `manage_sources`/`register_source`/`manage_source_trust`). A single accuracy
    number hides exactly the failure the evidence predicts, so the bands are never
    averaged: an easy miss means a door is invisible, a confusable miss means a
-   cluster is undifferentiated, and the fixes differ.
+   cluster is undifferentiated, and the fixes differ. The table renders the confusable
+   band **per cluster** for the same reason — one cluster collapsing is a −5 move at
+   n=38, inside the run-to-run spread, and was invisible until that row existed.
 3. **Description variant** — the same wordings against the shipped description and
    against a projection that keeps only selection material. If accuracy holds, the
    tokens were free to go; if it drops, they were load-bearing.
@@ -65,12 +67,17 @@ which also means `evals/README.md`'s "the deterministic mode is the one that mus
 does **not** transfer to this eval: 34% against ~98% shows the deterministic number is not a
 proxy for the graded one here.
 
-**`--transport pi`** is the graded number: a real model, tool definitions in, tool
-names out. Every call runs with no builtin tools, no `AGENTS.md`, no skills and no
-extensions (`-nt -nc -ns -ne`) in a scratch cwd, so the model sees **only** the
-catalogue — the same condition an agent is in when the tool list is loaded and
-nothing else. Queries go in batches (`--batch`, default 24) so one long list cannot
-degrade the tail by attention alone.
+**`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
+the prompt as `name :: description` lines, tool names out. ⛔ That is not quite the
+condition an agent is in: the model receives **no parameter schemas**, and `-nt` loads no
+tools at all, so this measures selection from prose rather than selection among
+structured tool definitions — which is also why `args ok` is name recall from prose, not
+argument correctness. Every call runs with no builtin tools, no `AGENTS.md`, no skills and
+no extensions (`-nt -nc -ns -ne`) in a scratch cwd, so the model sees **only** that text.
+Queries go in batches (`--batch`, default 24) so one long list cannot degrade the tail by
+attention alone, and the two bands are interleaved before batching — the easy band is
+exactly 24 wordings, so concatenating them would make batch 1 all-easy and every later
+batch all-confusable, and any per-call effect would land 1:1 on the band comparison.
 
 ## Measured — 3 graded runs (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions)
 
@@ -99,8 +106,9 @@ What that sentence does **not** cover, stated because each is a limit of the rea
 - **Run-to-run variance is the size of most effects here.** The same condition moved
   36 → 38 with nothing changed, so a "gain" of 1–2 wordings is not a finding. Only a
   difference that holds across all three runs is read as one, and the only such
-  difference is `write_question` → `tortoise_choices`, which appears in **every** run
-  and on **every** one of its four wordings at least once. ⛔ `create_entity` appears in
+  difference is `write_question` → `tortoise_choices`. ⛔ The printed table dedupes
+  misses across the four conditions, so it cannot attribute a miss to a particular run
+  or cell; read `--json` for the per-condition misses instead of inferring one. ⛔ `create_entity` appears in
   the miss lists of some runs but does not hold across all three, so it is **not**
   called a defect — naming it in a headline would apply a weaker rule than this one.
 - **The distractor tax is small and near the floor.** 36.7 with the 30 foreign tools

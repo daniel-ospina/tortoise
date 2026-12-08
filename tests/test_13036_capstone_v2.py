@@ -886,7 +886,7 @@ _DRIVEN_BY_TEST = (
     "tortoise_manage_source_trust", "tortoise_register_source",
     "tortoise_poll_events", "tortoise_diary_read", "tortoise_search_sessions",
     "tortoise_suggest_entry_points", "tortoise_write_question",
-    "tortoise_record_decision", "tortoise_link_entities",
+    "tortoise_record_decision", "tortoise_link_entities", "tortoise_choices",
     "tortoise_adjust_relationship",
     # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164 / #15367): the
     # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
@@ -1654,6 +1654,32 @@ class TestWritesAreReadableBack:
                                 {"id": out["decision_point_id"],
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
+
+    def test_choices_REFUSES_a_set_whose_membership_could_not_survive_a_rebuild(self, seeded):
+        """The 28th door (#15195) over this fixture, which arms NO event log.
+
+        ⛔ The refusal IS the assertion, and it is the product's fail-closed rule, not
+        a gap: a journal-less SDK would still write the `hasMember` rows and nothing
+        would replay them, so after the first rebuild every set reads empty —
+        permanently. The door therefore writes NOTHING (no edge, no operator, no
+        receipt) and names the recovery. The write path itself is covered at the SDK
+        level by `tests/test_15195_choice_sets.py`, whose lane arms a log; what this
+        row adds is that the DOOR is reachable over the tenant transport and answers a
+        named value rather than an exception or an unrebuildable write.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices",
+                                {"operation": "add", "word": "competesWith",
+                                 "source": s["subject"],
+                                 "members": [s["claim"], s["object"]]})
+        assert status == 200
+        assert not (isinstance(out, dict) and out.get("error")), out
+        assert out.get("ok") is False, out
+        assert "journal unavailable" in out["receipt"], out
+        assert "arm the event log" in out["receipt"], out
+        # …and nothing was written on the way to that refusal.
+        _status, read = door.call("tortoise_graph_overview", {"section": "choices"})
+        assert read.get("lines") == [], read
 
     # ⛔ THE `tortoise_ingest` CASE WAS REMOVED HERE (#15367). #14919 archived the
     # door — `POST /v1/graphs/{graph_id}/ingest` is its destination (#15164) — so
@@ -2689,9 +2715,17 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         load_approved_tools(beta=b, canonical=c)
     assert "yield" in str(exc.value), exc.value
 
-    # (b) the two documents disagree about the count
-    b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+    # (b) the two documents disagree about the count. ⛔ The bump is DERIVED from the
+    #     current sentence and asserted to have changed something: this fixture used to
+    #     hardcode `27 -> 28`, so when the target actually moved to 28 the replace became
+    #     a no-op, the two docs then agreed, and this test passed by not raising — the
+    #     exact silent-vacuity it exists to catch (measured red on the #15554 carry).
+    _count = re.search(r"\*\*MCP: (\d+) tools\*\*", beta_text)
+    assert _count, "the beta doc no longer states `**MCP: N tools**` — the reader's pattern and this fixture disagree"
+    bumped = f"**MCP: {int(_count.group(1)) + 1} tools**"
+    moved_beta = beta_text.replace(_count.group(0), bumped)
+    assert moved_beta != beta_text, "this fixture mutated nothing — it could not prove a refusal"
+    b, c = _docs("count-moved", beta=moved_beta)
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value
