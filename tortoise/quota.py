@@ -1539,7 +1539,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
         # escaping as a KeyError/ImportError.
         _logger.error(
             "allowance gate unavailable (fail-closed): team=%s error=%r",
-            org_id, e)
+            org_id, e, exc_info=True)
         raise QuotaCheckError(
             # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
             # tenant body via `_raise_quota_check_failed`'s

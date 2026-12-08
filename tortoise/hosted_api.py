@@ -12211,7 +12211,8 @@ def _carry_allowances(org: dict, resource: str) -> dict:
         # one-state-two-answers class this PR exists to remove.
         _logger.error(
             "allowance gate unavailable (fail-closed): team=%s "
-            "resource=%s error=%r", org.get("org_id"), resource, e)
+            "resource=%s error=%r", org.get("org_id"), resource, e,
+            exc_info=True)
         raise QuotaCheckError(
             # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
             # tenant body via `_raise_quota_check_failed`'s

@@ -808,6 +808,15 @@ def test_a_missing_allowance_gate_module_is_the_documented_500(monkeypatch,
     detail = str(exc.value.detail)
     assert detail.startswith("Quota check failed:"), detail
     assert "allowance gate could not be loaded" in detail, detail
+    # ⛔ And the fault's OWN text must not ride the body (#15356). The import
+    # fault here is the real machinery's: `None` in `sys.modules` makes the
+    # import raise `ImportError("import of tortoise.allowance_gate halted…")`.
+    # Only the curated remedy belongs in the body — an import-time OSError /
+    # SyntaxError carries an absolute server path instead, and a re-interpolated
+    # `({type(e).__name__}: {e})` reds THIS line (the phrase asserted above is a
+    # PREFIX of the leaked form, so it cannot).
+    assert "sys.modules" not in detail, detail
+    assert "halted" not in detail, detail
     # #686: and it must ALERT. The sibling `quota.enforce_org_limit` logs this
     # same fault at ERROR; the REST seam refused without logging anything while
     # the handler below it assumed "quota already logged the refusal" — true on
