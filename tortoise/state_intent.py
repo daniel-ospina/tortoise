@@ -1138,8 +1138,9 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: ``FastMCPAdapter`` made that work (an explicit ``ToolDefinition.description``
 #: OVERRIDES the handler's docstring, so prose added to a handler ``__doc__``
 #: reaches NO caller). But a tool description is read on EVERY call and this note
-#: is how-to, not selection: measured 2026-12-08, it was ~832 of the live door's
-#: ~1,019 description tokens, on a surface of ~5,900. The guidance now lives in
+#: is how-to, not selection: measured 2026-12-08, the note was 832 of the live
+#: door's 1,019 description tokens, and the door alone was -770 of the 28-tool
+#: surface's 5,256 description tokens. The guidance now lives in
 #: :data:`ROUTING_DOC`, which the shipped ``how-to-use-tortoise`` skill links to,
 #: and the description carries :data:`ROUTING_POINTER` — the two facts a caller
 #: cannot afford to get wrong (which wordings route, and that an empty reply is
