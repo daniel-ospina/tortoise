@@ -55,7 +55,7 @@ the user maintains by hand. PyYAML is used to READ (what is at
 An entry is OURS only if it can be shown to point at Tortoise — our hosted MCP
 URL, or a ``command``/``args`` naming ``tortoise``. Anything else at that key is
 FOREIGN: the merge refuses, touches nothing, and says what it found. (The marker
-comment this module writes above its own entry is NOT a third proof: see
+comment this module writes inside its own entry is NOT a third proof: see
 ``MARKER``. An entry whose URL the user later changed is refused even with the
 marker present — the conservative direction, stated here because the opposite
 was claimed before review.) That is the same ownership
@@ -125,7 +125,10 @@ MCP_URL = "https://api.premiselabs.co/mcp"
 #: token out of ``config.yaml``.
 BEARER_ENV_VAR = "MCP_TORTOISE_API_KEY"
 
-#: The ownership marker this module writes above an entry it created. It is a
+#: The ownership marker this module writes as the FIRST LINE INSIDE an entry it
+#: created (``tortoise:`` then ``  # tortoise-managed: …``). ⛔ Not above it:
+#: a marker at the key's own indent is a SIBLING comment, which the removal scan
+#: keeps and which therefore survives the very uninstall the marker promises. It is a
 #: HUMAN-READABLE note in the user's file, and the only thing it currently
 #: proves is what the parsed value proves on its own: ``_entry_is_ours`` checks
 #: the url and the command/args, and does NOT consult this line. So an entry
@@ -329,8 +332,8 @@ def _block_extent(lines: list[str], start: int, indent: int) -> int:
     """The index one past the last line belonging to the block at ``start``.
 
     A block owns every following line that is blank or MORE deeply indented, so
-    the marker comment above the key and a trailing comment INSIDE the entry are
-    both part of it. ⛔ A comment at the block's OWN indentation belongs to a
+    the marker comment INSIDE the entry and a trailing comment inside it are both
+    part of it. ⛔ A comment at the block's OWN indentation belongs to a
     SIBLING, not to us: the old `>= indent` arm swallowed ``  # explains the
     server below, do not delete`` into our block and then deleted it, which is
     the one thing this function's caller promises never to do.
@@ -423,8 +426,9 @@ def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeRes
         # quoted key dropped `filesystem` from the effective config.
         return text, MergeResult(refusal=(
             "the Hermes config's mcp_servers key is not written in a form this "
-            f"line merge can see ({_describe_entry(servers)} present, key not "
-            f"matched at column 0) — refusing to add a second mcp_servers key; "
+            f"line merge can see (an mcp_servers mapping with keys "
+            f"{', '.join(sorted(map(str, servers)))} is present, but the key is "
+            "not matched at column 0) — refusing to add a second mcp_servers key; "
             f"add the {MCP_SERVER_NAME!r} entry by hand."))
     if index is not None:
         m = _TOP_KEY.match(lines[index].rstrip("\n"))
@@ -480,7 +484,7 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
     """Remove OUR ``mcp_servers.tortoise`` entry — and nothing else.
 
     The inverse of :func:`merge_config_text`. It removes the entry's own block
-    (its key line, its children, and the marker comment above it) and leaves
+    (its key line, its children, and the marker comment inside it) and leaves
     every other server, every comment and the key order untouched. ⛔ When our
     entry was the ``mcp_servers:`` key's ONLY child, the key line goes too: an
     empty ``mcp_servers:`` is YAML ``null``, not an empty mapping, so a loader
@@ -491,8 +495,31 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
     key stays exactly where it was.
     """
     lines = text.splitlines(keepends=True)
+    # \u26d4 PARSE FIRST, AND CHECK THE SHAPE BEFORE ANY `.get`. A parse SUCCEEDS
+    # for `mcp_servers: 5`, a list and a string; the shape check is what makes
+    # that a refusal instead of an `AttributeError` escaping from this verb after
+    # the plugin was already deleted. (The merge arm has always done this; the
+    # removal arm did not.)
+    try:
+        servers_seen = _load(text).get("mcp_servers")
+    except ValueError:
+        servers_seen = None
+    if servers_seen is not None and not isinstance(servers_seen, dict):
+        return text, MergeResult(refusal=(
+            'the Hermes config has an "mcp_servers" key that is not a mapping '
+            f"({_describe_entry(servers_seen)}) — refusing to edit it; remove "
+            "the tortoise entry by hand."))
     index = _mcp_servers_line(lines)
     if index is None:
+        # \u26d4 THE KEY CAN BE PRESENT AND STILL BE INVISIBLE TO THE LINE SCAN (a
+        # quoted `"mcp_servers":`, a BOM on line 1). Answering "there is no key"
+        # about a config that plainly has one is the same false verdict this
+        # module refuses elsewhere — say the form is one this verb cannot invert.
+        if servers_seen is not None:
+            return text, MergeResult(actions=(
+                "the Hermes config's mcp_servers key is not written in a form "
+                "this verb can invert (it is present, but not matched at column "
+                "0) — nothing was removed; remove the tortoise entry by hand",))
         return text, MergeResult(actions=(
             "the Hermes config has no mcp_servers key — nothing to remove",))
     child = _child_indent(lines, index, parent_indent=0)
@@ -520,11 +547,8 @@ def remove_config_text(text: str) -> tuple[str, MergeResult]:
         # ANSWERS. The flow style this module refuses to rewrite falls straight
         # through the scan above, and the old message told the user the config
         # held no entry while the config plainly held one.
-        try:
-            present = ((_load(text).get("mcp_servers") or {}).get(
-                MCP_SERVER_NAME) is not None)
-        except ValueError:
-            present = False
+        present = (servers_seen is not None
+                   and servers_seen.get(MCP_SERVER_NAME) is not None)
         if present:
             return text, MergeResult(actions=(
                 "the tortoise entry in the Hermes config is written in a form "
@@ -772,6 +796,15 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
                     "a half-written Hermes install"))
             actions.append(f"added mcp_servers.{MCP_SERVER_NAME} to {path}")
 
+    if dry_run and api_key is not None and not write_env:
+        # ⛔ THE PREDICTION MUST EQUAL THE REAL RUN — including this repair. The
+        # idempotent re-run tightens an over-wide credential file, and a dry run
+        # that stayed silent about it was the ONE action it did not report.
+        loose = _loose_secret_mode(env_file)
+        if loose is not None:
+            actions.append(f"[dry-run] would tighten {env_file} from {loose:o} "
+                           "to 600 (a credential file must not be group/world "
+                           "readable)")
     if not dry_run and api_key is not None and not write_env:
         # ⛔ THE IDEMPOTENT RE-RUN IS THE COMMON PATH, and it was the one path
         # that could still leave a live key world-readable: when the key is
@@ -806,11 +839,12 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     return MergeResult(changed=changed, actions=tuple(actions))
 
 
-def _tighten_secret_mode(path: Path) -> int | None:
-    """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
+def _loose_secret_mode(path: Path) -> int | None:
+    """The OLD mode of a credential file that is too wide, or ``None``.
 
-    ``None`` when there is nothing to do (no file, already tight, or a file that
-    does not carry the credential). Tightening only — a deliberate 0400 stays.
+    Read-only half of :func:`_tighten_secret_mode`, so a dry run can REPORT the
+    repair without performing it. ``None`` when there is nothing to do: no file,
+    already tight, or a file that does not carry the credential.
     """
     try:
         mode = path.stat().st_mode & 0o777
@@ -822,7 +856,16 @@ def _tighten_secret_mode(path: Path) -> int | None:
         text, _ = _read(path)
     except OSError:
         return None
-    if BEARER_ENV_VAR not in text:
+    return mode if BEARER_ENV_VAR in text else None
+
+
+def _tighten_secret_mode(path: Path) -> int | None:
+    """Drop a secret-bearing file's group/world bits; return its OLD mode if it moved.
+
+    Tightening only — a deliberate 0400 stays.
+    """
+    mode = _loose_secret_mode(path)
+    if mode is None:
         return None
     try:
         os.chmod(path, mode & ~0o077)

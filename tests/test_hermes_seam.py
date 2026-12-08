@@ -678,6 +678,56 @@ def test_uninstall_removes_an_entry_that_is_not_the_first_child(tmp_path):
     assert "filesystem:" in text and "npx" in text, "the sibling server was lost"
 
 
+def test_a_non_mapping_mcp_servers_is_a_refusal_not_a_traceback(tmp_path):
+    """`mcp_servers: 5` / a list / a string parse fine and are not a mapping.
+
+    The removal arm reached for `.get` on the parsed value with only `except
+    ValueError` around it, so a reachable CLI path died with `AttributeError`
+    AFTER the plugin had been deleted — against this module's contract that every
+    shape it cannot reason about becomes a `MergeResult(refusal=…)`.
+    """
+    from tortoise import hermes_config
+
+    for body in ("mcp_servers: 5\n", "mcp_servers: 'x'\n",
+                 "mcp_servers:\n  - tortoise\n"):
+        text, result = hermes_config.remove_config_text(body)
+        assert text == body, body
+        assert result.refusal, (body, result.actions)
+        assert "not a mapping" in result.refusal, result.refusal
+
+
+def test_uninstall_reports_a_mcp_servers_key_it_cannot_see(tmp_path):
+    """A quoted `"mcp_servers":` is present but invisible to the line scan.
+
+    The arm used to answer "the config has no mcp_servers key" about a config
+    that plainly had one — one run where the guard (`entry_present` parses) and
+    the sentence contradict each other.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    body = ('"mcp_servers":\n  tortoise:\n    url: "https://api.premiselabs.co/mcp"\n'
+            "    auth: oauth\n")
+    config.write_text(body)
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert "no mcp_servers key" not in r.stdout, r.stdout
+    assert "not written in a form" in r.stdout, r.stdout
+    assert config.read_text() == body, "a form we cannot invert must not be edited"
+
+
+def test_the_dry_run_reports_the_mode_repair_it_would_make(tmp_path):
+    """A dry run over an over-wide credential file must not be silent about it."""
+    env_file = _hermes_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("MCP_TORTOISE_API_KEY=tt_same_key\n")
+    env_file.chmod(0o644)
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tt_same_key", "--dry-run"], _env())
+    assert r.returncode == 0, r.stderr
+    assert "would tighten" in r.stdout, r.stdout
+    assert env_file.stat().st_mode & 0o077, "a dry run changed the mode"
+
+
 def test_merge_refuses_to_shadow_a_mcp_servers_key_it_cannot_see(tmp_path):
     """A quoted `"mcp_servers":` parses fine but the line scan cannot see it.
 
