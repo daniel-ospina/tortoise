@@ -1626,6 +1626,27 @@ def test_r2storage_transport_fault_raises_the_foreign_type(monkeypatch):
     assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
     assert "boto3 not installed" in str(excinfo.value)
 
+    # `list` is the site behind `GET /backups` — the route whose own pin
+    # monkeypatches `_ha.list_backups` and so BYPASSES `R2Storage.list`
+    # (review round-8 P2). Reverting this one line would re-open the prefix echo
+    # on that route with every other pin green.
+    class _ListDenied:
+        def get_paginator(self, _name):
+            raise RuntimeError(
+                "An error occurred (AccessDenied) — s3://acme-prod-backups")
+
+    monkeypatch.setattr(store, "_s3", lambda: _ListDenied())
+    with pytest.raises(StorageUnavailable, match="R2 list failed"):
+        store.list("backups/team-001/")
+
+    class _DeleteDenied:
+        def delete_object(self, **_kwargs):
+            raise RuntimeError("An error occurred (AccessDenied)")
+
+    monkeypatch.setattr(store, "_s3", lambda: _DeleteDenied())
+    with pytest.raises(StorageUnavailable, match="R2 delete failed"):
+        store.delete("backups/team-001/dump.enc")
+
 
 def test_r2storage_requires_config(monkeypatch):
     for var in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"):
@@ -1651,8 +1672,17 @@ def test_r2storage_missing_boto3(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    with pytest.raises(RuntimeError, match="boto3 not installed"):
+    # #15356 round-8 P2: this must raise OUR CURATED message UNWRAPPED. The
+    # old assertion was satisfied either way — `StorageUnavailable` subclasses
+    # `RuntimeError`, and its wrapped form ("R2 upload failed for k: boto3 not
+    # installed …") still `re.search`es "boto3 not installed". So when `_s3()`
+    # was called INSIDE `upload`'s try, a missing optional extra was genericised
+    # to "Backup failed (err_…)" on every route and this test stayed green.
+    # `^` anchors the message, and the isinstance check names the class: either
+    # one reds if `_s3()` is ever moved back inside the wrap.
+    with pytest.raises(RuntimeError, match=r"^boto3 not installed") as excinfo:
         store.upload("k", b"data")
+    assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
 
 
 class _FakeS3:

@@ -40116,11 +40116,14 @@ async def import_org(org_id: str, request: Request,
                 # kept it, so the two routes described the same failure
                 # differently. The pack-apply arm below DOES interpolate a
                 # foreign exception and is separately genericised.
-                # ⚠️ RECORDED RESIDUAL, #15569: `org_graph_name` is called
-                # inside this same `try` (only `GraphLocatorRefused` is caught
-                # around it), so a Supabase/httpx blip can reach this body with
-                # our table names plus the transport text. PRE-EXISTING, a
-                # DIFFERENT sub-class.
+                # ⛔ NOT a residual: `org_graph_name` runs in the SIBLING `try`
+                # above (its own `except GraphLocatorRefused` already answers
+                # 409), so a control-plane transport fault escapes `import_org`
+                # entirely and gets the global handler's generic 500 — it never
+                # reaches this body. (A previous round "corrected" this into an
+                # invented residual; that correction was wrong and is reverted.
+                # Contrast the three `/backups` arms, where the lookup IS inside
+                # the guarded `try` and #15569 is real.)
                 raise HTTPException(
                     status_code=503,
                     detail=f"Import failed: {e}") from e
@@ -52572,6 +52575,11 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
         # `try` also performs (`org_graph_name`) re-wraps a transport cause
         # verbatim, so a Supabase/httpx blip reaches this body with our table
         # names plus the transport text. PRE-EXISTING, a DIFFERENT sub-class.
+        # ALSO in this population and NOT yet reconciled across routes:
+        # `GraphLocatorRefused` (a curated `RuntimeError` carrying the stored
+        # `teams.graph_name`). `/import` withholds that value deliberately
+        # (409), while this route relays it — a cross-route inconsistency, with
+        # no bucket/key/credential/path in it, tracked in #15569.
         _logger.error("backup unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
