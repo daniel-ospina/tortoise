@@ -123,6 +123,68 @@ POPULATIONS: dict[str, str] = {
     ENDED: "tortoise.ended",
 }
 
+# ── `scope=` — the caller-named population (owner decision 2026-12-07, #4282) ─
+#: Which population the SEARCH DOOR answers from, named by the caller in one
+#: word. This is the capability the router used to guess at: the router stays as
+#: a SAFETY NET (a history-shaped question whose caller never heard of `scope=`
+#: still reaches the ended population), but the word is the CONTRACT — which is
+#: what lets the served description shed the worked phrasings (#15521).
+#:
+#: ``SCOPE_CURRENT`` is the default and is EXACTLY the read an existing caller
+#: gets: the live graph, and the state router still fires on a history-shaped
+#: question because that was the shipped behaviour of the default call
+#: (#13557/#13558). It is not a behaviour change; it is the same silence made
+#: sayable in one line (:data:`SCOPE_OMITTED_LINE`).
+SCOPE_CURRENT = "current"
+#: The ended population — every record the shared currency predicate treats as
+#: ended, with how each ended. The population :data:`ENDED` names.
+SCOPE_HISTORY = "history"
+#: Both, mixed: the live read widened to INCLUDE the ended rows. This is what
+#: the door's own ``include_retracted=True`` has always forwarded as.
+SCOPE_ALL = "all"
+#: The closed set, in the order a refusal names it.
+SCOPES: tuple[str, ...] = (SCOPE_CURRENT, SCOPE_HISTORY, SCOPE_ALL)
+
+#: The one line a reply carries when a history-shaped question was answered and
+#: the caller never named a `scope=` (owner decision 2026-12-07, condition 1:
+#: "omitting it must never be wrong silently").
+#:
+#: ⛔ IT NAMES THE WORD, because naming the word is the whole point: the caller
+#: learns the explicit spelling from the reply that used the implicit one, which
+#: is the only place they are certain to read. ONE line, not a paragraph — the
+#: router's eight-hundred-token how-to is what #15521 removed from the surface,
+#: and re-introducing it here would hand it straight back.
+SCOPE_OMITTED_LINE = (
+    f"`scope` was not given and this looks like a history question: "
+    f"`scope='{SCOPE_HISTORY}'` answers from the ended population, "
+    f"`scope='{SCOPE_ALL}'` includes both.")
+
+#: `include_retracted` is this door's OLD spelling of ``scope='all'``. It stays
+#: served for a deprecation window so an existing call keeps its read, and the
+#: schema help says both things (that it works, and that it is the old spelling)
+#: — an unlabelled second spelling is the overlap that costs an agent accuracy
+#: (owner decision 2026-12-07, condition 2).
+INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
+    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` — same read, kept for a "
+    f"deprecation window; prefer `scope=`.")
+
+
+def unknown_scope_refusal(value: object) -> str:
+    """The three-part refusal for a `scope=` outside :data:`SCOPES` (#10183 Rule 2).
+
+    ONE home, so the SDK arm guard and the MCP door cannot word it differently —
+    a caller who sees a different sentence depending on which door they reached
+    cannot tell a different RULE from a different wording.
+    """
+    return (
+        f"`scope` was refused: {value!r} is not a population this read can "
+        f"answer from. Valid values: "
+        f"{', '.join(repr(s) for s in SCOPES)} "
+        f"(`{SCOPE_CURRENT}` = the live graph, the default; "
+        f"`{SCOPE_HISTORY}` = the ended population; "
+        f"`{SCOPE_ALL}` = both). Pass one of those, or omit `scope` for the "
+        f"live read.")
+
 # ── the cue table ───────────────────────────────────────────────────────────
 #: The ENDING words of the model, as a spelling family — every member in its
 #: **ENDED-STATE** form (a past participle). The bare verbs ("end", "withdraw",
@@ -1172,9 +1234,11 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 `which all-hands meetings were cancelled` and `which caf\u00e9 plans were archived`
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
-`relationship_filter`, `traversal_path`) or `include_retracted=True` keeps the read it
-asked for \u2014 un-routed and un-reported. \u26d4 `include_retracted` is this door's only
-switch that forwards as `include_terminal`; the read's other knobs
+`relationship_filter`, `traversal_path`) keeps the read it
+asked for \u2014 un-routed and un-reported, and so does `include_retracted=True`:
+this door's only switch that forwards as `include_terminal`, and now a DEPRECATED
+spelling of `scope='all'`. A `scope=` other than the default likewise keeps the
+read you asked for. The read's other knobs
 (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
@@ -1235,11 +1299,12 @@ ROUTING_DOC = "docs/ax/state-question-routing.md"
 #: reaches the page through the skill's absolute GitHub URL rather than by resolving
 #: this constant — which is why the pointer names the skill too.
 ROUTING_POINTER = (
-    "\u26d4 ENDING/state questions (\"what ended\") answer from the ended "
-    "population only in mode='hybrid', and only for the wordings in "
+    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` (default) = the live "
+    f"graph, `{SCOPE_HISTORY}` = ended records, `{SCOPE_ALL}` = both. Ending "
+    "questions (\"what ended\") also answer from the ended population when you omit "
+    "it \u2014 wordings in "
     f"{ROUTING_DOC} (linked from the how-to-use-tortoise skill); any other phrasing "
-    "gets the relevance read — an EMPTY reply is NOT evidence that nothing ended. "
-    "`include_retracted` is the only ended-rows switch."
+    "gets relevance rows, so an EMPTY reply is NOT evidence nothing ended."
 )
 
 
@@ -1631,6 +1696,7 @@ def detect_state_question(text: str | None) -> StateQuestion:
 __all__ = [
     "COMMITMENTS",
     "ENDED",
+    "INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS",
     "MISSED_ROUTE_COMMITMENTS_HINT",
     "MISSED_ROUTE_FAMILY_HINT",
     "MISSED_ROUTE_HINT",
@@ -1640,9 +1706,15 @@ __all__ = [
     "ROUTING_DOC",
     "ROUTING_NOTE",
     "ROUTING_POINTER",
+    "SCOPES",
+    "SCOPE_ALL",
+    "SCOPE_CURRENT",
+    "SCOPE_HISTORY",
+    "SCOPE_OMITTED_LINE",
     "StateQuestion",
     "detect_state_question",
     "missed_route_payload",
     "routed_payload",
     "state_cue",
+    "unknown_scope_refusal",
 ]

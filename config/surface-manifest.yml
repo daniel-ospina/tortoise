@@ -274,7 +274,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 261feb04116f750cb4d8126f8537d3e2859733df
+cut_at_commit: 9d7017730d2685db6a887becd751ecb1a662e2a6
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1769,8 +1769,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:bba44a69b9045026
-  served_attributes: d4c22101ac22f5ae
+  served_from: tortoise/mcp_server.py:a5bad079d5e64527
+  served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1
   served: http
@@ -1780,15 +1780,15 @@ rows:
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: 'Find things by text — ONE search door (#4282 row 3). mode selects the question: hybrid (default) = meaning-ranked
-    RRF fusion, EP-annotated (omit query + set kind to enumerate); full_text = exact pointKind/property match, NO
-    ranking, paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable
-    through one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
-    entry_points = query → matching entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
-    call before filing. One known id → tortoise_get_entity. ⛔ ENDING/state questions ("what ended") answer from
-    the ended population only in mode=''hybrid'', and only for the wordings in docs/ax/state-question-routing.md
-    (linked from the how-to-use-tortoise skill); any other phrasing gets the relevance read — an EMPTY reply is
-    NOT evidence that nothing ended. `include_retracted` is the only ended-rows switch.'
+  job: 'Find things by text — ONE search door (#4282 row 3). mode selects: hybrid (default) = meaning-ranked RRF
+    fusion, EP-annotated (omit query + set kind to enumerate); full_text = exact pointKind/property match, NO ranking,
+    paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
+    one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
+    entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
+    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` (default) = the
+    live graph, `history` = ended records, `all` = both. Ending questions ("what ended") also answer from the ended
+    population when you omit it — wordings in docs/ax/state-question-routing.md (linked from the how-to-use-tortoise
+    skill); any other phrasing gets relevance rows, so an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs

@@ -33,9 +33,11 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 `which all-hands meetings were cancelled` and `which café plans were archived`
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
-`relationship_filter`, `traversal_path`) or `include_retracted=True` keeps the read it
-asked for — un-routed and un-reported. ⛔ `include_retracted` is this door's only
-switch that forwards as `include_terminal`; the read's other knobs
+`relationship_filter`, `traversal_path`) keeps the read it
+asked for — un-routed and un-reported, and so does `include_retracted=True`:
+this door's only switch that forwards as `include_terminal`, and now a DEPRECATED
+spelling of `scope='all'`. A `scope=` other than the default likewise keeps the
+read you asked for. The read's other knobs
 (`fusion_*`, `time_aware`, …) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
