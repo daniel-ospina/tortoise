@@ -1,0 +1,10 @@
+# expected nodeids — epic #1647 Task 6 coverage manifest (from the run step's verbatim $FILES x `-m not track_b and not live and not integration` collect-only)
+# collection: completed 8
+tests/test_14125_retired_name_calls.py::test_no_sdk_typed_reference_calls_a_retired_name
+tests/test_14125_retired_name_calls.py::test_the_intentional_allowances_still_exist
+tests/test_14125_retired_name_calls.py::test_the_sweep_is_not_vacuous
+tests/test_14125_retired_name_calls.py::test_a_file_the_census_cannot_grade_is_a_red_not_a_silent_drop
+tests/test_14125_retired_name_calls.py::test_every_availability_probe_re_raises_a_programming_error
+tests/test_14125_retired_name_calls.py::test_a_probe_that_imports_inside_its_try_covers_the_import_seam
+tests/test_14125_retired_name_calls.py::test_the_import_seam_census_sees_the_shapes_it_grades
+tests/test_14125_retired_name_calls.py::test_the_census_reaches_the_skip_gated_probes_and_every_flag_spelling

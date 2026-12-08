@@ -1,0 +1,6 @@
+# expected nodeids — epic #1647 Task 6 coverage manifest (from the run step's verbatim $FILES x `-m track_b` collect-only)
+# collection: completed 4
+tests/test_ingest_safety.py::test_track_b_e2e3_zombie_operator_resolution
+tests/test_ingest_safety.py::test_track_b_e2e7_1_draft_invisible_to_ep
+tests/test_ingest_safety.py::test_track_b_e2e7_2_direct_edge_subgraph_converges
+tests/test_ingest_safety.py::test_track_b_e2e7_promote_point_reviewer_gated

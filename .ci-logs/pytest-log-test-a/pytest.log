@@ -1,0 +1,31 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+cachedir: .pytest_cache
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: base-url-2.1.0, xdist-3.8.0, timeout-2.4.0, playwright-0.9.0, anyio-4.14.2, asyncio-1.4.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 8 items
+
+tests/test_14125_retired_name_calls.py::test_no_sdk_typed_reference_calls_a_retired_name PASSED [ 12%]
+tests/test_14125_retired_name_calls.py::test_the_intentional_allowances_still_exist PASSED [ 25%]
+tests/test_14125_retired_name_calls.py::test_the_sweep_is_not_vacuous PASSED [ 37%]
+tests/test_14125_retired_name_calls.py::test_a_file_the_census_cannot_grade_is_a_red_not_a_silent_drop PASSED [ 50%]
+tests/test_14125_retired_name_calls.py::test_every_availability_probe_re_raises_a_programming_error PASSED [ 62%]
+tests/test_14125_retired_name_calls.py::test_a_probe_that_imports_inside_its_try_covers_the_import_seam PASSED [ 75%]
+tests/test_14125_retired_name_calls.py::test_the_import_seam_census_sees_the_shapes_it_grades PASSED [ 87%]
+tests/test_14125_retired_name_calls.py::test_the_census_reaches_the_skip_gated_probes_and_every_flag_spelling PASSED [100%]
+
+------------ generated xml file: /home/runner/work/_temp/junit.xml -------------
+============================= slowest 15 durations =============================
+63.72s call     tests/test_14125_retired_name_calls.py::test_no_sdk_typed_reference_calls_a_retired_name
+31.78s call     tests/test_14125_retired_name_calls.py::test_a_file_the_census_cannot_grade_is_a_red_not_a_silent_drop
+1.80s setup    tests/test_14125_retired_name_calls.py::test_no_sdk_typed_reference_calls_a_retired_name
+0.04s call     tests/test_14125_retired_name_calls.py::test_the_census_reaches_the_skip_gated_probes_and_every_flag_spelling
+0.02s teardown tests/test_14125_retired_name_calls.py::test_the_census_reaches_the_skip_gated_probes_and_every_flag_spelling
+
+(10 durations < 0.005s hidden.  Use -vv to show these durations.)
+========================= 8 passed in 97.55s (0:01:37) =========================
