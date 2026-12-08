@@ -12,7 +12,7 @@
 //   2. Every hand-pinned required surface still renders, and the snapshot covers
 //      exactly those surfaces — so a deleted prompt FAILS instead of silently
 //      dropping out of the enumeration.
-//   3. The onboarding delivery contract: the four config-writing prompts and the
+//   3. The onboarding delivery contract: the config-writing prompts and the
 //      workflows prompt (the connector leaves' only surface) carry the shared
 //      instructions sentence; that sentence names the served document; and
 //      `tortoise-onboarding` is not a member of the shipped set.
@@ -164,7 +164,7 @@ test('#4880: every required wizard surface still renders, and the snapshot cover
 
 // ── 3. The onboarding delivery contract ───────────────────────────────────
 test('#4365: onboarding is delivered on every live surface, as instructions', () => {
-  // The reach invariant: the four config-writing prompts carry it inline; the
+  // The reach invariant: every config-writing prompt carries it inline; the
   // two connector leaves (no installer, no skills directory) get it in the
   // workflows prompt — their only delivery surface.
   for (const harness of HARNESS_SELF_INSTALL) {

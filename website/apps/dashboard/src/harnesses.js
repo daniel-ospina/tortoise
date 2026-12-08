@@ -903,7 +903,10 @@ export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex',
 // the better shape; this lifts it to every multi-surface harness:
 //
 //   level 1 — the HARNESS (the product you use):
-//             Claude | Codex | Cursor | Pi | ChatGPT
+//             Claude | Codex | Cursor | Pi | Hermes | ChatGPT
+//             (⛔ hand-written on purpose to stay readable, so it drifts: the
+//             authoritative list is HARNESS_FAMILY_IDS — #15545 added Hermes and
+//             this line had not moved.)
 //   level 2 — the SURFACE you connect (only when there is a real choice):
 //             Claude → Code, Desktop, Web;  Codex → CLI, Desktop
 //

@@ -436,15 +436,27 @@ def _capture_config() -> tuple[str, str] | None:
         url = os.environ.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL
         return url.rstrip("/"), env_key
     stored = _read_env_file(hermes_home() / ".env")
-    # ⛔ BOTH NAMES, and the second one is the one the product WRITES:
+    # ⛔ BOTH NAMES, and the one the product WRITES is checked FIRST:
     # `tortoise install hermes --api-key tt_…` stores the key through
     # `hermes_config.merge_env_text(..., BEARER_ENV_VAR, ...)`, i.e. as
     # MCP_TORTOISE_API_KEY (the name the config's `Authorization: Bearer
     # ${…}` header interpolates). TORTOISE_API_KEY is the hand-written form.
     # Reading only the generic name made the capture half dead on the
     # installer's own documented path, silently (review, stage 2).
-    file_key = (stored.get("TORTOISE_API_KEY", "").strip()
-                or stored.get("MCP_TORTOISE_API_KEY", "").strip())
+    # ⛔ THE ORDER IS LOAD-BEARING THE OTHER WAY TOO (re-review, P2): with the
+    # generic name winning, a hand-written stale line beat a key the installer
+    # had just ROTATED, so the documented rotate path left capture posting with
+    # a revoked key — a 401 visible only in a log warning. The installer-managed
+    # name therefore wins, and a divergence is made LOUD rather than silent.
+    written = stored.get("MCP_TORTOISE_API_KEY", "").strip()
+    handwritten = stored.get("TORTOISE_API_KEY", "").strip()
+    if written and handwritten and written != handwritten:
+        logger.warning(
+            "Hermes .env sets both TORTOISE_API_KEY and MCP_TORTOISE_API_KEY "
+            "to different values; using MCP_TORTOISE_API_KEY (the name "
+            "`tortoise install hermes --api-key` manages). Remove the "
+            "TORTOISE_API_KEY line to silence this.")
+    file_key = written or handwritten
     if not file_key:
         return None
     url = stored.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL

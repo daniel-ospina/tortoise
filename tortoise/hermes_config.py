@@ -695,10 +695,13 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         else:
             actions.extend(env_result.actions)
         changed = True
-    elif api_key is not None and not needs_bearer and not dry_run:
+    if api_key is not None and not needs_bearer:
         # The key IS stored (above, for capture), but the config entry keeps the
-        # form the user chose. Say which half is in force rather than implying a
-        # bearer header was written.
+        # form the user chose. Say which half is in force — on THIS run, the one
+        # that creates the split — rather than implying a bearer header was
+        # written. Gated on `needs_bearer`, NOT on `write_env`: gating it on the
+        # write made the explanation appear only on a re-run, when nothing
+        # needed doing.
         actions.append(
             f"mcp_servers.{MCP_SERVER_NAME} keeps its existing form (no "
             f"{BEARER_ENV_VAR} header) — the key is stored for the CAPTURE half "
@@ -743,6 +746,14 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         actions.extend(env_actions)
     changed = result.changed or env_changed
     if dry_run and changed:
-        actions.insert(0, f"[dry-run] would remove mcp_servers."
-                          f"{MCP_SERVER_NAME} from {path}")
+        # A dry run reports what WOULD happen, so the applied-tense actions the
+        # real path returns are replaced rather than prefixed: leaving them in
+        # tells the user the entry and the `.env` line were removed, and they
+        # were not (nothing above wrote anything).
+        actions = []
+        if result.changed:
+            actions.append(
+                f"[dry-run] would remove mcp_servers.{MCP_SERVER_NAME} from {path}")
+        if env_changed:
+            actions.append(f"[dry-run] would remove {BEARER_ENV_VAR} from {env_file}")
     return MergeResult(changed=changed, actions=tuple(actions))

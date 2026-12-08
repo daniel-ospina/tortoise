@@ -1219,10 +1219,12 @@ def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
                 f"{label}: only {tail_forms} may follow the shipped set statement — "
                 f"got {tail[:40]!r}")
 
-    # The reach invariant: the four config-writing prompts carry the
-    # instructions inline; the two connector leaves get them in the workflows
-    # prompt, their ONLY delivery surface.
-    for label in ("pi/1", "cursor/1", "claude/1", "codex/1"):
+    # The reach invariant: EVERY config-writing prompt carries the instructions
+    # inline; the connector leaves get them in the workflows prompt, their ONLY
+    # delivery surface. ⛔ The list is the config-writing leaves, so a family
+    # added to HARNESS_SELF_INSTALL belongs here too — `hermes` is the fifth
+    # (#15545), and the JS twin of this test derives the same set.
+    for label in ("pi/1", "cursor/1", "claude/1", "codex/1", "hermes/1"):
         assert sentence in snap["prompts"][label], (
             f"prompt {label} must carry the onboarding instructions")
     assert sentence in snap["workflows"], (

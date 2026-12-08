@@ -1647,6 +1647,28 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     # never from the ambient environment — the co-source rule.
     assert url == "https://api.premiselabs.co"
 
+    # ⛔ THE PRECEDENCE, with both names present and DIFFERING: the
+    # installer-managed name must win. The generic one can be a stale hand-written
+    # line, and preferring it meant the documented rotate path (`install --api-key`
+    # writes MCP_TORTOISE_API_KEY) kept posting with the REVOKED key — a 401
+    # visible only in a log warning (re-review P2).
+    current = hermes_config.env_path().read_text()
+    rest = "\n".join(
+        line for line in current.splitlines()
+        if not line.startswith(("MCP_TORTOISE_API_KEY=", "TORTOISE_API_KEY=")))
+    hermes_config.env_path().write_text(
+        (f"{rest}\n" if rest else "")
+        + "TORTOISE_API_KEY=tt_stale\nMCP_TORTOISE_API_KEY=tt_rotated\n")
+    module._FILED.clear()
+    assert module._capture_config() is not None
+    posted = _record_posts(module)
+    module.on_session_end(session_id="sess-capture")
+    assert len(posted) == 1
+    assert posted[0][1] == "tt_rotated", (
+        "with both names in .env, capture must use MCP_TORTOISE_API_KEY (the name "
+        "`install --api-key` writes); preferring the hand-written one silently "
+        "keeps a ROTATED key out of capture")
+
     # The hand-written generic name works too (a user exporting it into `.env`
     # by hand is not an installer path, but it is a credential the seam must
     # honour) — and ENV still wins over the file.

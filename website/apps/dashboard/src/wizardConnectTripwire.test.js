@@ -1952,7 +1952,8 @@ test('#3218: the prompt-card labels describe the prompt, never a rival step numb
 // #3218 (item 4): the agent is told to install the skills BEFORE it is told to
 // restart — the old order (restart, then install) made an agent that acted on
 // the cue load the skills directory before the skills existed.
-// #3232: the same ordering applies to ALL FOUR config-writing leaves. Claude
+// #3232: the same ordering applies to EVERY config-writing leaf (the loop below
+// is derived from HARNESS_SELF_INSTALL, so a new family is covered on arrival). Claude
 // Code and Codex used to be excluded because their single prompt carried the
 // verify in-session; they now render the two-block shape, so the invariant is
 // asserted over the whole self-install set — a new leaf cannot join without
