@@ -329,15 +329,6 @@ const HARNESS_EXTRA_NAMES = { codexDesktop: 'Codex Desktop' }
 
 export const harnessDisplayName = (id) => HARNESS_NAMES[id] || HARNESS_EXTRA_NAMES[id] || id
 
-// #3428 (lane B3, review cycle 1 P2-1): the connect step's fallback sentence
-// ("Head back to your agent") is reserved for a harness we genuinely cannot
-// name. `HARNESS_NAMES[id] || 'your agent'` sent a Codex Desktop user to the
-// neutral fallback even though the surface IS known (HARNESS_EXTRA_NAMES), and
-// `harnessDisplayName` is unusable unguarded because it falls back to the RAW
-// id. This returns a display name for a KNOWN harness and null otherwise — the
-// caller owns the user-facing fallback copy.
-export const knownHarnessName = (id) => HARNESS_NAMES[id] || HARNESS_EXTRA_NAMES[id] || null
-
 // #3802: reference-only (read only by the archived rollback render) — see the
 // reachability note above `HARNESS_INSTALL`.
 // Harnesses with no local file system for the file-based skills or shell
