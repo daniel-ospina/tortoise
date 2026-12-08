@@ -35,8 +35,8 @@ pinned 300 names.
 this corpus actually models — the capture-time noun-matching prior, which reads `:Object` by `name` at
 width 3 — no: −3.43 pts, p = 0.307, not distinguishable from zero. The index being dropped is not one
 index but FIVE fulltext labels, and the other four (`:Point`, `:Event`, `:Subject`, `:Source`) are
-unmodelled here; the subgraph seed resolver's width-5 gap (−4.57 pts, p = 0.021) is significant and stays
-an open residual.**
+unmodelled here; the width-5 gap **on the surface this run measures** (−4.57 pts, p = 0.021), at the
+width the subgraph seed resolver reads Points, is significant and stays an open residual.**
 
 **The one surface this run measures, and the one path it is a statement about:**
 
@@ -50,7 +50,7 @@ declares **FIVE** fulltext labels, and this run models **one**:
 
 | label | what it holds | modelled? | widths its call sites read (formula, not a closed list) |
 |---|---|---|---|
-| **`Object`** | `name` | ✅ **yes — this corpus** | the derived-entity `object` leg (3); `assembly.fts_objects` (**8**); `tortoise_search(entity_type='object')` (10); the anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (20) |
+| **`Object`** | `name` | ✅ **yes — this corpus** | the derived-entity `object` leg (3); `assembly.fts_objects` (**8**); `tortoise_search(entity_type='object')` (10); the anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (20); **plus whatever `limit` a caller passes** — `tortoise_search` forwards it verbatim |
 | `Point` | content ∪ search_keys ∪ quote | ❌ **no** | `_resolve_subgraph_seed` (5); the default `entity_type` (10); `_issue_insight`'s `max(limit*5, 20)`; `_recall_state`'s `max(limit*3, 30)`; the point prior leg `_POINT_PRIOR_WINDOW` (40); `_recall_gaps`' `min(max(limit*3, 50), 10000)` (60 at the default 20); the review pool (200); **plus whatever `limit` a caller passes** |
 | `Event` | `subject` + `name` | ❌ **no** | the derived-entity `event` leg (3); `tortoise_search(entity_type='event')` (10); `_search_sessions` / `tortoise_search_sessions` — `max(limit*5, 50) + offset`, so **≥50** |
 | `Subject` | `name` | ❌ **no** | `tortoise_search(entity_type='subject')` (10) |
@@ -63,6 +63,14 @@ and are *not* identical**: `pg/tokens_on` finds 298/300 where the graph finds 30
 2 lost, p = 0.50 (`artifact.json` `comparisons[...]["k10"]`, and the same two rows at k=8 re-derived from
 `ranks`). An earlier cut claimed widths 10 and 20 were "identical by the same monotonicity argument as
 40/200" — false for 10, and it is corrected here rather than reworded.
+
+⚠️ **A caller-supplied limit is a width too, and on Object width 5 is the *worst* one.** `tortoise_search`
+forwards `limit` verbatim to the FTS leg, so `tortoise_search(entity_type='object', limit=5)` reads this
+index at 5 — where the same pair is **−2.67 pts (9 lost / 1 gained, p = 0.021)**, measured, not inferred.
+So the honest reading of this row is: **Object is cleared at 3, measured at 8 and 10 (−0.67, p = 0.50),
+identical from 15 up, and NOT covered at a caller-supplied 4–7 / 9 / 11–14 — of which 5 is the
+significant one.** The width-3 leg is the path this corpus was built to model; it is not the only Object
+width a caller can reach.
 
 ⚠️ **And for a label this run does not measure, NOTHING is covered — monotonicity does not transfer across
 labels.** The non-monotone shape of the Object pair is exactly why: it is −1.33 (p=0.557) at k=3, −2.67
@@ -103,12 +111,12 @@ surface, and it shows no detectable cost.
 
 ⇒ **What must still be measured before an index is dropped — as a RULE, because the width set is
 open-ended:** for each of the four unmodelled labels (`:Point`, `:Event`, `:Subject`, `:Source`), every
-width **below 15** that any of its call sites passes, read from §0's per-label table. `:Point` alone is
-5 · 10 · `max(limit*5,20)` · `max(limit*3,30)` · 40 · `min(max(limit*3,50),10000)` · 200 · any
-caller-supplied `limit`; `:Event` is 3 · 10 · `max(limit*5,50)+offset`. **Widths ≥15 on those labels are
-NOT covered either** — the k=15 identity that would bound them is an `:Object` fact, and
-`:Point` is unmeasured at every width. The k=5 significance is the one sign the answer on Point may not
-be free.
+width any of its call sites passes — **below and above 15** — read from §0's per-label table. `:Point`
+alone is 5 · 10 · `max(limit*5,20)` · `max(limit*3,30)` · 40 · `min(max(limit*3,50),10000)` · 200 · any
+caller-supplied `limit`; `:Event` is 3 · 10 · `max(limit*5,50)+offset`. ⛔ **Nothing on those labels is
+covered by the k=15 identity** — that identity is an `:Object` fact — so the wide widths (Point 40 and
+200, Event ≥50) must be measured, not inferred. The k=5 significance is the one sign the answer on Point
+may not be free.
 
 ⛔ Three earlier cuts of this section were each wrong, and all three are recorded rather than quietly
 reworded: the first called k=5 *"not a width the product reads"* (false — it is the seed resolver); the
