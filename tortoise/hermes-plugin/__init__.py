@@ -440,13 +440,18 @@ def _capture_config() -> tuple[str, str] | None:
     stored credential, and every conversation with it, to another host — the
     co-source rule the Pi seam records (``resolveConfig``, #2369 D1.1).
 
-    ⛔ THE ENV KEY IS A DELIBERATE OVERRIDE, AND A DIVERGENCE FROM THE INSTALLED
-    ONE IS LOUD. It used to be silent: `tortoise install hermes --api-key` ROTATES
-    ``MCP_TORTOISE_API_KEY`` in ``.env``, and a ``TORTOISE_API_KEY`` left exported
-    in the launching shell then kept posting with the REVOKED key — a 401 visible
-    only in a log warning, on the product's own documented rotate path. Env still
-    wins (an explicit export is the operator's own instruction), but the loser is
-    named, exactly as it is when the two ``.env`` names disagree.
+    ⛔ THE ENV KEY IS A DELIBERATE OVERRIDE, AND A DIVERGENCE FROM THE STORED ONE
+    IS LOUD. It used to be silent: an exported ``TORTOISE_API_KEY`` posting with a
+    key the operator had since REPLACED (the warning below names both sources).
+    Env still wins (an explicit export is the operator's own instruction), but the
+    loser is named, exactly as it is when the two ``.env`` names disagree.
+
+    ⛔ THE INSTALLER DOES NOT ROTATE — DO NOT "FIX" THE COMMENT TO SAY IT DOES.
+    ``hermes_config.merge_env_text`` never replaces an existing line ("silently
+    rotating a token is not this installer's call"), so a divergence comes from a
+    key that was REPLACED BY HAND (or from an export the operator changed), never
+    from ``install hermes --api-key``: that verb writes the managed name when it
+    is ABSENT and refuses an existing different value.
     """
     env_key = os.environ.get("TORTOISE_API_KEY", "").strip()
     stored = _read_env_file(hermes_home() / ".env")
@@ -479,10 +484,13 @@ def _capture_config() -> tuple[str, str] | None:
     # Reading only the generic name made the capture half dead on the
     # installer's own documented path, silently (review, stage 2).
     # ⛔ THE ORDER IS LOAD-BEARING THE OTHER WAY TOO (re-review, P2): with the
-    # generic name winning, a hand-written stale line beat a key the installer
-    # had just ROTATED, so the documented rotate path left capture posting with
-    # a revoked key — a 401 visible only in a log warning. The installer-managed
-    # name therefore wins, and a divergence is made LOUD rather than silent.
+    # generic name winning, a hand-written STALE line beat the managed name, so a
+    # key the operator had replaced BY HAND (or one the installer wrote beside an
+    # older hand-written line) left capture posting with the old key — a 401
+    # visible only in a log warning. The installer-managed name therefore wins,
+    # and a divergence is made LOUD rather than silent. This is not a rotation
+    # the installer performs: `merge_env_text` refuses to change an existing
+    # value, so the stale line got there by hand.
     if written and handwritten and written != handwritten:
         logger.warning(
             "Hermes .env sets both TORTOISE_API_KEY and MCP_TORTOISE_API_KEY "
