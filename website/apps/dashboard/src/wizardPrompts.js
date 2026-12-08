@@ -190,3 +190,47 @@ export const WIZARD_CAPTIONS = {
   verifyLabel: 'Copy the verify prompt',
   workflowsLabel: 'Copy the workflows prompt',
 }
+
+// ── #14907 wave 3 (DECISION 12 / DECISION 13): the two prompts that are NOT
+// per-harness. They live here, beside the wizard's other agent-facing copy, for
+// the reason this module exists (#4880): a hand-written JSX blob is unobservable
+// to `node --test`, so its bytes get pinned as RENDERED text instead.
+
+// DECISION 12 — the owner's prompt, VERBATIM, copied by the end page. It is the
+// handoff: the last page's whole job is to say "now do this in your agent".
+// ⛔ Do not paraphrase, re-wrap or "improve" a single word of this: the owner
+// supplied the text and the page's claim is that it is THEIR prompt.
+export const DECIDE_PROMPT = `Let's use Tortoise Decide skill to determine what we should prioritize over the next two weeks.
+
+First, investigate the business and product using the information you already have access to. Identify any important gaps in your understanding and ask me only the questions necessary to fill them.
+
+Then identify competing opportunities, research the evidence, evaluate the trade-offs, and recommend a priority with calculated confidence.
+
+Store the relevant business context, evidence and decision rationale in Tortoise so we can build on them in future sessions.`
+
+// DECISION 13 — the diagnosis prompt, handed to the agent when the harness has
+// not been seen calling Tortoise. It points at OUR served onboarding document,
+// which already carries the per-harness self-adjudication and the verify step,
+// so the agent reads our instructions instead of improvising a diagnosis.
+// "Don't guess" is deliberate: an agent that cannot tell should SAY so rather
+// than produce a plausible fix. Harness-agnostic on purpose — the dialog's own
+// heading names the harness.
+// The URL interpolates `ONBOARDING_INSTRUCTIONS_URL` (never a second literal
+// host) and renders byte-identical to the served document's address.
+export const HARNESS_DIAGNOSTIC_PROMPT = `Tortoise isn't working yet. Find out why and tell me what to do.
+
+Read the setup instructions at ${ONBOARDING_INSTRUCTIONS_URL} and follow the section "Verify, then checkpoint harness-connected".
+
+Then answer in this order:
+
+1. Can you see the tortoise_* tools right now? Yes or no.
+2. If not, what is missing — the server entry, the key, or the restart?
+3. What did you try, and what did it say?
+4. The one next step, with the exact command, file or button to change.
+
+Don't guess. If you can't tell, say what you would need to look at.`
+
+// The label on BOTH copy controls that hand over one of the two prompts above.
+// One constant because the two blocks are the same act ("take this to your
+// agent"), and the label reads identically on both.
+export const COPY_PROMPT_LABEL = 'Copy the prompt'
