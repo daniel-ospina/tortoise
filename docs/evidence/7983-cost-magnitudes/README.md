@@ -176,9 +176,12 @@ ratio     = cache line ÷ record disk line, in DOLLARS (the closed form's input)
 - **stock registration by the product**: the ledger learns a key exists only when a caller says so
   (today, the census probe). Enabling `TORTOISE_READ_LEDGER` without a stock census makes every read
   `unregistered` and leaves `f` without a denominator.
+- **read paths the ledger CAN count since `#15546`**: **`recall_subgraph`** (graph
+  expansion) — every returned node is recorded under the label it carries, and a seed
+  the RECORD repaired is recorded as the QUESTION only, never as a `read` (§17.4.6).
+
 - **read paths the ledger cannot count** — a NAMED set, deliberately not claimed exhaustive (an
-  exhaustive list would date the moment a reader is added): **`recall_subgraph`** (graph expansion:
-  expander nodes, not keyed lookups); **`diary_read`, `session_context`, `list_dedup_candidates`,
+  exhaustive list would date the moment a reader is added): **`diary_read`, `session_context`, `list_dedup_candidates`,
   `list_drafts`, `belief_timeline`, `get_org_structure`** (caller-facing `RETURN properties(n)`
   readers — FOUR of these six are registered MCP tools (`tortoise_diary_read`,
   `tortoise_session_context`, `tortoise_list_dedup_candidates`, `tortoise_belief_timeline`); several

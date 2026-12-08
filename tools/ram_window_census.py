@@ -25,9 +25,10 @@ sized from the graph's byte total alone. This tool reports, per tenant:
    `unstocked` and sits outside the rate (*"not stock" is not "stock but
    cold"*). `--record-stock` is (ii): nothing in the tree wrote a stock line
    into a PRODUCTION ledger before it — `record_stock` had no production caller
-   (the one call site is `docs/evidence/7983-cost-magnitudes/probes/ledger_probe.py`,
-   which writes stock into its own scratch ledger for a one-off measurement) — so
-   the rate stayed `n/a` beside a `stock 0 keys` denominator. ⛔ It is an OPERATOR step, not a read-path write:
+   (its other call sites are this tool's own `--record-stock`, i.e. this option,
+   and `docs/evidence/7983-cost-magnitudes/probes/ledger_probe.py`, which writes
+   stock into its own scratch ledger for a one-off measurement) — so the rate
+   stayed `n/a` beside a `stock 0 keys` denominator. ⛔ It is an OPERATOR step, not a read-path write:
    registering stock from the read path would only ever register keys that were
    read, which drives `f` toward 1 and destroys the number `f` exists to be.
 3. **Touched-node share** (`f`) — the fraction of resident nodes any traversal
