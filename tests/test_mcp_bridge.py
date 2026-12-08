@@ -1935,9 +1935,12 @@ def test_a_nonsense_budget_falls_back_instead_of_killing_every_request(
     Measured on httpx 0.29.0: `nan` raises `ValueError`, a negative value
     `ValueError: Timeout value out of range`, `inf` `OverflowError` — none of them
     an `httpx.HTTPError`, so each escapes `forward()`'s arms and answers EVERY
-    request of the session with an internal failure. "A malformed value falls back
-    to the default" has to mean these too, so the DELIVERED behaviour is what is
-    asserted: the other leg still answers.
+    request of the session with an internal failure. What THIS case pins is the
+    blast radius, which is a separate claim from the fallback: a nonsense value on
+    one leg must not take the other leg's diagnosis with it. (The fallback itself
+    is asserted on `resolve_budgets()`'s output by the next case — it cannot be
+    proven here, because the per-request `timeout=` replaces the client-level one,
+    so this shape passes even with the `math.isfinite(...)` guard deleted.)
     """
     _, stub = upstream
     stub.stall_method = "tools/list"
@@ -1953,6 +1956,68 @@ def test_a_nonsense_budget_falls_back_instead_of_killing_every_request(
         assert "internal failure" not in detail, detail
     finally:
         stub.release.set()
+
+
+def test_a_nonsense_budget_resolves_to_its_documented_default(monkeypatch):
+    """The fallback itself, read off `resolve_budgets()`'s OUTPUT.
+
+    This is the case that DISCRIMINATES (#15544 review F4): delete the
+    `math.isfinite(value) and value > 0` guard in `_seconds_from_env` and it reds.
+    The end-to-end case above cannot do that job, whichever leg it puts the
+    nonsense value on, because `forward()` overrides the client-level timeout per
+    request — measured on httpx 0.29.0, `Client(timeout=inf)` is accepted and the
+    request's own `timeout=` is what applies.
+    """
+    from tortoise import mcp_bridge
+
+    for bad in ("nan", "inf", "-1", "0", "not-a-number"):
+        for var in ("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT",
+                    "TORTOISE_MCP_BRIDGE_TIMEOUT"):
+            monkeypatch.delenv("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", raising=False)
+            monkeypatch.delenv("TORTOISE_MCP_BRIDGE_TIMEOUT", raising=False)
+            monkeypatch.setenv(var, bad)
+            assert mcp_bridge.resolve_budgets() == {
+                "handshake": mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT,
+                "call": mcp_bridge._DEFAULT_TIMEOUT,
+            }, (bad, var)
+
+    # A value that IS a usable budget must still be honoured, or the loop above
+    # would also pass on a resolver that ignored the environment entirely.
+    monkeypatch.delenv("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", raising=False)
+    monkeypatch.setenv("TORTOISE_MCP_BRIDGE_TIMEOUT", "7.5")
+    assert mcp_bridge.resolve_budgets()["call"] == 7.5
+
+
+def test_the_read_bound_reserves_the_diagnosis_margin():
+    """A keepalive near the deadline cannot buy a fresh FULL budget of silence.
+
+    httpx's read bound is per-READ, restarting from the LAST BYTE, so a bound equal
+    to the whole remaining budget lets a stream that pings until just before the
+    deadline answer at ~2x the budget — on the 40 s handshake leg that is ~79.9 s,
+    past the client's 60 s, which is the unreachable-diagnosis defect #15535 exists
+    to remove (measured, #15544 review F1). The guarantee is that `read` is capped
+    by `_DIAGNOSIS_MARGIN`, the margin the short leg's default already reserves —
+    asserted here on the bound actually handed to httpx, because proving it through
+    a real stream would cost a 20 s+ budget per case.
+    """
+    from tortoise import mcp_bridge
+
+    # The shipped defaults: read is the margin, so the worst case is
+    # budget + margin, which is exactly the client's own budget.
+    handshake = mcp_bridge._phase_timeout(mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT)
+    assert handshake.read == mcp_bridge._DIAGNOSIS_MARGIN
+    assert (mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT + handshake.read
+            == mcp_bridge._CLIENT_REQUEST_BUDGET)
+
+    call = mcp_bridge._phase_timeout(mcp_bridge._DEFAULT_TIMEOUT)
+    assert call.read == mcp_bridge._DIAGNOSIS_MARGIN
+    assert (mcp_bridge._DEFAULT_TIMEOUT + call.read
+            == mcp_bridge._CLIENT_CALL_BUDGET)
+
+    # A budget smaller than the margin must never hand httpx a read bound LARGER
+    # than what is left: one silence window may not outlast the budget itself.
+    small = mcp_bridge._MAX_PHASE_TIMEOUT_S
+    assert mcp_bridge._phase_timeout(small).read == small
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────

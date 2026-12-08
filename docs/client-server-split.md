@@ -345,8 +345,10 @@ the same class reached by a variable-name mismatch).
    WALL-CLOCK budget rather than an idle one because the endpoint keeps the
    response stream alive with a keepalive comment every 15 s, and an idle bound
    never fires on a stream that is open but not answering; the clock is evaluated
-   when bytes arrive, so detection can be one keepalive interval late and the
-   default reserves it (40 s + 15 s stays inside the client's 60 s). Both resolved
+   when bytes arrive, so detection is the next keepalive after the deadline —
+   40 s + 15 s = 55 s while the pings keep coming, and 40 s + 20 s = 60 s, the
+   client's own budget, if the stream also goes silent, since the read bound is
+   capped at that same 20 s margin. Both resolved
    values are printed at startup beside the credential line, and a malformed value
    falls back to its default.
 

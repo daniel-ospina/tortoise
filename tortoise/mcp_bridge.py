@@ -225,8 +225,14 @@ _DIAGNOSIS_MARGIN = _KEEPALIVE_CADENCE + _WRITE_AND_READ_MARGIN
 #: because the endpoint emits an SSE keepalive every 15 s and an idle bound would
 #: never fire on a stream that is alive but not answering.
 #:
-#: `_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN` = 40 s: plus up to one keepalive
-#: interval that is at most 55 s, inside the client's 60 s; and it must also stay
+#: `_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN` = 40 s. Detection is the FIRST
+#: KEEPALIVE AFTER the deadline, so while the pings keep coming the error lands at
+#: 40 + 15 = 55 s, inside the client's 60 s. A stream that ALSO goes silent is
+#: bounded by the read cap in `_phase_timeout` — the same `_DIAGNOSIS_MARGIN` — so
+#: the hard ceiling is 40 + 20 = 60 s, the client's own budget; that is the one
+#: shape where the margin is fully spent, and it is why the cap is the margin and
+#: not the whole remaining budget (a read bound of `remaining` restarted from the
+#: last byte and answered a 40 s budget at ~80 s). It must also stay
 #: ABOVE a legitimate slow handshake — the one measured cold start in the fleet's
 #: own harness source (`agent-infra/extensions/mcp-client/index.ts`, the file the
 #: 60 s numbers come from) is **15.55 s** after ~45 s idle, with a **35.4 s** stall
@@ -310,6 +316,32 @@ _MIN_TIMEOUT_S = 0.001
 #: #15535 filed. connect/write/pool are short by nature; bounding them is what
 #: makes `remaining` mean what the comment below says it means.
 _MAX_PHASE_TIMEOUT_S = 10.0
+
+
+def _phase_timeout(remaining: float) -> httpx.Timeout:
+    """The per-request httpx bounds for `remaining` seconds of wall clock left.
+
+    A helper rather than an inline literal because the `read` value carries a
+    MEASURED guarantee that nothing else in the module can express, and it needs to
+    be assertable without spending a real 40 s budget on a test.
+
+    `read` is capped by `_DIAGNOSIS_MARGIN`, NOT left at `remaining`. httpx's read
+    bound is per-READ — it restarts from the LAST BYTE, not from the deadline — so
+    leaving it at the remainder let a keepalive arriving just before the deadline
+    buy a fresh FULL budget of silence: a stream that pinged until 39.9 s and then
+    went quiet was answered at ~79.9 s on a 40 s budget, past the client's own 60 s
+    (Direction 1 again, measured). The short leg's default already reserves this
+    margin (`_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN`), so the cap is what makes
+    that arithmetic TRUE instead of nominal. It caps SILENCE, never total time: the
+    `tools/call` leg's 3580 s is unchanged and a live stream resets the bound on
+    every keepalive.
+    """
+    return httpx.Timeout(
+        connect=min(remaining, _MAX_PHASE_TIMEOUT_S),
+        read=min(remaining, _DIAGNOSIS_MARGIN),
+        write=min(remaining, _MAX_PHASE_TIMEOUT_S),
+        pool=min(remaining, _MAX_PHASE_TIMEOUT_S),
+    )
 
 
 def _is_tool_call(method: Any) -> bool:
@@ -980,13 +1012,23 @@ def forward(
             # remainder. Handing the remainder to all four was measured-wrong: a
             # connect that consumed the leg, followed by a read of the same size,
             # put the bridge's named error outside the client's own window.
+            #
+            # ⛔ AND `read` IS CAPPED BY `_DIAGNOSIS_MARGIN`, not left at the
+            # remainder (#15544 review F1, measured). httpx's read bound is
+            # per-READ: it restarts from the LAST BYTE, not from the deadline. A
+            # keepalive arriving one byte before the deadline therefore bought a
+            # FRESH full budget of silence, so a stream that pinged until 39.9 s and
+            # then went quiet was answered at ~79.9 s on a 40 s budget — past the
+            # client's 60 s, which is Direction 1 (the bridge's named error
+            # unreachable) exactly. The short leg's default already reserves this
+            # margin (`_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN`), so the cap is
+            # what makes that arithmetic TRUE instead of nominal: detection lands
+            # within one keepalive interval + the write, as `_DEFAULT_HANDSHAKE_TIMEOUT`
+            # documents. It caps SILENCE, never total time: the `tools/call` leg's
+            # 3580 s budget is unchanged, and a live stream resets the bound on every
+            # keepalive (the endpoint pings unconditionally every 15 s).
             remaining = max(deadline - time.monotonic(), _MIN_TIMEOUT_S)
-            phase_timeout = httpx.Timeout(
-                connect=min(remaining, _MAX_PHASE_TIMEOUT_S),
-                read=remaining,
-                write=min(remaining, _MAX_PHASE_TIMEOUT_S),
-                pool=min(remaining, _MAX_PHASE_TIMEOUT_S),
-            )
+            phase_timeout = _phase_timeout(remaining)
             with client.stream(
                 "POST", url, content=body, timeout=phase_timeout,
                 headers=_headers(connection, state, payload),
