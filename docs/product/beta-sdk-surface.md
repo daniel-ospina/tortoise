@@ -240,7 +240,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
-| `choices` | owner ruling 2026-12-07 (#15195): the 28th target, `tortoise_choices`. Served by the private `_choice_set_write` seam, so there is no SDK method row to twin |
+| `choices` | owner ruling 2026-12-07 (#15195): the 28th target, served by the private choice-set write seam, so there is no SDK method row to twin |
 
 ## Provisioning: primitives, and the credential carries the tenant
 
