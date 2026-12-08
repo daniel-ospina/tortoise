@@ -192,8 +192,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tortoise import hook_install
-from tortoise import hermes_config
+from tortoise import hermes_config, hook_install
 
 #: Where the shipped artifacts live, resolved from this package (so a
 #: site-packages/wheel install resolves them — they are declared in
@@ -4402,13 +4401,13 @@ __all__ = [
     "assert_seam_target",
     "codex_home",
     "cursor_home",
+    "hermes_home",
+    "hermes_plugin_dir",
     "install_capture",
     "merge_capture_hooks",
     "merge_codex_capture_hooks",
     "merge_cursor_capture_hooks",
     "openclaw_home",
-    "hermes_home",
-    "hermes_plugin_dir",
     "pi_home",
     "remove_capture",
     "startup_seam_report",

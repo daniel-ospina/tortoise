@@ -24,7 +24,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **332** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **333** files scanned |
 | files carrying at least one statement site | **107** |
 | **statement sites (this census)** | **1349** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **891** (604 read, 287 write) |
@@ -35,8 +35,8 @@ this document classifies **statements**.
 | `fulltext` | 2 |
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 105 |
-| non-Cypher door calls (excluded from every shape total) | 275 |
-| **AST door calls** = census + non-Cypher | **1624** |
+| non-Cypher door calls (excluded from every shape total) | 277 |
+| **AST door calls** = census + non-Cypher | **1626** |
 
 > **The finding, with its count: 604 of 1349 product statements (44.8 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
@@ -92,35 +92,35 @@ two reasons given below the block, so the block does not pretend it does:
 
 ```text
 population: every tracked `tortoise/**/*.py` except `tortoise/test_*.py`
-            (the 332 files the tool reports as `py_files`), scanned as WHOLE TEXT
+            (the 333 files the tool reports as `py_files`), scanned as WHOLE TEXT
 
 door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
-1,683 occurrences of the door predicate across 118 files
-2,494 occurrences of the verb predicate across 159 files   (upper-bound shape, see below)
+1,685 occurrences of the door predicate across 119 files
+2,498 occurrences of the verb predicate across 160 files   (upper-bound shape, see below)
 
-1,683  regex door-pattern occurrences
+1,685  regex door-pattern occurrences
   −59  occurrences on a line carrying NO door call (comments and docstrings)
-= 1,624  occurrences on a line carrying a door CALL          [measured]
+= 1,626  occurrences on a line carrying a door CALL          [measured]
   − 0   of those, the AST did not record (residual)
-= 1,624  AST door calls
-= 1,349  classified Cypher statements + 275 non-Cypher door calls
+= 1,626  AST door calls
+= 1,349  classified Cypher statements + 277 non-Cypher door calls
 ```
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
-The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (332 files; the tool
+The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (333 files; the tool
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 332 files>` → **1,683** across **118** files: exactly the
-tool's number. A bare `rg … tortoise/` gives **1,689 / 119**, the 6 extra occurrences living in
-the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,683 / 118** on
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 333 files>` → **1,685** across **119** files: exactly the
+tool's number. A bare `rg … tortoise/` gives **1,691 / 120**, the 6 extra occurrences living in
+the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,685 / 119** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 332 files>` → **2,480** across **158** files, while the tool
-reports 2,494 / 159. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 333 files>` → **2,484** across **159** files, while the tool
+reports 2,498 / 160. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 14 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
 example — **eleven** are wrapped English sentences / docstring prose (e.g. `oauth.py`'s “limits match” /
@@ -132,9 +132,9 @@ not inferred — and ⛔ **BY COMMAND, never by
 citing `file:line` in this paragraph**: a line number written here rots on the next main-move (this
 sentence carried one that a merge shifted, and a reader sent to it finds prose with no `MATCH (` in
 it). Re-enumerate at your head by keeping only whole-text matches whose span contains a newline. That
-predicate over the same 332 files finds exactly 14 — the verb-at-end-of-line scan alone finds **195**,
+predicate over the same 333 files finds exactly 14 — the verb-at-end-of-line scan alone finds **199**,
 and the number is not a second version of the 14: **14** of those lines are the cross-line matches just
-enumerated, and the other **181** are a COMMENT or docstring line that simply ENDS on the word (“any
+enumerated, and the other **185** are a COMMENT or docstring line that simply ENDS on the word (“any
 failure on the read/parse/merge”, “first match”, “the old name-keyed MERGE”, `projection/__init__.py`'s
 “(#13330 post-merge” that `#13399` added, …) with nothing following, which the case-insensitive
 predicate counts and which is why the predicate has to be stated — `tortoise/ended.py` carries none of
@@ -154,11 +154,11 @@ restated here: it moved once already, and `grep -oiE '\b(MATCH|MERGE)\s*\('` on 
 reading). They are
 a new instance of the upper-bound class this paragraph exists to name, enumerated by
 `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
-(A bare case-sensitive `rg` gives **2,170**, and `-i` without the exclusion **2,576** — ⛔ both over
+(A bare case-sensitive `rg` gives **2,170**, and `-i` without the exclusion **2,580** — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
-number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 332
-`.py` files the same two predicates read **2,167** and **2,480**; with `-t py` and the test-module
-exclusion dropped they read **2,169** and **2,483**. The 93-occurrence 2,483→2,576 gap is entirely
+number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 333
+`.py` files the same two predicates read **2,167** and **2,484**; with `-t py` and the test-module
+exclusion dropped they read **2,169** and **2,487**. The 93-occurrence 2,487→2,580 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
@@ -166,7 +166,7 @@ exclusion dropped they read **2,169** and **2,483**. The 93-occurrence 2,483→2
 ⛔ **RE-DERIVED at this commit's own tree (main `0802c9836a`) rather than carried, and RE-VERIFIED at the rebase onto `e525e5995dd` where every figure in this paragraph reproduces EXACTLY (2,463 / 2,449 / 2,141 / 2,545 / 2,138 / 2,140 / 2,452 — re-run at that tree, not carried):** every verb figure in the two paragraphs above was **5 lower** in the spelling this commit replaces — the deck read 2,458, `rg -io` 2,444, the no-type-filter pair 2,136 / 2,540, the `.py`-population pair 2,133 / 2,444, and the `-t py` pair 2,135 / 2,447 — and those are on this commit's own `-` lines, so the history is re-derivable rather than asserted. No pin could catch the move, because the verb total is not one of the 25. Each figure above is `rg`'s or the tool's own output at THIS tree, re-measured here rather than carried from the earlier `#13094` re-cut, and the next lane re-runs the commands above rather than quoting these. The 14-occurrence whole-text gap and the 93-occurrence non-`.py` gap are UNCHANGED by the re-cut (2,463 − 2,449 = 14; 2,545 − 2,452 = 93), which is the check that this was a re-measurement and not an arithmetic carry.
 
 The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−59** and
-the **= 1,622 on a door-call line** are both counts, not differences.⛔ The **residual** row is
+the **= 1,626 on a door-call line** are both counts, not differences.⛔ The **residual** row is
 the only derived one — it is the gap between the regex's own line-based count and the AST's node
 count, printed so a reader can see the arithmetic close, and a NON-zero there is the signal that the
 two measurements have stopped agreeing. It is also the value the first version of this tool silently
@@ -1149,9 +1149,11 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 **The cut this lane (#15546, `feat/15546-wire-residency-router`) makes — NONE, and it does NOT move a pin: `partial` reads **333** at this head, the SAME value `origin/main` `9d7017730d` reads, and the pin is re-cut 334 -> **333** because the `+1` an earlier cut of this paragraph carried was this branch's OWN, not a base drift.** ⛔ **The two readings, both `--json` on the tree named:** `origin/main` `9d7017730d` reads `partial` **333** (`--check` at that tree prints no DRIFT), while the PRE-FIX head `681dd077bd` read **334** and listed `tortoise/sdk.py::TortoiseSDK._resolve_subgraph_seed` as `partial: true` — the seed query was assembled as an f-string over the label list, so its literal half carried the shape and the formatted list was a `{}` fold. The review's P0 removed that interpolation (`_SUBGRAPH_SEED_LABELS`' five labels are now spelled into the statement, and a test pins the literal equal to the tuple), so the site reads `partial: false` and the `+1` is gone — the figure this paragraph used to publish attributed it to `main`, and it was this branch's all along. ⛔ **Nothing else moves, and that is what makes this a re-cut rather than a re-walk:** `sites` **1349**, `files` **107**, `files_scanned` **332**, `unresolved` **105**, `candidates` **604**, `shape_plain` **891** (604 read / 287 write), `adjacency` **299** (198 read / 101 write), `ep` **32**, `ddl` **17**, `traversal` **3**, `fulltext` **2**, `non_cypher_door_calls` **275** and `ast_door_calls` **1624** all hold at this head and at that base. ⛔ **The branch still contributes ZERO STATEMENTS** — `git diff origin/main...HEAD -- tortoise/ | grep '^[-+]' | grep -ciE '\b(MATCH|MERGE)\s*\('` reads **0** and the same pipeline over `\.(ro_)?(query|execute)\s*\(` reads **0** (the `^[-+]` filter is the predicate: without it the diff's UNCHANGED context lines print one of each) — so it can move neither a shape pin nor `ast_door_calls`; the two product modules it edits (`tortoise/sdk.py`, `tortoise/record_serve.py`) add prose and a reason STRING, and the utility it changes (`tools/ram_window_census.py`) is outside this census's product population, so `files_scanned` does not move either. ⚠️ **What it DID move until the review, and why the count is now the base's:** a `partial` flag is not a statement count, so a query can stay one `plain` site and still gain a fold marker — which is exactly what the interpolation did, and why "no site was added" was true while "no pin moves" was not. §0's and §3's `partial` publications are re-cut with it (`334` -> **333**), and the generated appendix is regenerated by `--render` at this tree rather than carried.
 
+**The cut this PR (#15545, `feat/hermes-harness` — Hermes as a first-class harness) makes — ONE new scanned product module that carries NO statement, and TWO non-Cypher door calls, so THREE pins move and no statement site does.** Re-cut by RUNNING the tool on the REBASED tree (`origin/main` `7ff5b1c9a7`, the `#15546` residency-router cut, folded in — that cut is pin-NEUTRAL: it reads `files_scanned` **332**, `non_cypher_door_calls` **275**, `ast_door_calls` **1624** at its own base and at this one, so the composition of the two cuts is exactly the three pins THIS branch moves and the `#15546` paragraph above needs no re-cut of its own), never by arithmetic on the markers: `--check` printed exactly three DRIFTs before the re-cut (`doc=332 tool=333`, `doc=275 tool=277`, `doc=1624 tool=1626`) and prints **25 pinned counts match** after it. The movement is ATTRIBUTED per file rather than assumed — every `.py` this branch changes under `tortoise/` was compared against its `origin/main` blob with both predicates: `tortoise/hermes_config.py` (the ONLY `.py` this branch ADDS to the census population) carries **4** `MATCH`/`MERGE` matches and **0** door calls, which is why `files_scanned` 332→**333**; `tortoise/hermes-plugin/__init__.py` goes **0→2** door calls (two `conn.execute(` reads against the local `state.db`, a SQLite call and not a Cypher statement) and **0** verb matches, which is why `non_cypher_door_calls` 275→**277**; and the other five changed modules (`__main__`, `capture_install`, `hook_install`, `hosted_api`, `session_verify`) hold their counts EXACTLY (`hosted_api.py` 297 verb / 275 door on both trees, the rest 0 or unchanged), so no part of this cut is a main-move folded in with it. `ast_door_calls` therefore reads 1624→**1626** (= the unchanged **1,349** + **277**), and `sites` **1349**, `files` **107**, `candidates` **604**, `partial` **333**, `unresolved` **105** and every shape and shape-role pin are UNCHANGED — the new module issues no Cypher and the plugin's two doors are not Cypher, so nothing here is a statement. §1's deck is re-measured at the same tree rather than carried: door **1,685 / 119** whole-text (bare `rg … tortoise/` **1,691 / 120**, the same **6**-occurrence one-test-module gap, so the `--glob` and `TEST_MODULE` scopes still coincide), closing as `1,685 − 59 = 1,626 = 1,349 + 277`; verb **2,498 / 160** whole-text against `rg -io`'s line-based **2,484 / 159**, the **14**-occurrence cross-line gap UNCHANGED (re-enumerated by keeping only whole-text matches whose span contains a newline), the verb-at-end-of-line scan **199** with its other **185**, and the case-sensitive half of every pair UNCHANGED (**2,167** over the population, **2,169** with `-t py`, **2,170** bare) because all four new matches are lowercase `.match(` forms that only the case-insensitive predicate sees — while the `-i` no-type-filter pair moves **2,576→2,580** and its 93-occurrence non-`.py` gap stays **93**. ⛔ Appendix A gains NO row: neither the new module nor the plugin carries a statement site, so the table is not re-cut and the appendix's `--render` agreement holds untouched.
+
 <!-- cypher-inventory:sites = 1349 -->
 <!-- cypher-inventory:files = 107 -->
-<!-- cypher-inventory:files_scanned = 332 -->
+<!-- cypher-inventory:files_scanned = 333 -->
 <!-- cypher-inventory:unresolved = 105 -->
 <!-- cypher-inventory:candidates = 604 -->
 <!-- cypher-inventory:shape_adjacency = 299 -->
@@ -1171,8 +1173,8 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 <!-- cypher-inventory:shape_traversal_read = 3 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 105 -->
-<!-- cypher-inventory:non_cypher_door_calls = 275 -->
-<!-- cypher-inventory:ast_door_calls = 1624 -->
+<!-- cypher-inventory:non_cypher_door_calls = 277 -->
+<!-- cypher-inventory:ast_door_calls = 1626 -->
 <!-- cypher-inventory:partial = 333 -->
 
 **The cut this PR (#15087, `fix/13989-projection-eviction`) makes — ONE new scanned product module carrying ONE `plain` READ, plus ONE edit that carries none — re-cut by RUNNING `tools/cypher_inventory.py` on this tree, never by arithmetic on the markers.** `tortoise/projection_eviction.py` is `#13989`'s working-set policy: it resolves a ledger key to the graph's internal node id before the executor probes it, with `MATCH (n:<label>) WHERE n."id" = $key RETURN id(n) LIMIT 1` — one node, one key, no traversal, no adjacency, no fulltext, no EP, so §2's precedence makes it `plain` and §3 calls it **`plain` READ — a migration candidate** (the same shape §5's item 1 lists as already served by `record_serve`). So `sites` 1334→**1335**, `shape_plain` 881→**882** (read 594→**595**, write **287** unchanged), `shape_plain_read` 594→**595**, `candidates` 594→**595**, `files` 103→**104**, `files_scanned` 327→**328**, `ast_door_calls` **1610** (= 1335 + the **275** non-Cypher door calls at this tree) and `partial` 327→**328** (`projection_eviction._resolver` builds its label through `_quote_identifier`, so the statement is not a literal), while `unresolved` **105**, `non_cypher_door_calls` **275**, `adjacency` **294**, `ep` **32**, `ddl` **17**, `traversal` **3** and `fulltext` **2** held **AT THAT CUT'S BASE**. ⛔ **Those are not the shipping figures, and this sentence used to read them as if they were**: the paragraph below records the `#15117` re-cut on the tree this branch actually ships, which moves `unresolved` 105→**103**, `candidates`/`shape_plain_read` 595→**597** and `shape_plain` 882→**884** — so the LIVE values AT THAT CUT were **884** (read **597** + write **287**), `candidates` **597**, `unresolved` **103**. ⛔ THOSE WERE NOT THE ANCHORS AT THE HEAD EITHER, and the tell is the same one this file keeps re-learning: `main`'s `#15158` added ONE classified site after that cut (to **1336**), and this branch's own `#15147` adds TWO more, both in `tortoise/decide_wiring.py` (one `plain` READ and one `adjacency` READ), so the anchors at the head you are reading publish `sites` **1338**, `plain` **886** (read **599**), `candidates` **599**, `unresolved` **103**, `ast_door_calls` **1613** — read `--check`'s own output rather than this sentence, which stopped describing the anchors the moment `main` moved. The `#15117` paragraph below is that cut's reading; this one is its own base. The second edit — `tortoise/allowance_gate.py`, the `make_room` seam and the note that names the sum-across-graphs cause — carries NO statement and moves no pin (`git diff` on it adds no `MATCH`/`MERGE` and no door call). Re-derived by RUNNING the tool at this head (`--check`: **25 pinned counts match**), never by arithmetic on the markers. ⚠️ **The pair this paragraph used to carry — `non_cypher_door_calls` **276** beside `ast_door_calls` **1611** — was a STALE PARENT's reading presented as this tree's, and the tell is its own arithmetic: `1335 + 276 = 1611` is a sum of one run's site count and an older run's door count.** The tool reads **275** and **1610** here, so `ast_door_calls` = **1335** classified + **275** non-Cypher — the total did not move only because the two operands moved in OPPOSITE directions on `main` (one non-Cypher door call left, one Cypher site arrived), which is exactly the shape a `before→after` delta written in this file cannot see. Corrected against the run, not against the previous sentence.

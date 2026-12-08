@@ -135,7 +135,7 @@ mode → teach-human fallback).
 > row. Hermes discovers a project-local `.hermes/plugins/` only with
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
-
+>
 > **#1701 — ChatGPT is an 8th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
 > Add custom MCP server → fill the dialog: Name `Tortoise`, Connection

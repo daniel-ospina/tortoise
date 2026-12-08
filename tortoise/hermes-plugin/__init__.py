@@ -77,8 +77,9 @@ MARKER: tortoise-hermes-plugin — ``tortoise install hermes`` and its
 
 from __future__ import annotations
 
-import json
+import contextlib
 import hashlib
+import json
 import logging
 import os
 import re
@@ -457,10 +458,8 @@ def _stored_view(role: str, content):
     review). Kept in step by the shared-fixture test, not by a copied literal.
     """
     if isinstance(content, str) and content.startswith(_CONTENT_JSON_PREFIX):
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             content = json.loads(content[len(_CONTENT_JSON_PREFIX):])
-        except (TypeError, ValueError):
-            pass
     if role in _KEEP_ROLES and isinstance(content, str):
         for pattern in (_INTERNAL_CONTEXT_RE, _INTERNAL_NOTE_RE, _FENCE_TAG_RE):
             content = pattern.sub("", content)
@@ -562,7 +561,7 @@ def _machine_id() -> str:
     except Exception:
         user = "unknown"
     return hashlib.sha256(
-        f"{host or 'unknown-host'}\0{user or 'unknown'}".encode("utf-8")
+        f"{host or 'unknown-host'}\0{user or 'unknown'}".encode()
     ).hexdigest()
 
 

@@ -1347,7 +1347,7 @@ def _capture_module(tmp_path, monkeypatch, *, key: str = "tt_capture_test"):
     module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
     monkeypatch.setenv("TORTOISE_API_KEY", key)
     monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
-    module._post_capture = lambda url, key, payload: (202, "")  # noqa: ARG005
+    module._post_capture = lambda url, key, payload: (202, "")
     return module
 
 
@@ -1531,7 +1531,7 @@ def test_capture_honours_the_organization_switch(tmp_path, monkeypatch):
     _seed_store()
     calls = []
 
-    def refusing_post(url, key, payload):  # noqa: ARG001
+    def refusing_post(url, key, payload):
         calls.append(payload["session_id"])
         return 409, "HTTP 409"
 

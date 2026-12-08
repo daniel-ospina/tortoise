@@ -64,6 +64,7 @@ to a config entry.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from dataclasses import dataclass
@@ -74,9 +75,9 @@ __all__ = [
     "CONFIG_NAME",
     "ENV_NAME",
     "HERMES_HOME_ENV",
+    "MARKER",
     "MCP_SERVER_NAME",
     "MCP_URL",
-    "MARKER",
     "PLUGIN_DIRNAME",
     "MergeResult",
     "config_path",
@@ -413,11 +414,11 @@ def merge_config_text(text: str, *, bearer: bool = False) -> tuple[str, MergeRes
                 "safely — add the tortoise entry to it by hand."))
         child = _child_indent(lines, index, parent_indent=0)
         added = _entry_lines(child, bearer=bearer)
-        new_lines = lines[:index + 1] + added + lines[index + 1:]
+        new_lines = [*lines[:index + 1], *added, *lines[index + 1:]]
     else:
         if lines and lines[-1].strip():
             lines.append("\n")
-        added = ["mcp_servers:\n"] + _entry_lines(2, bearer=bearer)
+        added = ["mcp_servers:\n", *_entry_lines(2, bearer=bearer)]
         new_lines = lines + added
 
     new_text = "".join(new_lines)
@@ -550,10 +551,8 @@ def _write(path: Path, text: str) -> None:
         os.chmod(tmp, mode or 0o644)
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
 
