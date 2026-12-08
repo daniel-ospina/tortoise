@@ -123,6 +123,68 @@ POPULATIONS: dict[str, str] = {
     ENDED: "tortoise.ended",
 }
 
+# ── `scope=` — the caller-named population (owner decision 2026-12-07, #4282) ─
+#: Which population the SEARCH DOOR answers from, named by the caller in one
+#: word. This is the capability the router used to guess at: the router stays as
+#: a SAFETY NET (a history-shaped question whose caller never heard of `scope=`
+#: still reaches the ended population), but the word is the CONTRACT — which is
+#: what lets the served description shed the worked phrasings (#15521).
+#:
+#: ``SCOPE_CURRENT`` is the default and is EXACTLY the read an existing caller
+#: gets: the live graph, and the state router still fires on a history-shaped
+#: question because that was the shipped behaviour of the default call
+#: (#13557/#13558). It is not a behaviour change; it is the same silence made
+#: sayable in one line (:data:`SCOPE_OMITTED_LINE`).
+SCOPE_CURRENT = "current"
+#: The ended population — every record the shared currency predicate treats as
+#: ended, with how each ended. The population :data:`ENDED` names.
+SCOPE_HISTORY = "history"
+#: Both, mixed: the live read widened to INCLUDE the ended rows. This is what
+#: the door's own ``include_retracted=True`` has always forwarded as.
+SCOPE_ALL = "all"
+#: The closed set, in the order a refusal names it.
+SCOPES: tuple[str, ...] = (SCOPE_CURRENT, SCOPE_HISTORY, SCOPE_ALL)
+
+#: The one line a reply carries when a history-shaped question was answered and
+#: the caller never named a `scope=` (owner decision 2026-12-07, condition 1:
+#: "omitting it must never be wrong silently").
+#:
+#: ⛔ IT NAMES THE WORD, because naming the word is the whole point: the caller
+#: learns the explicit spelling from the reply that used the implicit one, which
+#: is the only place they are certain to read. ONE line, not a paragraph — the
+#: router's eight-hundred-token how-to is what #15521 removed from the surface,
+#: and re-introducing it here would hand it straight back.
+SCOPE_OMITTED_LINE = (
+    f"`scope` was not given and this looks like a history question: "
+    f"`scope='{SCOPE_HISTORY}'` answers from the ended population, "
+    f"`scope='{SCOPE_ALL}'` includes both.")
+
+#: `include_retracted` is this door's OLD spelling of ``scope='all'``. It stays
+#: served for a deprecation window so an existing call keeps its read, and the
+#: schema help says both things (that it works, and that it is the old spelling)
+#: — an unlabelled second spelling is the overlap that costs an agent accuracy
+#: (owner decision 2026-12-07, condition 2).
+INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
+    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` — same read, kept for a "
+    f"deprecation window; prefer `scope=`.")
+
+
+def unknown_scope_refusal(value: object) -> str:
+    """The three-part refusal for a `scope=` outside :data:`SCOPES` (#10183 Rule 2).
+
+    ONE home, so the SDK arm guard and the MCP door cannot word it differently —
+    a caller who sees a different sentence depending on which door they reached
+    cannot tell a different RULE from a different wording.
+    """
+    return (
+        f"`scope` was refused: {value!r} is not a population this read can "
+        f"answer from. Valid values: "
+        f"{', '.join(repr(s) for s in SCOPES)} "
+        f"(`{SCOPE_CURRENT}` = the live graph, the default; "
+        f"`{SCOPE_HISTORY}` = the ended population; "
+        f"`{SCOPE_ALL}` = both). Pass one of those, or omit `scope` for the "
+        f"live read.")
+
 # ── the cue table ───────────────────────────────────────────────────────────
 #: The ENDING words of the model, as a spelling family — every member in its
 #: **ENDED-STATE** form (a past participle). The bare verbs ("end", "withdraw",
@@ -1134,28 +1196,33 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: #14491 (two new shapes); this constant is the PREDICTABILITY half, and it is
 #: read by a caller who has no access to this module.
 #:
-#: ⛔ IT IS SERVED FROM ``tool_registry`` — NOT from a docstring. ``FastMCPAdapter``
-#: hands FastMCP ``ToolDefinition.description`` and an explicit ``description=``
-#: OVERRIDES the handler's docstring, so prose added to ``tortoise_search.__doc__``
-#: reaches NO caller. ``ToolDefinition.description`` for the LIVE door
-#: ``tortoise_search_knowledge`` is built from THIS string; ``tortoise_search`` is
-#: RETIRED and its description carries none of it — measured, the retired entry's
-#: description is 262 chars and does not contain this block. So the served text,
-#: the caller and the test read one value, and it is the live door's.
+#: ⛔ IT IS NOT SERVED FROM THE TOOL DESCRIPTION ANY MORE (#15521). It WAS, and
+#: ``FastMCPAdapter`` made that work (an explicit ``ToolDefinition.description``
+#: OVERRIDES the handler's docstring, so prose added to a handler ``__doc__``
+#: reaches NO caller). But a tool description is read on EVERY call and this note
+#: is how-to, not selection: measured 2026-12-08, the note was 832 of the live
+#: door's 1,019 description tokens, and the door alone was -770 of the 28-tool
+#: surface's 5,256 description tokens. The guidance now lives in
+#: :data:`ROUTING_DOC`, which the shipped ``how-to-use-tortoise`` skill links to,
+#: and the description carries :data:`ROUTING_POINTER` — the two facts a caller
+#: cannot afford to get wrong (which wordings route, and that an empty reply is
+#: not evidence).
 #:
-#: ⛔ AND THE ROWS ARE A CONTRACT, NOT PROSE: ``tests/test_14033_state_cue_gap.py``
+#: ⛔ AND THE ROWS ARE STILL A CONTRACT, NOT PROSE: ``tests/test_14033_state_cue_gap.py``
 #: parses the two headed sections below and asserts each row's stated routing
 #: against :func:`detect_state_question` on the real detector — a row that goes
-#: stale reds instead of quietly misleading a caller. So a phrasing added here
-#: must be a phrasing whose behaviour the module actually has; the parsers are
-#: the format this constant has to keep (a row is `` \u0060<question>\u0060 `` under
-#: one of the two headings, one per line).
+#: stale reds instead of quietly misleading a caller. It also asserts this text is
+#: the one :data:`ROUTING_DOC` publishes, so the doc cannot drift from the contract.
+#: So a phrasing added here must be a phrasing whose behaviour the module actually
+#: has; the parsers are the format this constant has to keep (a row is
+#: `` \u0060<question>\u0060 `` under one of the two headings, one per line).
 #:
-#: ⛔ KEPT SHORT ON PURPOSE (#14203): every served description competes for the
-#: client's budget (Claude Code shows the first 4096 characters of a tool that
-#: loads upfront), so the pairing of a phrasing with its status carries the whole
-#: argument and the reasoning lives in this module's prose, which costs a caller
-#: nothing. The length is pinned by a test.
+#: ⛔ KEPT SHORT ON PURPOSE (#14203): the pairing of a phrasing with its status
+#: carries the whole argument, and the reasoning lives in this module's prose,
+#: which costs a caller nothing. ⚠️ Its LENGTH is no longer pinned — it left the
+#: description (#15521), so what a test pins now is that :data:`ROUTING_DOC` publishes
+#: it verbatim and that the DESCRIPTION stays inside its 250-token budget. Adding rows
+#: here costs a reader of the page, not every caller of the tool.
 ROUTING_NOTE = """\
 \u26d4 WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An ENDING question
 is answered from the ended records only when the ending word IS the question's own
@@ -1167,9 +1234,11 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 `which all-hands meetings were cancelled` and `which caf\u00e9 plans were archived`
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
-`relationship_filter`, `traversal_path`) or `include_retracted=True` keeps the read it
-asked for \u2014 un-routed and un-reported. \u26d4 `include_retracted` is this door's only
-switch that forwards as `include_terminal`; the read's other knobs
+`relationship_filter`, `traversal_path`) keeps the read it
+asked for \u2014 un-routed and un-reported, and so does `include_retracted=True`:
+this door's only switch that forwards as `include_terminal`, and now a DEPRECATED
+spelling of `scope='all'`. A `scope=` other than the default likewise keeps the
+read you asked for. The read's other knobs
 (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
@@ -1206,6 +1275,49 @@ population; `hint` is the
 remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool cannot
 report the distinction, the hosted route can.
 """
+
+#: Where the guidance :data:`ROUTING_NOTE` holds is PUBLISHED — repo-relative, because
+#: that is what a test can resolve inside the tree. The shipped
+#: ``how-to-use-tortoise`` skill links to this path, and the live door's
+#: description names its absolute form (:data:`ROUTING_URL`) in
+#: :data:`ROUTING_POINTER`; ``tests/test_14033_state_cue_gap.py`` asserts all four
+#: still agree, so a moved page cannot leave a dangling pointer on the surface a
+#: caller reads.
+ROUTING_DOC = "docs/ax/state-question-routing.md"
+
+#: The ABSOLUTE address of :data:`ROUTING_DOC` — the same URL the shipped
+#: ``how-to-use-tortoise`` skill links in its search section (the one headed "The
+#: full rule"), so the surface a caller reads and the skill an agent loads name ONE
+#: address, not two spellings of it.
+#:
+#: ⛔ ABSOLUTE, NOT REPO-RELATIVE (#15563 review P2). The reader of a tool description
+#: is an MCP caller: they have no checkout to resolve a repo-relative path against, they
+#: may not have the skill installed, and `docs/` does not ship in the wheel
+#: (`pyproject.toml`'s package-data carries one `docs/` file). A pointer only the
+#: already-informed can resolve turns the deleted how-to into a dead end rather than a
+#: shorter description. The pin below asserts this URL is IN the description, so losing
+#: resolvability reds instead of quietly reverting to a bare path.
+ROUTING_URL = f"https://github.com/daniel-ospina/tortoise/blob/main/{ROUTING_DOC}"
+
+#: The served half (#15521). TWO FACTS, both of which change what a caller does,
+#: and nothing else: which wordings are answered from the ended population, and
+#: that a declined one looks exactly like a normal search — so an EMPTY reply is
+#: not evidence that nothing has ended. Everything else (the shapes, the nine
+#: determiners, the report keys) is prose a caller reads once and pays for on
+#: every call, so it lives in :data:`ROUTING_DOC`.
+#:
+#: ⛔ It ships the URL for the reason above, and it is a URL rather than "the skill" by
+#: name because an address is checkable end to end: the test reads the file the URL
+#: names and asserts the served skill carries the identical URL, so a moved or renamed
+#: page reds here instead of leaving a caller with an unexplained warning.
+ROUTING_POINTER = (
+    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` (default) = live "
+    f"graph, `{SCOPE_HISTORY}` = ended records, `{SCOPE_ALL}` = both. Ending "
+    "questions (\"what ended\") also answer from the ended population by default "
+    f"\u2014 wordings at {ROUTING_URL}; any other phrasing "
+    "gets relevance rows, so an EMPTY reply is NOT evidence nothing ended."
+)
+
 
 #: What a caller is told when a state CUE was seen and no shape applied. ONE
 #: string, owned here, so the read path, the served description and the routing
@@ -1595,16 +1707,26 @@ def detect_state_question(text: str | None) -> StateQuestion:
 __all__ = [
     "COMMITMENTS",
     "ENDED",
+    "INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS",
     "MISSED_ROUTE_COMMITMENTS_HINT",
     "MISSED_ROUTE_FAMILY_HINT",
     "MISSED_ROUTE_HINT",
     "MISSED_ROUTE_KIND_HINT",
     "MISSED_ROUTE_REASONS",
     "POPULATIONS",
+    "ROUTING_DOC",
     "ROUTING_NOTE",
+    "ROUTING_POINTER",
+    "ROUTING_URL",
+    "SCOPES",
+    "SCOPE_ALL",
+    "SCOPE_CURRENT",
+    "SCOPE_HISTORY",
+    "SCOPE_OMITTED_LINE",
     "StateQuestion",
     "detect_state_question",
     "missed_route_payload",
     "routed_payload",
     "state_cue",
+    "unknown_scope_refusal",
 ]

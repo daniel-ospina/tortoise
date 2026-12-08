@@ -293,13 +293,19 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
 
     from tortoise.sdk import TortoiseSDK
 
-    # The forwarding lives on the SDK method the door calls (`search_knowledge`),
-    # not on the MCP wrapper, so it is read there — inside the hybrid arm's own
-    # slice, because that is the only arm that reaches the router.
-    body = inspect.getsource(TortoiseSDK.search_knowledge)
-    hybrid = body.split('if mode == "hybrid":', 1)[1].split(
-        'if mode == "full_text":', 1)[0]
-    assert "include_terminal=include_retracted" in hybrid, (
+    # ⛔ RE-POINTED (#15563), not weakened. This arm used to assert the SOURCE
+    # literal `include_terminal=include_retracted`, which pinned a SHAPE rather than
+    # the behaviour it existed to prove: `scope=` now resolves the same switch
+    # (`include_terminal=(include_retracted or scope_word == SCOPE_ALL)`), so the
+    # literal is gone while the property the note claims is unchanged. A caller
+    # passing `include_retracted=True` must STILL reach `include_terminal` — measured
+    # by calling the arm rather than by matching text, so a future refactor that
+    # keeps the behaviour cannot red this, and one that breaks it cannot pass it.
+    seen: dict = {}
+    _arm = TortoiseSDK.__new__(TortoiseSDK)
+    _arm._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    _arm.search_knowledge("what ended", mode="hybrid", include_retracted=True)
+    assert seen.get("include_terminal") is True, (
         "`search_knowledge`'s hybrid arm no longer forwards `include_retracted` as "
         "`include_terminal`, so the note's claim that it silences the state route is "
         "false and there is no way to silence it from this door")
@@ -2046,45 +2052,115 @@ def test_the_served_description_predicts_every_row_of_the_issue_table():
             f"caller cannot predict a phrasing the note does not list")
 
 
-def test_the_served_note_rides_the_live_search_door_and_stays_inside_the_budget():
-    """The note must REACH a caller: served, on the tool that actually routes.
+def test_the_note_leaves_the_description_and_stays_reachable_from_the_published_path():
+    """The guidance must still REACH a caller — but no longer on every call (#15521).
 
-    Two independent ways this pin can fail, both measured failures before it:
+    What changed and why, so this pin is not re-widened by a reader who only sees the
+    assertions: the state-question note was served in the live door's description, where
+    it cost ~832 of that door's ~1,019 tokens on EVERY call — a per-call cost for text a
+    caller reads once. Measured 2026-12-08 at `origin/main` `261feb04116f`: the door's
+    description was 4,077 chars and the whole 28-tool surface's descriptions were
+    ~5,256 tokens. So the how-to moved to `state_intent.ROUTING_DOC` (a repo page the
+    shipped `how-to-use-tortoise` skill links to) and the description carries
+    `ROUTING_POINTER` instead: which wordings route, and that an empty reply is not
+    evidence.
 
-    * served from a docstring — FastMCP uses an explicit `ToolDefinition.description`
-      INSTEAD of the docstring, so the note must be in the description. This asserts
-      the served string, never `__doc__`.
-    * served on a door that does not route — `tortoise_search` is a RETIRED name
-      (its replacement is `tortoise_search_knowledge`), and on the retired shim the
-      note would reach only callers who are being told to stop using the tool. The
-      LIVE door is the one a caller reads, and its `mode="hybrid"` arm is what
-      forwards to the state router, so BOTH halves are pinned here.
+    Three ways this pin can fail, all of them the same defect from a different side:
 
-    ⛔ AND THE LENGTH IS PART OF THE CONTRACT (#14203): a client that loads this tool
-    upfront shows the first 4096 characters, so a description that runs past that
-    budget is served-cut and the tail reaches nobody. The number is the primary
-    source's, not a preference.
+    * the description stops carrying the pointer, so a caller cannot learn that a
+      declined state question is not an empty graph;
+    * the note is served NOWHERE — a move that deleted the guidance rather than
+      relocating it;
+    * the pointer names a page that does not carry the note, or a skill that does not
+      link the page — a dangling pointer, which is worse than the verbose version;
+    * the pointer names the page in a form its reader cannot RESOLVE — a repo-relative
+      path handed to an MCP caller with no checkout (#15563 review P2), which leaves the
+      text technically present and practically unreachable.
+
+    ⛔ The BUDGET is now the #15521 target (≤250 tokens = ≤1,000 chars at chars/4), not
+    the 4,096 client cutoff: the cost is paid per call, so the number is a product
+    number, not a formatting preference — and the pin is the number the issue states,
+    not a looser round figure around it, so it cannot drift 6 tokens upward unnoticed.
     """
-    from tortoise.state_intent import ROUTING_NOTE
+    from pathlib import Path
+
+    from tortoise.state_intent import (
+        ROUTING_DOC,
+        ROUTING_NOTE,
+        ROUTING_POINTER,
+        ROUTING_URL,
+    )
     from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 
     live = {t.name: t for t in TOOL_REGISTRY}
     retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
     assert "tortoise_search_knowledge" in live, (
-        "the live search door moved — this pin, the served note's own text and "
-        "`ROUTING_NOTE`'s home all name it")
+        "the live search door moved — this pin, the served pointer's own text and "
+        "`ROUTING_DOC` all name it")
     assert "tortoise_search" in retired, (
-        "`tortoise_search` is live again — then the note belongs on it too (it is "
+        "`tortoise_search` is live again — then the pointer belongs on it too (it is "
         "the door this issue's measurements were taken through)")
 
     served = live["tortoise_search_knowledge"].description
-    assert ROUTING_NOTE.strip() in served, (
-        "the routing note is NOT in the served description of the live search door, "
-        "so no caller can read it (#14033 acceptance 3 — the whole item)")
-    assert len(served) < 4096, (
-        f"the served description is {len(served)} chars and Claude Code shows only the "
-        f"first 4096 for a tool that loads upfront (#14203) — the tail, including "
-        f"this note's closing paragraph, would reach nobody")
+    assert ROUTING_POINTER.strip() in served, (
+        "the served description no longer carries `ROUTING_POINTER`, so a caller "
+        "cannot tell a DECLINED state question from 'nothing has ended' — the "
+        "misread #14033 exists to prevent")
+    assert ROUTING_NOTE.strip() not in served, (
+        "the state-question note is back in the served description (#15521): it is "
+        "how-to, it is ~830 tokens, and a description is read on every call — move "
+        "it to `ROUTING_DOC` and keep the pointer")
+    assert ROUTING_DOC in served, (
+        f"the description does not name {ROUTING_DOC!r} — the pointer has to say "
+        "where the wordings live or it is an unexplained warning")
+    # ⛔ AND IT HAS TO BE THE RESOLVABLE FORM (#15563 review P2). A repo-relative path
+    # tells an MCP caller — who has no checkout to resolve it against, and may not have
+    # the skill installed — nothing they can act on; the absolute address does. The
+    # description is where they meet the guidance, so the address belongs here.
+    assert ROUTING_URL in served, (
+        f"the description does not carry the absolute address {ROUTING_URL!r} — a "
+        "repo-relative path is unresolvable for the MCP caller who reads this "
+        "description, which is exactly the caller the pointer exists for")
+    assert ROUTING_URL.startswith("https://") and ROUTING_DOC in ROUTING_URL, (
+        f"`ROUTING_URL` ({ROUTING_URL!r}) is not an absolute URL for "
+        f"{ROUTING_DOC!r} — the pointer is back to a spelling only an insider resolves")
+    assert len(served) <= 1000, (
+        f"the served description is {len(served)} chars (~{len(served) / 4:.1f} tokens) "
+        "and the #15521 target is ≤250 tokens, which at chars/4 is ≤1,000 chars — the "
+        "pin is the claim, not a looser round number around it")
+
+    # ⛔ The MOVE, not a deletion: the page the description names must carry the note,
+    # whitespace-normalised (the page is markdown; the constant is a python string).
+    root = Path(__file__).resolve().parents[1]
+    page = root / ROUTING_DOC
+    assert page.is_file(), (
+        f"`ROUTING_DOC` points at {ROUTING_DOC!r} and no such file is in the tree — "
+        "a served pointer to a missing page is worse than the prose it replaced")
+    page_text = " ".join(page.read_text(encoding="utf-8").split())
+    assert " ".join(ROUTING_NOTE.split()) in page_text, (
+        f"{ROUTING_DOC} does not publish `ROUTING_NOTE` — the guidance was "
+        "relocated from the description to a page that does not hold it")
+
+    # ⛔ And the SKILL must link that page (not copy it): this is the reachability
+    # half. The served copy is a pinned mirror of
+    # `daniel-ospina/tortoise-skills-and-integrations`, so a red here means the
+    # upstream skill was re-cut without the link, or the link was removed.
+    skill = (root / "website/apps/dashboard/public/skills/how-to-use-tortoise"
+             / "SKILL.md")
+    assert skill.is_file(), (
+        "the served `how-to-use-tortoise` copy is gone — re-derive this pin rather "
+        "than dropping it: it is the only path the guidance reaches an agent by")
+    assert ROUTING_DOC in skill.read_text(encoding="utf-8"), (
+        f"the shipped how-to-use-tortoise skill does not link {ROUTING_DOC!r}, so the "
+        "guidance #15521 moved off the description is reachable from nothing an "
+        "agent loads")
+    # ⛔ The SAME ADDRESS, not merely the same path (#15563 review P2): the pointer on the
+    # surface and the link in the skill are one destination spelled once, so a moved page
+    # cannot leave the surface sending callers somewhere the skill no longer points.
+    assert ROUTING_URL in skill.read_text(encoding="utf-8"), (
+        f"the served skill does not link {ROUTING_URL!r} — the address the description "
+        "names and the address the skill links have drifted apart")
+
 
     # The live door's default mode reaches the state router. Without this the note
     # would describe a route the serving tool never takes.
@@ -2607,3 +2683,223 @@ def test_the_hosted_search_response_is_unchanged_without_a_state_cue(monkeypatch
         f"an ordinary content query published {response.get('state_question')!r} — "
         f"the field must ride only a query the state ROUTE engaged or a state cue"
         f" selected — a plain content query is neither")
+
+
+
+# ── `scope=` — the caller-named population (owner decision 2026-12-07, #4282) ──
+#
+# The decision replaced a TAUGHT contract with a NAMED one: `scope="current"`
+# (default) | "history" | "all". The router stays as a safety net, so the default
+# path is TODAY'S behaviour — these tests pin the rules the decision states, one
+# per test, rather than re-testing the router (which has its own arms above).
+
+
+def _door_with_a_recording_sdk(monkeypatch):
+    """Call the LIVE MCP door, capturing what it forwards to the SDK.
+
+    The DOOR is the approved surface, so these tests exercise the handler rather
+    than a copy of its mapping — a door that stopped forwarding `scope` would leave
+    an SDK-level test green.
+
+    Two stubs are needed, both because the door is a real MCP handler:
+    `_get_org_sdk` (no graph here) and `_transport_mode` — `_safe` FAILS CLOSED with
+    no transport mode, so the door would answer an auth error and never reach the
+    SDK. `http` is the mode that trusts transport-level auth.
+    """
+    from tortoise import mcp_server as ms
+
+    calls: list[dict] = []
+
+    class _Recording:
+        def search_knowledge(self, query, mode, **kwargs):
+            calls.append({"query": query, "mode": mode, **kwargs})
+            return {"results": [], "total": 0, "hasMore": False}
+
+    class _HttpMode:
+        def get(self):
+            return "http"
+
+    monkeypatch.setattr(ms, "_get_org_sdk", lambda: _Recording())
+    monkeypatch.setattr(ms, "_transport_mode", _HttpMode())
+    return ms, calls
+
+
+def test_the_scope_default_is_exactly_todays_read(monkeypatch):
+    """`current` is the default, and omitting the word changes nothing.
+
+    The decision's first condition: an uninformed agent calls `search("...")` and
+    gets today's behaviour, never having to know the parameter exists. So an
+    OMITTED word and an explicit `scope="current"` must forward the SAME call.
+    """
+    from tortoise.state_intent import SCOPE_CURRENT
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+
+    ms.tortoise_search_knowledge(query="launch event", mode="hybrid")
+    ms.tortoise_search_knowledge(query="launch event", mode="hybrid",
+                                 scope=SCOPE_CURRENT)
+
+    assert calls[0]["scope"] == SCOPE_CURRENT, (
+        f"the default call forwarded scope={calls[0].get('scope')!r}; `current` is "
+        f"the approved default and must be what an omission means")
+    assert calls[0]["scope"] == calls[1]["scope"], (
+        f"omitting `scope` forwarded {calls[0]['scope']!r} but an explicit "
+        f"`scope=\"current\"` forwarded {calls[1]['scope']!r} — the default must be "
+        f"the same read as the word")
+    assert calls[0]["include_retracted"] is False, (
+        "the default call no longer leaves `include_retracted` False — `current` is "
+        "the live graph, not the widened read")
+
+
+def test_history_reaches_the_ended_population():
+    """`scope="history"` REPLACES the read with the ended population.
+
+    `history` is `ended_scope=True` on the SDK's read — the population the router
+    used to reach only by guessing at a question's shape. It is NOT the same switch
+    as `all`: `ended_scope` replaces the read, `include_terminal` widens it.
+    """
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    seen: dict = {}
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+
+    sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_HISTORY)
+
+    assert seen.get("ended_scope") is True, (
+        f"scope='history' did not select the ended population "
+        f"(ended_scope={seen.get('ended_scope')!r}) — the word would be accepted and "
+        f"dropped, which is the silence the decision exists to remove")
+    assert not seen.get("include_terminal"), (
+        "scope='history' also set include_terminal — that is the `all` read, so the "
+        "two populations are not being distinguished")
+
+
+def test_all_includes_both():
+    """`scope="all"` is the MIXED case — the live read widened to include ended rows."""
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_ALL
+
+    seen: dict = {}
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+
+    sdk.search_knowledge("what ended", mode="hybrid", scope=SCOPE_ALL)
+
+    assert seen.get("include_terminal") is True, (
+        f"scope='all' did not include the ended rows "
+        f"(include_terminal={seen.get('include_terminal')!r})")
+    assert not seen.get("ended_scope"), (
+        "scope='all' replaced the read with the ended population instead of widening "
+        "it — `all` must answer from BOTH")
+
+
+def test_an_unknown_scope_is_refused_with_its_three_parts(monkeypatch):
+    """#10183 Rule 2: refused, what failed, and what to do.
+
+    Both halves are pinned because the decision put the word on the DOOR and the
+    SDK keeps a guard for its own callers — a caller must not see one sentence on
+    the tool and a different one from the SDK.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPES
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    refused = ms.tortoise_search_knowledge(query="launch event", scope="summaries")
+
+    assert not calls, (
+        f"the door forwarded an invalid `scope` to the SDK instead of refusing it: "
+        f"{calls!r}")
+    message = refused["error"]
+    assert "refused" in message, f"the refusal does not say it refused: {message!r}"
+    assert "summaries" in message, (
+        f"the refusal does not name the value that failed: {message!r}")
+    for value in SCOPES:
+        assert value in message, (
+            f"the refusal does not name `{value}` in its fix — a refusal whose third "
+            f"part cannot be acted on leaves the caller guessing: {message!r}")
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: []  # must never be reached
+    with pytest.raises(ValueError) as err:
+        sdk.search_knowledge("launch event", scope="summaries")
+    assert str(err.value) == message, (
+        f"the SDK and the MCP door word the same refusal differently:\n"
+        f"  door: {message!r}\n  sdk:  {str(err.value)!r}")
+
+
+def test_the_uncertainty_line_names_the_word_when_scope_is_omitted(monkeypatch):
+    """Owner decision, condition 1: "omitting it must never be wrong silently."
+
+    A history-shaped question with no `scope` still reaches the ended population
+    (the router is the safety net), and the reply now says so in ONE line that names
+    the word. A caller who named a scope is not told again, and an ordinary query
+    never carries it.
+    """
+    ms, _calls = _door_with_a_recording_sdk(monkeypatch)
+    history_question = "has anything we relied on been withdrawn"
+
+    omitted = ms.tortoise_search_knowledge(query=history_question)
+    note = omitted.get("scopeNote")
+    assert note, (
+        f"a history-shaped question with `scope` omitted came back with no notice: "
+        f"{omitted!r} — the caller is never told the word exists")
+    assert "scope" in note and "'history'" in note, (
+        f"the notice does not name the word that fixes it: {note!r}")
+    assert "\n" not in note, f"the notice is not ONE line: {note!r}"
+
+    for named in ("history", "all", "current"):
+        assert "scopeNote" not in ms.tortoise_search_knowledge(
+            query=history_question, scope=named), (
+            f"the notice fired for an explicit scope={named!r} — the caller already "
+            f"said what they wanted")
+
+    ordinary = ms.tortoise_search_knowledge(query="launch event")
+    assert "scopeNote" not in ordinary, (
+        f"an ordinary content query carried the history notice: {ordinary!r} — that "
+        f"is an unexplained warning on the default read")
+
+
+def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
+    """`include_retracted` is a SYNONYM for `scope="all"` during a deprecation window.
+
+    Both halves are required by the decision's condition 2: the old spelling keeps
+    working (an existing call keeps its read), and the schema SAYS it is the old
+    spelling — two spellings for one thing is the overlap that costs accuracy.
+    """
+    from fastmcp.tools import FunctionTool
+
+    from tortoise.mcp_server import tortoise_search_knowledge
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.tool_registry import _with_search_scope_help
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    ms.tortoise_search_knowledge(query="what ended", include_retracted=True)
+    assert calls[0]["include_retracted"] is True, (
+        "the deprecated spelling stopped reaching the SDK — an existing call would "
+        "silently lose the read it asked for")
+
+    seen: dict = {}
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: seen.update(kw) or []
+    sdk.search_knowledge("what ended", mode="hybrid", include_retracted=True)
+    assert seen.get("include_terminal") is True, (
+        "`include_retracted=True` no longer forwards as `include_terminal`, so it is "
+        "not the same read as scope='all'")
+
+    served = _with_search_scope_help(
+        FunctionTool.from_function(tortoise_search_knowledge),
+        "tortoise_search_knowledge").parameters["properties"]
+
+    assert served["scope"]["enum"] == ["current", "history", "all"], (
+        f"the served `scope` is not the approved closed set: {served['scope']!r}")
+    assert served["scope"]["default"] == "current", (
+        f"the served default is {served['scope'].get('default')!r}, not `current`")
+    assert "DEPRECATED" in served["include_retracted"]["description"], (
+        "`include_retracted` is served with no deprecation label, so the two "
+        "spellings read as two capabilities (owner decision, condition 2)")
+    assert "all" in served["include_retracted"]["description"], (
+        "the deprecation note does not say WHICH value it is a synonym of")
