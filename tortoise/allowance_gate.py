@@ -1521,7 +1521,7 @@ def carry_resolved_allowances(
     except Exception as e:  # mapped below, never an unmapped 500
         _logger.error(
             "team allowances unresolvable (fail-closed): team=%s error=%r",
-            org_id, e)
+            org_id, e, exc_info=True)
         raise QuotaCheckError(
             f"the team allowances could not be resolved for {org_id!r} "
             "— refusing to read an uncarried allowance as unlimited") from e
