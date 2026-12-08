@@ -158,6 +158,10 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     assert proc.returncode != 0, (
         f"a schema-drifted reply was scored as a table at exit 0:\n{proc.stdout}")
     assert "INCOMPLETE" in proc.stderr, proc.stderr
+    # The same no-scored-table guarantee as the other two shapes: a `render()` regression that
+    # emitted rows on an all-rejected reply is the round-3 defect one key along.
+    assert not _has_condition_row(proc.stdout), (
+        f"a schema-drifted reply still printed a scored table:\n{proc.stdout}")
 
 
 def test_a_bad_short_file_is_refused_rather_than_ignored():

@@ -43,9 +43,11 @@ META = {
     "source_of_truth": (
         "Each `why` names the sibling the item is designed to confuse with and the distinction "
         "the shipped descriptions draw between them — paraphrased, not quoted, so a label does "
-        "NOT break on a copy edit. `check()` holds the hard edge instead: the label's tool must "
-        "be live and its `args` key must exist on that tool's handler, so a label moves when the "
-        "SURFACE moves."
+        "NOT break on a copy edit. `check()` holds what a mechanical check can hold: the label's "
+        "tool must be live, and the item must name a discriminating `args` key. ⛔ It does NOT "
+        "resolve that key against the tool's handler signature — a label keyed to a renamed "
+        "PARAMETER passes `--check` and then scores an argument miss on every answer, so an "
+        "argument rename must be swept through here by hand (round 5 measured exactly that)."
     ),
     "bands": {
         "easy": "one tool plainly owns the intent; a miss means the description is not legible for its own job",

@@ -349,20 +349,15 @@ def render(report: dict) -> str:
            f"items: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable"
            f" ({report['bands']['easy_wordings']} + {report['bands']['confusable_wordings']} wordings)"
            f" · distractors: {report['distractors']} (fixed)", "",
-           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"
-           f" {'n ok':>9s}"]
+           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
     for key, b in report["conditions"].items():
         e, c = b["easy"], b["confusable"]
         # ⛔ The scripted transport measures no arguments at all, so a `0/62` there reads as
         # total argument failure instead of "not measured by this ranker".
         args = (f"{'—':^9s}" if not report["graded"]
                 else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
-        # `n ok` is the completeness of the TRIAL, not of the answer: any shortfall here means
-        # the row under-reports, so it sits beside the score rather than in a footnote.
-        ok = b["answered"] - b["malformed"]
-        n_ok = f"{ok:>4d}/{b['expected']:<4d}"
         out.append(f"{key:22s} {e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}"
-                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%} {n_ok}")
+                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
     out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
             "A `long` row minus its `short` twin is what the description tokens bought.", "",
             "confusable, per cluster (wordings — the band is one number; a cluster collapse is not):",
