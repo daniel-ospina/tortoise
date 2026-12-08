@@ -19,6 +19,8 @@ one (`--transport pi` costs money and is never invoked here).
 """
 from __future__ import annotations
 
+import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +29,24 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 RUN = REPO / "evals" / "mcp-selection" / "run.py"
+CASES = REPO / "evals" / "mcp-selection" / "cases.py"
+
+
+def _cases():
+    """The table itself, so a denominator can be DERIVED rather than re-typed.
+
+    `evals/` is a directory, not a package (the same loader the mcp-surface eval uses),
+    and `cases.py` is pure data — importing it costs nothing and touches no network.
+    """
+    spec = importlib.util.spec_from_file_location("mcp_selection_cases", CASES)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _wordings(band) -> int:
+    """Trial count per band, with `arguable` items excluded — `run.py::trials`' own rule."""
+    return sum(len(c["queries"]) for c in band if not c.get("arguable"))
 
 
 def _run(*args: str, path_prefix: Path | None = None) -> subprocess.CompletedProcess:
@@ -53,7 +73,12 @@ def test_the_table_builds_all_four_conditions():
     proc = _run()
     assert proc.returncode == 0, f"the scripted run failed:\n{proc.stdout}\n{proc.stderr}"
     long_row = next(ln for ln in proc.stdout.splitlines() if ln.startswith("long "))
-    assert "/24" in long_row and "/38" in long_row, long_row
+    # The denominators are DERIVED: adding an item is the documented way to extend the
+    # table, and a literal `/24` would red on an improvement and be repaired by editing
+    # the constant — the treadmill the repo's test rule names.
+    cases = _cases()
+    assert f"/{_wordings(cases.EASY)}" in long_row, long_row
+    assert f"/{_wordings(cases.CONFUSABLE)}" in long_row, long_row
     # Both variants and both distractor conditions must appear, or a comparison is missing.
     for condition in ("long", "long+distractors", "short", "short+distractors"):
         assert any(ln.startswith(condition) for ln in proc.stdout.splitlines()), condition
@@ -78,10 +103,14 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
 
     off_by_one = tmp_path / "zero-based" / "pi"
     off_by_one.parent.mkdir()
+    # ⛔ ONE escaping level, not two: the emitted file must contain `r'^\d+\. '`. An extra
+    # level writes `r'^\\d+\\. '`, a regex for a literal backslash, which matches nothing —
+    # the fake then sent ZERO answers and this test passed on the dead-transport path it
+    # already covers, never exercising the 0-based misalignment it names.
     off_by_one.write_text(
         "#!/usr/bin/env python3\n"
         "import json, re, sys\n"
-        "n = len(re.findall(r'^\\\\d+\\\\. ', sys.argv[-1], re.M))\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
         "print(json.dumps({'answers': [{'i': i, 'tool': 'tortoise_search_knowledge',"
         " 'args': {}} for i in range(n)]}))\n"
     )
@@ -89,6 +118,13 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     proc = _run("--transport", "pi", path_prefix=off_by_one.parent)
     assert proc.returncode != 0, f"dropped answers exited 0:\n{proc.stdout}"
     assert "INCOMPLETE" in proc.stderr
+    # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
+    # lands in range), so a positive count proves this ran the misalignment path. Zero would
+    # mean the fake saw no requests — the vacuity this assertion exists to catch.
+    counted = re.search(r"'long': \((\d+),", proc.stderr)
+    assert counted, f"the refusal named no per-condition count:\n{proc.stderr}"
+    assert int(counted.group(1)) > 0, (
+        f"the fake sent no usable answers, so this never tested the 0-based path:\n{proc.stderr}")
 
 
 @pytest.mark.parametrize("args", [("--short-file", "/nonexistent.json")])

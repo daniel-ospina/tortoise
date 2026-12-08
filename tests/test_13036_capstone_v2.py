@@ -1737,10 +1737,11 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
-    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
-    # the same owner ruling approved and which is NOT served yet (27 served, 28
-    # approved — `docs/product/canonical-mcp-tools.md`); the browse arm below
-    # answers the landscape envelope through the org SDK.
+    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which the
+    # same owner ruling approved and which IS served (28 live, `http_policy=True`) —
+    # `TestWritesAreReadableBack::test_choices_REFUSES_a_set_whose_membership_could_
+    # not_survive_a_rebuild` drives it over this transport. The browse arm below answers
+    # the landscape envelope through the org SDK; the door is the write half.
     "choices": dict,
 }
 

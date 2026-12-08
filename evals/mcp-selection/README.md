@@ -77,7 +77,11 @@ no extensions (`-nt -nc -ns -ne`) in a scratch cwd, so the model sees **only** t
 Queries go in batches (`--batch`, default 24) so one long list cannot degrade the tail by
 attention alone, and the two bands are interleaved before batching — the easy band is
 exactly 24 wordings, so concatenating them would make batch 1 all-easy and every later
-batch all-confusable, and any per-call effect would land 1:1 on the band comparison.
+batch all-confusable, and any per-call effect would land 1:1 on the band comparison. ⛔ The
+last batch is still confusable-only (14 of 38): round-robin exhausts the 24 easy wordings
+first, so a call that fails there costs that band alone. That is reported as
+`answered`/`expected` and never scored, and it does not touch the long↔short comparison,
+whose two arms are batched identically.
 
 ## Measured — 3 graded runs (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions)
 
@@ -94,7 +98,7 @@ by up to 3 of 38 wordings. So the table below is three full runs of every condit
 
 **The one sentence the numbers support:** the how-to text is free to remove for tool
 CHOICE **in the surface-alone condition** — there `short` and `long` produce the *same*
-confusable scores run for run (36, 38, 38 in both) for 945 fewer tokens (5,256 → 4,310,
+confusable scores run for run (36, 38, 38 in both) for 946 fewer tokens (5,256 → 4,310,
 −18%). It is **not** free in the aggregate condition, which is the one this eval exists to
 measure: with the 30 foreign tools loaded, `long` beats `short` in 2 of 3 runs (37/38/35
 against 36/34/36 — higher by 4 on one run), so a reader must not carry the equality across
@@ -133,7 +137,7 @@ What that sentence does **not** cover, stated because each is a limit of the rea
 `run.py`'s `shorten()` keeps the lead paragraph (what the tool is, its dispatch
 values, its sibling pointer) and drops the `⛔` how-to block and the declared response
 shape. It is deliberately blunt so that doors carrying no manual are unchanged; the
-whole 945-token saving comes from a handful of doors, 832 of it from
+whole 946-token saving comes from a handful of doors, 832 of it from
 `tortoise_search_knowledge` alone. **Lane E1 owns the authored short descriptions** —
 `--short-file` takes its output as `{tool: description}` and replaces the projection,
 so this experiment re-runs unchanged when E1 lands.

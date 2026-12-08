@@ -138,8 +138,13 @@ def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) 
     last = ""
     for attempt in range(2):
         ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
-        proc = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
-                              timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-"))
+        try:
+            proc = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
+                                  timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            # A missing `pi` (a lane with PATH stripped) is the most likely real failure, and it
+            # used to escape as a traceback instead of the named refusal below.
+            raise TransportFailed(f"the model call could not start: {exc}") from exc
         if proc.returncode != 0:
             raise TransportFailed(f"the model call exited {proc.returncode}: "
                                   f"{(proc.stderr or proc.stdout).strip()[:400]}")
@@ -257,6 +262,14 @@ def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
     wordings, so `easy + confusable` would make batch 1 all-easy and every later batch
     all-confusable: every per-call effect (first-call care, a call short of trials) would
     land 1:1 on the band comparison the table reports as two separate columns.
+
+    ⛔ RESIDUAL, measured rather than claimed away: round-robin cannot mix the LAST batch,
+    because 24 easy against 38 confusable trials exhausts the easy band first — at the
+    default `--batch` the three calls are 12/12, 12/12 and 0 easy / 14 confusable. A call
+    that fails there therefore costs the confusable band only. The long↔short comparison
+    (the headline) is unaffected, since both arms are batched identically, and a short call
+    is reported by `answered`/`expected` and never read as accuracy — which is the guard
+    that matters.
     """
     easy: list[tuple[str, str | None, tuple[dict, str]]] = [
         ("easy", None, t) for t in trials(C.EASY)]
