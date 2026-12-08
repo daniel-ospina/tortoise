@@ -3752,11 +3752,20 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
         if escape:
             return InstallResult(harness, error=f"Refusing: {escape}")
         removed: list[str] = []
+        # The directory is ours when its ENTRY MODULE is (that is the ownership
+        # test every verb uses), and that proof carries to the sibling manifest —
+        # see `owner_proof` in :func:`_remove_artifact`.
+        entry_dst = plugin_dir / HERMES_ENTRY_NAME
+        dir_is_ours = entry_dst.is_file() and (
+            (shipped.get(HERMES_ENTRY_NAME) is not None
+             and entry_dst.read_bytes() == shipped[HERMES_ENTRY_NAME])
+            or hook_install._looks_like_our_script(entry_dst))
         for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
             dst = plugin_dir / name
             did = _remove_artifact(
                 dst, shipped.get(name), dry_run=dry_run, actions=actions,
-                backup_to=hermes_backup_path(plugin_dir, name))
+                backup_to=hermes_backup_path(plugin_dir, name),
+                owner_proof=dir_is_ours and name == HERMES_MANIFEST_NAME)
             changed = did or changed
             if did and not dry_run:
                 removed.append(name)
@@ -3800,10 +3809,26 @@ def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
         # removal the real arm cannot perform — the third time this file's
         # prediction/behaviour rule was broken by a guard that only one arm had.
         if cache.is_symlink():
-            if plugin_dir.is_dir() and dry_run:
-                actions.append(
-                    f"[dry-run] would NOT remove {cache} — it is a symlink, and "
-                    "a symlink is never followed")
+            # ⛔ UNLINK THE LINK, NEVER FOLLOW IT — the rule `_remove_artifact`
+            # already applies to the two artifacts. Leaving it produced an honest
+            # sentence and the same un-clearable directory: `record on` refuses a
+            # directory with no `__init__.py`, `install hermes` refuses to adopt
+            # it, and `--uninstall` refuses to delete it.
+            if plugin_dir.is_dir():
+                if dry_run:
+                    actions.append(
+                        f"[dry-run] would unlink {cache} (the file it points at "
+                        "is untouched)")
+                else:
+                    try:
+                        cache.unlink()
+                        actions.append(
+                            f"unlinked {cache} (the file it pointed at is "
+                            "untouched)")
+                    except OSError:
+                        actions.append(
+                            f"could not unlink {cache} — {plugin_dir} will stay "
+                            "in place")
         elif plugin_dir.is_dir() and cache.is_dir():
             if dry_run:
                 actions.append(
@@ -4144,7 +4169,8 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
 
 def _remove_artifact(dst: Path, shipped: bytes | None, *,
                      dry_run: bool, actions: list[str],
-                     backup_to: Path | None = None) -> bool:
+                     backup_to: Path | None = None,
+                     owner_proof: bool = False) -> bool:
     """Delete ONE installed artifact, and only when it is ours.
 
     Returns whether a removal actually changed something.  The guards mirror
@@ -4187,7 +4213,17 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
     # the served onboarding skill promises the agent. Sound ownership is
     # therefore: bytes match the shipped artifact, OR the file looks like ours.
     unchanged = shipped is not None and dst.read_bytes() == shipped
-    if not unchanged and not hook_install._looks_like_our_script(dst):
+    # ⛔ `owner_proof`: THE CALLER HAS ALREADY PROVEN THE CONTAINER IS OURS.
+    # `_looks_like_our_script` reads CODE signatures (“from tortoise”,
+    # “TORTOISE_API_KEY” …), which a YAML MANIFEST CANNOT CARRY — so a stale
+    # `plugin.yaml` from an older release failed the sniff, was left in place, and
+    # stranded the directory in the same three-verb dead end as the `.bak` and
+    # `__pycache__` residue. For a directory-shaped seam the directory's own entry
+    # module is the ownership proof AND the install side already treats the
+    # manifest that way (it is the one file `_foreign_install_refusal` is not
+    # applied to). A genuinely foreign directory proves nothing, so its manifest
+    # is still left alone.
+    if not unchanged and not owner_proof and not hook_install._looks_like_our_script(dst):
         actions.append(f"left {dst} in place — it does not look like a "
                        "Tortoise artifact, so it was not deleted")
         return False

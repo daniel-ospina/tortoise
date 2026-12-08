@@ -883,6 +883,53 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     assert not plugin_dir.exists(), (
         "the removal must finish: no directory left once its files are gone")
 
+    # ⛔ A DIFFERING MANIFEST MUST NOT STRAND EITHER. `_looks_like_our_script` reads
+    # CODE signatures, which a YAML manifest cannot carry — so a stale
+    # `plugin.yaml` from an older release (exactly what the 0.1.0 -> 0.2.0 bump
+    # leaves on every pre-bump install) was "left in place", and the directory then
+    # refused `record on`, `install hermes` AND `--uninstall`. The directory's entry
+    # module is the ownership proof, and it carries to the manifest.
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "__init__.py").write_text("from tortoise import Tortoise  # 0.1.0\n")
+    (plugin_dir / "plugin.yaml").write_text('name: tortoise-volunteer\nversion: "0.1.0"\n')
+    old_off = run("record", "off", "--harness", "hermes")
+    assert old_off.returncode == 0, old_off.stderr
+    assert "does not look like a Tortoise artifact" not in old_off.stdout, (
+        old_off.stdout)
+    assert not plugin_dir.exists(), (
+        "a stale manifest from an older release stranded the directory:\n"
+        + old_off.stdout)
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+
+    # A genuinely FOREIGN directory still keeps its manifest: its entry module
+    # proves nothing, so nothing in it may be deleted.
+    assert run("record", "off", "--harness", "hermes").returncode == 0
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "__init__.py").write_text("# not tortoise at all\n")
+    (plugin_dir / "plugin.yaml").write_text("name: theirs\n")
+    foreign = run("record", "off", "--harness", "hermes")
+    assert foreign.returncode == 0, foreign.stderr
+    assert (plugin_dir / "plugin.yaml").exists(), (
+        "a foreign directory's manifest must never be deleted")
+    _shutil.rmtree(plugin_dir)
+
+    # And a SYMLINKED `__pycache__` is unlinked (never followed) so the directory
+    # can still come down — leaving it was an honest sentence over a dead end.
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+    outside = plugin_dir.parent / "external-cache"
+    outside.mkdir()
+    (outside / "keep.pyc").write_bytes(b"PRECIOUS")
+    (plugin_dir / "__pycache__").symlink_to(outside, target_is_directory=True)
+    link_dry = run("record", "off", "--harness", "hermes", "--dry-run")
+    assert "would unlink" in link_dry.stdout and "never followed" not in link_dry.stdout, (
+        link_dry.stdout)
+    link_off = run("record", "off", "--harness", "hermes")
+    assert link_off.returncode == 0, link_off.stderr
+    assert not plugin_dir.exists(), link_off.stdout
+    assert (outside / "keep.pyc").read_bytes() == b"PRECIOUS", (
+        "the symlink's target must be untouched")
+    _shutil.rmtree(outside)
+
 
 def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):
     """`record` acts on the HOME root; `install hermes --dir` writes a SECOND, and
