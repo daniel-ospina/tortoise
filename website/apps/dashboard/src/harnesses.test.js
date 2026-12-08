@@ -26,7 +26,7 @@ import {
   SKILLS_LIST,
   CAPTURE_OPT_IN_ENV, CAPTURE_OPT_IN_LINE, CLAUDE_WEB_FILING, HARNESS_CAPTURE_REQUIRES_OPT_IN,
   HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
-  harnessDisplayName, knownHarnessName,
+  harnessDisplayName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
   HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
@@ -179,15 +179,6 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(preferredSurface(cursor, 'pi'), 'cursor')
   assert.equal(harnessDisplayName('codexDesktop'), 'Codex Desktop')
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
-  // #3428 (lane B3, review cycle 1 P2-1): `knownHarnessName` is the user-facing
-  // lookup — a KNOWN leaf (including the HARNESS_EXTRA_NAMES-only Codex
-  // Desktop) resolves, and an unknown id returns null so the CALLER owns the
-  // neutral fallback (unlike harnessDisplayName, which falls back to the raw
-  // id and would leak "codexDesktop" into the sentence).
-  assert.equal(knownHarnessName('codexDesktop'), 'Codex Desktop')
-  assert.equal(knownHarnessName('claude-desktop'), 'Claude Desktop')
-  assert.equal(knownHarnessName('pi'), 'Pi')
-  assert.equal(knownHarnessName('not-a-harness'), null)
 })
 
 // ── #2936: the copy-attribution vocabulary bridge ──────────────────────────
@@ -881,8 +872,15 @@ test('#14918 c20: the derivation is correct for every recorder SEAM (the call-si
   // frozen at install-pending" and its comment claimed it "would have caught all
   // THREE leaf-vs-seam confusions at once". Both were FALSE and cycle 21 proved it
   // by mutation: this test passes the SEAM itself, so reverting the production call
-  // site to a bare leaf leaves it green. The only pin that reddens on that mutation
-  // is the CALL-SITE pin in `captureExtractTripwire.test.js`.
+  // site to a bare leaf leaves it green. ⛔ AND THE CALL-SITE PIN THAT USED TO CATCH
+  // IT IS GONE: the only such call site was the done screen's `captureHarness`, and
+  // #14907 wave 3 deleted it with the claim. What `captureExtractTripwire.test.js`
+  // asserts now is the ABSENCE of that call site, which a FUTURE call site passing a
+  // bare leaf would not match either — so no pin anywhere covers that mutation
+  // today. The remaining defence is structural, not a test:
+  // `harnessConnectionEvidence` is the one live leaf→seam boundary and it resolves
+  // through `HARNESS_RECORDER` (`captureStatus.js`), returning false rather than
+  // reading a key the server never writes.
   //
   // What this pin actually proves, and all it claims: for every leaf
   // `HARNESS_RECORDER` declares recordable, the SEAM-keyed derivation reaches
@@ -903,8 +901,9 @@ test('#14918 c20: the derivation is correct for every recorder SEAM (the call-si
       captureClaimForHarness(state, seam),
       'present',
       `${leaf}: the derivation must resolve a receipt filed under its recorder's SEAM `
-      + `('${seam}') to a claim — the call site is what passes the seam, and `
-      + 'captureExtractTripwire.test.js pins that it does',
+      + `('${seam}') to a claim — the call site is what passes the seam, and NO TEST `
+      + 'catches a call site that passes a bare leaf any more (the pin is gone with '
+      + 'the deleted call site; see the scope note above)',
     )
     assert.equal(
       captureStatusForHarness(state, seam),

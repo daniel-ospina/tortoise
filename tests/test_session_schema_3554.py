@@ -1345,9 +1345,10 @@ def _newest_block_body(changelog: str) -> str:
 
     Measured at head ``7e6baffc5d``: this returns 11375 characters, equal to
     ``len(_block_bodies(changelog)[0])``; the after-the-header cut returned 11269
-    and the two were not equal. No block currently writes a citation in its header
-    (measured: 0 of 42 headers carry one), so the wider extent changes no verdict
-    today — it closes the blind spot rather than reacting to a live miscount.
+    and the two were not equal. No block currently writes a citation in its header,
+    so the wider extent changes no verdict today — it closes the blind spot rather
+    than reacting to a live miscount. (That "no block" is asserted over every block
+    by the test below; it is not quoted here as a figure.)
     """
     first = _BLOCK_VERSION_RE.search(changelog)
     assert first, "the changelog's newest block header must be readable"
@@ -1381,8 +1382,10 @@ def _block_bodies(changelog: str) -> list[str]:
 
     ``^`` is load-bearing: a block's prose can QUOTE an older header
     (``> > **Changelog v3.7 …`` inside the v3.2 entry), and an unanchored
-    pattern counts that quote as a release — measured at this head: 43 pieces
-    for 42 blocks, one of them a fragment starting at the quoted header.
+    pattern counts that quote as a release — measured at this head: more pieces than
+    blocks, one of them a fragment starting at the quoted header. (The exact pair is a
+    live census of the document and is deliberately not quoted: nothing grades it, and
+    an ungraded figure rots at the next release.)
     """
     starts = [m.start() for m in _BLOCK_VERSION_RE.finditer(changelog)]
     # `pairwise` over the spans plus the end offset — the spans are DELIBERATELY
@@ -1392,59 +1395,9 @@ def _block_bodies(changelog: str) -> list[str]:
             for a, b in itertools.pairwise([*starts, len(changelog)])]
 
 
-# ⛔ ONE ORDINAL RECOGNISER FOR BOTH SITES — the module-wide sweep and the pin's own
-# read of the SCOPE paragraph — accepting `file's` in EITHER position and case-blind.
-# ⛔ THE PATTERNS LIVE HERE SO BOTH READERS CAN NAME THEM: the pin parses with them,
-# and `test_every_declared_sweep_arm_refuses_a_stale_restatement` drives the
-# uniqueness scan with them. Re-spelling one in the test would create a SECOND
-# literal copy, which the scan itself refuses.
-_CITATION_PAIR_PATTERN = r"\*\*(\d+) of (\d+)\*\* blocks cite a comment id"
-_CITATION_VERSION_PATTERN = r"citing versions: (v[^—]+)"
-_CITATION_COMPLEMENT_PATTERN = r"\*\*(\d+) of (\d+)\*\* cite none"
-_D2_ORDINAL_PATTERN = (r"the (?:file's )?(first|second) of the (?:file's )?"
-                       r"two v3\.33 entries")
-
-
 def _citation_ids(text: str) -> list[str]:
     """Every comment id `text` cites, in ANY form `_CITATION_RE` accepts."""
     return [permalink or inline for permalink, inline in _CITATION_RE.findall(text)]
-
-
-def _refuse_a_duplicated_statement(text: str, pattern: str, label: str) -> None:
-    """Refuse a patterned statement that appears more than once in `text`.
-
-    ⛔ A HELPER SO THE ARM IS REACHABLE FROM SYNTHETIC TEXT: inline, deleting it left
-    the file green (measured) while the comment above it still promised the scan.
-    """
-    found = len(re.findall(pattern, text))
-    assert found == 1, (
-        f"{label} must appear exactly ONCE (found {found}) — a second patterned copy "
-        "can shadow the one parsed below, and a bold duplicate whose numbers match "
-        "would pass the value sweep, so the count is what refuses both")
-
-
-def _refuse_unresolvable_evidence(prose: str, block_texts: list[str], *,
-                                  carrier: str | None = None) -> None:
-    """Refuse a docstring permalink that no block can resolve — or that `carrier` lacks.
-
-    ⛔ A HELPER SO BOTH PERMALINK ARMS ARE REACHABLE FROM SYNTHETIC TEXT. Inline, they
-    were deletable in silence: measured at ``6dca05bd``, deleting either left the
-    file at 54 passed while the paragraph above still promised the sweep. The two
-    arms still differ — by the SCOPE OF ATTRIBUTION (`carrier`), never by the
-    spelling of the id.
-    """
-    resolvable = {identifier for block in block_texts
-                  for identifier in _citation_ids(block)}
-    cited = set(re.findall(r"#issuecomment-(\d{6,})", prose))
-    assert cited <= resolvable, (
-        f"these docstrings cite permalinks {sorted(cited - resolvable)}, which no "
-        "changelog block carries in any accepted form — an id a reader cannot resolve "
-        "to some block's evidence is the defect this pin exists to stop")
-    if carrier is not None:
-        carried = set(_citation_ids(carrier))
-        assert cited <= carried, (
-            f"this paragraph cites {sorted(cited - carried)}, but the block it "
-            f"points at carries {sorted(carried)}")
 
 
 def _unfold_block(block: str) -> str:
@@ -1669,73 +1622,6 @@ def _refuse_a_bare_or_disclaimed_citation(block: str) -> None:
         "id, an introducer, then the words a reader can check against the comment")
 
 
-def _assert_no_stale_citation_claim(text: str, blocks: list[str], citing: list[str],
-                                    *, lands_first: bool) -> list[str]:
-    """Refuse every STALE restatement of this changelog's citation measurement.
-
-    ⛔ WHY THE ARMS LIVE HERE. The double handful of sentences around this pin
-    enumerate what the sweep reads, and an INLINE arm cannot be checked for the shape
-    it claims: measured at head ``134495ba``, deleting the bold-pair arm (529
-    characters) or the complement arm (263) left the file at 54 passed, and the same
-    was still true at ``6dca05bd`` — the prose went on promising checks that no
-    longer ran, which is finding 1's class applied to the pin's own disclosure. As a
-    function of its TEXT, every arm is driven from synthetic input by
-    ``test_every_declared_sweep_arm_refuses_a_stale_restatement``.
-
-    THREE ARMS, each refusing one shape:
-
-    1. a BOLD count that RESTATES this measurement — its denominator is the number of
-       blocks, or the word ``blocks`` follows it (so a stale copy carrying a stale
-       denominator is still caught). ⛔ WHAT THIS COSTS, stated as the code performs
-       it: a bold count about something ELSE that is also counted in blocks-units (a
-       header count out of the same total) is REFUSED, because no reader can tell it
-       from a restatement — state such a count un-bolded. A bold pair counted in
-       other units is not read at all, and is asserted to pass.
-    2. ``the N blocks that cite nothing`` — the complement, restated in prose.
-    3. an ordinal sentence naming ``D2 — A``, recognised by ``_D2_ORDINAL_PATTERN``
-       (the same pattern the pin parses the SCOPE paragraph with). ⛔ WHAT THIS COSTS,
-       as the code performs it: the sentence is the unit, so a text that names
-       ``D2 — A`` AND an ordinal in one sentence is read as calling the lander that
-       ordinal — a true remark about the OTHER v3.33 entry that also names the lander
-       in the same sentence is REFUSED (measured: a true sentence naming the lander
-       and that other entry's ordinal reds here). Write such a remark as its own
-       sentence, without ``D2 — A``. The anchoring buys the case that
-       actually happens — a sentence about the other entry ALONE — and the message
-       says which of the two it saw, so the next lane is not told what its text said.
-
-    Returns the ordinals it saw, so the caller can require that the module says which
-    of the two entries lands the block at all (a prose requirement, not a verdict).
-    """
-    measured_none = len(blocks) - len(citing)
-    allowed_bold = {(len(citing), len(blocks)), (measured_none, len(blocks))}
-    for match in re.finditer(r"\*\*(\d+) of (\d+)\*\*", text):
-        seen = (int(match.group(1)), int(match.group(2)))
-        if seen[1] != len(blocks) and not re.match(
-                r"\s+blocks?\b", text[match.end():]):
-            continue
-        assert seen in allowed_bold, (
-            f"this text states **{seen[0]} of {seen[1]}** somewhere; the detector "
-            f"measures {len(citing)} of {len(blocks)} citing a comment id and "
-            f"{measured_none} of {len(blocks)} citing nothing. A count that "
-            "restates this measurement must be one of those two — a stale copy "
-            "beside the checked one is the defect finding 1 was about")
-    for seen in re.findall(r"the (\d+) blocks? that cite nothing", text):
-        assert int(seen) == measured_none, (
-            f"this text restates the complement as 'the {seen} blocks that cite "
-            f"nothing'; measured {measured_none}")
-    ordinals = [word for sentence in re.split(r"(?<=[.)])\s+", text)
-                if "D2 — A" in sentence
-                for word in re.findall(_D2_ORDINAL_PATTERN, sentence, re.I)]
-    for word in ordinals:
-        assert (word.lower() == "first") == lands_first, (
-            "a sentence here names both `D2 — A` and the "
-            f"{word.lower()} of the two v3.33 entries, so the sweep reads it as "
-            f"calling the D2 block the {word.lower()}; measured, it is the "
-            f"{'first' if lands_first else 'second'}. If the sentence is making a "
-            "different point, move the ordinal out of the `D2 — A` sentence.")
-    return ordinals
-
-
 def test_block_bodies_degrades_to_empty_without_a_version_header() -> None:
     """A changelog with NO version header has no blocks — and must not raise.
 
@@ -1765,7 +1651,7 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     head ``7e6baffc5d``: 11269 characters against 11375 for
     ``_block_bodies(...)[0]``, and the two were not equal. Equality (header
     included) is the contract below; nothing else in the file would have caught a
-    revert, because 0 of 42 headers carry a citation at this head, so every
+    revert, because no block writes a citation in its header at this head, so every
     citation verdict is unchanged either way.
     """
     changelog = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
@@ -1790,11 +1676,11 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     # become false while the extent pin stayed green.
     assert sum(1 for block in blocks
                if _CITATION_RE.search(block.split("\n", 1)[0])) == 0, (
-        "a block's HEADER line now carries a comment citation, so the `0 of 42 "
-        "headers cite` justification the wider extent rests on is FALSE — restate "
-        "that claim. (The citing COUNTS are measured live by the citation pin, so a "
-        "header citation on an already-citing block does not move them, and this "
-        "guard is not their protector.)")
+        "a block's HEADER line now carries a comment citation, so the "
+        "\"no block's header cites\" justification the wider extent rests on is "
+        "FALSE — restate that claim. (Nothing counts citations any more — this "
+        "file's citation-count apparatus was deleted as a treadmill — so this guard "
+        "protects the extent claim above it, not a count.)")
 
 
 def test_the_lifecycle_clause_extraction_ignores_the_rest_of_the_row() -> None:
@@ -1963,916 +1849,6 @@ def test_the_4_3_status_lifecycle_clause_must_be_quoted_verbatim_by_some_changel
         "changed it — the approval is of exact text")
 
 
-def test_the_citation_scope_docstring_states_the_measured_count() -> None:
-    """⛔ A DOCSTRING THAT STATES A MEASUREMENT IS A CLAIM, AND THIS ONE WAS FALSE.
-
-    Finding 1 of #12089: the sibling pin's SCOPE paragraph offered *"3 of 39 blocks
-    cite a comment id, and v3.33 — the block that landed `D2 — A` for this very
-    question — cites none"* as the evidence for narrowing a gate's scope. Measured with
-    this module's own tools the count is **9 of 45**, and that block DOES cite — the permalink
-    ``#issuecomment-5619843002`` (v3.33's issue-#11824 block, ``docs/ONTOLOGY-CHANGELOG.md:502``):
-    the citing versions are listed below, one entry per block, and the sentences that
-    quote them are checked by this pin. Both halves
-    of the sentence were wrong, in a file whose subject is removing unverified
-    claims, so the numbers are PINNED here rather than trusted: the prose must
-    state the COUNT this detector measures, and the next release that changes the
-    count must re-measure and restate it.
-
-    ⛔ WHAT IS SWEPT AND WHAT IS NOT, as implemented. THREE patterned sentences must
-    each appear exactly once: ``**N of M** blocks cite a comment id``,
-    ``citing versions: …``, and ``**N of M** cite none``. Around them the scan also
-    reads, everywhere in the module: every BOLD ``**N of M**`` pair (allowed values:
-    the measured citing count or the measured complement — this pin's own docstring
-    and the comment beside the sweep are swept too, which is why neither may quote a
-    stale number in bold), every ``the N blocks that cite nothing``, every
-    ``the first/second of the two v3.33 entries`` in a sentence that also names
-    ``D2 — A``, and every ``#issuecomment-<id>`` in a DOCSTRING — one that SOME block
-    must carry in an accepted citation form, and, in the sibling docstring AND this
-    pin's own, one the landing block itself must carry (the ``carrier`` arm). Two
-    earlier cuts of this sentence were wrong in opposite directions: the first said
-    "the landing block" for BOTH arms, which no code performs (measured — a docstring
-    citing the v3.32 block's id stays green); the second said the carrier arm covered
-    "the sibling docstring ALONE", which this pin's own arm made false. Both claimed
-    different enforcement than the code performs — finding 2's class.
-
-    A count restated OUTSIDE those shapes is prose this pin does not read —
-    measured, and green: *"Only 3 of 39 blocks cite a comment id."*, *"measured 3
-    blocks citing out of 39"*. An earlier draft claimed the sweep covered EVERY
-    phrasing "whatever its phrasing" (false), and a later one claimed a second copy
-    is "a copy nothing checks" while the bold sweep was in fact reading it (also
-    false); both are the class of overclaim finding 1 was about, so the scope is
-    described as the code performs it.
-
-    ⛔ WHAT THIS PIN CHECKS, stated exactly: the stated pair ``(blocks citing,
-    blocks)``, the stated COMPLEMENT, the multiset of VERSIONS those blocks are
-    named as, and the IDENTITY of the block the prose points at — it must be the
-    v3.33 entry that lands `D2 — A`, the FIRST of the file's two v3.33 entries, and
-    it must carry the permalink the prose names. All four are derivable
-    mechanically, so all four are checked (an earlier cut of this docstring claimed
-    the attribution half "cannot" be re-derived and left it as prose; measured,
-    ``v3.31`` — a version that cites nothing — could be substituted for a citing
-    one with the suite green, which is the second half of finding 1 reproduced
-    live). The three patterned statements must each appear EXACTLY ONCE, and every
-    bold ``**N of M**`` PAIR in the module is swept against the two measured values
-    (measured before the sweep: editing a second copy's count left the module
-    green). What remains unpinned is the PROSE that draws conclusions from those
-    facts, and any count written OUTSIDE the swept shapes — a bold ``**3 of the
-    39**``, a bare ``**3**``, or a plain restatement is prose this pin does not
-    read, which is why the shapes are enumerated rather than promised: this pin
-    checks that the sentences' facts
-    match the file, not that their argument is right.
-    """
-    doc = test_the_newest_block_recording_4_3_cites_a_comment_id.__doc__ or ""
-    # ⛔ THE UNIQUENESS SCAN IS THE WHOLE MODULE, not this one docstring: the
-    # drift is one-directional — a lane re-measures, updates the copy it is reading,
-    # and leaves the checked one stale (measured: the count appeared in this pin's
-    # own docstring too, and mutating THAT copy left every test green). What a
-    # SHAPE COUNT buys, exactly: these two patterns require bold, so the duplicate
-    # they can see is a BOLD one, and a bold duplicate whose numbers still match
-    # would pass the value sweep below — the count is what refuses it, and it also
-    # keeps a second patterned sentence from shadowing the one parsed below.
-    # ⛔ WHITESPACE IS NORMALISED BEFORE MATCHING, in both the scan text and the
-    # docstring: markdown line wrapping is not part of a fact, and a scan that
-    # cannot see a re-wrapped sentence reds with a message denying the prose says
-    # what it does (measured: re-wrapping `**9 of 45**\n blocks cite a comment id`
-    # produced "must appear exactly ONCE … found 0", with no second copy anywhere).
-    module_source = re.sub(
-        r"\s+", " ", Path(__file__).read_text(encoding="utf-8"))
-    flat_doc = re.sub(r"\s+", " ", doc)
-    pair_pattern = _CITATION_PAIR_PATTERN
-    # ⛔ THE CAPTURE STARTS AT `v` so this pattern does not match its own source
-    # line when the uniqueness scan runs over the module text (the pair and
-    # complement patterns cannot self-match: their literals carry no digits).
-    version_pattern = _CITATION_VERSION_PATTERN
-    complement_pattern = _CITATION_COMPLEMENT_PATTERN
-    for pattern, label in ((pair_pattern, "the count pair"),
-                           (version_pattern, "the citing-version list"),
-                           (complement_pattern, "the complement")):
-        _refuse_a_duplicated_statement(module_source, pattern, label)
-    stated = re.search(pair_pattern, flat_doc)
-    versions = re.search(version_pattern, flat_doc)
-    complement = re.search(complement_pattern, flat_doc)
-    assert stated and versions and complement, (
-        "all three statements must live in the SIBLING's docstring — the paragraph "
-        "that makes the claim this pin checks")
-    blocks = _block_bodies(ONTOLOGY_CHANGELOG.read_text(encoding="utf-8"))
-    citing = [block for block in blocks if _CITATION_RE.search(block)]
-    # ⛔ AND EVERY BOLD count that RESTATES this measurement, plus every "the N
-    # blocks that cite nothing" and the ordinals below — the SHAPES the docstring
-    # enumerates, not "every phrasing" (measured: a plain "Only 3 of 39 blocks cite a
-    # comment id." is unswept and stays green, which is why the docstring says so).
-    # Matching only the patterned sentence left the class open in the other
-    # direction: the count also appeared as `count is **N of M**` in THIS pin's
-    # docstring, and the complement as `the N blocks that cite nothing`, so a stale
-    # copy could sit beside the checked one (measured: editing this pin's own copy
-    # left all five tests green, and a synthetic v3.35 release re-created the drift
-    # with the sibling re-measured but this copy left at the old pair). ⛔ WHAT
-    # "RESTATES" MEANS, as the code decides it: a bold pair whose denominator is the
-    # block count, or which the word `blocks` follows. A bold count in OTHER units is
-    # not read at all — measured: an unrelated pair of two items out of three red
-    # with a message telling the lane to re-measure the changelog, a false block on a
-    # true sentence. A bold count about something else ALSO counted in blocks-units is
-    # refused and must be written un-bolded — no reader can tell it from a stale copy.
-    # The historical `3 of 39` the sibling narrates passes only because it is NOT bold
-    # (measured: bolding it reds this pin, as does any third value).
-    # ⛔ AND EVERY RESTATEMENT OF THIS MEASUREMENT — but only a restatement: the
-    # arms live in `_assert_no_stale_citation_claim` (bold count, complement, ordinal),
-    # and they are driven from synthetic text by
-    # `test_every_declared_sweep_arm_refuses_a_stale_restatement`. ⛔ DRIVING THEM IS
-    # HALF: `test_the_citation_pin_calls_every_arm_it_declares` RECORDS the arguments
-    # this function actually passes (it monkeypatches the arms and calls the pin), so a
-    # helper test says nothing about whether the pin still reaches an arm — only that
-    # test does. (Measured on an earlier source-reading cut at ``b4de89b4e5``: deleting
-    # three call sites gave ``1 failed, 55 passed`` of 56 — one red, not a green suite,
-    # and the call-site deletions already redded. Only dropping the ``carrier=``
-    # keyword was silent.) Both measured values are accepted by the bold arm, because
-    # BOTH are TRUE statements about the file; a count matching neither is stale, and a
-    # bold count about something counted in OTHER units is not read at all.
-
-    assert (int(stated.group(1)), int(stated.group(2))) == (len(citing), len(blocks)), (
-        f"the docstring states {stated.group(1)} of {stated.group(2)} blocks citing a "
-        f"comment id; the detector measures {len(citing)} of {len(blocks)} — "
-        "re-measure the changelog, then restate the sentence with the measured pair")
-    assert (int(complement.group(1)), int(complement.group(2))) == (
-        len(blocks) - len(citing), len(blocks)), (
-        f"the docstring states {complement.group(1)} of {complement.group(2)} blocks "
-        f"citing nothing; measured {len(blocks) - len(citing)} of {len(blocks)}")
-    named = tuple(sorted(part.strip() for part in versions.group(1).split(",")
-                         if part.strip()))
-    measured = tuple(sorted(
-        "v" + _BLOCK_VERSION_RE.match(block).group(1) for block in citing))
-    assert named == measured, (
-        f"the docstring names the citing versions as {named}; the changelog's own "
-        f"blocks measure {measured} — a version named here that cites nothing (or "
-        "a citing one left out) is the finding this sentence exists to stop")
-    # ⛔ THE SECOND HALF OF FINDING 1, PINNED: the block that lands `D2 — A` must
-    # be the block that cites. The old sentence's *"v3.33 … cites none"* was false
-    # for exactly this block, and no count or version list can catch a sentence that
-    # points at the wrong one of two blocks sharing a version (measured: this file
-    # has two v3.33 entries, and an earlier cut of the prose called the wrong one
-    # "the second").
-    lands_d2 = [block for block in blocks if "D2 — A" in block]
-    assert len(lands_d2) == 1, (
-        f"{len(lands_d2)} blocks record `D2 — A`; the SCOPE paragraph names THE "
-        "block that landed it, so a second one makes that claim unreadable")
-    assert _CITATION_RE.search(lands_d2[0]), (
-        "the block that lands `D2 — A` carries no comment id, so the SCOPE "
-        "paragraph's claim about it is false — re-measure before restating")
-    # ⛔ THE IDENTITY THE PROSE POINTS AT, not just "some block cites": the sentence
-    # names the FIRST of the file's two v3.33 entries and the permalink it carries,
-    # and a prose call of "the second" was exactly the C5 defect. Structural facts
-    # only — absolute line numbers are prose, qualified by the head they were read at.
-    v333 = [block for block in blocks
-            if _BLOCK_VERSION_RE.match(block).group(1) == "3.33"]
-    assert len(v333) == 2, (
-        f"the file has {len(v333)} v3.33 blocks; the SCOPE paragraph says two, and "
-        "names the FIRST of them")
-    assert lands_d2[0] == v333[0], (
-        "the block that lands `D2 — A` is not the first of the two v3.33 entries, "
-        "so the SCOPE paragraph points at the wrong block")
-    # ⛔ THE LANDER'S PERMALINK IS ENFORCED DYNAMICALLY, never as a literal. A
-    # hardcoded `assert "#issuecomment-5619843002" in lands_d2[0]` stood here and was
-    # WRONG IN BOTH DIRECTIONS (#12089 residual): it re-FROZE an id the changelog is
-    # free to move (a legitimate re-issued block reds it with a message blaming the
-    # prose), and it covered only the one copy someone remembered to write —
-    # measured: with it deleted, editing THIS pin's own docstring to cite another
-    # block's real permalink left the suite at 56 passed, because the module-wide
-    # arm only requires an id to resolve to SOME block. The contract the sentence
-    # actually makes is `cited ⊆ carried` over every docstring that makes it, which
-    # is the `carrier=` arm — applied below to the sibling docstring AND to this
-    # one. A literal cannot state that contract; the carrier arm is what does.
-    # ⛔ AND THE PROSE CLAIMS ABOUT THAT BLOCK, not only the block's own facts: a
-    # sentence that names the WRONG one of two same-version blocks, or cites an id
-    # the block does not carry, is exactly what C5 found. Each claim is PARSED, so
-    # its claim must be recognisable, not free-form: the shapes below are the ones
-    # accepted, they mirror the module-wide sweep's own tolerance (the SAME
-    # `ordinal_pattern` is read at both sites, so a `file's` in either position is
-    # accepted, and both are CASE-INSENSITIVE — measured before: "the FIRST of the
-    # two …" and "the first of the file's two …" each redded here while the sweep
-    # accepted them), and a truthful sentence phrased outside them is a recogniser
-    # gap to widen here — not evidence that the sentence is wrong.
-    #
-    # ⛔ AND THE DOCSTRING'S CLAIM IS READ FROM THIS DOCSTRING'S OWN `D2 — A`
-    # SENTENCE — scoped to `doc`, not to the module: a module-wide first match picks
-    # up THIS pin's docstring, 250 lines above the SCOPE paragraph, so the message
-    # below would deny what the paragraph says while the paragraph's own claim went
-    # unread (measured: deleting the SCOPE sentence outright left every pin green).
-    # `ordinals` above stays module-wide; this read does not.
-    doc_sentences = [re.sub(r"\s+", " ", sentence)
-                     for sentence in re.split(r"(?<=[.)])\s+", doc)
-                     if "D2 — A" in sentence]
-    ordinal = next((match for match in
-                    (re.search(_D2_ORDINAL_PATTERN, sentence, re.I)
-                     for sentence in doc_sentences)
-                    if match), None)
-    assert ordinal, (
-        "the SCOPE paragraph must say WHICH of the two v3.33 entries it means — "
-        "\"the first/second of the two v3.33 entries\" — so this pin can check it")
-    lands_first = lands_d2[0] == v333[0]
-    ordinals = _assert_no_stale_citation_claim(
-        module_source, blocks, citing, lands_first=lands_first)
-    assert ordinals, (
-        "the module must say which of the two v3.33 entries lands `D2 — A`")
-    assert (ordinal.group(1).lower() == "first") == lands_first, (
-        "the SCOPE paragraph calls the `D2 — A` block the "
-        f"{ordinal.group(1).lower()} of the two v3.33 entries; measured, it is the "
-        f"{'first' if lands_first else 'second'}")
-    # ⛔ AN ISSUE STATED BESIDE THE BLOCK'S PATH must be the issue that block
-    # records. The claim this checks is the `(issue #<n>)` the prose puts NEXT TO
-    # the path it cites — not the first `issue #<n>` anywhere in the docstring, and
-    # not a sentence-boundary read (measured: a first match refused a TRUE sentence
-    # about the OTHER v3.33 entry's issue and let a WRONG issue beside the path pass
-    # behind it; a sentence split could not see the claim at all, because the
-    # issue sits inside a parenthetical that the splitter broke on).
-    path_refs = [m.start() for m in
-                 re.finditer(r"docs/ONTOLOGY-CHANGELOG\.md:\d+", doc)]
-    assert path_refs, (
-        "the SCOPE paragraph must cite the block by "
-        "`docs/ONTOLOGY-CHANGELOG.md:<line>`, so the block's identity has a home "
-        "this pin can read")
-    claims = []
-    for pos in path_refs:
-        window = re.sub(r"\s+", " ", doc[max(0, pos - 80):pos + 160])
-        claims += re.findall(r"issue\s+#(\d+)", window, re.I)
-    assert claims, (
-        "the SCOPE paragraph must name the ISSUE that block records, BESIDE the "
-        "path it cites — \"… `ONTOLOGY-CHANGELOG.md:<line>` (issue #<n>) …\"")
-    lander_issue_line = lands_d2[0].split("\n", 1)[0]
-    for named in claims:
-        assert f"issue #{named}" in lander_issue_line, (
-            f"the SCOPE paragraph names issue #{named} beside the block's path, but "
-            "the block it points at records " + repr(lander_issue_line[:100]))
-    # ⛔ EVERY PERMALINK IN A DOCSTRING must RESOLVE to some block; in the sibling
-    # docstring AND this pin's own it must also BELONG to the block the prose points
-    # at (the `carrier=` arm). Scoped to DOCSTRINGS so the synthetic ids in code
-    # comments (the negative-test fixtures) do not join the sweep. ⛔ A universal
-    # "every permalink must belong to the block its prose points at" stood here and
-    # is FALSE of the code: attribution is carried for those two docstrings only, and
-    # measured, a third docstring pointing at v3.32 while citing the lander's
-    # permalink stays green. The pin's own docstring cited
-    # the permalink a second time and nothing tied that copy to the LANDER. ⛔ NOT
-    # "nothing read it" — this arm DOES read it, so an id no block carries was
-    # already refused here (measured: a nonexistent id reds the module-wide arm);
-    # what was unread was the ATTRIBUTION, and with another block's REAL id the suite
-    # stayed green. The `carrier=` arm is what closes that.
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    prose = " ".join(
-        filter(None, (ast.get_docstring(node) for node in ast.walk(tree)
-                      if isinstance(node, (ast.Module, ast.FunctionDef,
-                                           ast.AsyncFunctionDef, ast.ClassDef)))))
-    # ⛔ RESOLUTION IS AGAINST EVERY CITATION FORM A BLOCK MAY CARRY, not only the
-    # permalink spelling. `_CITATION_RE` accepts four forms, and building the
-    # resolvable set from `#issuecomment-` alone refused a TRUE sentence that
-    # credited a block's INLINE-form id in permalink spelling — while telling the
-    # lane "the block they point at does not carry" it, which the block does carry
-    # (measured: the v3.32 block carries `comment 6667121779`, and a docstring naming
-    # it as a permalink red). The two arms below still differ — by the SCOPE OF
-    # ATTRIBUTION, never by the spelling of the id.
-    _refuse_unresolvable_evidence(prose, blocks)
-    # ⛔ SCOPED TO THE WHOLE SIBLING DOCSTRING, deliberately: that docstring is the
-    # paragraph that carries the claim, so a permalink written in it is read as
-    # evidence for the claim, and one belonging to another block is refused here
-    # (the module-wide arm above is the one that admits other blocks).
-    assert set(re.findall(r"#issuecomment-(\d{6,})", doc)), (
-        "the sibling docstring must name the permalink it relies on")
-    _refuse_unresolvable_evidence(doc, blocks, carrier=lands_d2[0])
-    # ⛔ AND THIS PIN'S OWN DOCSTRING MAKES THE SAME CLAIM, so it is scoped to the
-    # SAME arm the sibling's is.
-    # ⛔ WHAT WAS AND WAS NOT ENFORCED BEFORE THIS (measured; two earlier cuts of
-    # this comment got it wrong in opposite directions). RESOLVABILITY *was*
-    # enforced — `prose` includes this docstring, so an id no block carries reds at
-    # the module-wide arm. ATTRIBUTION was *not*: the hardcoded literal asserted a
-    # substring of a CHANGELOG BLOCK, never of a docstring, so with that literal still
-    # in place, editing THIS docstring's permalink to another block's REAL id left the
-    # suite at 56 passed. That gap — `cited ⊆ carried` for the block the paragraph
-    # points at — is what this arm closes.
-    # ⛔ BY IDENTITY, NOT BY A NAMED VARIABLE (review finding, measured, twice). The
-    # subject is spelled INLINE at the call below rather than bound to a local. A
-    # local was tried and could not be defended: naming it pinned the NAME, so
-    # `own_doc = doc` (a one-line "dedupe", and the shape of the sibling read above)
-    # silently pointed the arm at the SIBLING's docstring; checking the binding then
-    # needed `any` on assignments (a later re-assignment won at runtime), `all` on
-    # them (which false-reds `own_doc = re.sub(...)`, a normalisation this module
-    # already performs elsewhere), `ast.Assign` only (blind to `own_doc: str = doc`
-    # and to tuple targets), and a value-shape whitelist (`doc or pin.__doc__` merely
-    # MENTIONS the right attribute). Each spelling revealed the next. Inlining deletes
-    # the surface instead of enumerating it: no LOCAL binding can be wrong, and a lane
-    # that reintroduces one reds the wiring check visibly rather than silently.
-    # ⛔ WHAT REPLACED IT, and why the residual above is gone: the wiring test now
-    # RECORDS THE ARGUMENTS the pin actually passes (monkeypatched arms, the pin
-    # CALLED), so it asserts values, not spellings. That closes, by construction, the
-    # whole family the source checks kept re-opening: a call in a deferred `def`/
-    # `lambda` body runs nothing and records nothing (red); a call under a runtime-
-    # false guard likewise (red — the reachability hole is now fail-closed rather
-    # than undecidable); `prose = doc` changes the RECORDED subject; `carrier=doc`,
-    # `carrier=None` and `carrier=" ".join(blocks)` change the RECORDED carrier; and a
-    # rebinding of this pin's own NAME makes the recorded subject the sibling's
-    # docstring. Each of those was measured green under the source-shape checks that
-    # preceded this one, and each reds here.
-    # `prose` also keeps the enumeration that cannot lose a duplicate-named docstring:
-    # a `{name: docstring}` map would have dropped one of the EIGHT this module has
-    # sharing three names (`__init__`x3, `query`x3, `factory`x2) — measured, giving a
-    # duplicate-named `query` a docstring that cites an unresolvable permalink stayed
-    # green through the map and reds through the enumeration.
-    assert set(re.findall(
-        r"#issuecomment-(\d{6,})",
-        test_the_citation_scope_docstring_states_the_measured_count.__doc__ or "")), (
-        "this pin's own docstring must name the permalink it relies on")
-    _refuse_unresolvable_evidence(
-        test_the_citation_scope_docstring_states_the_measured_count.__doc__ or "",
-        blocks, carrier=lands_d2[0])
-
-
-
-def test_every_declared_sweep_arm_refuses_a_stale_restatement() -> None:
-    """Every arm the sweep declares actually refuses — from synthetic text.
-
-    ⛔ THE ARMS PINNED THEIR OWN DISCLOSURE BY NOTHING. Measured at head
-    ``134495ba`` and again at ``6dca05bd``: deleting the bold-pair arm (529
-    characters) or the complement arm (263) left the file at 54 passed, and
-    deleting either permalink arm or the uniqueness scan did the same — while the
-    comments above them went on promising every one of those checks. That is finding
-    1's class (a stated measurement nothing keeps true) applied to the pin's own
-    disclosure, and it is the lesson this file already applied to ``_CITATION_RE``
-    via ``_REJECTED_CITATION_SHAPE``. Each arm is a function of its TEXT for exactly
-    this reason, and each is driven below with a value built from the measurements,
-    so removing or narrowing an arm reds HERE.
-
-    ⛔ AND THE OTHER DIRECTION, in both places where it was measured wrong. A bold
-    count about something counted in OTHER units must pass (the earlier rule refused
-    a true, unrelated sentence), and a permalink spelling of an id a block carries in
-    its INLINE form must pass (the earlier, lander-only set refused a true sentence
-    and called the id unresolvable). Both are asserted, so neither can re-widen
-    quietly.
-
-    ⛔ THE FIXTURES ARE BUILT AT RUNTIME, never written as literal text here: the
-    sweep reads this whole module, so a stale count spelled out in this file would be
-    refused against the FILE rather than against the synthetic text, and this test
-    would stop testing the arms.
-    """
-    blocks = _block_bodies(ONTOLOGY_CHANGELOG.read_text(encoding="utf-8"))
-    citing = [block for block in blocks if _CITATION_RE.search(block)]
-    # ⛔ THE LANDER IS WRITTEN IN TWO PIECES so this file does not read as a second
-    # claim about it to the module-wide ordinal sweep.
-    lands_d2 = [block for block in blocks if "D2 " + "— A" in block]
-    assert len(lands_d2) == 1, "exactly one block must land the decision"
-    v333 = [block for block in blocks
-            if _BLOCK_VERSION_RE.match(block).group(1) == "3.33"]
-    lands_first = lands_d2[0] == v333[0]
-    wrong_ordinal = "second" if lands_first else "first"
-    # ⛔ A NUMERATOR THAT IS STALE IN BOTH DIRECTIONS: `k + 1` collides with the
-    # complement when `k + 1 == n - k`, i.e. `2k + 1 == n` — a collision only an ODD
-    # block count can produce. With 42 blocks and 6 citing, `k + 1` cannot collide
-    # with the complement — `2·6 + 1 = 13 ≠ 42` — so
-    # the fixture below is a deliberate construction rather than a state this file
-    # reaches; what it pins is that the arm rejects a stale numerator in EITHER
-    # direction, which is as true of a hand-built pair as of a real one.
-    stale_numerator = len(citing) + 1
-    if (stale_numerator, len(blocks)) in {(len(citing), len(blocks)),
-                                          (len(blocks) - len(citing), len(blocks))}:
-        stale_numerator += 1
-    # ⛔ BOTH SIDES OF THE ACCEPTED SET ARE PROBED. Only the HIGH side was, and a
-    # one-line widening of the acceptance set re-admitted the very number #12089 was
-    # filed about with the file still green (measured: admitting the count one BELOW
-    # the measurement left all 56 passing, so the historical stale figure could come
-    # back invisibly). The low side is skipped only where it collides with the
-    # complement, which is a true value the arm must accept.
-    low_numerator = len(citing) - 1
-    low_side = () if (low_numerator, len(blocks)) in {
-        (len(citing), len(blocks)),
-        (len(blocks) - len(citing), len(blocks))} else (
-        ("the bold-pair arm (low side)",
-         f"this text states **{low_numerator} of {len(blocks)}** somewhere"),)
-    stale_restatements = (
-        ("the bold-pair arm",
-         f"this text states **{stale_numerator} of {len(blocks)}** somewhere"),
-        *low_side,
-        ("the complement arm",
-         f"it restates the {len(blocks) - len(citing) + 1} blocks that cite nothing"),
-        ("the ordinal arm",
-         f"the {wrong_ordinal} of the two v3.33 entries landed `D2 " + "— A`"),
-        ("the ordinal arm, `file's` spelling",
-         f"the file's {wrong_ordinal} of the two v3.33 entries landed `"
-         + "D2 — A`"),
-    )
-    for label, stale in stale_restatements:
-        try:
-            _assert_no_stale_citation_claim(
-                stale, blocks, citing, lands_first=lands_first)
-        except AssertionError:
-            continue
-        raise AssertionError(
-            f"{label} refused nothing — {stale!r} is a stale restatement of the "
-            f"measured {len(citing)} of {len(blocks)}, and that arm exists to refuse "
-            "it. If the arm was removed or narrowed, the sweep's comment above now "
-            "claims a check that does not run.")
-    # ⛔ THE BOLD ARM'S FOLLOW-WORD CLAUSE, without which a stale copy that ALSO
-    # carries a stale total (its denominator is not the block count) would pass.
-    try:
-        _assert_no_stale_citation_claim(
-            f"stale: **{stale_numerator} of {len(blocks) + 3}** blocks cite a "
-            "different thing", blocks, citing, lands_first=lands_first)
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError(
-            "the bold arm's follow-word clause is gone — a stale copy that also "
-            "carries a stale total is no longer refused")
-    # ⛔ BOTH PERMALINK ARMS. An id no block carries is refused; an id a block
-    # carries only in its INLINE form is ACCEPTED; and a resolvable id the
-    # paragraph's own block does not carry is refused by the `carrier` arm.
-    unresolvable = "#issuecomment-" + "9" * 10
-    carried_elsewhere = [identifier for block in blocks
-                         if block != lands_d2[0]
-                         for identifier in _citation_ids(block)]
-    assert carried_elsewhere, (
-        "no block other than the lander carries a comment id, so the permalink "
-        "arm's accepting direction cannot be exercised — re-read this pin before "
-        "dropping it")
-    permalink_arm_cases = (
-        ("the module-wide permalink arm",
-         lambda: _refuse_unresolvable_evidence(unresolvable, blocks)),
-        ("the carrier arm",
-         lambda: _refuse_unresolvable_evidence(
-             f"``#issuecomment-{carried_elsewhere[0]}``", blocks,
-             carrier=lands_d2[0])),
-    )
-    for label, call in permalink_arm_cases:
-        try:
-            call()
-        except AssertionError:
-            continue
-        raise AssertionError(
-            f"{label} refused nothing — a docstring permalink no block can resolve "
-            "(or one another block carries) must be refused, or the arm is gone.")
-    _refuse_unresolvable_evidence(
-        f"its evidence is ``#issuecomment-{carried_elsewhere[0]}``", blocks)
-    # ⛔ THE UNIQUENESS SCAN, driven the same way: the same patterned sentence twice
-    # in one text must be refused, and a single copy accepted.
-    sentence = f"**{len(citing)} of {len(blocks)}** blocks cite a comment id"
-    try:
-        _refuse_a_duplicated_statement(
-            f"{sentence} and again {sentence}", _CITATION_PAIR_PATTERN,
-            "the count pair")
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError(
-            "the uniqueness scan refused a duplicated count pair — a second copy is "
-            "prose no pin reads, which is the drift that scan exists to stop")
-    _refuse_a_duplicated_statement(sentence, _CITATION_PAIR_PATTERN, "the count pair")
-    # ⛔ THE OUT-OF-SCOPE DIRECTION for the bold arm, asserted rather than described:
-    # a pair counted in other units is not a restatement and must not be refused.
-    assert _assert_no_stale_citation_claim(
-        f"unrelated: **{len(citing)} of {len(citing) + 2}** fixtures carry a header",
-        blocks, citing, lands_first=lands_first) == [], (
-        "the bold arm refuses a pair counted in other units — a true sentence about "
-        "something else, which is the false block this arm was scoped to remove")
-
-
-
-
-def test_the_citation_pin_calls_every_arm_it_declares(monkeypatch) -> None:
-    """Every arm the pin declares is REACHED, and with the RIGHT SUBJECT.
-
-    ⛔ THE OTHER HALF OF THE PREVIOUS TEST, measured separately. Driving the helpers
-    from synthetic text pins the ARM; it says nothing about whether the pin still
-    reaches it. Measured at ``b4de89b4e5`` on the helper-based cut (56 tests there),
-    the source check of the day covered call-site DELETION: removing the
-    `_refuse_unresolvable_evidence(prose, …)` call or the uniqueness call redded
-    it. What stayed GREEN was the one thing a substring cannot see — dropping the
-    ``carrier=`` keyword from a call that still matched its marker (measured: 56
-    passed), which is a silent unwiring of the arm while the comment above it went
-    on promising the check.
-
-    ⛔ VALUES, NOT SOURCE SHAPES, and that is the whole design (it took four review
-    cycles to get here). The arms are monkeypatched to recorders and the pin is
-    CALLED, so what is asserted is the ARGUMENTS ACTUALLY PASSED. Every earlier
-    attempt read the pin's source instead, and every one leaked, each in a single
-    token:
-
-    * a source SUBSTRING was satisfied by the call's prefix, so dropping the
-      ``carrier=`` keyword that makes a call a carrier arm left this test green;
-    * matching the carrier arm by its first argument's NAME let ``own_doc = doc``
-      point the arm at the sibling's docstring while this test stayed green;
-    * policing that binding then needed ``any`` over assignments (a later
-      reassignment won at runtime), ``all`` over them (which false-red a legitimate
-      ``own_doc = re.sub(…)``), ``ast.Assign`` only (blind to ``own_doc: str = doc``
-      and to tuple targets), and a value-shape whitelist (``doc or pin.__doc__``
-      merely MENTIONS the right attribute);
-    * and pinning the module-wide arm by the NAME ``prose`` was still satisfied by
-      ``prose = doc``, while ``carrier=doc`` was accepted because only the keyword's
-      presence and non-nullness were checked — both measured green.
-
-    None of those spellings can survive here, because nothing is read as text: a call
-    that does not run records nothing, and a call that runs records the object it was
-    given. ``prose = doc`` changes the recorded SUBJECT; ``carrier=doc`` changes the
-    recorded CARRIER; an arm moved into a deferred ``def`` records nothing at all.
-
-    ⛔ WHAT THIS STILL CANNOT DECIDE, stated rather than implied: the expected
-    module-wide subject is REBUILT here from the same nodes the pin reads, so the two
-    can only disagree — which is what makes a narrowing alone red. An edit that
-    narrows BOTH the pin and this oracle in the same token (dropping a node class from
-    each) redefines "FULL" to whatever was just removed, and nothing in this test can
-    see that. It takes a deliberate two-place edit to do, which is why it is a stated
-    residual and not machinery: a value-recording check cannot supply the missing
-    oracle, only a second one.
-    And it records CALLS: an arm wrapped in ``try: … except AssertionError: pass`` is
-    still recorded and still neutralised (measured at ``9828250732``: that shape alone
-    left the file at 59 passed, while the other four inert-call shapes #12223 lists
-    redded it at ``1 failed, 58 passed``). ⛔ THAT SHAPE IS NOW DECIDED, and NOT by
-    reading source — which is what this paragraph used to claim the remedy would
-    require: ``test_the_citation_pin_propagates_every_planted_defect`` plants the defect
-    in the pin's INPUT and requires the pin to FAIL, so a swallowed refusal reds an
-    OUTCOME assertion. Measured with that probe added at the same base: the swallowing
-    shape now reds this file at ``1 failed, 59 passed``, together with a swallow at each
-    of the pin's other four call sites.
-    """
-    recorded: dict[str, list[tuple[tuple[object, ...], dict[str, object]]]] = {}
-
-    def recorder(name: str, real=None):
-        def record(*args: object, **kwargs: object):
-            recorded.setdefault(name, []).append((args, kwargs))
-            return real(*args, **kwargs) if real is not None else None
-        return record
-
-    pin = test_the_citation_scope_docstring_states_the_measured_count
-    module = sys.modules[__name__]
-    # ⛔ THE TWO ARMS THE PIN CONSUMES A RETURN VALUE FROM PASS THROUGH: the pin
-    # asserts on the ordinals `_assert_no_stale_citation_claim` returns, so a bare
-    # recorder would red a CORRECT pin for a reason that has nothing to do with
-    # wiring. `_refuse_unresolvable_evidence` is called only for its side effect
-    # (raising), so it is recorded without running — which is what lets this test
-    # reach the subject values even where the real arm would refuse them.
-    for arm in ("_assert_no_stale_citation_claim", "_refuse_a_duplicated_statement"):
-        monkeypatch.setattr(module, arm, recorder(arm, getattr(module, arm)))
-    monkeypatch.setattr(module, "_refuse_unresolvable_evidence",
-                        recorder("_refuse_unresolvable_evidence"))
-    pin()
-
-    missing: list[str] = []
-    # ⛔ REACHED IS NOT ENOUGH FOR THESE TWO — their SUBJECT and MULTIPLICITY are
-    # asserted too (review finding, measured). Checking only "was called ≥ once" left
-    # the same narrowing that `prose = doc` performs available one line away, on the
-    # arms that carry the pin's OTHER module-wide sweeps: `_assert_no_stale_citation_-
-    # claim(module_source, ...)` → `(doc, ...)`, or `_refuse_a_duplicated_statement(
-    # module_source, ...)` → `(flat_doc, ...)`, each stayed at 56 passed while a stale
-    # bold count planted in another docstring went unread; deleting two of the three
-    # uniqueness calls did too. The subject is the whole module text, and the three
-    # patterns are all required.
-    module_source = re.sub(r"\s+", " ", Path(__file__).read_text(encoding="utf-8"))
-    if not any(args and args[0] == module_source
-               for args, _ in recorded.get("_assert_no_stale_citation_claim", [])):
-        missing.append("the sweep arms over the FULL module text")
-    uniqueness = recorded.get("_refuse_a_duplicated_statement", [])
-    scanned = {args[1] for args, _ in uniqueness if len(args) > 1}
-    if scanned != {_CITATION_PAIR_PATTERN, _CITATION_VERSION_PATTERN,
-                   _CITATION_COMPLEMENT_PATTERN}:
-        missing.append(
-            f"the uniqueness scan over all three patterns (reached "
-            f"{len(scanned)} of 3: a patterned statement can be duplicated without "
-            "any scan reading it)")
-    if not all(args and args[0] == module_source for args, _ in uniqueness):
-        missing.append("the uniqueness scan over the FULL module text")
-
-    changelog = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
-    blocks = _block_bodies(changelog)
-    lander = [block for block in blocks if "D2 — A" in block]
-    assert len(lander) == 1, f"{len(lander)} blocks record `D2 — A`"
-    # ⛔ THE MODULE-WIDE SUBJECT BY VALUE: the FULL enumeration, rebuilt here from the
-    # same nodes `prose` is built from. A pin that narrowed it would record a
-    # different string and red below — which is what ``prose = doc`` did, measured
-    # green under every source-shape check this test has had.
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    module_wide = " ".join(filter(None, (
-        ast.get_docstring(node) for node in ast.walk(tree)
-        if isinstance(node, (ast.Module, ast.FunctionDef,
-                             ast.AsyncFunctionDef, ast.ClassDef)))))
-    permalinks = recorded.get("_refuse_unresolvable_evidence", [])
-    # ⛔ THE STATED PAIR IS RE-ASSERTED HERE (review finding, measured). The bold arm
-    # in `_assert_no_stale_citation_claim` accepts BOTH true pairs — the citing count
-    # and its complement — so if the pin's own `stated` assertion were deleted, a
-    # docstring claiming 36 of 42 blocks cite a comment id (6 do) would pass it.
-    # Measured: deleting that assertion plus editing the sentence left 57 passed. The
-    # sibling's pair is read from its docstring and compared against the block counts
-    # the pin itself handed to the sweep arm.
-    # ⛔ THE RESOLVABLE SET IS AN ARGUMENT TOO (a finding on this file's own cut, and
-    # a gap in the first value-recording draft): `_refuse_unresolvable_evidence(
-    # prose, [lands_d2[0]])` keeps the SUBJECT right and narrows what it resolves
-    # AGAINST to one block, so the module-wide arm stops being module-wide while every
-    # source-shape check — including a substring matching `(prose, blocks)` — can stay
-    # green (measured on the substring cut: 56 passed). Every permalink call must
-    # therefore receive the FULL block list.
-    sweep = recorded.get("_assert_no_stale_citation_claim", [])
-    counted = next((args for args, _ in sweep if len(args) > 2), None)
-    if counted is None:
-        missing.append("the sweep arm's (text, blocks, citing) arguments")
-    else:
-        measured_pair = (len(counted[2]), len(counted[1]))
-        sibling = re.sub(r"\s+", " ",
-                         test_the_newest_block_recording_4_3_cites_a_comment_id.__doc__
-                         or "")
-        pair = re.search(_CITATION_PAIR_PATTERN, sibling)
-        if not pair or (int(pair.group(1)), int(pair.group(2))) != measured_pair:
-            missing.append(
-                f"the sibling docstring's stated pair (it must state "
-                f"{measured_pair[0]} of {measured_pair[1]} citing; the bold arm "
-                "accepts the complement too, so the pin's own assertion is what "
-                "refuses a stale pair)")
-        # ⛔ AND THIS PIN'S OWN DOCSTRING, WHICH THE BOLD ARM CANNOT REFUSE EITHER
-        # (review finding, measured). `allowed_bold` accepts the citing count AND its
-        # complement in ANY position, so changing this docstring's `count is **9 of 45**`
-        # to `**36 of 45**` — a false claim, since nine blocks cite — left the
-        # whole suite at 57 passed. The sentence makes a CITING claim (`the count is
-        # <N of M>`), so the citing pair is what it must state.
-        # ⛔ AND THE TWO ADJACENT CLAIMS ON THE SAME SENTENCE (review finding,
-        # measured). Closing the `stated` pair only closed ONE of the four facts the
-        # sibling docstring enumerates as "derivable mechanically, so all four are
-        # checked": deleting the pin's complement assert and restating the complement
-        # as a claim that four cite nothing (4 do cite, so 35 cite none) left 57 passed, and
-        # the same held for deleting the version-list assert and substituting the
-        # non-citing v3.31. Both are re-derived from the block counts and citing
-        # blocks the pin itself handed to the sweep arm.
-        absent = len(counted[1]) - len(counted[2])
-        total = len(counted[1])
-        complement = re.search(_CITATION_COMPLEMENT_PATTERN, sibling)
-        if not complement or (int(complement.group(1)),
-                              int(complement.group(2))) != (absent, total):
-            missing.append(
-                f"the sibling docstring's stated complement (it must state {absent}"
-                f" of {total} citing nothing; the bold arm accepts either count in "
-                "any position, so nothing else refuses a false complement)")
-        versions = re.search(_CITATION_VERSION_PATTERN, sibling)
-        stated_versions = tuple(sorted(
-            part.strip() for part in (versions.group(1) if versions else "").split(",")
-            if part.strip()))
-        measured_versions = tuple(sorted(
-            "v" + _BLOCK_VERSION_RE.match(block).group(1) for block in counted[2]))
-        if stated_versions != measured_versions:
-            missing.append(
-                f"the sibling docstring's stated citing versions (it names "
-                f"{stated_versions}; the blocks measured {measured_versions} \u2014 a "
-                "version named here that cites nothing, or a citing one left out, is "
-                "finding 1's second half)")
-        own = re.sub(r"\s+", " ", pin.__doc__ or "")
-        own_pair = re.search(r"count is \*\*(\d+) of (\d+)\*\*", own)
-        if not own_pair or (int(own_pair.group(1)),
-                            int(own_pair.group(2))) != measured_pair:
-            missing.append(
-                f"this pin's own stated count (it says `count is ...`; it must "
-                f"state {measured_pair[0]} of {measured_pair[1]} citing — the "
-                "bold arm accepts the complement in any position, so nothing else "
-                "refuses a false citing count there)")
-    if not permalinks or not all(len(args) > 1 and args[1] == blocks
-                                 for args, _ in permalinks):
-        missing.append(
-            "the FULL block list as each permalink call's second argument (a "
-            "narrowed list makes the module-wide arm resolve against fewer blocks)")
-    # ⛔ AND IT MUST STAY CARRIER-FREE (review finding, measured). The mis-scoping check
-    # below compares carrier VALUES, so supplying the RIGHT value on the WRONG arm was
-    # invisible: adding ``carrier=lands_d2[0]`` to this call left 59 passed while a
-    # docstring citing another block's real id began to red \u2014 reinstating the false
-    # block this file records as previously fixed, and falsifying the three sentences
-    # that say attribution is carried for two docstrings only. Fail-closed rather than a
-    # false PASS, but the scope claims are load-bearing prose.
-    if not any(args and args[0] == module_wide and "carrier" not in kwargs
-               for args, kwargs in permalinks):
-        missing.append(
-            "the module-wide permalink arm over the FULL docstring sweep, WITHOUT a "
-            "`carrier=` (with one it becomes a third attribution arm, and the two "
-            "docstrings the prose names would no longer be the only ones)")
-    carried = [(args[0], kwargs.get("carrier"))
-               for args, kwargs in permalinks if "carrier" in kwargs]
-    subjects = {subject for subject, _ in carried}
-    for label, subject in (
-            ("the carrier arm over the sibling docstring",
-             test_the_newest_block_recording_4_3_cites_a_comment_id.__doc__),
-            ("the carrier arm over THIS pin's own docstring", pin.__doc__)):
-        if subject not in subjects:
-            missing.append(label)
-    # ⛔ EVERY carrier arm, not merely one of them (measured against this very test):
-    # `any(carrier == lander[0])` let a single correct carrier mask a vacuous sibling
-    # — `carrier=doc` (whose docstring carries the same id, so nothing changes
-    # behaviourally), `carrier=" ".join(blocks)`, or `carrier=None`, which
-    # `_refuse_unresolvable_evidence` treats as "no carrier arm at all". Each of those
-    # stayed at 56 passed under the `any` form.
-    mis_scoped = [carrier for _, carrier in carried if carrier != lander[0]]
-    if mis_scoped:
-        kind = type(mis_scoped[0]).__name__ if mis_scoped[0] is not None else "None"
-        missing.append(
-            f"a carrier arm scoped at something other than the block that lands "
-            f"`D2 — A` ({len(mis_scoped)} of {len(carried)} carrier call(s) passed "
-            f"{kind!r} — `None` disables the arm, a docstring or a block "
-            "collection scopes it to the wrong evidence)")
-    assert not missing, (
-        f"the pin no longer calls {missing} — the sweep's comment above it still "
-        "claims those checks run. This test records the ARGUMENTS the pin actually "
-        "passes, so the failure means an arm was not reached (deleted, commented out, "
-        "or moved into a deferred `def`/`lambda` body) or was reached with the wrong "
-        "subject (a narrowed module-wide sweep, or a carrier pointing at a different "
-        "docstring or block).")
-
-
-
-def test_the_citation_pin_propagates_every_planted_defect(monkeypatch, tmp_path) -> None:
-    """Each arm's REFUSAL must escape the pin — a recorded call is not enough.
-
-    ⛔ THE THIRD HALF of this pin's own three guards, and the one #12223 measured
-    missing. ``test_every_declared_sweep_arm_refuses_a_stale_restatement`` drives the
-    arms from synthetic text (the ARM works); ``test_the_citation_pin_calls_every_arm_it_declares``
-    records the arguments the pin passes (the pin REACHES each arm with
-    the right subject). Neither decides whether a reached arm still REFUSES anything in
-    the pin's own run: an arm wrapped in ``try: … except AssertionError: pass`` is
-    reached, records its arguments, and is neutralised. Measured on the base this
-    change builds on (``9828250732``, 59 tests) — that shape left the file at **59
-    passed**, while the other four inert-call shapes #12223 lists (dead branch, rebound
-    argument, never-called nested ``def``, never-evaluated comprehension) all redded
-    it. So the value-recording cut closed four of the five, and this test closes the
-    fifth.
-
-    ⛔ HOW IT DECIDES, and why this does not reintroduce source reading: the defect is
-    planted in the pin's INPUT and the pin must FAIL — the mutation-testing question
-    ("is the mutant killed?"), answered from the pin's own OUTCOME. A surviving mutant
-    here is a false PASS. ⛔ WHAT THAT DOES AND DOES NOT MEAN, stated exactly: no VERDICT
-    is derived from the source's shape — the one observation is whether a refusal
-    ESCAPES the pin, which is why the mechanism this file was rewritten to stop
-    relying on stays gone. The PLANTS, however, are built as text (a plant is appended
-    to the module source, and ``repointed`` finds a docstring's permalinks by regex —
-    which is exactly why the permalink FORM is named there), and the plant set is an
-    ENUMERATION of the five call sites, so a sixth call site added later is not
-    covered — the last paragraph says so rather than implying otherwise. A cut of this
-    docstring claimed "nothing is parsed as text and no call site is enumerated" and
-    was false on both halves.
-
-    ⛔ ONE PLANT PER CALL SITE — the pin makes FIVE, not three: the module-wide
-    permalink call, TWO ``carrier=`` calls (the sibling docstring's and this pin's
-    own), the uniqueness scan, and the stale-restatement sweep. The two carrier calls
-    are separate sites and each needs its own plant, because a ``try/except`` around
-    one of them leaves the other to refuse nothing while the suite stays green
-    (measured on the previous cut of this probe: 60 passed with the sibling's carrier
-    call swallowed). The plants are, in that order: a docstring citing a permalink no
-    block carries; each named docstring REPOINTED at a real id another block carries;
-    a second copy of the bold count pair; an ordinal sentence naming the lander with
-    the WRONG ordinal.
-
-    ⛔ THE SEAM IS TWO SEAMS, and they are not interchangeable. ``module_source`` and
-    ``prose`` are read from ``Path(__file__)``, so a planted copy reached by pointing
-    that name at it exercises them. The carrier arms' subject is a LIVE ``__doc__``
-    ATTRIBUTE, which no ``__file__`` plant can reach — measured, a carrier defect
-    delivered through ``__file__`` alone leaves the pin PASSING, so that plant would
-    appear to cover the carrier arm and measure nothing. Each carrier plant therefore
-    also patches the attribute (``<function>.__doc__``). ``Path.read_text`` is
-    deliberately NOT patched: it is process-global, so it would also intercept the
-    changelog read and every other read in the pin's call graph.
-
-    ⛔ ISOLATION IS MECHANICAL, NOT PROSE. For each probe the OTHER arms are replaced
-    by pass-throughs, so "only this arm can refuse the plant" is enforced rather than
-    asserted in a comment — and no probe depends on an arm's message WORDING, so a
-    legitimate reword cannot red this test while nothing is wrong.
-
-    ⛔ THE CONTROL RUN IS PART OF THE TEST: the pin is called once on the REAL inputs
-    and must NOT raise. Without it a probe that raises for an unrelated reason would
-    satisfy every ``pytest.raises`` below, and the whole test would report success
-    while measuring nothing.
-
-    ⛔ WHAT THIS STILL CANNOT DECIDE, stated rather than implied: it proves a refusal
-    escapes the pin for the defect PLANTED, not that every refusal path is unwrapped.
-    A ``try/except`` around a refusal no plant reaches survives, and the plant set
-    above IS the coverage — it covers all five call sites the pin makes, and nothing
-    else. It also cannot see an edit that removes an assertion from both the pin and
-    this test, which is the class no in-file test can decide.
-    """
-    pin = test_the_citation_scope_docstring_states_the_measured_count
-    module = sys.modules[__name__]
-    sibling = test_the_newest_block_recording_4_3_cites_a_comment_id
-    blocks = _block_bodies(ONTOLOGY_CHANGELOG.read_text(encoding="utf-8"))
-    citing = [block for block in blocks if _CITATION_RE.search(block)]
-    lands_d2 = [block for block in blocks if "D2 " + "— A" in block]
-    v333 = [block for block in blocks
-            if _BLOCK_VERSION_RE.match(block).group(1) == "3.33"]
-    assert len(lands_d2) == 1 and v333, (
-        "the changelog no longer records one lander among the v3.33 entries, so the "
-        "ordinal plant below cannot be built — re-read this probe before dropping it")
-    lands_first = lands_d2[0] == v333[0]
-    wrong_ordinal = "second" if lands_first else "first"
-    lander_ids = set(_citation_ids(lands_d2[0]))
-    elsewhere = [identifier for block in blocks if block != lands_d2[0]
-                 for identifier in _citation_ids(block)
-                 if identifier not in lander_ids]
-    assert elsewhere, (
-        "no block other than the lander carries a comment id, so the carrier plants "
-        "cannot be built — re-read this probe before dropping it")
-    # ⛔ EVERY PLANTED NUMBER IS COMPUTED, never spelled. The practice is right but
-    # the earlier reason given for it was an over-claim, corrected here after
-    # measurement: a plain UNBOLDED count in this docstring is not read by any arm at
-    # all, and a bold pair carrying the CORRECT measurement passes ``allowed_bold``.
-    # A bold STALE one reds the pin (measured), and that is the case computing avoids.
-    real_arm = module._refuse_unresolvable_evidence
-
-    def module_wide_only(prose: str, block_texts: list[str], *,
-                         carrier: str | None = None) -> None:
-        """Pass the module-wide call through; the carrier calls are inert."""
-        return None if carrier is not None else real_arm(prose, block_texts)
-
-    def carrier_only(prose: str, block_texts: list[str], *,
-                     carrier: str | None = None) -> None:
-        """Pass a carrier call through; the module-wide call is inert."""
-        return None if carrier is None else real_arm(
-            prose, block_texts, carrier=carrier)
-
-    def inert(*args: object, **kwargs: object) -> None:
-        return None
-
-    def sweep_inert(*args: object, **kwargs: object) -> list[str]:
-        """Truthy, because the pin requires the module to name the lander's ordinal."""
-        return ["first" if lands_first else "second"]
-
-    def repointed(doc: str) -> str:
-        """The same docstring, citing a real id that belongs to ANOTHER block.
-
-        ⛔ THE PERMALINK FORM SPECIFICALLY. The carrier arm reads
-        ``#issuecomment-<id>`` only, so repointing an id that appears solely in the
-        inline ``comment <id>`` form changes nothing it reads — measured on the first
-        cut of this probe: the sibling's docstring cites four ids and its FIRST is an
-        inline one, so replacing that one left the carrier arm passing and this probe
-        reporting a defect it had not planted.
-        """
-        cited = re.findall(r"#issuecomment-(\d{6,})", doc)
-        assert cited, "the docstring this probe repoints cites no permalink"
-        return doc.replace("#issuecomment-" + cited[0],
-                           "#issuecomment-" + elsewhere[0], 1)
-
-    source = Path(__file__).read_text(encoding="utf-8")
-    carrier_arms = {"_refuse_unresolvable_evidence": carrier_only,
-                    "_refuse_a_duplicated_statement": inert,
-                    "_assert_no_stale_citation_claim": sweep_inert}
-    plants = (
-        (
-            "the module-wide permalink arm", "_refuse_unresolvable_evidence",
-            source + "\n\ndef _planted_unresolvable_permalink() -> None:\n"
-            '    """Planted defect: ``#issuecomment-'
-            + "9" * 10 + "`` resolves to no changelog block.\"\"\"\n",
-            None,
-            {"_refuse_unresolvable_evidence": module_wide_only,
-             "_refuse_a_duplicated_statement": inert,
-             "_assert_no_stale_citation_claim": sweep_inert},
-        ),
-        (
-            "the sibling docstring's carrier arm", "_refuse_unresolvable_evidence",
-            source, (sibling, repointed(sibling.__doc__ or "")), carrier_arms,
-        ),
-        (
-            "this pin's own carrier arm", "_refuse_unresolvable_evidence",
-            source, (pin, repointed(pin.__doc__ or "")), carrier_arms,
-        ),
-        (
-            "the uniqueness scan over the count pair", "_refuse_a_duplicated_statement",
-            source + "\n\n_PLANTED_DUPLICATE = "
-            f"'**{len(citing)} of {len(blocks)}** blocks cite a comment id'\n",
-            None,
-            {"_refuse_unresolvable_evidence": inert,
-             "_assert_no_stale_citation_claim": sweep_inert},
-        ),
-        (
-            "the stale-restatement sweep's ordinal arm", "_assert_no_stale_citation_claim",
-            source + "\n\n_PLANTED_ORDINAL = "
-            f"'the {wrong_ordinal} of the two v3.33 entries landed `D2 " + "— A`'\n",
-            None,
-            {"_refuse_unresolvable_evidence": inert,
-             "_refuse_a_duplicated_statement": inert},
-        ),
-    )
-    pin()
-    for index, (label, target_arm, patched_source, live_doc, arms) in enumerate(plants):
-        target = tmp_path / f"planted_{index}.py"
-        target.write_text(patched_source, encoding="utf-8")
-        with monkeypatch.context() as patch:
-            patch.setattr(module, "__file__", str(target))
-            for name, replacement in arms.items():
-                patch.setattr(module, name, replacement)
-            if live_doc is not None:
-                holder, text = live_doc
-                patch.setattr(holder, "__doc__", text)
-            with pytest.raises(AssertionError) as raised:
-                pin()
-            # ⛔ THE RAISE MUST COME OUT OF THE TARGET ARM, not merely happen. Measured
-            # on the previous cut of this probe: swallowing the SWEEP call as
-            # `except AssertionError: ordinals = []` left the pin's own downstream
-            # `assert ordinals` to raise instead, so a bare `pytest.raises` reported
-            # success while the swept arm had refused nothing — 60 passed, a surviving
-            # mutant. The frame name is read from the traceback, so no arm's message
-            # wording is involved and a legitimate reword cannot red this test.
-            frames = {frame.name for frame in traceback.extract_tb(raised.tb)}
-            assert target_arm in frames, (
-                f"{label}: the pin raised, but not out of {target_arm} — a neighbouring "
-                "check fired instead (the pin's own downstream assertion, or another "
-                f"arm), so this probe measured nothing. Frames seen: {sorted(frames)}")
-        assert module.__file__ != str(target), (
-            f"{label}: the planted `__file__` outlived its probe, so the control run "
-            "above no longer describes the pin this suite ships")
-
-
-
 def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     """A §4.3-recording release must cite a comment id, in one of the enumerated forms.
 
@@ -2915,26 +1891,22 @@ def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     ⛔ SCOPED TO A RELEASE THAT RECORDS §4.3, because the unconditional form was
     measured to false-block. Demanding a comment id in EVERY newest block reds
     the next release that touches §4.5 (verified with a synthetic `v3.35`), and
-    the file's practice does not support the demand: **9 of 45** blocks cite a
-    comment id, so **36 of 45** cite none; citing versions: v3.40, v3.39, v3.38, v3.37, v3.36, v3.34, v3.33, v3.33, v3.32
-    — one entry per block, the first of the two v3.33 entries being the block
-    that landed `D2 — A`. An unconditional demand reds a legitimate release that
-    changes something else. (Measured with this module's own ``_block_bodies`` and
-    ``_CITATION_RE`` at the current head of the changelog — no commit stamp, because a
-    count restamped to a past head is a measurement attributed to a file state that
-    cannot contain it; the counts and versions stated here are that measurement, and they are stated
-    ONCE — the citation pin ABOVE refuses a duplicate. (What that arm buys, precisely: a
-    second copy in BOLD is swept against the measurement and a second copy of a
-    PATTERNED sentence is refused by shape, while a PLAIN restatement — "Only 3 of
-    39 blocks cite a comment id." — is prose no pin reads, which is why the
-    patterned sentences are held to one copy each.) An earlier cut of this
-    sentence said "3 of 39" and added that
-    v3.33 — the block that landed `D2 — A` for this very question — *cites none*:
-    BOTH halves were wrong. That block is `docs/ONTOLOGY-CHANGELOG.md:502` (issue
-    #11824) and it DOES cite, as the permalink ``#issuecomment-5619843002`` — an
-    accepted form, enumerated below, in the sentence the old text contradicted.
-    So v3.33 is not evidence for the narrow scope; the 36 blocks that
-    cite nothing are.)
+    the file's practice does not support the demand: most landed blocks cite no
+    comment id at all, so an unconditional demand reds a legitimate release that
+    changes something else.
+
+    ⛔ AND THE CITING POPULATION IS NOT QUOTED HERE, on purpose. An earlier cut of
+    this paragraph stated it as a count plus an enumerated version list, and a
+    sibling pin re-derived both on every run — so every changelog release that
+    cited, or stopped citing, demanded a hand edit of prose in two places. That is
+    the treadmill this file's citation-count apparatus was deleted for; the count
+    is a moving census of a live document and nothing about the guard below turns
+    on its exact value. What IS durable, and what a reader needs, is the identity:
+    the block that landed `D2 — A` is the FIRST of the file's two v3.33 entries
+    (issue #11824), and it does cite — the permalink
+    ``#issuecomment-5619843002``, an accepted form, enumerated below. (An earlier
+    cut claimed that block *cites none*; it was wrong, and wrong about which of
+    the two entries said what.)
     What the approval rule actually needs is that no
     release RECORDS owner-approved §4.3 text without naming where that approval
     lives. The requirement is scoped to §4.3, like the sibling pin, but it is NOT
@@ -3123,16 +2095,16 @@ _POINTER_RESOLVED_WITH_THE_ISSUE_FIRST = (
 # ⛔ AND THE MIRROR DIRECTION THE SPLITTER WAS GETTING WRONG (review @ 95a8df2f): `;` is
 # NOT a sentence boundary a reader sees, so a resolved pointer after one is ONE sentence
 # and must stay GREEN. The arm refused it — a false block on true prose, the same
-# pressure that produced the §4.3 pin's measured 36/43 false-block.
+# pressure that produced the §4.3 pin's measured false-block.
 _POINTER_RESOLVED_AFTER_A_SEMICOLON = (
     "> reads four conditions). That is a code defect with its own issue; see #13450 for "
     "the defect it names.")
 # ⛔ THE SHAPE THE ARM MUST IGNORE (review F1), kept as a CONTROL: a release that records
 # NO owner approval owes no citation. The first cut asserted `len(records) == 1`, which
-# fires on ZERO as well, so it refused the 35 of the 45 landed blocks that carry no
-# record at all (re-derived at this head, where the arm's own numbers are pinned: 45
-# blocks, 10 carrying exactly one record to the SHIPPED detector) — the same
+# fires on ZERO as well, so it refused every landed block that records nothing — the same
 # measured false-block the §4.3 pin above rejects, reintroduced under a new predicate.
+# (How many blocks that is, is a live census of the changelog; it is not quoted here,
+# because quoting it is what made a prose line demand a hand edit per release.)
 # ⛔ AND THIS CONTROL IS HONEST ABOUT WHY IT IS GREEN (review @ 95a8df2f, then #13669):
 # its negative sentence's paragraph OPENS with a bold *changelog header*, not an approval
 # label, which is what makes it structurally not a record. The colon the shipped detector
@@ -3286,10 +2258,10 @@ _APPROVAL_RECORD_BEHIND_A_CAPITAL_X_TASK_LIST_BOX = (
 # FIRST one. A record written as a later bullet was therefore never read, while `main`'s
 # phrase detector refused it — the arm did not reduce the vacuity here, it widened it.
 # The corpus cannot see this (nothing landed records an approval inside a list), so the
-# direction is pinned by fixture; `docs/ONTOLOGY-CHANGELOG.md` has 111 lines that begin
-# with a list marker after the quote prefix (93 bullets, 18 ordered, one a nested
-# continuation) and
-# its lists are compact, so this is the shape the NEXT release reaches.
+# direction is pinned by fixture; `docs/ONTOLOGY-CHANGELOG.md` writes plenty of lines that
+# begin with a list marker after the quote prefix (bullets, ordered items, one a nested
+# continuation — a live count, not quoted here) and its lists are compact, so this is the
+# shape the NEXT release reaches.
 _APPROVAL_RECORD_AS_A_LATER_BULLET = (
     "> - Retired the legacy predicate in §4.5.\n"
     "> - **Owner approval of the exact changes:** given in-session, no comment cited.")
@@ -3406,8 +2378,8 @@ _ENTITY_ENCODED_LABEL_IS_NOT_A_RECORD = (
 # writing a numbered record reaches by typing a prefix.  ⛔ MEASURED, before → after, with
 # this file's own functions: both shapes ACCEPTED → REFUSED, and their CITED mirrors stay
 # ACCEPTED (a widening that refused a record naming its home would be the false block the
-# arm exists to avoid); over all **43** landed blocks the refusal set is IDENTICAL — the
-# same **2** (v3.35, v3.33) before and after — and the landed v3.32 / v3.37 mentions and
+# arm exists to avoid); over every landed block the refusal set is IDENTICAL — the
+# same two (v3.35, v3.33) before and after — and the landed v3.32 / v3.37 mentions and
 # the plain ``no approval`` control stay GREEN.  The fail-closed cost this buys is stated
 # and driven too: a TOPICAL mention carrying a determiner (`**The approval of spend** …`)
 # is refused, exactly as its article-free sibling already was — the class is now
@@ -3759,12 +2731,13 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     An id in a LATER sentence belongs to whatever that sentence says.
     ⛔ THE SCOPE IS THE SENTENCE, NOT THE ATTRIBUTED-QUOTATION FORM, and the two were
     measured against the landed text before choosing. The attributed ``comment <id>:
-    "…"`` form the §4.3 pin demands would refuse THREE of the six accepted records (only
-    **3** carry it — v3.38, v3.36 and v3.34, measured; #13669 corrected this comment's
-    earlier "none", and its review P2 corrected a later "FOUR … only 2" that was off by
-    one: v3.34 carries ``comment `6815950417`: *"`archived` does not close policy B"*``
-    too, and the count is now RE-DERIVED by the sweep below rather than restated); the
-    sentence scope accepts a bare ``comment <id>`` and still refuses the borrow.
+    "…"`` form the §4.3 pin demands would refuse SEVERAL of the accepted records. That
+    is a live census of the changelog, so no figure is quoted here and none is
+    re-derived here: the corpus sweep that once graded these numbers was deleted as an
+    artifact-about-the-product pin, and quoting a number with no grader behind it is
+    how this comment came to carry three successive wrong ones — "none", then
+    "FOUR … only 2", then "THREE of the six". The sentence scope accepts a bare
+    ``comment <id>`` and still refuses the borrow, which is what the arm is for.
     ⛔ WHAT A RECORD *IS* WAS RE-DECIDED IN #13669, because the phrase detector this arm
     shipped with was measurably vacuous. The shipped detector keyed on ``owner approval``
     followed by a COLON inside one sentence. Measured at the merged head ``6d761643``
@@ -3778,24 +2751,29 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     absent from its sentence — and not on structure. Rounds 1-5 of that PR each closed
     one phrasing and exposed its complement, because prose has no finite phrasing set.
     ⛔ SO THE DETECTOR READS THE CORPUS'S OWN STRUCTURE: an emphasis run that OPENS a
-    paragraph, whose rendered text BEGINS with ``Owner approval`` / ``Approval``. All
-    **8** bolded approval labels in the landed corpus open their paragraph with the
-    phrase, so this is the document's convention, not a heuristic about it. A negation
+    paragraph, whose rendered text BEGINS with ``Owner approval`` / ``Approval``. In the
+    landed corpus every bolded approval label opens its paragraph with the phrase
+    (measured at this head — not a universal the code enforces: a label written
+    mid-paragraph is one of the fail-OPEN residuals named below), so the opening
+    position is the document's own convention, not a heuristic about it. A negation
     IN PROSE is excluded BY CONSTRUCTION — ``No **owner approval** was required:`` does
     not OPEN with the phrase — instead of by a word list, which is what makes that
     control green without the colon that used to do the work by accident. ⛔ A BOLDED
     denial that DOES open the paragraph is the opposite case and is refused; that cost,
     and a bolded TOPICAL mention (``**Approval of spend** requires two owners``), are
     named in the residual list below rather than glossed here.
-    ⛔ THE NUMBERS THIS DOCSTRING PROMISES ARE RE-DERIVED BY THE TEST BELOW (#13669's
-    acceptance criterion), not asserted here alone. Measured at this head over all 43
-    landed blocks: **8** open a paragraph with a bold approval label, **6** of those
-    carry a comment id in that label's sentence, and **2** LANDED entries are refused —
-    **v3.35** (2026-11-13, cites nothing at all) and **v3.33** (2026-11-11,
-    ``**Approval** is the owner's decision D2 — A on #11824``, which points at an issue
-    and a decision label but at no words a reader can check). Both are FALSE BLOCKS on
-    true prose, stated rather than glossed: the test reads the NEWEST block alone, which
-    passes, and a lane sweeping the corpus should expect these two.
+    ⛔ NO CORPUS COUNTS ARE QUOTED HERE. An earlier cut enumerated how many landed
+    blocks open with a bold approval label, how many of those cite, and how many the
+    arm refuses, and a parallel assert re-derived all three on every run — so each
+    changelog release that added, edited or removed a label demanded a hand edit of
+    this docstring and of the assert. The numbers are not what the arm turns on, and
+    they were deleted with the rest of that apparatus. What a lane sweeping the corpus
+    should still expect, as a FIXED fact about two named entries rather than a count:
+    **v3.35** (2026-11-13) opens with a label and cites nothing at all, and **v3.33**
+    (2026-11-11) opens with one that points at an issue and a decision label
+    (``**Approval** is the owner's decision D2 — A on #11824``) but at no words a
+    reader can check. Both are FALSE BLOCKS on true prose, stated rather than glossed:
+    the test reads the NEWEST block alone, which passes.
     ⛔ THE RESIDUALS OF THE STRUCTURAL CONTRACT — the shapes MEASURED at this head, NOT an
     enumeration of every way a label can render. Eleven are fail-OPEN at this head, which is
     the direction that matters: an unread record, an unread HTML label, a label split across
@@ -3940,8 +2918,8 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     if not records:
         # ⛔ RETURN, DO NOT ASSERT (review F1). This release records no owner approval,
         # so it owes no citation: the unconditional demand was measured to false-block
-        # the 36 of the 45 landed blocks that carry no comment id (re-derived by the
-        # corpus block in the test below).
+        # every landed block that carries no comment id — the great majority of the
+        # corpus, and a live census rather than a figure quoted here.
         return
     # ⛔ EVERY record is checked, and the multiplicity assert the shipped cut carried is
     # GONE (#13669). That assert refused any block carrying two labelled paragraphs on a
@@ -4065,7 +3043,7 @@ def _reader_text(sentence: str) -> str:
 # PARAGRAPH-WIDE bold scan (`_bolded_approval_label`) beside this file's OPENING-ONLY one;
 # they are two answers to the same question, and keeping both would let a later lane read a
 # report from whichever one it happened to call. This file keeps the opening-only detector,
-# which is the detector this arm's fixtures, corpus pins and residuals were written against.
+# which is the detector this arm's fixtures and its residual list were written against.
 # ⛔ THE REASON IS THE MEASURED TRADE, NOT A CLAIM THAT THE OTHER DETECTOR CANNOT WORK —
 # list-item readability comes from `_quoted_paragraphs`' item split, which BOTH detectors
 # share (measured: `main`'s scan over this file's paragraph model reads a compact list's
@@ -4204,8 +3182,8 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     arm is the TRACKER STATE itself, which no static suite can read.
 
     ⛔ AND EACH DIRECTION IS ATTRIBUTED TO THE ARM THAT REFUSED IT (``_assert_refused_by``),
-    not to "something raised": a bare ``pytest.raises`` is the exact shape this file's
-    sibling sweep found reporting success over a surviving mutant.
+    not to "something raised": a bare ``pytest.raises`` reports success over a surviving
+    mutant, because the wrong assertion can fire and the probe measures nothing.
     """
     block = _newest_block_body(ONTOLOGY_CHANGELOG.read_text(encoding="utf-8"))
     # CONTROL RUN: the landed block must PASS both arms, so a probe that refuses for
@@ -4213,8 +3191,8 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     _refuse_an_approval_record_with_no_resolvable_home(block)
     _refuse_an_unresolvable_pointer(block)
     # CONTROL (review F1): a block that records NO approval owes no citation. Pre-fix
-    # this raised — `len(records) == 1` fires on zero — so the arm refused the 36
-    # landed blocks it promises to leave alone.
+    # this raised — `len(records) == 1` fires on zero — so the arm refused every landed
+    # block that records nothing, which is the corpus majority.
     _refuse_an_approval_record_with_no_resolvable_home(_NO_APPROVAL_RECORD)
     # …and again with the negative sentence carrying a SENTENCE-INITIAL capital (review @
     # 95a8df2f), and again with the approval word BOLDED mid-sentence (#13669 finding 5,
@@ -4264,97 +3242,31 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     # a denial, so this shape — which has one and records nothing — is the measurement that
     # the boundary is the BOLD OPENING RUN, not the punctuation.
     _refuse_an_approval_record_with_no_resolvable_home(_NO_APPROVAL_RECORD_WITH_A_COLON)
-    # ⛔ THE CORPUS NUMBERS THE ARM'S DOCSTRING PROMISES, RE-DERIVED (#13669's acceptance
-    # criterion): 10 landed blocks open with a bold approval label, 8 cite in that label's
-    # sentence, and the 2 refusals are the landed v3.35 and v3.33 entries. A corpus edit
-    # or a detector drift reds here instead of leaving the docstring claiming a
-    # measurement nothing performs.
-    labelled_versions: list[str] = []
-    refused_versions: list[str] = []
-    for landed_block in _block_bodies(
-            ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")):
-        labelled = [paragraph for paragraph in _quoted_paragraphs(landed_block)
-                    if _opening_approval_label(paragraph)]
-        if not labelled:
-            continue
-        version_match = _BLOCK_VERSION_RE.match(landed_block)
-        assert version_match, "a labelled block must carry a readable version header"
-        labelled_versions.append(version_match.group(1))
-        # ⛔ THE REFUSAL IS READ FROM THE ARM ITSELF, NOT RE-IMPLEMENTED (review P3):
-        # this loop used to re-decide with its own ``_CITATION_RE.search(_sentences(...))``
-        # copy, so the message could claim "the landed entries this arm refuses changed"
-        # while being blind to every change in the ARM — a second refusal condition, a
-        # ``records[:1]`` narrowing, even dropping the arm's assert — because none of them
-        # touches ``_CITATION_RE``. A second copy of a decision is the defect this file
-        # refuses at ``:1395-1399`` ("Re-spelling one in the test would create a SECOND
-        # literal copy, which the scan itself refuses"). Calling the arm makes the pin
-        # measure the thing its message names.
-        try:
-            _refuse_an_approval_record_with_no_resolvable_home(landed_block)
-        except AssertionError:
-            refused_versions.append(version_match.group(1))
-    assert labelled_versions == ["3.40", "3.39", "3.38", "3.37", "3.36", "3.35",
-                                 "3.34", "3.33", "3.33", "3.32"], (
-        "the set of landed blocks that OPEN with a bold approval label changed — the "
-        f"arm's docstring states this measurement; read: {labelled_versions}")
-    assert sorted(refused_versions) == ["3.33", "3.35"], (
-        "the landed entries this arm refuses changed — its docstring names v3.35 (cites "
-        f"nothing) and v3.33 (cites an issue, not a comment); read: {refused_versions}")
-    # ⛔ THE TWO RETAINED NUMERALS ARE RE-DERIVED TOO (#13669 cycle 5): the unconditional
-    # demand's 36 and the claim that no <b>/<strong> label appears in the corpus.
-    landed_blocks = _block_bodies(ONTOLOGY_CHANGELOG.read_text(encoding="utf-8"))
-    assert len([landed for landed in landed_blocks
-                if not _CITATION_RE.search(_unfold_block(landed))]) == 36, (
-        "the unconditional demand's false-block count changed (the arm's docstring says "
-        "36 of the 45 landed blocks carry no comment id)")
-    assert len(landed_blocks) == 45, (
-        "the sweep's DENOMINATOR changed — the arm's docstring quotes '45 landed blocks' "
-        "(and '9 of 45' / '36 of the 45'), so the count is derived here rather than "
-        f"restated; read: {len(landed_blocks)}")
-    landed_text = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
-    assert "<b>" not in landed_text and "<strong>" not in landed_text, (
-        "the corpus now writes an HTML label — the arm's docstring states it never does, "
-        "which is why an HTML label is a declared fail-OPEN rather than a handled shape")
-    # ⛔ THE THIRD NUMERAL, RE-DERIVED (#13669 review P2): the arm's docstring says the
-    # attributed form the §4.3 pin demands would refuse FOUR of these EIGHT accepted records
-    # because only v3.40, v3.38, v3.36 and v3.34 carry it. Before this the sentence claimed
-    # "FOUR … only 2 (v3.38 and v3.36)" and NOTHING read it — the same "a number the
-    # docstring promises and no test performs" drift the two asserts above exist to end.
-    # Read from the PIN ITSELF, not re-implemented: the set is the accepted blocks that
-    # PASS `_refuse_a_bare_or_disclaimed_citation`.
-    carrying_the_demanded_form: list[str] = []
-    accepted_by_the_arm: list[str] = []
-    for landed_block in landed_blocks:
-        if not [paragraph for paragraph in _quoted_paragraphs(landed_block)
-                if _opening_approval_label(paragraph)]:
-            continue
-        accepted_version = _BLOCK_VERSION_RE.match(landed_block)
-        assert accepted_version, "a labelled block must carry a readable version header"
-        # ⛔ SKIP BY CALLING THE ARM, NOT BY THE VERSION STRING (review P1): TWO distinct
-        # landed blocks carry `3.33` and only ONE of them is refused, so a
-        # `version in refused_versions` filter dropped the ACCEPTED one as well and this
-        # pin measured 5 of the 6 records its own docstring counts — measured: the sweep
-        # read ['3.38','3.37','3.36','3.34','3.32'] = 5 against 6 actually accepted. A pin
-        # whose stated denominator is not the one it measures is exactly the defect this
-        # sweep exists to end, so the population is asserted too, below.
-        try:
-            _refuse_an_approval_record_with_no_resolvable_home(landed_block)
-        except AssertionError:
-            continue  # one of the two the arm refuses — not an "accepted" record
-        accepted_by_the_arm.append(accepted_version.group(1))
-        try:
-            _refuse_a_bare_or_disclaimed_citation(landed_block)
-        except AssertionError:
-            continue
-        carrying_the_demanded_form.append(accepted_version.group(1))
-    assert len(accepted_by_the_arm) == 8, (
-        "the docstring counts EIGHT accepted records (10 labelled, 2 refused by the arm); "
-        f"that DENOMINATOR changed, so the FOUR-of-eight claim no longer has its subject "
-        f"— read: {accepted_by_the_arm}")
-    assert sorted(carrying_the_demanded_form) == ["3.34", "3.36", "3.38", "3.40"], (
-        "the docstring states the §4.3 pin's attributed form would refuse FOUR of the eight "
-        "accepted records because only v3.40, v3.38, v3.36 and v3.34 carry it; that set changed "
-        f"— read: {carrying_the_demanded_form}")
+    # ⛔ THE CORPUS-HYGIENE HALF OF THE DECLARED "UNREAD HTML LABEL" RESIDUAL (kept from
+    # the cut that deleted the corpus-count asserts, which is not the same thing). The
+    # residual ITSELF is driven below by ``_HTML_LABEL_IS_NOT_A_RECORD``: measured, a
+    # block reading ``<b>Owner approval of the exact changes:</b> the artifact is the
+    # text itself.`` yields NO record and PASSES the arm untouched, while its ``**…**``
+    # twin is refused for naming no comment id — that is why the shape is declared
+    # fail-OPEN rather than claimed as handled. What is left for this corpus is the
+    # hygiene half: the fail-open never fires on the LANDED changelog only because the
+    # document spells its labels in markdown emphasis, so the corpus is held to that
+    # spelling. It needs no re-derivation as releases are added — it is a "never"
+    # about the file's spelling, not a count of anything.
+    # ⛔ TAG NAMES ARE CASE-INSENSITIVE IN HTML, so the read is too, with an attribute
+    # boundary: ``<B>`` and ``<strong class=x>`` render the label this arm cannot read,
+    # and a literal ``"<b>" not in text`` missed BOTH (it caught only an exact lowercase
+    # tag with ``>`` immediately after). ⛔ NO ``\s*`` AFTER THE ``<``: a tag name must
+    # follow it directly, so ``a < b and c > d`` is prose, not markup — with the
+    # permissive form this tripwire redded on a sentence about a comparison.
+    landed_corpus = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
+    markup_label = re.search(r"</?(?:b|strong)(?:\s|>|/)", landed_corpus, re.I)
+    assert markup_label is None, (
+        f"the corpus now writes an HTML label ({markup_label.group(0)!r} at "
+        f"offset {markup_label.start()}), which this arm reads as NO record — so an "
+        "approval record spelled ``<b>Owner approval …</b>`` would pass with no home "
+        "at all. Either teach the reader an HTML run (and the residual list above) "
+        "or go back to ``**…**``")
     # NON-VACUITY: both shapes this release shipped are refused, verbatim.
     with pytest.raises(AssertionError) as refused:
         _refuse_an_approval_record_with_no_resolvable_home(_PREFIX_APPROVAL_RECORD)
@@ -4708,8 +3620,8 @@ def test_the_approval_arm_refuses_a_bare_or_disclaimed_citation() -> None:
     ⛔ DRIVEN, NOT DESCRIBED, and the WIRING is asserted here in the same test. The
     arm is a helper so it is reachable from synthetic text, and the call site is read
     from the pin's own source: a helper-level test says nothing about whether the pin
-    still reaches it, which is how three arms of the sibling sweep were unwired in
-    silence at ``6dca05bd`` while the prose above them promised the checks.
+    still reaches it — the measured failure being arms that were unwired in silence
+    while the prose above them promised the checks.
 
     ⛔ THE DENIAL FIXTURES ARE THE TABLE ITSELF (``_APPROVAL_DENIAL_SHAPES``), not a
     hand-picked subset: the first cut drove two of eight rows, so six could be
@@ -5471,70 +4383,3 @@ def test_seed_demo_graph_derives_its_session_id_from_the_declaration() -> None:
     body = ast.get_source_segment(src, fn) or ""
     assert "demo_session_id(org_id)" in body
     assert "session_demo_" not in body
-
-
-# ── a positional changelog pointer must still identify a block ─────────────
-
-
-_CHANGELOG_LINE_POINTER_RE = re.compile(r"ONTOLOGY-CHANGELOG\.md:(\d+)")
-
-
-def test_every_positional_changelog_pointer_lands_on_a_release_header() -> None:
-    """A positional pointer is only an IDENTITY if it lands on a block's header.
-
-    Successive review rounds on #13404 found the same class repeatedly: a line
-    pointer into `docs/ONTOLOGY-CHANGELOG.md` left un-re-based by a release that
-    inserted a block above it, and NOTHING reds when that happens, because this
-    suite resolves citations by CONTENT and a moved number still parses. The
-    measured worst case is why "just renumber it" is not enough: one pointer had
-    already been stale on `main` BEFORE the PR re-based it, so the arithmetic
-    that looked correct landed a second wrong number.
-
-    So the invariant is not "renumber carefully" — it is that a number must at
-    least still identify a BLOCK. A pointer that resolves to a release header
-    names something a reader can follow even after an insertion; a pointer that
-    resolves to a sentence inside some block (or to the CRITICAL RULE banner)
-    names nothing recoverable. The durable form is the one this repo already
-    records (`docs/00_index.md`: cited by SYMBOL, not by line, because a symbol
-    cannot re-stale): cite the release (``v3.NN``) or the permalink of the
-    comment the block quotes. A positional pointer is tolerated only where a pin
-    requires one for a block's IDENTITY (the SCOPE pin above reads
-    `docs/ONTOLOGY-CHANGELOG.md:<line>` beside the issue that block records), and
-    even there it must resolve to a release header.
-
-    ⛔ STATED LIMIT: this pin resolves any `ONTOLOGY-CHANGELOG.md:<line>` pointer, with
-    or without the `docs/` prefix — the pattern is not anchored to `docs/`, and
-    saying otherwise was false of it. A bare `:NNN` shorthand names no file, so
-    the module text alone cannot resolve it, and it is not read here; a line
-    pointer into a DIFFERENT document has its own resolver
-    (`tests/test_status_as_reported_single_declaration_10524.py` covers the
-    `ONTOLOGY.md` idiom pointer). Widening this arm to the shorthand needs the
-    enclosing sentence's file reference, not a bigger regex.
-    """
-    source = Path(__file__).read_text(encoding="utf-8")
-    changelog = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8").splitlines()
-    pointers = _CHANGELOG_LINE_POINTER_RE.findall(source)
-    # ⛔ A SWEEP THAT CAN FIND NOTHING MUST NOT PASS. `bad == []` is also what a
-    # module with NO positional pointer produces, so deleting the last guarded
-    # pointer would leave this pin green with nothing checked — and this very PR
-    # converts pointers away from the positional form, which is the edit that
-    # reaches that state. Fail closed instead, and name the alternative.
-    assert pointers, (
-        "no `docs/ONTOLOGY-CHANGELOG.md:<line>` pointer is left in this module, "
-        "so this pin checks nothing. Restate the claim by release or permalink "
-        "AND keep one positional pointer for a block's identity (the SCOPE pin "
-        "above needs one), or delete this pin deliberately.")
-    bad = []
-    for pointer in pointers:
-        line_no = int(pointer)
-        text = (changelog[line_no - 1]
-                if 0 < line_no <= len(changelog) else "")
-        if _BLOCK_VERSION_RE.search(text) is None:
-            bad.append(f":{pointer} reads {text.strip()[:70]!r}")
-    assert bad == [], (
-        "a positional pointer into the changelog no longer lands on a RELEASE "
-        "HEADER, so it identifies no block a reader can recover: "
-        + "; ".join(bad)
-        + ". Cite the release (`v3.NN`) or the permalink of the comment the "
-        "block quotes — a number that points at prose inside a block rots on "
-        "the next insertion and nothing else in this suite reds.")

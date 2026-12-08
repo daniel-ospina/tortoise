@@ -5695,8 +5695,17 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so
     # this is a target ADDITION: +1 with no retirement and no SDK movement, because it is
     # served by the SDK's private `_choice_set_write` seam and the public count stays 39.
-    # The approved target is 28.
-    assert live["mcp"] == manifest["counts"]["tools"] == 28
+    # The approved target is 28 — and this assertion is not where that is decided.
+    #
+    # ⛔ The `== 27` this assertion used to end with is GONE. It was a second copy of the
+    # approved target, so every approved door demanded a hand edit HERE as well as where the
+    # target is declared — and a copy that must be retyped to admit an approved change grades
+    # nothing about the change. What THIS test is for is its own docstring: the two
+    # instruments must measure the SAME surface. Compliance with the target is
+    # `tools/surface-target-check.py`, which reads the canonical doc's PARSED target
+    # (`the MCP target count is 28` after the 2026-12-07 amendment), and
+    # `test_the_compliance_check_is_GREEN_at_the_reached_target` grades that instrument.
+    assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same

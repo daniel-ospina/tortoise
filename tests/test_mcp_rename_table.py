@@ -620,13 +620,16 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    # #15195: the owner approved the CHOICE-SET door on 2026-12-07, which moved the
-    # approved target surface 27 -> 28 (`tortoise_choices` is the 28th). The constant
-    # follows THAT AMENDMENT, not the registry: it stays hand-typed precisely so a
-    # target added without an approval still reds here. #15540 landed the door and
+    #
+    # #15195 (owner-approved 2026-12-07, recorded as the amendment in
+    # `docs/product/canonical-mcp-tools.md` and relayed by PR #15519) moved it
+    # again, 27 -> 28, for the second MCP-only door: `choices`. That amendment is
+    # the authority this constant follows — it is NOT re-derived here, and a
+    # target added WITHOUT one still reds this row. #15540 landed the door and
     # left this pin — and the bucket sentence it reads — one step behind the tree.
     assert n_targets == 28, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28 "
+        "(27 at #3540 + `choices` at the #15195 amendment)"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 

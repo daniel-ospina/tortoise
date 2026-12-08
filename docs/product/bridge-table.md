@@ -72,7 +72,7 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 6 | `tortoise_belief_timeline` | `tool_registry.py:609` | `_belief_timeline` | yes | `check_confidence` |
 | 7 | `tortoise_calibrate_summary` | `tool_registry.py:663` | `_calibrate_summary` | yes | `check_confidence` |
 | 8 | `tortoise_check_confidence` | `tool_registry.py:1680` | `check_confidence` | no | `check_confidence` |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2173` | `check_connection` | yes | `check_connection` |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2181` | `check_connection` | yes | `check_connection` |
 | 10 | `tortoise_check_structure` | `tool_registry.py:323` | `_check_structure` | yes | `graph_overview` |
 | 11 | `tortoise_checkpoint` | `tool_registry.py:943` | `checkpoint` ⚠️ **does not resolve** | no | `mine_knowledge_from_session` |
 | 12 | `tortoise_choices` | `tool_registry.py:2130` | **none declared** | no | `choices` |
