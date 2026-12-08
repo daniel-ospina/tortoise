@@ -693,13 +693,16 @@ class TestTheUpdateDoor:
         assert len(_journal_lines(sdk._test_log)) == records_before
         # CONTROL: the other ending IS legal on the same node — a concluded
         # decision may be SUPERSEDED, which keeps the selection it made — so the
-        # refusal is the CALLED-OFF rule and not "an ending".
+        # refusal is the CALLED-OFF rule and not "an ending". The selection is
+        # read through the product's ONE derivation (`participation_roles`), not a
+        # raw edge count: what matters is that the decision still CHOSE this
+        # option, and that is the word the product publishes.
+        from tortoise.decide_wiring import participation_roles
+
         sdk.update_knowledge(eid, status="superseded")
         assert _props(sdk, eid)["status"] == "superseded"
-        kept = sdk._get_proj().g.query(
-            "MATCH (s)-[:selectedIn]->(e:Event {eventId:$e}) RETURN count(s)",
-            params={"e": eid}).result_set[0][0]
-        assert kept == 1, "superseding a concluded decision dropped its selection"
+        assert participation_roles(sdk, eid)["selected"] == [option], (
+            "superseding a concluded decision dropped its selection")
 
 
 # ── The lifecycle doors: retract / supersede / invalidate ────────────────────
