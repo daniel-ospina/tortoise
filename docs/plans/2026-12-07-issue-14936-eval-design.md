@@ -13,7 +13,9 @@ since ruled on (dual track, per-stage attribution, steps 2/3 in scope, and the n
 **Two tracks, run cheaply and repeatedly.** A **LongMemEval subset** (10–50 questions) tells us we have not
 broken general long-term memory. A **business operating-model set** — which is what Tortoise is supposed to
 be good at, and which LongMemEval cannot measure — tells us whether the fix works. The cheapest, most
-decisive experiment comes first: **run without the summariser at all**.
+decisive experiment comes first: **raw pieces for over-cap documents** (arm 1) — map over every piece, so
+an over-cap source stops showing the mapper **nothing at all**. Per the owner's 2026-12-07 ruling (§4.3) this
+is **the candidate fix**, not a curiosity, and **no prompt edit ships before it**.
 
 ---
 
@@ -243,6 +245,40 @@ path already handles this (`_overlap_ratio`) and S4 folds near-duplicates — bu
 duplication rather than assume the merge absorbs it, and criterion 2 already forbids dropping anything the
 baseline kept, including at a boundary.
 
+### 4.3 Owner ruling: process ALL the raw data — cost never buys a discard, and this reframes the epic
+
+> *"we need to process all the raw data given to us. Discarding raw data si how we get memory with gaps and
+> pissed off customers."* — owner, 2026-12-07
+
+**This is a correctness requirement, not a tuning preference.** Every byte of source text given to us gets
+processed. **Cost is managed by piece size, never by dropping a piece.** A run that discards raw to fit a
+budget is a **failed run, not a cheaper one**, however good its score looks.
+
+Combined with §4.2's ruling, the pipeline rule is: **piece it, map over every piece, and if the budget hurts,
+shrink the pieces rather than delete one.**
+
+**⛔ The reframing, which is the most important consequence of this epic so far.** If the raw source always
+reaches the mapping stage in pieces, the S1 summary stops being the **only** carrier; it becomes an orientation
+layer alongside the raw, not the sole surviving record of the document. That shrinks the blast radius of the
+summariser's *"de-emphasise process"* instruction — the bug this issue was filed about — and two consequences
+follow:
+
+1. **The prompt fixes (arm 2's example de-bias, arm 3's word swap, arm 4's pack rule, arm 6's keep-side kinds)
+   become a SECONDARY optimisation, not the fix.** They still matter — the summary is what the model reads first
+   and it frames how the raw is read — but nothing is permanently lost without them.
+2. **Arm 1 stops being a curiosity and becomes the candidate fix.** If raw reaching the mapper closes the loss,
+   the cheap architectural change dominates every prompt edit.
+
+**⇒ The problem statement is restated, not deleted.** The loss is real and measured (150 rows, 65 A-class items,
+28 % unclassified). What changes is **where it is caused**: today probably mostly by the 8,000-character
+omission, and only secondarily by the summary's wording. **Nobody knows that split until arm 1 runs — and no
+prompt edit should ship before it**, because a prompt edit that "works" while the raw is omitted may be
+compensating for the omission in a way that vanishes once the raw reaches the mapper.
+
+**This is what makes arm 1 first, not its cheapness.** §6's `#7947` evidence (raw present in both arms,
+corpus under the cap) constrains only the **summariser-carrier** question; it says nothing about over-cap
+sources, and it does not license deferring arm 1 behind the prompt arms.
+
 ## 5. The loss function and the gate
 
 **Headline: `lost_evidence = 1 − recall(A)`.** Dropped, fragmented and merged all count as lost. A plain
@@ -263,13 +299,27 @@ system is best in **55 %** of cases, and the accuracy-best system had lost **63.
 MDE and the tolerances **before** the held-out source is opened; grade **blind** (the grader is not the arm
 designer); report the held-out result as **gating**.
 
+**⚠️ Two different loss instruments appear in this document, and they are NOT interchangeable.**
+
+| instrument | definition | where it is used |
+|---|---|---|
+| **`lost_evidence`** | `1 − recall(A)` over the annotated gold items | **this design's gate (§5)** — the metric the pre-declared MDE applies to |
+| **qualifier loss** | fraction of the 25 planted qualifiers the run dropped | **§6's `#7947` table only** — the instrument those two runs actually recorded |
+
+The same run can read very differently under the two: run 1 of `#7947` is **80.0 % qualifier loss** in §6's
+table and **45.6 % `lost_evidence`** (`1 − 0.544`) from the same record. Neither number is wrong, and quoting
+one as the other is. **`#7947`'s receipts must be re-expressed in `lost_evidence` terms before any of its gaps
+is compared to an MDE declared here** — otherwise arm 1's anticipated effect is judged on one instrument while
+its gate is applied on the other, and an MDE inside the band gives opposite verdicts for the same arm (§6 cites
+a 4.0 pp qualifier-loss gap where the `lost_evidence` gap is 2.2 pp).
+
 ---
 
 ## 6. Arms — cheapest and most decisive first
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
-| **1** | **RAW PIECES for over-cap documents** *(owner, 2026-12-07; previously named **NO SUMMARISER** — that name is wrong and is retired: the summariser **stays**, only the mapper's raw input changes)* | split the source into length-bounded pieces (§4.2) and let the mapping stage see **every** piece's raw text, so an over-cap document stops showing the mapper 0 % of its source | **Coverage, not premise.** For documents over the cap the mapper currently sees no raw at all (§4.1), so this arm is the only measurement of whether supplying it moves recall. ⛔ **It does not test "is the summariser the loss carrier": that configuration has been run twice, and the raw was already in the prompt both times — see the block below before writing an expected direction.** **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 at 8,000 chars for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
+| **1** | **RAW PIECES for over-cap documents** *(previously named **NO SUMMARISER** — that name is wrong and is retired: the summariser **stays**, only the mapper's raw input changes; see §4.3 for the owner's reframing)* | split the source into length-bounded pieces (§4.2) and let the mapping stage see **every** piece's raw text, so an over-cap document stops showing the mapper 0 % of its source | **The candidate fix (§4.3).** For documents over the cap the mapper currently sees no raw at all (§4.1), so this arm is the only measurement of whether supplying it moves recall — and the owner has ruled that if it does, it dominates every prompt edit. ⛔ **It does not test "is the summariser the loss carrier": that configuration has been run twice, and the raw was already in the prompt both times — see the block below before writing an expected direction.** **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 at 8,000 chars for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
 | **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
 | **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
 | **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
@@ -278,7 +328,11 @@ designer); report the held-out result as **gating**.
 | **7** | per-shape labels | parser-tagged `step/approval/role/rule/decision` steering one shared prompt | permitted by the ruling; nothing emits these labels yet |
 | **8** | container-kind context | a modular paragraph keyed on document / chat log / agent session | **permitted but sequenced last** — and possibly the wrong instrument if signal-to-noise is the real axis |
 
-### ⛔ Arm 1's premise has already been measured — TWICE, and it was not a win for bypassing the summariser
+### ⛔ The summariser-CARRIER question has already been measured — TWICE, and bypassing was not a win
+
+*(Scoped warning: this block is about "is the summariser the loss carrier", the `#7947` question. It is
+**not** about arm 1's own question, which is over-cap coverage — §4.3 makes arm 1 the candidate fix and
+puts every prompt edit behind it. Read the last bullet before drawing an expected direction.)*
 
 This configuration is in the repo's measured history. `#7947`, **pre-registered 2026-10-10**, ran two arms
 differing in exactly one value — `story = compile_stories(chunk_stories)` (**narrative**) vs
@@ -304,14 +358,21 @@ What those runs establish, and what they do not:
   cannot test it either.
 - **Conversely, #7947 says nothing about over-cap documents** — its corpus contains none. So arm 1's actual
   question is genuinely unmeasured: *for a document over the cap, does supplying the raw pieces change recall?*
-- **⇒ Arm 1 is a coverage measurement, and its expected direction is small on the only evidence that exists** —
+- **⇒ On the summariser-carrier question the expected direction is small on the only evidence that exists** —
   adding raw to a narrative prompt produced **no detectable arm difference at n=25**: run 2's pooled gap is
   4 pp (48.0 % narrative vs 52.0 % raw), and its holdout **Δ +10.0 pp against the narrative** (`Δ = narrative
   loss − raw loss` = 70.0 − 60.0; the bound subset +16.7 pp). Signs are written in that convention throughout,
-  and they flip across the split, which is why nothing here supports an expected direction. The arm must report
-  what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and what it costs in seam duplication; it must **not** be
-  written up as "if this closes the loss, fixing the summariser is the wrong project". It cannot promote or
-  kill that conclusion.
+  and they flip across the split, which is why nothing here supports an expected direction **for the
+  summariser-carrier question**. The arm must report what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and
+  what it costs in seam duplication. It **cannot promote or kill D3** — that conclusion ("is the summariser the
+  loss carrier") needs D3's registered two-arm experiment on clean receipts, and the two #7947 runs are its
+  only evidence so far.
+- **⛔ But epic SEQUENCING is not §6's to decide, and the owner has ruled it.** The 2026-12-07 ruling (§4.3)
+  makes arm 1 the **candidate fix** and every prompt edit **secondary**, with nothing shipping before it. The
+  prohibition above is scoped to the summariser-carrier question only: it forbids writing arm 1 up as settling
+  *that*, and it does **not** license deferring arm 1 behind the prompt arms. Those two facts coexist — #7947
+  says nothing about over-cap documents (its corpus had none), so its small arm difference does not bound what
+  arm 1 can do on the documents this epic is about.
 - **The mechanism does not depend on the arm.** §4.2's piece-bounded cap is the owner's ruling on its own merits;
   arm 1 prices its effect.
 
@@ -358,8 +419,10 @@ A quality win there has to be priced.
    detectable. **This is the critical path.**
 2. **The Track A subset baseline** — never executed; the 500-Q report is `PENDING`.
 3. **The MDE and tolerances** — set before the first run, not after.
-4. **What arm 1's result can and cannot change.** Arm 1 is a **coverage** measurement (§6): for
-   over-cap documents it reports whether supplying the raw pieces moves recall, and it prices the
-   piece-bounded cap in tokens. It **cannot settle the summariser question** — the raw was already in
-   the prompt in both #7947 arms, so that needs D3's registered two-arm experiment. A strong or weak
-   arm 1 therefore does not re-scope the epic.
+4. **Whether arm 1 changes the epic — it does.** By the owner's ruling (§4.3) arm 1 is **the candidate fix**: if
+   raw reaching the mapper closes the loss, the cheap architectural change dominates every prompt edit, and the
+   prompt arms (2, 6, 7, 8) become a **secondary** optimisation. **No prompt edit ships before arm 1 runs.**
+
+   What arm 1 still **cannot** settle is narrower: it does not answer *"is the summariser the loss carrier"*,
+   because the raw was already in the prompt in both #7947 arms (corpus under the cap). That question needs
+   D3's registered two-arm experiment, and arm 1 neither promotes nor kills it.
