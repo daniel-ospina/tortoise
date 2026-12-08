@@ -143,7 +143,7 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
-    "check_connection", "graph_set_recording", "manage_sources",
+    "check_connection", "graph_set_recording", "choices", "manage_sources",
 )
 
 #: Why an approved name has no same-named live door, and the live door that carries the
@@ -630,6 +630,26 @@ def _tool_request(approved: str, door: str, s: dict):
             {"action": "list"},
             lambda p: (isinstance(p, dict) and isinstance(p.get("sources"), dict),
                        f"no sources map: {_shape_of(p)}"),
+        ),
+        # #15195's 28th door. `partner` is one of the three NONE-charge words (its
+        # charge is decided by the word, never by the caller), so this appends a set
+        # without pricing anything; mint-or-find keys it on `(source, word)`, so a
+        # repeat is idempotent rather than a second set. A receipt (`ok` + text) is
+        # the contract — a refusal is a VALUE here, never an exception.
+        "choices": (
+            {"operation": "add", "word": "partner", "source": s["claim"],
+             "members": [s["object"]]},
+            # TWO answer arms, because both are the CONTRACT: a receipt, or the
+            # documented fail-closed refusal on a target with no event log armed
+            # (#15195: nothing could survive a rebuild). Accepting only `ok=True`
+            # would pin this probe to a host that arms a journal; accepting any
+            # refusal would measure nothing, so the refusal text must name the cause.
+            lambda p: (isinstance(p, dict) and (
+                (p.get("ok") is True and isinstance(p.get("receipt"), str)
+                 and bool(p["receipt"]))
+                or (p.get("ok") is False
+                    and "journal unavailable" in str(p.get("receipt") or ""))),
+                f"ok={p.get('ok')!r} receipt={str((p or {}).get('receipt'))[:240]!r}"),
         ),
         "delete_knowledge": (
             {"id": s["claim"], "dry_run": True},

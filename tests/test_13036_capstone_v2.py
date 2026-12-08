@@ -911,6 +911,10 @@ _DRIVEN_BY_TEST = (
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
     "tortoise_mine_knowledge_from_session",
+    # #15195's 28th door. Driven below (`TestRelationshipsAndRemainingReads`): the AST
+    # gate binds this tuple to the literal `door.call(...)` names, so this entry is not
+    # a claim — the call exists.
+    "tortoise_choices",
 )
 
 
@@ -2562,6 +2566,31 @@ class TestRelationshipsAndRemainingReads:
         assert isinstance(out, dict) and "error" in out, out
         assert "no-such-candidate" in str(out["error"]), out
 
+    def test_choices_answers_a_receipt_or_the_documented_journal_refusal(self, seeded):
+        """#15195's 28th door, on the tenant transport: TWO answer arms, both contract.
+
+        A receipt (`ok` + text) where the target records events, and the DOCUMENTED
+        fail-closed refusal where it does not — a set that cannot be journaled could not
+        survive a rebuild, so the door refuses instead of writing edges with no record.
+        Asserting only the receipt arm would pin this suite to a host that arms an event
+        log; accepting any refusal would measure nothing, so the reason is pinned by text.
+
+        `partner` is one of the three NONE-charge words (the WORD decides the charge and
+        the caller cannot supply one), and mint-or-find keys the set on `(source, word)`,
+        so the call is idempotent rather than minting a second set.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices",
+                                {"operation": "add", "word": "partner",
+                                 "source": s["claim"], "members": [s["object"]]})
+        assert status == 200, out
+        assert isinstance(out, dict), out
+        assert {"ok", "receipt"} <= set(out), out
+        if out["ok"]:
+            assert isinstance(out["receipt"], str) and out["receipt"], out
+        else:
+            assert "journal unavailable" in out["receipt"], out
+
 
 # ── the instrument's own denominator and refusals are MEASURED ──────────────
 # #13036 review F1/F2/F4. `tools/surface_capstone_probe.py` is what produces the two
@@ -2630,12 +2659,12 @@ _PROBE_SEED: dict = {
 
 
 def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
-    """F1: the denominator of "N/27" is READ from the approval record, not typed.
+    """F1: the denominator of "N/28" is READ from the approval record, not typed.
 
     `tools/mcp_surface_approval.py` parses the beta surface's **MCP twin** column and the
-    canonical doc's #3540 amendment, then checks the names against the count BOTH docs
+    canonical doc's amendments, then checks the names against the count BOTH docs
     state. Each assertion below is a separate DIMENSION of that parse, so a silent short
-    read cannot pass as "27 names".
+    read cannot pass as "28 names".
     """
     from tools.mcp_surface_approval import load_approved_tools, mcp_target_count
 
@@ -2643,11 +2672,14 @@ def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
     count = mcp_target_count()
     assert len(names) == count, (
         f"the two approval documents state an MCP target of {count} but yield "
-        f"{len(names)} name(s): {list(names)} — every 'answered N/27' figure would be "
+        f"{len(names)} name(s): {list(names)} — every 'answered N/28' figure would be "
         "measured against a denominator the documents do not state")
     assert len(names) == len(set(names)), f"a duplicated approved name: {list(names)}"
     assert "manage_sources" in names, (
         "the #3540 amendment's added tool is missing — the reader must take it from "
+        "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
+    assert "choices" in names, (
+        "the #15195 amendment's added door is missing — the reader must take it from "
         "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
     assert "graph_set_recording" in names, (
         "beta row 30's twin is `graph_set_recording (recording only)` and the trailing "
@@ -2691,7 +2723,7 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
 
     # (b) the two documents disagree about the count
     b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+                 beta=beta_text.replace("**MCP: 28 tools**", "**MCP: 29 tools**"))
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value

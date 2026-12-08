@@ -507,7 +507,8 @@ name — so the composed surface is:
   MORE TIME, and the LAST: `tortoise_ingest` was archived — not forwarded — after the REST
   destination it needed (`POST /v1/graphs/{graph_id}/ingest`) was BUILT and its only caller
   (`tools/curate_graph.py`'s `IngestWriter`) moved onto it, so the served total fell 110 → 109
-  and the advertised 28 → the approved **27**. That is the target reached: the migration the
+  and the advertised 28 → the then-approved **27** (28 again since #15195's 28th door). That was
+  the target reached for that wave: the migration the
   rest of this amendment describes is COMPLETE.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
@@ -782,10 +783,12 @@ in the registry and never read).
    `browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers
    it rather than failing the call.
 
-**The approved surface landed in PR #15519; the 28th door lands in its own change**, and that change
-is what raises `high_water_counts.tools` 27 → 28. ⛔ Recording the approval is not the same as
+**The approved surface landed in PR #15519; the 28th door landed in PR #15540**, and that change
+is what raised `high_water_counts.tools` 27 → 28. ⛔ Recording the approval was not the same as
 executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
-absent from the baseline on purpose until it.
+absent from the baseline on purpose until it. (Its absence from `tools/bridge_table.py`'s
+DESTINATION map was the one surface artifact it missed; the row was added with the counts that
+moved with it.)
 
 **Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
 the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —

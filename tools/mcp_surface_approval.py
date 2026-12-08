@@ -115,8 +115,15 @@ _MCP_COUNT_PATTERNS = {
 #: prose tables elsewhere in the doc are not read as surface rows.
 _ROW = re.compile(r"\|\s*(\d+)\s*\|")
 
-#: The #3540 amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*.
-_AMENDMENT_TOOL = re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I)
+#: The amendment sentences that ADD a tool to the merged list, one pattern per ruling.
+#: #3540's: *"the merged list gains `tortoise_manage_sources`"*. #15195's: the numbered
+#: tool item of its amendment, *"1. **`tortoise_choices`** — the ONE write door…"*. A
+#: reword is not silently missed: it makes the stated count and the names read disagree,
+#: and `load_approved_tools` REFUSES with both numbers in hand.
+_AMENDMENT_TOOL = (
+    re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I),
+    re.compile(r"^\d+\.\s*\*\*`tortoise_([a-z0-9_]+)`\*\*", re.M),
+)
 
 #: A cell that carries no MCP twin (an em dash, an en dash or a hyphen).
 _NO_TWIN = {"", "—", "–", "-"}
@@ -235,11 +242,12 @@ def _beta_twins(beta: Path) -> list[str]:
 def _amendment_tools(canonical: Path) -> list[str]:
     """Tool names the canonical doc's amendments ADD to the merged list.
 
-    Today that is the #3540 ruling's `tortoise_manage_sources`. Read rather than typed:
-    the amendment is the record that moved the target from 26 to 27, so the name it
-    introduces has to come from it.
+    Today that is the #3540 ruling's `tortoise_manage_sources` and the #15195 ruling's
+    `tortoise_choices`. Read rather than typed: each amendment is the record that moved
+    the target, so the name it introduces has to come from it.
     """
-    return sorted({m.group(1) for m in _AMENDMENT_TOOL.finditer(_read(canonical))})
+    text = _read(canonical)
+    return sorted({m.group(1) for p in _AMENDMENT_TOOL for m in p.finditer(text)})
 
 
 def mcp_target_count(beta: Path | None = None, canonical: Path | None = None) -> int:
