@@ -103,7 +103,7 @@ is **not indexed at all** — `db.idx.vector.queryNodes` returns 0 rows with the
 
 "block" is the worst **other-tenant query** latency whose probe overlapped the RESTORE phase, in
 milliseconds. Sizes are **MiB** (`len(payload) / (1024 * 1024)`, the same divisor and the same unit
-`12766` labels `1.11 MiB` — a multiplier mixing the two units mixes index type with unit, which is
+`#12766` labels `1.11 MiB` — a multiplier mixing the two units mixes index type with unit, which is
 why that record refuses one). ⚠️ **The JSON key is still `dump_mb` and the committed logs' summary
 line still prints `MB`; both hold THIS MiB value** — the relabel postdates those logs, and renaming
 the key would make the committed artifacts stop matching the harness that produced them.
@@ -509,7 +509,7 @@ refuses rather than printing `—` or a non-elevated block.
   exactly the shape the harness now REFUSES** — the baseline is the denominator of every elevation
   test, so a partial loss there can only understate it (the refusal was added after this run, and
   §7 states the rule). The reading stands because the test it feeds was never marginal: the arm's
-  block was **254.7 ms** against a baseline `worst` of **3.6 ms**, two orders of magnitude clear of
+  block was **254.7 ms** against a baseline `worst` of **3.6 ms**, **~70x** clear of
   the `_blocked <= _idle_worst` threshold, so no plausible baseline reading changes the verdict. So **319.0 ms
   carries at least that spread**, and a reader comparing it with
   another day's figure should not read a sub-20 % difference as a signal. ⛔ **The DIRECTION survives

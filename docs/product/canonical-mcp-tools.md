@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment; it was 26)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 28 as of the 2026-12-07 #15195 amendment; it was 27 after #3540, and 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -509,6 +509,12 @@ name — so the composed surface is:
   (`tools/curate_graph.py`'s `IngestWriter`) moved onto it, so the served total fell 110 → 109
   and the advertised 28 → the approved **27**. That is the target reached: the migration the
   rest of this amendment describes is COMPLETE.
+  ⛔ **AND #15195 RE-OPENED IT, WHICH IS WHY THE TARGET NOW READS 28.** The 2026-10-17 amendment's
+  "target reached" was true OF THAT AMENDMENT and is superseded, not restated: the choices-door
+  wave (2026-12-07) added `tortoise_choices` — the 28th advertised door — so the chain above ends
+  at 112 → 110 → 109 → **+1 = 28**, and `config/surface-manifest.yml` derives the approval from a
+  **28**-tool target. A reader taking 27 from this paragraph as the CURRENT approved target would
+  contradict the file's own amendment section and every gate that reads it.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the

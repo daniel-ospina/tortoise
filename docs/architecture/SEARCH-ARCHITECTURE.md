@@ -563,8 +563,8 @@ against a **2.7 ms** idle baseline (its own arm's, measured in the same run), wh
 **1 566.5 ms**). ⚠️ **Those multipliers are ONE RUN PER CELL and they do not survive a repeat.** The
 evidence record measured the 20 000 fulltext arm twice; the clean-arm run read **0.316 s / 254.7 ms**
 against the committed **0.346 s / 319.0 ms** (**−9 % / −20 %**), which moves that cell's pair to **5.97× by
-restore** and **7.34× by block**. The DIRECTION is solid — the arm's block is two orders of magnitude
-clear of the `_blocked <= _idle_worst` threshold, so no plausible baseline reading flips it — but **5.5×/5.9×
+restore** and **7.34× by block**. The DIRECTION is solid — the arm's block is **~70×** clear of the
+`_blocked <= _idle_worst` threshold, so no plausible baseline reading flips it — but **5.5×/5.9×
 is a cell figure, not a constant**, and quoting it as the general one would be the same over-read this
 section refuses for the `+27 %` below. The 90 000 arms were run once each; their repeat-run spread is
 **not** known. And the two costs **add by RESTORE**
