@@ -10,15 +10,12 @@ Hermes reaches external tools through ``mcp_servers.<name>`` in
 ``~/.hermes/config.yaml`` (docs ``user-guide/features/mcp``), so the installer
 has to write that entry.
 
-ONE CALLER TODAY, ONE MORE IN STAGE 2. The entry is written today by the
-read-hook branch of ``tortoise install hermes`` (``tortoise/__main__.py``), and
-it will also be written by the capture installer's plugin layout
-(``tortoise/capture_install.py``, which is what
-``tortoise record on --harness hermes`` will run — #15545 stage 2, NOT YET
-WRITTEN: that module has no ``hermes`` branch today). Both paths must delegate
-here rather than re-implement, because two implementations of "is this entry
-ours?" is the drift class #3866/#3808 already paid for once. The claim is
-stated as a plan precisely because the second caller does not exist yet.
+ONE MODULE, TWO CALLERS. The entry is written by the read-hook branch of
+``tortoise install hermes`` (``tortoise/__main__.py``) and by the capture
+installer's plugin layout (``tortoise/capture_install.py::_install_hermes``),
+which is what ``tortoise record on --harness hermes`` runs (#15545 stage 2).
+Both paths delegate here rather than re-implement, because two implementations
+of "is this entry ours?" is the drift class #3866/#3808 already paid for once.
 
 THE DOCUMENTED SHAPE, AND WHY BOTH FORMS EXIST
 ----------------------------------------------
@@ -133,7 +130,7 @@ BEARER_ENV_VAR = "MCP_TORTOISE_API_KEY"
 #: whose url the user later changed is REFUSED by both merge and remove, even
 #: with the marker present — the conservative direction, and the one this
 #: docstring must therefore state rather than its opposite. Making the marker a
-#: third proof is #15545 stage-2 work (it widens what ``--uninstall`` deletes,
+#: third proof remains open on #15545 (it widens what ``--uninstall`` deletes,
 #: so it needs its own tests).
 MARKER = ("# tortoise-managed: written by `tortoise install hermes` — "
           "`tortoise install hermes --uninstall` removes this entry")

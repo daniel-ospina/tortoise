@@ -595,7 +595,18 @@ def test_installed_plugin_registers_pre_llm_call(tmp_path, monkeypatch):
             seen.append((name, cb))
 
     module.register(_Ctx())
-    assert seen == [("pre_llm_call", module.on_pre_llm_call)]
+    # #15545 stage 2: the same plugin carries BOTH halves — the per-turn read
+    # hook and the two session-end capture hooks.
+    assert seen == [
+        ("pre_llm_call", module.on_pre_llm_call),
+        ("on_session_end", module.on_session_end),
+        ("on_session_finalize", module.on_session_finalize),
+    ]
+    # The manifest Hermes reads must declare the same three, or a hook
+    # registered here is never called on an install that trusts the manifest.
+    manifest = (_plugin_dir(tmp_path) / "plugin.yaml").read_text()
+    for hook in ("pre_llm_call", "on_session_end", "on_session_finalize"):
+        assert f"- {hook}" in manifest, f"plugin.yaml must declare {hook}"
 
 
 def test_pre_llm_call_returns_context_and_passes_session_id(
@@ -1312,3 +1323,339 @@ def test_hermes_import_key_is_per_session_not_per_store_file(
     assert _import(f"{db}::old") == 0            # a DIFFERENT session
     assert len(posted) == 2, posted
     assert posted[0] != posted[1]
+
+
+# ── 4. capture half (#15545 stage 2) ─────────────────────────────────────
+#
+# The hook is the TRIGGER and `$HERMES_HOME/state.db` is the SOURCE: Hermes
+# documents `on_session_end` (session_id, completed, interrupted, model,
+# platform) and `on_session_finalize` (session_id | None, platform) as carrying
+# NO conversation. So what is asserted here is the seam's whole behaviour —
+# register → hook → store read → POST body — with the POST captured, never
+# performed, and the store read really exercised.
+
+_CAPTURE_SESSIONS = {
+    "sess-capture": [
+        {"id": 1, "role": "user", "content": "how is CI deploy triggered?"},
+        {"id": 2, "role": "assistant", "content": "On merge, via Actions."},
+    ],
+}
+
+
+def _capture_module(tmp_path, monkeypatch, *, key: str = "tt_capture_test"):
+    """The INSTALLED plugin, with a credential and no live network."""
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", key)
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    module._post_capture = lambda url, key, payload: (202, "")  # noqa: ARG005
+    return module
+
+
+def _seed_store(sessions=None) -> Path:
+    db = _hermes_home() / "state.db"
+    _make_state_db(db, sessions or _CAPTURE_SESSIONS)
+    return db
+
+
+def _record_posts(module):
+    """Replace the POST with a recorder; returns the list it appends to."""
+    posted: list[tuple[str, str, dict]] = []
+
+    def fake_post(url, key, payload):
+        posted.append((url, key, payload))
+        return 202, ""
+
+    module._post_capture = fake_post
+    return posted
+
+
+def test_capture_files_the_store_turns_with_harness_hermes(
+        tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    _seed_store()
+    posted = _record_posts(module)
+
+    assert module.on_session_end(
+        session_id="sess-capture", completed=True, interrupted=False,
+        model="hermes-3", platform="cli") is None
+
+    assert len(posted) == 1, posted
+    url, key, payload = posted[0]
+    assert url == "https://api.example.test"
+    assert key == "tt_capture_test"
+    # The claims a receipt is keyed on: the harness value the server accepts
+    # and the session id the upsert keys on.
+    assert payload["harness"] == "hermes"
+    assert payload["session_id"] == "sess-capture"
+    assert payload["conversation"] == [
+        {"role": "user", "content": "how is CI deploy triggered?"},
+        {"role": "assistant", "content": "On merge, via Actions."},
+    ]
+    assert payload["model"] == "hermes-3"
+    assert payload["capture_lane"] == "hook"
+    assert len(payload["machine_id"]) == 64
+
+
+def test_capture_reads_the_same_turns_the_backfill_does(tmp_path, monkeypatch):
+    """ONE store, two readers, the SAME turns.
+
+    The plugin cannot import ``parse_hermes`` (it is loaded by the host
+    interpreter and stays stdlib-only), so its store lens is a port. This pins
+    the port to the contract it copies: structured (sentinel-encoded) content
+    decodes, injected ``<memory-context>`` blocks are stripped, non-utterance
+    rows are skipped.
+    """
+    module = _capture_module(tmp_path, monkeypatch)
+    injected = (
+        "<memory-context>recalled: CI deploys on merge</memory-context>\n"
+        "how is CI deploy triggered?"
+    )
+    db = _hermes_home() / "state.db"
+    _make_state_db(db, {"sess-lens": [
+        {"id": 1, "role": "user", "content": injected},
+        {"id": 2, "role": "system", "content": "system prompt"},
+        {"id": 3, "role": "assistant",
+         "content": _HERMES_JSON_PREFIX + json.dumps(
+             [{"type": "text", "text": "On merge."}])},
+        {"id": 4, "role": "assistant", "content": "rewound", "active": False},
+        {"id": 5, "role": "assistant", "content": "summary",
+         "summary": True},
+        {"id": 6, "role": "user", "content": "  "},
+    ]})
+
+    assert module._read_session(db, "sess-lens")[0] == parse_hermes(db)
+
+
+def test_capture_never_writes_the_live_store(tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    db = _hermes_home() / "state.db"
+    _make_live_wal_state_db(db, [(1, "user", "hello"), (2, "assistant", "hi")])
+    before = {p.name: p.read_bytes() for p in db.parent.iterdir()
+              if p.is_file()}
+
+    # ⛔ THE WHOLE PATH, not the reader alone (review, stage 2): the marker used
+    # to be read by a separate in-place `mode=ro` open of the LIVE file, which
+    # creates `state.db-shm` beside a WAL database whose `-shm` is absent —
+    # calling only the reader left that unobserved.
+    module.on_session_end(session_id="s1")
+
+    after = {p.name: p.read_bytes() for p in db.parent.iterdir()
+             if p.is_file()}
+    assert after.keys() == before.keys(), (
+        "the live store's directory must not gain a sidecar: "
+        f"{sorted(after)} != {sorted(before)}")
+    assert after == before, "and every byte of it must be unchanged"
+
+
+def test_capture_files_once_per_change_and_refiles_after_a_new_turn(
+        tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    posted = _record_posts(module)
+
+    _seed_store()
+    module.on_session_end(session_id="sess-capture", platform="cli")
+    # Both hooks fire for one session in a real teardown; the second must not
+    # spend a round trip to MERGE turns that already exist.
+    module.on_session_finalize(session_id="sess-capture", platform="cli")
+    assert len(posted) == 1, posted
+
+    # A later turn makes the store newer, so the next end DOES file.
+    conn = sqlite3.connect(_hermes_home() / "state.db")
+    try:
+        conn.execute(
+            "INSERT INTO messages (id, session_id, role, content, timestamp) "
+            "VALUES (3, 'sess-capture', 'user', 'and on a tag?', 3.0)")
+        conn.commit()
+    finally:
+        conn.close()
+    module.on_session_end(session_id="sess-capture", platform="cli")
+    assert len(posted) == 2, posted
+    assert posted[1][2]["conversation"][-1] == {
+        "role": "user", "content": "and on a tag?"}
+
+
+def test_capture_is_fail_open_without_a_credential(tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch, key="")
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    _seed_store()
+    posted = _record_posts(module)
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert module.on_session_finalize(session_id="sess-capture") is None
+    assert posted == [], "no credential means capture is INACTIVE, not an error"
+
+
+def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
+    """The `.env` credential is the one the PRODUCT writes.
+
+    ⛔ Not a hand-written name (review, stage 2): this test used to spell
+    `TORTOISE_API_KEY=…` into the fixture `.env`, which made it green against a
+    reader that could never match what `tortoise install hermes --api-key`
+    actually stores (`MCP_TORTOISE_API_KEY`, the name the config's
+    `Authorization: Bearer ${…}` header interpolates). The installer writes the
+    file, so the seam is graded on the installer's own output.
+    """
+    from tortoise import hermes_config
+
+    module = _capture_module(tmp_path, monkeypatch, key="")
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_API_URL", raising=False)
+    installed = hermes_config.install_mcp_entry(api_key="tt_from_env_file")
+    assert installed.ok, installed.refusal
+    env_text = hermes_config.env_path().read_text()
+    assert f"{hermes_config.BEARER_ENV_VAR}=tt_from_env_file" in env_text
+    _seed_store()
+    posted = _record_posts(module)
+    module.on_session_end(session_id="sess-capture")
+    assert len(posted) == 1
+    url, key, _payload = posted[0]
+    assert key == "tt_from_env_file"
+    # A FILE-sourced key resolves its URL from the same file (or the default),
+    # never from the ambient environment — the co-source rule.
+    assert url == "https://api.premiselabs.co"
+
+    # The hand-written generic name works too (a user exporting it into `.env`
+    # by hand is not an installer path, but it is a credential the seam must
+    # honour) — and ENV still wins over the file.
+    hermes_config.env_path().write_text("TORTOISE_API_KEY=tt_handwritten\n")
+    module._FILED.clear()
+    module.on_session_end(session_id="sess-capture")
+    assert posted[-1][1] == "tt_handwritten"
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_env_wins")
+    module._FILED.clear()
+    module.on_session_end(session_id="sess-capture")
+    assert posted[-1][1] == "tt_env_wins"
+
+
+def test_capture_honours_the_organization_switch(tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    _seed_store()
+    calls = []
+
+    def refusing_post(url, key, payload):  # noqa: ARG001
+        calls.append(payload["session_id"])
+        return 409, "HTTP 409"
+
+    module._post_capture = refusing_post
+    # A 409 is the Organization's Agent-sessions switch refusing the file: it
+    # must not raise into the host and must not be retried in-process.
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert calls == ["sess-capture"]
+    assert module._FILED == {}, "a refused file is not remembered as filed"
+
+
+def test_capture_is_fail_open_on_a_missing_store_or_session(
+        tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    posted = _record_posts(module)
+    # No store at all.
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert posted == []
+    # Store present, session unknown; and the finalize hook's documented None.
+    _seed_store()
+    assert module.on_session_end(session_id="sess-absent") is None
+    assert module.on_session_finalize(session_id=None) is None
+    assert posted == []
+
+
+def test_capture_kill_switch_files_nothing(tmp_path, monkeypatch):
+    module = _capture_module(tmp_path, monkeypatch)
+    _seed_store()
+    posted = _record_posts(module)
+    monkeypatch.setenv("TORTOISE_VOLUNTEER_DISABLE", "1")
+    module.on_session_end(session_id="sess-capture")
+    assert posted == []
+
+
+# ── 5. `tortoise record on|off --harness hermes` — the plugin-kind layout ──
+
+
+def test_hermes_is_a_registered_artifact_seam():
+    from tortoise import capture_install, hook_install
+
+    assert capture_install.CAPTURE_SEAM["hermes"] == (
+        "tortoise/hermes-plugin/__init__.py")
+    assert "hermes" in capture_install.RECORD_SEAMS
+    # Not per-machine consent gated: installing the plugin IS the opt-in.
+    assert "hermes" not in capture_install.CONSENT_GATED_SEAMS
+    contract = hook_install.ARTIFACT_CONTRACTS["hermes"]
+    assert contract.install_name == "__init__.py"
+    assert contract.source.name == contract.install_name
+    assert contract.root_relpath == Path(".hermes/plugins/tortoise-volunteer")
+    # The shipped artifact carries a readable generation — the version
+    # contract's whole input.
+    assert hook_install.contract_version_for("hermes") is not None
+
+
+def test_plugin_dir_is_the_one_hermes_config_owns():
+    from tortoise import capture_install, hermes_config
+
+    # Two spellings of "where the plugin lives" is the #4680 drift class; the
+    # capture installer's contract root and the read-hook installer's target
+    # must be the same path.
+    assert capture_install.hermes_plugin_dir(Path.home()) == (
+        hermes_config.plugin_root())
+    assert capture_install.hermes_home(Path.home()) == hermes_config.hermes_home()
+
+
+def test_record_on_installs_the_plugin_and_the_mcp_entry():
+    from tortoise import capture_install, hermes_config
+
+    result = capture_install.install_capture("hermes")
+    assert result.ok, result.error
+    plugin = hermes_config.plugin_root()
+    assert (plugin / "__init__.py").is_file()
+    assert (plugin / "plugin.yaml").is_file()
+    # The tool surface is written with it: capture without tools is a half
+    # install, and `record on` must leave a working harness.
+    config = hermes_config.config_path().read_text()
+    assert "mcp_servers:" in config and "tortoise:" in config
+    # The installed bytes are the shipped bytes — the drift read the rail and
+    # `hooks status` use.
+    assert capture_install.assert_seam_target(
+        "hermes", require_present=True) == ""
+
+    again = capture_install.install_capture("hermes")
+    assert again.ok and again.changed is False, "a re-run must write nothing"
+
+
+def test_record_on_refuses_a_foreign_plugin_directory():
+    from tortoise import capture_install, hermes_config
+
+    plugin = hermes_config.plugin_root()
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text("# somebody else's plugin\n")
+
+    result = capture_install.install_capture("hermes")
+    assert not result.ok
+    assert "does not look like" in result.error
+    assert (plugin / "__init__.py").read_text() == (
+        "# somebody else's plugin\n"), "a foreign file is never replaced"
+
+
+def test_record_off_removes_the_plugin_and_keeps_the_mcp_entry():
+    from tortoise import capture_install, hermes_config
+
+    assert capture_install.install_capture("hermes").ok
+    plugin = hermes_config.plugin_root()
+
+    stopped = capture_install.remove_capture("hermes")
+    assert stopped.ok, stopped.error
+    assert stopped.changed is True
+    assert set(stopped.changed_artifacts) == {"__init__.py", "plugin.yaml"}
+    assert not plugin.exists()
+    # Stopping recording is not disconnecting the tools.
+    assert "tortoise:" in hermes_config.config_path().read_text()
+
+    idempotent = capture_install.remove_capture("hermes")
+    assert idempotent.ok and idempotent.changed is False
+
+
+def test_record_on_dry_run_writes_nothing():
+    from tortoise import capture_install, hermes_config
+
+    result = capture_install.install_capture("hermes", dry_run=True)
+    assert result.ok, result.error
+    assert result.changed is True
+    assert "[dry-run]" in " ".join(result.actions)
+    assert not hermes_config.plugin_root().exists()
+    assert not hermes_config.config_path().exists()

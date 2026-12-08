@@ -7542,6 +7542,7 @@ def _cmd_record(args) -> int:
                 from tortoise.capture_install import (
                     codex_home,
                     cursor_home,
+                    hermes_plugin_dir,
                     pi_home,
                 )
                 resolver, hint = {
@@ -7551,6 +7552,10 @@ def _cmd_record(args) -> int:
                                "HOME is what relocates it"),
                     "pi": (lambda: pi_home(Path.home()),
                            "HOME is what relocates it"),
+                    # #15545 stage 2: the plugin DIRECTORY, not a hook file —
+                    # the Hermes seam has no file the verb could name.
+                    "hermes": (lambda: hermes_plugin_dir(Path.home()),
+                               "set $HERMES_HOME to relocate it"),
                 }[harness]
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
@@ -7573,7 +7578,14 @@ def _cmd_record(args) -> int:
         # injection half (#8110) removes the capture script, sets `changed`, and
         # would have announced an injection that was never there.
         injection_artifacts = {"claude": "session-start.sh",
-                               "cursor": "tortoise-session-start.sh"}
+                               "cursor": "tortoise-session-start.sh",
+                               # #15545: the Hermes seam's ONE plugin module is
+                               # both halves — `register()` arms the recall hook
+                               # and the capture hooks from the same file, so
+                               # removing it takes `pre_llm_call` (the per-turn
+                               # memory injection) with the recorder. Saying only
+                               # "recording stopped" would hide that.
+                               "hermes": "__init__.py"}
         seam_has_injection = (injection_artifacts.get(harness)
                               in result.changed_artifacts)
         print("The MCP connection was not touched."
@@ -19719,13 +19731,13 @@ def main(argv: list[str] | None = None) -> int:
         help="on = install the recorder for this harness; off = remove it")
     rec.add_argument(
         "--harness", required=True,
-        choices=["claude", "codex", "cursor", "pi"],
+        choices=["claude", "codex", "cursor", "pi", "hermes"],
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
         help="Project directory the Claude Code recorder installs into "
              "(default: cwd). Ignored by the HOME-scoped harnesses, which "
-             "resolve $CODEX_HOME / ~/.cursor / ~/.pi")
+             "resolve $CODEX_HOME / ~/.cursor / ~/.pi / $HERMES_HOME")
     rec.add_argument(
         "--dry-run", action="store_true",
         help="Print what would change without touching anything")

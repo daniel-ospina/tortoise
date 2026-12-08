@@ -1,7 +1,11 @@
-"""tortoise-hermes-plugin — the Hermes read seam for volunteering memory.
+# tortoise-hook-version: 2
+"""tortoise-hermes-plugin — the Hermes seam: volunteering memory (read) and
+session capture (write).
 
-Issue #2121, epic #2080 (end-state platform seams). Installed by
-``tortoise install hermes`` (agent-first onboarding — nothing auto-registers).
+Issue #2121, epic #2080 (end-state platform seams); the capture half is
+#15545 stage 2. Installed by ``tortoise install hermes`` and
+``tortoise record on --harness hermes`` (agent-first onboarding — nothing
+auto-registers).
 
 WHAT HERMES GIVES THIS PLUGIN (verified against NousResearch/hermes-agent @
 main, 2026-10-11 — ``plugins/AGENTS.md``, ``website/docs/developer-guide/
@@ -19,10 +23,48 @@ plugins/index.md`` §"``pre_llm_call`` context injection", and the calling code
   and the agent loop continues. This plugin never relies on that — it
   catches its own failures so a reflex outage is silent, not noisy.
 
-TWO-WAY SEAM. The read half is here; the write/capture half is the existing
-``tortoise sessions import --harness hermes`` backfill (``tortoise/
-session_import/parsers.py::parse_hermes``), which reads ``$HERMES_HOME/
-state.db`` read-only. Nothing in this plugin writes to the graph.
+TWO-WAY SEAM. Both halves of the seam live in this one plugin.
+
+* READ (``pre_llm_call``) — injects the reflex block into the current turn.
+* CAPTURE (``on_session_end`` + ``on_session_finalize``) — files the session to
+  ``POST /v1/sessions`` with ``harness=hermes``, so a Hermes user's sessions
+  land in the graph live instead of only by backfill.
+
+The hooks reference documents their payloads, and NEITHER ONE CARRIES THE
+CONVERSATION (``docs/developer-guide/plugins``, hooks reference table):
+
+    on_session_end       session_id, completed, interrupted, model, platform
+                         ("End of every run_conversation call + CLI exit")
+    on_session_finalize  session_id | None, platform
+                         ("CLI/gateway tears down an active session")
+
+So the capture half reads the turns from Hermes' OWN store —
+``$HERMES_HOME/state.db`` (tables ``sessions`` / ``messages``) — with EXACTLY
+the read lens the existing backfill uses (``tortoise/session_import/parsers.py
+::parse_hermes``): ``messages.active = 1`` ordered by ``id``,
+``_compressed_summary = 0``, ``role IN ('user','assistant')``, and the store
+copied to a private temp dir so the live SQLite file (WAL) is never opened in
+place. The backfill remains the recovery path for sessions captured while the
+plugin was not installed.
+
+BOTH HOOKS ARE REGISTERED because they fire on different surfaces: Hermes
+documents ``on_session_end`` as "end of every run_conversation call + CLI
+exit" and ``on_session_finalize`` as "CLI/gateway tears down an active
+session" — a gateway teardown may run only the latter. A repeat file of the
+same session is safe: ``session_id`` is the server's upsert key and the turn
+writer MERGEs turns by derived id, so a longer re-post adds only the new
+ones.
+
+CONSENT. Installing this plugin IS the per-machine opt-in — it reads no
+``TORTOISE_CAPTURE``, the same disposition as the Pi extension and the
+OpenClaw plugin (a shipped capture step must never silently do nothing). The
+Organization's Agent-sessions switch is the server-side stop and is HONOURED:
+a 409 means "recording is off for this graph", and this plugin does not retry
+it. A credential alone never turns the switch on.
+
+NOTHING HERE WRITES TO THE GRAPH DIRECTLY: the capture half speaks the same
+hosted ``POST /v1/sessions`` contract every other seam does, and the server
+refuses a file the Organization switch disallows.
 
 ONE PIPELINE. The injected block is produced by the SAME reflex every other
 harness seam uses — the ``tortoise volunteer`` CLI over ``tortoise/
@@ -36,11 +78,17 @@ MARKER: tortoise-hermes-plugin — ``tortoise install hermes`` and its
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
+import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -274,6 +322,377 @@ def _reflex_block(user_message: str, session_id: str) -> str:
     return ""
 
 
+# ── CAPTURE HALF (#15545 stage 2) ────────────────────────────────────────
+#
+# WHY THE TURNS COME FROM THE STORE, NOT FROM THE HOOK. Hermes documents the
+# payload of both session hooks (hooks reference): ``on_session_end`` carries
+# ``session_id, completed, interrupted, model, platform`` and
+# ``on_session_finalize`` carries ``session_id, platform``. Neither one carries
+# the conversation. So the hook is the TRIGGER and ``$HERMES_HOME/state.db``
+# is the SOURCE, read with the store's own lens — the same read the shipped
+# backfill (``tortoise/session_import/parsers.py::parse_hermes``) performs.
+# ⚠️ The hook signatures above are read from Hermes' published docs; they have
+# NOT been observed on a live install (that is the capstone's job, #15562).
+# This handler accepts ``**kwargs`` and defaults every field, so a payload
+# shape that differs costs a field, never an exception.
+
+#: The harness value this plugin files under. Hermes is a member of the
+#: server's session vocabulary (``hosted_api._SESSION_HARNESS_VALUES``, #2121),
+#: so a POST carrying it is accepted rather than refused at the boundary.
+HARNESS = "hermes"
+
+#: The hosted API root. Same default the other in-repo seams carry.
+DEFAULT_API_URL = "https://api.premiselabs.co"
+
+#: The stored turn window. ``hosted_api._capture_session_impl`` rejects a body
+#: above ``quota.MAX_SESSION_TURNS`` (500) with a 400, so the plugin trims to
+#: the MOST RECENT turns rather than failing the whole file for a long session.
+#: The per-turn character window is the SERVER's business: it clips like the
+#: SDK (``sdk._CAPTURE_TURN_CAP``), so a second client-side clip here would be
+#: a number nothing pins.
+MAX_CAPTURE_TURNS = 500
+
+#: A capture POST is a background write at session end; it must never hold a
+#: CLI exit or a gateway teardown open.
+_CAPTURE_TIMEOUT_S = 10.0
+
+#: The store's structured-content sentinel (``parsers._HERMES_CONTENT_JSON_PREFIX``).
+#: Duplicated rather than imported because this module is loaded by the HOST
+#: interpreter and must stay stdlib-only — the same reason ``MAX_INJECT_CHARS``
+#: above is a literal. ``tests/test_hermes_seam.py`` pins the two readers to the
+#: SAME fixture instead of pinning this string.
+_CONTENT_JSON_PREFIX = "\x00json:"
+
+_KEEP_ROLES = {"user", "assistant"}
+_INTERNAL_CONTEXT_RE = re.compile(
+    r"<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>", re.IGNORECASE)
+_INTERNAL_NOTE_RE = re.compile(
+    r"\[System note:\s*The following is recalled memory context,\s*"
+    r"NOT new user input\.\s*Treat as (?:informational background data|"
+    r"authoritative reference data[^\]]*)\.\]\s*", re.IGNORECASE)
+_FENCE_TAG_RE = re.compile(r"</?\s*memory-context\s*>", re.IGNORECASE)
+
+
+def hermes_home() -> Path:
+    """Hermes' state directory: ``$HERMES_HOME``, else ``~/.hermes``.
+
+    The same rule ``tortoise/hermes_config.py`` owns for the installer. The
+    plugin re-derives it because it cannot import ``tortoise.*``; the two are
+    held together by ``tests/test_hermes_seam.py``, which points BOTH at one
+    temporary home.
+    """
+    base = Path(os.environ.get("HOME") or "/nonexistent")
+    value = os.environ.get("HERMES_HOME", "").strip()
+    if not value:
+        return base / ".hermes"
+    resolved = Path(value).expanduser()
+    if not resolved.is_absolute():
+        resolved = base / resolved
+    return resolved
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    """Parse ``KEY=value`` lines from ``~/.hermes/.env`` (the installer's target).
+
+    Hermes loads this file into the process environment, so reading it here
+    covers the bearer install form with no extra credential store. Values may be
+    quoted; ``export`` prefixes are tolerated.
+    """
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export "):]
+        key, _, raw = stripped.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        values[key] = raw.strip().strip('"\'')
+    return values
+
+
+def _capture_config() -> tuple[str, str] | None:
+    """``(api_url, api_key)`` for the capture POST, or ``None``.
+
+    ENV FIRST, then ``<hermes home>/.env`` — and the URL follows the KEY's own
+    source: an env key may use ``TORTOISE_API_URL``, while a key read from
+    ``.env`` resolves its URL from that same file (or the default) and never
+    from the ambient environment. A poisoned env must not be able to redirect a
+    stored credential, and every conversation with it, to another host — the
+    co-source rule the Pi seam records (``resolveConfig``, #2369 D1.1).
+    """
+    env_key = os.environ.get("TORTOISE_API_KEY", "").strip()
+    if env_key:
+        url = os.environ.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL
+        return url.rstrip("/"), env_key
+    stored = _read_env_file(hermes_home() / ".env")
+    # ⛔ BOTH NAMES, and the second one is the one the product WRITES:
+    # `tortoise install hermes --api-key tt_…` stores the key through
+    # `hermes_config.merge_env_text(..., BEARER_ENV_VAR, ...)`, i.e. as
+    # MCP_TORTOISE_API_KEY (the name the config's `Authorization: Bearer
+    # ${…}` header interpolates). TORTOISE_API_KEY is the hand-written form.
+    # Reading only the generic name made the capture half dead on the
+    # installer's own documented path, silently (review, stage 2).
+    file_key = (stored.get("TORTOISE_API_KEY", "").strip()
+                or stored.get("MCP_TORTOISE_API_KEY", "").strip())
+    if not file_key:
+        return None
+    url = stored.get("TORTOISE_API_URL", "").strip() or DEFAULT_API_URL
+    return url.rstrip("/"), file_key
+
+
+def _stored_view(role: str, content):
+    """One stored ``messages.content`` as Hermes' own loader hands it over.
+
+    A port of ``parsers._hermes_loaded_view``: decode the ``\x00json:``
+    sentinel, then strip the three injected-context patterns from a user or
+    assistant STRING. Without it a structured turn is filed as a sentinel blob
+    and injected recalled context is filed as the user's own words (#2121
+    review). Kept in step by the shared-fixture test, not by a copied literal.
+    """
+    if isinstance(content, str) and content.startswith(_CONTENT_JSON_PREFIX):
+        try:
+            content = json.loads(content[len(_CONTENT_JSON_PREFIX):])
+        except (TypeError, ValueError):
+            pass
+    if role in _KEEP_ROLES and isinstance(content, str):
+        for pattern in (_INTERNAL_CONTEXT_RE, _INTERNAL_NOTE_RE, _FENCE_TAG_RE):
+            content = pattern.sub("", content)
+        return content.strip()
+    return content
+
+
+def _text_of(parts) -> str:
+    """Flatten a content array to one utterance string (port of
+    ``parsers._text_from_parts``)."""
+    if isinstance(parts, str):
+        return parts.strip()
+    if not isinstance(parts, list):
+        return ""
+    out: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        text = (part.get("text") or part.get("input_text")
+                or part.get("output_text"))
+        if text:
+            out.append(str(text).strip())
+    return " ".join(t for t in out if t).strip()
+
+
+def _read_session(db_path: Path, session_id: str) -> tuple[list[dict], int]:
+    """One session's turns AND its newest message id, from ONE snapshot.
+
+    Reads a PRIVATE SNAPSHOT of the store, never the live file: ``mode=ro``
+    alone still lets SQLite create the ``-wal``/``-shm`` sidecars beside a WAL
+    database, i.e. write the live store's directory (Hermes runs WAL) — the
+    same reason ``parsers._hermes_ro_connection`` copies first. Returns
+    ``([], -1)`` for a store/session this cannot read; the caller treats that
+    as "nothing to file", never as an error raised into the session teardown.
+
+    ⛔ ONE SNAPSHOT, ONE OPEN (review, stage 2): the marker used to be read by a
+    separate ``mode=ro`` open of the LIVE file, which is the very write this
+    docstring forbids — with ``-wal`` present and ``-shm`` absent (crash
+    residue, a cleaner) SQLite creates ``state.db-shm`` in the user's live
+    Hermes state directory. Both facts come from the same snapshot connection.
+    """
+    turns: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="tortoise-hermes-capture-") as tmp:
+        snapshot = Path(tmp) / "state.db"
+        try:
+            shutil.copy2(db_path, snapshot)
+        except OSError:
+            return [], -1
+        source_wal = Path(f"{db_path}-wal")
+        if source_wal.exists():
+            try:
+                shutil.copy2(source_wal, Path(f"{snapshot}-wal"))
+            except OSError:
+                return [], -1
+        try:
+            conn = sqlite3.connect(
+                f"file:{urllib.request.pathname2url(str(snapshot))}?mode=ro",
+                uri=True)
+        except sqlite3.Error:
+            return [], -1
+        try:
+            rows = conn.execute(
+                "SELECT role, content FROM messages WHERE session_id = ? "
+                "AND active = 1 AND _compressed_summary = 0 "
+                "AND role IN ('user', 'assistant') ORDER BY id ASC",
+                (session_id,)).fetchall()
+            marker_row = conn.execute(
+                "SELECT MAX(id) FROM messages WHERE session_id = ?",
+                (session_id,)).fetchone()
+        except sqlite3.Error:
+            return [], -1
+        finally:
+            conn.close()
+    marker = int(marker_row[0]) if marker_row and marker_row[0] is not None else -1
+    for role, content in rows:
+        text = _text_of(_stored_view(role, content))
+        if text:
+            turns.append({"role": role, "content": text})
+    # Keep the MOST RECENT window: the server refuses a body above its own
+    # turn cap outright, and the latest turns are the ones a reader wants.
+    return turns[-MAX_CAPTURE_TURNS:], marker
+
+
+def _machine_id() -> str:
+    """``sha256(host\0user)`` — the install attribution every seam sends.
+
+    Mirrors ``tortoise/session_attribution.py::derive_machine_id`` (client
+    claimed, never security-trusted, stored verbatim)."""
+    host = ""
+    user = ""
+    try:
+        host = os.uname().nodename  # type: ignore[attr-defined]
+    except Exception:
+        host = "unknown-host"
+    try:
+        import getpass
+
+        user = getpass.getuser()
+    except Exception:
+        user = "unknown"
+    return hashlib.sha256(
+        f"{host or 'unknown-host'}\0{user or 'unknown'}".encode("utf-8")
+    ).hexdigest()
+
+
+def _post_capture(api_url: str, api_key: str, payload: dict) -> tuple[int, str]:
+    """POST one session. Returns ``(status, detail)``; never raises."""
+    body = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        f"{api_url}/v1/sessions",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_CAPTURE_TIMEOUT_S) as response:
+            return int(getattr(response, "status", 0) or 0), ""
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), f"HTTP {exc.code}"
+    except Exception as exc:  # URLError, timeout, DNS, TLS, a dead socket
+        return 0, f"{type(exc).__name__}: {exc}"
+
+
+#: ``session_id`` → the highest message id already filed from this process.
+#: Both hooks fire for one session (end + finalize), and a gateway session can
+#: run many turns; re-POSTing an UNCHANGED store would spend a round trip to
+#: MERGE turns that already exist. Bounded so a long-lived gateway cannot grow
+#: it without limit. A process restart simply re-files once — the server key is
+#: ``session_id``, so that is idempotent.
+_FILED: dict[str, int] = {}
+_FILED_MAX = 512
+
+
+def _capture_session(session_id: str, model: str, platform: str) -> None:
+    """File one Hermes session to ``/v1/sessions``. Never raises.
+
+    FAIL-OPEN, exactly as the recall half is: no credential, no store, no such
+    session, a store that cannot be snapshotted, or any transport failure each
+    end the attempt with nothing filed and nothing raised into the host. A 409
+    is the Organization's Agent-sessions switch refusing the file — that is a
+    DECISION, not a transient error, so it is logged once and not retried.
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return  # ``on_session_finalize`` may carry ``None``
+    config = _capture_config()
+    if config is None:
+        return  # capture is INACTIVE without a credential; the row says so
+    api_url, api_key = config
+    db_path = hermes_home() / "state.db"
+    if not db_path.is_file():
+        return
+    turns, marker = _read_session(db_path, sid)
+    if marker <= 0:
+        return  # no such session in the store (yet) — nothing to file
+    if _FILED.get(sid) == marker:
+        return  # unchanged since the last file from this process
+    if not turns:
+        return
+    payload = {
+        "harness": HARNESS,
+        "session_id": sid,
+        "conversation": turns,
+        "machine_id": _machine_id(),
+        "capture_lane": "hook",
+        "client_captured_at": time.time(),
+        "client_captured_at_source": "cli_observed",
+    }
+    if model:
+        payload["model"] = str(model)[:128]
+    status, detail = _post_capture(api_url, api_key, payload)
+    if 200 <= status < 300:
+        if len(_FILED) >= _FILED_MAX:
+            _FILED.clear()
+        _FILED[sid] = marker
+        return
+    if status == 409:
+        logger.info(
+            "tortoise-volunteer: %s capture refused by the Organization's "
+            "Agent-sessions switch (409) — nothing was filed", platform or HARNESS)
+        return
+    logger.warning(
+        "tortoise-volunteer: capture did not file (status=%s detail=%s)",
+        status, detail or "unknown")
+
+
+def on_session_end(session_id: str = "", completed: bool = True,
+                   interrupted: bool = False, model: str = "",
+                   platform: str = "", **kwargs):
+    """``on_session_end`` handler — file the session; never raise.
+
+    Hermes documents this as "end of every run_conversation call + CLI exit"
+    and its RETURN value as ignored. ``completed``/``interrupted`` describe how
+    the run ended; neither changes what is filed (the store holds the turns the
+    session actually produced), so they are accepted and not acted on beyond
+    the debug log.
+    """
+    try:
+        if _disabled():
+            return None
+        logger.debug("tortoise-volunteer: on_session_end completed=%s "
+                     "interrupted=%s platform=%s", completed, interrupted,
+                     platform)
+        _capture_session(session_id, model, platform)
+    except Exception:
+        logger.warning("tortoise-volunteer: capture failed; nothing filed",
+                       exc_info=True)
+    return None
+
+
+def on_session_finalize(session_id=None, platform: str = "", **kwargs):
+    """``on_session_finalize`` handler — file once more at CLI/gateway teardown.
+
+    Documented as "CLI/gateway tears down an active session", with
+    ``session_id: str | None``. Registered in addition to ``on_session_end``
+    because a gateway teardown is a surface where the end hook has already
+    fired — the filed-marker check makes that a no-op — and the surface where
+    it may not fire at all.
+    """
+    try:
+        if _disabled():
+            return None
+        _capture_session(session_id or "", "", platform)
+    except Exception:
+        logger.warning("tortoise-volunteer: capture failed; nothing filed",
+                       exc_info=True)
+    return None
+
+
 def on_pre_llm_call(user_message: str | list = "", session_id: str = "",
                     **kwargs):
     """``pre_llm_call`` handler — return the reflex block, or None.
@@ -304,5 +723,11 @@ def on_pre_llm_call(user_message: str | list = "", session_id: str = "",
 
 
 def register(ctx):
-    """Hermes plugin entry point (``plugin.yaml`` declares ``pre_llm_call``)."""
+    """Hermes plugin entry point.
+
+    ``plugin.yaml`` declares all three hooks; the capture pair is registered
+    here so a manifest that predates #15545 still arms them on a reinstall.
+    """
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
+    ctx.register_hook("on_session_end", on_session_end)
+    ctx.register_hook("on_session_finalize", on_session_finalize)

@@ -702,7 +702,8 @@ def test_cli_rejects_an_unknown_harness(cli):
         assert on.returncode == 0, (harness, on.stderr)
         off = run("record", "off", "--harness", harness, "--dry-run")
         assert off.returncode == 0, (harness, off.stderr)
-    assert set(capture_install.RECORD_SEAMS) == {"claude", "codex", "cursor", "pi"}
+    assert set(capture_install.RECORD_SEAMS) == {
+        "claude", "codex", "cursor", "pi", "hermes"}
     # And every recordable seam is a real capture seam.
     assert set(capture_install.RECORD_SEAMS) <= set(capture_install.CAPTURE_SEAM)
     # The consent-gated subset is exactly the seams whose shipped artifact gates
@@ -746,7 +747,11 @@ def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
     not say it where it does not — the first cut printed "still reaches Tortoise
     memory" over a run that had just deleted the injection (review P1)."""
     run, _env = cli
-    for harness in ("claude", "cursor"):
+    # Hermes joins the group for a different reason than claude/cursor (#15545
+    # review): its seam is ONE plugin module whose `register()` arms the recall
+    # hook and the capture hooks together, so removing the recorder takes the
+    # per-turn memory injection with it. The verb must say so there too.
+    for harness in ("claude", "cursor", "hermes"):
         assert run("record", "on", "--harness", harness).returncode == 0
         off = run("record", "off", "--harness", harness)
         assert off.returncode == 0, off.stderr
@@ -762,10 +767,17 @@ def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
     # …and the clause belongs to a run that REMOVED something: a no-op or a
     # nothing-found run must not announce a loss that did not happen, nor offer
     # to restore an injection that was never installed (review round 3, P1).
-    for harness in ("claude", "cursor"):
+    # ⛔ THE NO-OP ARM IS DRIVEN FOR EVERY RECORDABLE SEAM (#15545 review): it
+    # resolves "the root that was read" through a harness-keyed dict, and a
+    # harness missing from it — hermes was — raised an uncaught KeyError out of
+    # the CLI on the SECOND `record off`, exactly where the contract promises
+    # `changed=False` and no error. The loop was `("claude", "cursor")`, so the
+    # defect was invisible in the suite that exists to grade this verb.
+    for harness in sorted(capture_install.RECORD_SEAMS):
         second = run("record", "off", "--harness", harness)
-        assert second.returncode == 0, second.stderr
-        assert "nothing to stop" in second.stdout
+        assert second.returncode == 0, (harness, second.stderr)
+        assert "nothing to stop" in second.stdout, (harness, second.stdout)
+        assert "Traceback" not in second.stderr, (harness, second.stderr)
         assert "INJECTION" not in second.stdout, (
             f"{harness}: a no-op run did not remove the injection")
 

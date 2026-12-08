@@ -193,6 +193,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tortoise import hook_install
+from tortoise import hermes_config
 
 #: Where the shipped artifacts live, resolved from this package (so a
 #: site-packages/wheel install resolves them — they are declared in
@@ -213,6 +214,14 @@ OPENCLAW_ENTRY_NAME = hook_install.OPENCLAW_ENTRY_NAME
 #: development gate, not part of the seam.
 OPENCLAW_TEST_NAME = "index.test.mjs"
 
+#: The Hermes plugin's entry module + manifest, DERIVED from the same artifact
+#: contract that registers the seam's install root (#15545 stage 2). The
+#: installer writes BOTH files; the contract grades the entry.
+HERMES_PLUGIN_DIRNAME = hook_install.HERMES_PLUGIN_DIRNAME
+HERMES_ENTRY_NAME = hook_install.HERMES_ENTRY_NAME
+#: The manifest Hermes reads to discover the plugin (``plugin.yaml``).
+HERMES_MANIFEST_NAME = "plugin.yaml"
+
 #: OpenClaw's config document, beside the state directory.
 OPENCLAW_CONFIG_NAME = "openclaw.json"
 
@@ -229,6 +238,12 @@ CAPTURE_SEAM: dict[str, str] = {
     # `tortoise install --harness openclaw` puts under
     # ``~/.openclaw/extensions/tortoise/``.
     "openclaw": f"tortoise/openclaw-plugin/{OPENCLAW_ENTRY_NAME}",
+    # #15545 stage 2: Hermes' seam is a native Python plugin DIRECTORY, so this
+    # is the plugin's ENTRY module — the file Hermes imports and therefore the
+    # file the version contract grades. Derived from ``hook_install``'s artifact
+    # contract so the detector and the installer cannot name different files
+    # (#4680), exactly as the OpenClaw entry above is.
+    "hermes": f"tortoise/hermes-plugin/{HERMES_ENTRY_NAME}",
 }
 
 #: The per-hook budget #3754 established and #3801 identified as the
@@ -1624,6 +1639,14 @@ def _install_guard(harness: str, home: Path) -> tuple[Path, str]:
         # directory the installer guards is its parent's parent (#2120).
         # ENTRY leaf only — see the KNOWN LIMITATION above (#10332).
         return (openclaw_home(home).parents[1], "OpenClaw state dir")
+    if harness == "hermes":
+        # The plugin directory is ``<hermes home>/plugins/tortoise-volunteer``,
+        # so the STATE directory both install targets hang off is the guard
+        # root. Guarding it rather than ``$HOME`` keeps the refusal exactly as
+        # broad as the seam: a plugin dir symlinked out of ``$HERMES_HOME`` is
+        # refused, and so is a link to a repo copy under ``$HOME`` — writing
+        # through it would edit the checkout (#15545).
+        return (hermes_home(home), "Hermes state dir")
     # ⛔ A bare FILESYSTEM ANCHOR is not an install home. `artifact_home` returns it
     # whenever the contract's relpath is ABSOLUTE — the only base that inverts an
     # absolute relpath — and guarding at `/` DISABLES this guard's own containment test:
@@ -3530,6 +3553,202 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
+def hermes_home(home: Path) -> Path:
+    """Hermes' state directory: ``$HERMES_HOME``, else ``<home>/.hermes``.
+
+    DELEGATED to ``tortoise/hermes_config.py``, which owns this rule for the
+    read-hook installer, the ``.env`` and the plugin root alike (#15545). The
+    capture installer must not carry a second spelling of it — an install that
+    resolved a different directory than the config write would put the plugin
+    where Hermes never looks and report success (the #2120 lesson, applied to
+    Hermes).
+    """
+    return hermes_config.hermes_home(home)
+
+
+def hermes_plugin_dir(home: Path) -> Path:
+    """``<hermes home>/plugins/tortoise-volunteer`` — the seam's install root.
+
+    Resolved through ``hook_install``'s artifact contract (the same one the
+    version detector and ``hooks status`` read), and pinned equal to
+    ``hermes_config.plugin_root`` — the declaration the read-hook installer
+    writes to. Two spellings of "where the plugin lives" is the drift class
+    #4680 exists to remove, so the equality is a test, not a comment.
+    """
+    root = hook_install.artifact_root("hermes", Path(home))
+    if root is None:  # pragma: no cover - "hermes" is a registered contract
+        raise RuntimeError(
+            "'hermes' is missing from hook_install.ARTIFACT_CONTRACTS")
+    return root
+
+
+def _hermes_plugin_payloads(src_dir: Path) -> dict[str, bytes]:
+    """Every shipped plugin file: ``plugin.yaml`` + ``__init__.py``.
+
+    DERIVED from the package directory (the OpenClaw rule) so a file added to
+    the plugin is not silently missing from every install, with the one
+    exclusion that is not source: ``__pycache__`` byte-code written by a
+    previous import of the shipped copy.
+    """
+    payloads: dict[str, bytes] = {}
+    for path in sorted(src_dir.iterdir()):
+        if not path.is_file() or path.suffix == ".pyc":
+            continue
+        payloads[path.name] = path.read_bytes()
+    return payloads
+
+
+def _install_hermes(home: Path, *, dry_run: bool) -> InstallResult:
+    """Install/upgrade the Hermes plugin seam (#15545 stage 2).
+
+    A PLUGIN-KIND layout, the same abstraction ``_install_pi`` and
+    ``_install_openclaw`` use: a directory of shipped artifacts rather than a
+    script plus a registration file, so there is no ``HarnessLayout`` and the
+    install root comes from the artifact contract (the no-fake-layout ruling on
+    ``hook_install.get_layout_optional``).
+
+    Two halves, both owned elsewhere:
+
+    * the plugin DIRECTORY, copied to ``<hermes home>/plugins/
+      tortoise-volunteer/`` — Hermes' global discovery path, which loads with
+      no further opt-in; and
+    * the ``mcp_servers.tortoise`` entry, DELEGATED to
+      ``hermes_config.install_mcp_entry`` — the module stage 1 built for it.
+      Re-implementing the merge here would be the second implementation of
+      "is this entry ours?" that ``hermes_config``'s docstring forbids.
+
+    Capture only needs the plugin; the MCP entry is written with it so
+    ``tortoise record on --harness hermes`` leaves a working install rather
+    than a half one (tools without capture, or capture without tools).
+    """
+    harness = "hermes"
+    plugin_dir = hermes_plugin_dir(home)
+    src_dir = PACKAGE_DIR / "hermes-plugin"
+    if not src_dir.is_dir():
+        return InstallResult(harness, error=(
+            f"shipped capture plugin not found at {src_dir} — this install is "
+            "incomplete (broken package?). Reinstall tortoise."))
+    payloads = _hermes_plugin_payloads(src_dir)
+    if HERMES_ENTRY_NAME not in payloads:
+        return InstallResult(harness, error=(
+            f"shipped capture plugin at {src_dir} has no {HERMES_ENTRY_NAME} — "
+            "this install is incomplete (broken package?). Reinstall tortoise."))
+
+    entry_dst = plugin_dir / HERMES_ENTRY_NAME
+    guard_root, guard_label = _install_guard(harness, home)
+    for target in (plugin_dir, entry_dst):
+        escape = _symlink_escape(guard_root, target, label=guard_label)
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+    non_regular = _refuse_non_regular(entry_dst)
+    if non_regular:
+        return InstallResult(harness, error=non_regular)
+    foreign = _foreign_install_refusal(entry_dst, payloads[HERMES_ENTRY_NAME])
+    if foreign:
+        return InstallResult(harness, error=foreign)
+    if plugin_dir.exists() and not plugin_dir.is_dir():
+        return InstallResult(harness, error=(
+            f"Refusing: {plugin_dir} exists but is not a directory — move it "
+            "aside and re-run"))
+    # A directory at OUR path with no entry module is not provably ours — the
+    # same ownership rule `tortoise install hermes` applies (the marker lives in
+    # `__init__.py`), so a stray `tortoise-volunteer/` is never adopted by
+    # dropping files into it.
+    if plugin_dir.is_dir() and not entry_dst.exists():
+        return InstallResult(harness, error=(
+            f"Refusing: {plugin_dir} already exists and carries no "
+            f"{HERMES_ENTRY_NAME} — it is not provably the Tortoise plugin. "
+            "Move it aside and re-run"))
+
+    unwritable = _preflight_probe([plugin_dir])
+    if not unwritable and not dry_run:
+        unwritable = _preflight_writable([plugin_dir])
+    if unwritable:
+        return InstallResult(harness, error=f"Refusing: {unwritable}")
+
+    actions: list[str] = []
+    changed = False
+    for name in sorted(payloads):
+        dst = plugin_dir / name
+        payload = payloads[name]
+        if _is_regular_unchanged(dst, payload):
+            continue
+        if dst.exists() and dst.is_file() and not dst.is_symlink():
+            # A differing copy that passed the guard is a stale or locally
+            # edited Tortoise file — preserve it before the shipped bytes
+            # replace it (mirrors `_install_pi`/`_install_openclaw`).
+            backup = _backup_path(dst)
+            if dry_run:
+                actions.append(f"[dry-run] would back up {dst} → {backup}")
+            else:
+                _atomic_bytes(backup, dst.read_bytes(), 0o600)
+                actions.append(f"backed up {dst} → {backup}")
+        if dry_run:
+            actions.append(f"[dry-run] would install {dst}")
+        else:
+            _atomic_bytes(dst, payload, 0o644)
+            actions.append(f"installed {dst}")
+        changed = True
+
+    # The tool surface, through the module that owns the merge. A refusal here
+    # is reported as the install's error rather than swallowed: the plugin
+    # without the entry is a seam that files sessions but gives the agent no
+    # tools, and the user must know which half is missing.
+    entry = hermes_config.install_mcp_entry(home=home, dry_run=dry_run)
+    actions.extend(entry.actions)
+    changed = changed or entry.changed
+    if not entry.ok:
+        return InstallResult(harness, changed=changed, actions=tuple(actions),
+                             error=f"Refusing: {entry.refusal}")
+
+    return InstallResult(harness, changed=changed, actions=tuple(actions))
+
+
+def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
+    """Stop capture for Hermes by removing OUR plugin directory files.
+
+    The ``mcp_servers.tortoise`` entry is NOT removed: stopping capture is not
+    disconnecting Tortoise, and the copied sentence the product shows promises
+    exactly that. Disconnecting is ``tortoise install hermes --uninstall``,
+    which owns the entry.
+    """
+    harness = "hermes"
+    plugin_dir = hermes_plugin_dir(home)
+    guard_root, guard_label = _install_guard(harness, home)
+    actions: list[str] = []
+    changed = False
+    shipped = _hermes_plugin_payloads(PACKAGE_DIR / "hermes-plugin")
+    try:
+        escape = _symlink_escape(guard_root, plugin_dir, label=guard_label)
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+        removed: list[str] = []
+        for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
+            dst = plugin_dir / name
+            did = _remove_artifact(dst, shipped.get(name), dry_run=dry_run,
+                                  actions=actions)
+            changed = did or changed
+            if did and not dry_run:
+                removed.append(name)
+        # The directory is ours to leave behind, but an EMPTY one is litter; a
+        # non-empty one may hold a local file we did not write, so it stays.
+        if plugin_dir.is_dir() and not dry_run:
+            try:
+                plugin_dir.rmdir()
+                actions.append(f"removed the empty plugin directory {plugin_dir}")
+                changed = True
+            except OSError:
+                actions.append(
+                    f"left {plugin_dir} in place — it still holds files this "
+                    "verb did not write")
+    except MemoryError:
+        raise
+    except Exception as e:
+        return _remove_failed(harness, e, actions=tuple(actions))
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         changed_artifacts=tuple(removed))
+
+
 def _install_failed(harness: str, e: Exception) -> InstallResult:
     """The populated failure result for ANY failure inside the install.
 
@@ -3641,6 +3860,18 @@ def install_capture(
             raise  # resource exhaustion is not a refusal; the handler allocates
         except Exception as e:
             return _install_failed(harness, e)
+    elif harness == "hermes":
+        # #15545 stage 2: the same plugin-kind shape as OpenClaw — a shipped
+        # directory of files plus a config entry owned by another module — so it
+        # has its own installer rather than a layout.
+        try:
+            result = _install_hermes(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
+        except MemoryError:
+            raise  # resource exhaustion is not a refusal; the handler allocates
+        except Exception as e:
+            return _install_failed(harness, e)
     else:
         try:
             # ⛔ UNCONDITIONAL, because on an un-creditable `PI_CODING_AGENT_DIR`
@@ -3731,7 +3962,8 @@ def install_capture(
 #: it instead of editing the plugin.  ``codexDesktop`` is not a harness: it is a
 #: wizard LEAF that installs the ``codex`` recorder, so it stops with
 #: ``--harness codex`` and the CLI does not grow a second name for one seam.
-RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi"})
+RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi",
+                                         "hermes"})
 
 #: Seams whose capture is gated on the per-machine consent opt-in IN ADDITION
 #: to the recorder being installed (`tortoise/capture_consent.py`).  ``pi`` and
@@ -4126,6 +4358,10 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
             return _remove_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run)
+        if harness == "hermes":
+            return _remove_hermes(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
         layout = hook_install.get_layout(harness)
         if harness == "claude":
             resolved_root = Path(root)
@@ -4154,6 +4390,9 @@ __all__ = [
     "CURSOR_SCRIPT_NAME",
     "CURSOR_SESSION_START_EVENT",
     "CURSOR_SESSION_START_SCRIPT_NAME",
+    "HERMES_ENTRY_NAME",
+    "HERMES_MANIFEST_NAME",
+    "HERMES_PLUGIN_DIRNAME",
     "OPENCLAW_CONFIG_NAME",
     "OPENCLAW_ENTRY_NAME",
     "OPENCLAW_PLUGIN_DIRNAME",
@@ -4168,6 +4407,8 @@ __all__ = [
     "merge_codex_capture_hooks",
     "merge_cursor_capture_hooks",
     "openclaw_home",
+    "hermes_home",
+    "hermes_plugin_dir",
     "pi_home",
     "remove_capture",
     "startup_seam_report",
