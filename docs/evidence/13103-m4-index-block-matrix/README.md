@@ -301,12 +301,18 @@ and 12 on two of this lane's runs, because the poll period decides how many fit 
 is quoted as a variable on purpose; only the failure half (`lost 1`) is fixed.
 
 ⚠️ **The clean arm that shows the gate is not permanently red is a SEPARATE run of the same patched
-driver, and the difference is only WHERE the single intended loss landed.** In that run the first
-probe attempt happened during the arm's **pre-cycle idle baseline**, so the loss was consumed there
-and the arm's own loop ran **unmodified**: `0.316 s` restore / `254.7 ms` block, exit 0. So — one
-lane, one patched driver, **two runs**: the refusal run loses its sample inside the arm and refuses
-(above), the clean run loses it before the arm starts and completes. §9 records the measurement
-spread that clean arm implies for the committed `319.0 ms`.
+driver, and the difference is WHEN the patch armed — not where some first attempt happened to
+land.** The pre-cycle `idle_baseline()` runs for every arm *before* the arm's own bystander, so it
+is always the process's first query probe:
+
+- **clean-arm run** — the patch armed at process start, so its one intended loss was consumed by that
+  **pre-cycle baseline** bystander and the arm's own loop ran **unmodified**: `0.316 s` restore /
+  `254.7 ms` block, exit 0.
+- **refusal run** — the patch armed only *after* the baseline returned, so the loss fell **inside the
+  arm's own probe set** and the refusal fired (above).
+
+One lane, one patched driver, **two runs**, distinguished by the arming point. §9 records the
+measurement spread the clean-arm run implies for the committed `319.0 ms`.
 
 ⚠️ **Both QUERY-probe refusals are evaluated BEFORE the index-arm window and elevation refusals, and
 that order is nearly all of the diagnosis.** Two mechanisms force it:
@@ -372,7 +378,11 @@ is, and each is named so a later lane can tell what produced these logs:
   in the same commit as the rewrite above. ⚠️ Measurement-neutral, and worth naming precisely
   because this one is NOT bystander scenery: the built cypher is identical on both branches, and
   every committed arm reaches it through the same `prepare(..., with_embeddings=True)`;
-- the two empty-sample / elevation refusals in §7 (and §9's note on the first) did not exist yet.
+- the exit-2 refusals §7 lists (and §9's note on them) did not exist yet — ⚠️ **the list is not
+  counted here either, for §7's reason: a numeral kept against a list drifts.** The gates added
+  after these logs were produced are the zero-overlap one, the elevation one, the missing-baseline
+  one and the lost-QUERY-sample one; a reader who needs the current set should read §7/§9, not this
+  bullet.
 
 ⚠️ The JSON key `dump_mb` is **retained, not a leftover**: it is a MiB figure under a MiB-ish name,
 kept because renaming a key in a record another lane may already cite costs more than the name does.
@@ -469,12 +479,16 @@ refuses rather than printing `—` or a non-elevated block.
   run twice by this lane, and that pair moves more:** §7's clean-arm run gave
   **0.316 s / 254.7 ms** against the committed **0.346 s / 319.0 ms** — **−9 % / −20 %**. ⚠️ **Its
   provenance, stated once:** real harness, same build and same server, driven from a process that
-  patched the query probe's loop to lose **one** sample — and in THAT run the first probe attempt
-  landed in the arm's **pre-cycle idle baseline**, so the loss was consumed there and the arm's own
-  loop ran **unmodified**. Nothing about the arm's numbers came from patched code. So **319.0 ms
+  patched the query probe's loop to lose **one** sample — armed at process start, so in THAT run the
+  loss was consumed by the arm's **pre-cycle idle baseline** and the arm's own loop ran
+  **unmodified**. Nothing about the arm's numbers came from patched code. So **319.0 ms
   carries at least that spread**, and a reader comparing it with
-  another day's figure should not read a sub-20 % difference as a signal; the *direction* and the
-  5.5×/5.9× pair survive a −20 % move. The 90 000 arms were run once each; repeat-run spread there is
+  another day's figure should not read a sub-20 % difference as a signal. ⛔ **The DIRECTION survives
+  that move; the multiplier does NOT** — with the vector side held at its committed `1.887 s` /
+  `1 870.3 ms` (only the fulltext arm was repeated at 20 000, so no second vector reading exists),
+  the clean-arm figures give **5.97× by restore** and **7.34× by block**, not 5.5×/5.9×. Quoting the
+  5.9× after a −20 % move would be a 24 % over-read, which is the same class §3 refuses for the
+  cross-engine 7.30×. The 90 000 arms were run once each; repeat-run spread there is
   **not** known.
 - **No production path was exercised.** This measures the *engine operation* the graph-key restore
   performs. `restore_graph_key_safe` is *read*, not edited, and **no production call site drives it
