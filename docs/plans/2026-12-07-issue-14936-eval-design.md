@@ -180,9 +180,14 @@ Verified on `main`: S2 is called **once per arm**, with `edus=edus` — the **wh
 
 | source | chars | raw the mapping stage sees | uncapped cost |
 |---|---|---|---|
-| ladder source 1 | 55,000 | **0 %** | ≈ 13,750 tokens |
-| ladder source 2 | 492,000 | **0 %** | ≈ 123,000 tokens |
-| ladder source 3 | 85,000 | **0 %** | ≈ 21,250 tokens |
+| ladder **S1** — `product/2026-07-10-agent-coordination-layer-plan.md` | 85,225 | **0 %** | ≈ 21,300 tokens |
+| ladder **S2** — `docs/architecture/STORAGE-ARCHITECTURE.md` | 492,933 | **0 %** | ≈ 123,200 tokens |
+| ladder **S3** — `docs/plans/2026-11-15-state-lifecycle-and-pipelines.md` | 54,779 | **0 %** | ≈ 13,700 tokens |
+
+> The ordinals are the ladder's own (`docs/evidence/14936/granularity-ladder.md` §"The three sources");
+> character counts are `wc -c` at this head. ⚠️ Earlier revisions of this document printed **55,000** for
+> source 1 and **85,000** for source 3 — **the two were swapped**, which mispriced the source the ordinal
+> names by ~40 % (≈7 S2 calls where it is ≈11). If a figure elsewhere disagrees, this table wins.
 
 **⇒ For every realistic business document, the mapping stage sees 0 % of the raw text.** The S1 narrative is not "the main carrier" — for these sources it is the **only** carrier. Any earlier phrasing of "reduced" understates it: the split is binary at 8,000 characters.
 
@@ -237,9 +242,12 @@ and so bounds nothing, which is why it is not the bound.)
 
 | source | chars | S2 calls today | S2 calls if every piece is mapped |
 |---|---|---|---|
-| ladder 1 | 55,000 | 1 (raw omitted) | ≈ 7 |
-| ladder 2 | 492,000 | 1 (raw omitted) | ≈ 62 |
-| ladder 3 | 85,000 | 1 (raw omitted) | ≈ 11 |
+| ladder **S1** (`…agent-coordination-layer-plan.md`) | 85,225 | 1 (raw omitted) | ≈ 11 |
+| ladder **S2** (`STORAGE-ARCHITECTURE.md`) | 492,933 | 1 (raw omitted) | ≈ 62 |
+| ladder **S3** (`…state-lifecycle-and-pipelines.md`) | 54,779 | 1 (raw omitted) | ≈ 7 |
+
+(Source 1 costs ≈11 calls and source 3 ≈7 — see the ordinal warning in §4.1: an earlier revision had these
+two swapped.)
 
 **Extraction usage is customer-billed in tokens**, so this is a pricing decision as much as an engineering one:
 the arm must report spend, and piece size is the lever that trades cost against how much of the source the
@@ -272,7 +280,9 @@ follow:
    become a SECONDARY optimisation, not the fix.** They still matter — the summary is what the model reads first
    and it frames how the raw is read — but nothing is permanently lost without them.
 2. **Arm 1 stops being a curiosity and becomes the candidate fix.** If raw reaching the mapper closes the loss,
-   the cheap architectural change dominates every prompt edit.
+   the architectural change dominates every prompt edit — **architecturally cheap** (one new refusing splitter
+   plus a bound that already exists), **not cheap in tokens** (§4.2 prices the ≈7 / ≈62 / ≈11 multiplier on
+   customer-billed extraction usage). "Cheap" here never means "free to run".
 
 **⇒ The problem statement is restated, not deleted.** The loss is real and measured (150 rows, 65 A-class items,
 28 % unclassified). What changes is **where it is caused**: today probably mostly by the 8,000-character
@@ -333,11 +343,12 @@ a 4.0 pp qualifier-loss gap where the `lost_evidence` gap is 2.2 pp).
 | **7** | per-shape labels | parser-tagged `step/approval/role/rule/decision` steering one shared prompt | permitted by the ruling; nothing emits these labels yet |
 | **8** | container-kind context | a modular paragraph keyed on document / chat log / agent session | **permitted but sequenced last** — and possibly the wrong instrument if signal-to-noise is the real axis |
 
-### ⛔ The summariser-CARRIER question has already been measured — TWICE, and bypassing was not a win
+### ⛔ What `#7947` measured — twice — and why it does NOT settle the summariser-carrier question
 
-*(Scoped warning: this block is about "is the summariser the loss carrier", the `#7947` question. It is
-**not** about arm 1's own question, which is over-cap coverage — §4.3 makes arm 1 the candidate fix and
-puts every prompt edit behind it. Read the last bullet before drawing an expected direction.)*
+*(Scope: this block records a **negative** result about one specific configuration, not a verdict on the
+carrier question. `#7947` could not decide it — `EXTRACTOR-V4-ARCHITECTURE.md` §9 D3 records "the measurement
+cannot decide it" and stays **PROVISIONAL** after two runs. Arm 1 is a different question (over-cap coverage),
+and §4.3 makes it the candidate fix. Read the last bullet before drawing an expected direction.)*
 
 This configuration is in the repo's measured history. `#7947`, **pre-registered 2026-10-10**, ran two arms
 differing in exactly one value — `story = compile_stories(chunk_stories)` (**narrative**) vs
@@ -403,9 +414,11 @@ A quality win there has to be priced.
    only under compact would be reading the renderer, not the content.
 3. **Attribution recorded every run** (§4).
 4. **Cost and latency recorded every run** — `tools/longmem_eval/costing.py`.
-5. **Arm 1 gates the prompt arms.** Per §4.3, **no prompt edit ships before arm 1 has run**: arms 2, 3, 4 and 6
-   are read *against* arm 1's result, not instead of it. A prompt arm that looks good on a tree where the raw is
-   still omitted may be compensating for the omission.
+5. **Arm 1 gates every prompt and pack edit.** Per §4.3, **no prompt edit ships before arm 1 has run**. That
+   covers the four arms the ruling names (2, 3, 4, 6) and equally arms **5** (pack exclusions), **7** (per-shape
+   labels steering one shared prompt) and **8** (the container-kind modular paragraph) — the ruling's rule is
+   general, so naming a closed list here would let the rest ship ahead of the arm that orders them. A prompt edit
+   that looks good on a tree where the raw is still omitted may be compensating for the omission.
 6. **Direction, then confirmation.** A promising arm is confirmed on the larger Track B set and then promoted
    to Track A. **Promotion rule: a Track B winner that regresses the Track A subset does not ship.**
 7. **Every number reproducible** from a committed command plus its output.
@@ -428,9 +441,10 @@ A quality win there has to be priced.
 2. **The Track A subset baseline** — never executed; the 500-Q report is `PENDING`.
 3. **The MDE and tolerances** — set before the first run, not after.
 4. **Whether arm 1 changes the epic — it does.** By the owner's ruling (§4.3) arm 1 is **the candidate fix**: if
-   raw reaching the mapper closes the loss, the cheap architectural change dominates every prompt edit, and the
-   prompt arms — **2 (example de-bias), 3 (word swap), 4 (pack durable rule), 6 (keep-side kinds)** — become a
-   **secondary** optimisation. That is the ruling's own enumeration; **no prompt edit ships before arm 1 runs.**
+   raw reaching the mapper closes the loss, the architectural change dominates every prompt edit — architecturally
+   cheap, but the costliest arm in tokens (§4.2) — and the prompt arms — **2 (example de-bias), 3 (word swap),
+   4 (pack durable rule), 6 (keep-side kinds)** — become a **secondary** optimisation. That is the ruling's own
+   enumeration; **no prompt edit ships before arm 1 runs**, and §7 step 5 applies that gate to arms 5, 7 and 8 too.
 
    What arm 1 still **cannot** settle is narrower: it does not answer *"is the summariser the loss carrier"*,
    because the raw was already in the prompt in both #7947 arms (corpus under the cap). That question needs
