@@ -136,7 +136,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
 > covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
 > the §4.5 text above is **#15527**'s text, not that approval's, and its exact text awaits the owner's
-> word on **#15147**, comment `7500304936`. Until an **approving** comment exists this entry records a
+> word on **#15147**, comment `7504071576` (which supersedes `7500304936`, whose quoted text this head has moved past). Until an **approving** comment exists this entry records a
 > **proposed** change: the text is in this document, but it is not owner-approved text.
 >
 > **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
