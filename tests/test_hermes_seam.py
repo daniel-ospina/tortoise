@@ -2491,6 +2491,27 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch, caplog):
         "a hand-written .env line beaten by the ambient export must SAY so, and "
         f"not read `X differs from X`. warnings={hand}")
 
+    # ⛔ AND **BOTH** NAMES ARE COMPARED, EACH ON ITS OWN. Coalescing them
+    # (`(written or handwritten) != env_key`) compared only the truthy one, so the
+    # state this PR exists for — the installer ADDED the managed name BESIDE an
+    # older hand-written line — went SILENT whenever the ambient export happened to
+    # hold the managed value, and the `.env`-divergence warning below could not cover
+    # it because this arm returns first. Both names differ from each other here; only
+    # the stale one differs from the ambient key, so only it may be named.
+    hermes_config.env_path().write_text(
+        "MCP_TORTOISE_API_KEY=tt_env_wins\nTORTOISE_API_KEY=tt_stale_hand\n")
+    caplog.clear()
+    url, key = module._capture_config()
+    assert key == "tt_env_wins", key
+    both = [r.getMessage() for r in caplog.records]
+    assert any("differs from the TORTOISE_API_KEY line" in m for m in both), (
+        "with the managed name in `.env` AND a stale hand-written line, an "
+        f"ambient export of the managed value hid the stale line in silence: "
+        f"warnings={both}")
+    assert not any("MCP_TORTOISE_API_KEY in the Hermes .env." in m for m in both), (
+        f"the managed name holds the ambient value — it must not be named as the "
+        f"divergent one. warnings={both}")
+
     # ⛔ AND THE REMEDY MUST NAME BOTH SOURCES, because the VALUE cannot tell them
     # apart: `TORTOISE_API_KEY` reaches `os.environ` from the launching shell OR
     # from the `.env` Hermes re-exports — and this generator sets it in the shell
