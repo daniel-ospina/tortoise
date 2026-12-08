@@ -388,7 +388,10 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "",
   "welcomeMode, authed",
   "wizardStep, welcomeMode, authed",
-  "wizardStep, welcomeMode, authed, serverHarnessConnected",
+  // ⛔ #14907 wave 3 (code-review P2): the done step's stall/backoff poll is the
+  // BUILD fork's alone now — DECISION 12 made the self fork's last page render
+  // nothing its result can change — so `isBuildFork` is a legal dep and is listed.
+  "wizardStep, welcomeMode, authed, serverHarnessConnected, isBuildFork",
   "wizardStep",
   // #14907: the harness page's live-connection poll (a separate, simpler effect
   // than the done step's stall/backoff one), and the announcement's deps.

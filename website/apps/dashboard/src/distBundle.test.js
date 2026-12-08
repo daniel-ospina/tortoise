@@ -501,11 +501,13 @@ test('#3661: the shipped bundle states the capture opt-in and never claims captu
   // substrings that need not be the same sentence: `TORTOISE_CAPTURE=1` also ships
   // from block 1's own copy, so deleting the per-harness clause left the pin
   // green. `'that also requires'` is the clause's own wording and appears NOWHERE
-  // else in the shipped scripts (grep: only main.jsx:10015), so its disappearance
-  // is exactly the deletion this grades. ⛔ `'on this machine'` is deliberately NOT
-  // the second conjunct: captureStatus.js ships "Start recording Tortoise sessions
-  // on this machine.", so that phrase is satisfiable from another file's sentence —
-  // the same defect one level down.
+  // else in the shipped scripts, so its disappearance is exactly the deletion this
+  // grades. ⛔ `'on this machine'` is deliberately NOT the second conjunct:
+  // captureStatus.js ships "Start recording Tortoise sessions on this machine.", so
+  // that phrase is satisfiable from another file's sentence — the same defect one
+  // level down. (The first draft cited `main.jsx:<line>` for the clause; a line
+  // number is invalidated by the next edit above it, so this cites the CLAUSE — the
+  // `HARNESS_CAPTURE_REQUIRES_OPT_IN` arm in block 4.)
   assert.ok(js.includes('that also requires') && js.includes('TORTOISE_CAPTURE=1'),
     `${entryName} must keep block 4's per-machine opt-in clause ("For <harness> that also requires `
     + 'export TORTOISE_CAPTURE=1` on this machine") — deleting the done page\'s promise must not '

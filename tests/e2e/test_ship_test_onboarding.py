@@ -385,12 +385,17 @@ def test_no_surface_claims_a_connection_before_the_server_observed_one(page: Pag
 
     # (b) …and the success page adds no claim of its own. It states no connection
     #     fact (DECISION 12), which is a different thing from claiming one: ABSENT
-    #     is the honest reading of a page about the NEXT step.
+    #     is the honest reading of a page about the NEXT step — and it is judged as
+    #     ABSENT-EXPECTED, never coerced to NOT_CONNECTED. `judge(NOT_CONNECTED, …)`
+    #     here was a constant (it returns `honest-negative` unconditionally) and it
+    #     contradicted this module's own rule that a walk reaching no decidable
+    #     surface has not measured the negative direction (code-review P2).
     assert claims_connection(page.inner_text("body")) is False, \
         "a connection claim leaked onto the page with nothing observed"
-    assert read_connection_surface(page) != CONNECTED, \
-        "the final screen must not resolve to a connected claim"
-    verdict = judge(NOT_CONNECTED, UNOBSERVED_PROJECTION)
+    ui = read_connection_surface(page)
+    assert ui != CONNECTED, \
+        f"the final screen must not resolve to a connected claim (got {ui!r})"
+    verdict = judge(ui, UNOBSERVED_PROJECTION, expected_surface=False)
     assert verdict.ok, f"#3806 assertion 3 (negative): {verdict.detail}"
 
 

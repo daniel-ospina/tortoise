@@ -292,13 +292,13 @@ const PROJECTIONS = [
   { name: 'graph-down read',
     onboarding: { status: 'unavailable', fork: 'unavailable', version: 'unavailable', completed_steps: 'unavailable' } },
   { name: 'no projection yet', onboarding: null },
-  // #14907 review finding: the NO-PICKER arm. The unsure fork advances straight
-  // past step 2 (`handleWizardFork`), so the done step never had a harness to
-  // name and renders the bare "Finish connecting". Without this row the matrix
-  // never renders that arm — the `harnessName: null` branch below was dead code
-  // guarded by a string comparison no projection satisfied.
-  { name: 'no picker offered', pickerOffered: false,
-    onboarding: { status: 'active', fork: 'unsure', completed_steps: ['team-named'], ...FLOW } },
+  // ⛔ code-review P2: the `no picker offered` row is DELETED with the arm it
+  // existed for. It was added when the done step's heading read
+  // `harnessName: null` on the unsure fork (the bare "Finish connecting");
+  // `harnessName` left `renderWizardEnds` with DECISION 12, so the row reduced to
+  // the same `connected: false, buildFork: false` shape as `active without the
+  // observed edge` — ten duplicate cases and zero discrimination, under a comment
+  // claiming it rescued a branch that no longer exists.
 ]
 
 const CASES = []
@@ -312,12 +312,6 @@ for (const p of PROJECTIONS) {
         CASES.push({
           step, hasOrg, effectivelyPaused, connected,
           buildFork: p.onboarding?.fork === 'build',
-          // #14907: a self-fork onboarding that reached the picker names the
-          // harness on the not-connected arm; a projection that never offered a
-          // picker drops the suffix (wizardStageLabel's null arm).
-          // EXPLICIT, not a name comparison: the old `p.name !== '…'` test was
-          // satisfied by every projection, so the null branch never ran.
-          harnessName: (p.pickerOffered === false ? null : 'Claude Code'),
           onboarding: p.onboarding,
           source: p.name,
         })
@@ -351,7 +345,7 @@ test('#5820: the announcement and the <h1> render the SAME stage across the #464
 // grandfathered shape that a widened expression reads as "all set".
 const DISCRIMINATING = {
   step: 4, hasOrg: false, effectivelyPaused: true, connected: false,
-  buildFork: false, harnessName: 'Claude Code', onboarding: { status: 'complete' },
+  buildFork: false, onboarding: { status: 'complete' },
 }
 
 function patch(source, oldText, newText, label) {

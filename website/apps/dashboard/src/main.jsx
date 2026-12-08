@@ -2273,18 +2273,23 @@ function claimIntentInFlight() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardStep, welcomeMode, authed])
-  // #3428/#2937 (lane B3, review cycle 1 P1-4, cycle 2 P1-1): the
-  // not-connected body promises the connection "shows up here the moment it
-  // does" — so this refresh must live as long as that promise can still come
-  // true. It used to be a bounded poll (`maxTries = 5`, ~24 s), after which
-  // nothing on the page refetched onboarding: a user who read the promise,
-  // switched to their terminal, and filed a memory a minute later came back to
-  // a screen frozen on "not connected" FOREVER while the copy claimed the
-  // opposite. The effect's own guard is the only stop condition it needs — it
-  // ends when the connection lands (`serverHarnessConnected`), the user leaves
-  // step 3, or the wizard unmounts — so the try cap was the one thing making
-  // the sentence false. `refreshOnboarding` owns the team-identity guard, so
-  // every attempt is pinned to the org on screen.
+  // #3428/#2937 (lane B3, review cycle 1 P1-4, cycle 2 P1-1): the BUILD fork's
+  // not-connected arm promises the connection "shows up here on its own" — so a
+  // refresh must live as long as that promise can still come true. It used to be a
+  // bounded poll (`maxTries = 5`, ~24 s), after which nothing on the page refetched
+  // onboarding: a user who read the promise, switched to their terminal, and filed
+  // a memory a minute later came back to a screen frozen on "not connected"
+  // FOREVER while the copy claimed the opposite. The effect's own guard is the only
+  // stop condition it needs — it ends when the connection lands
+  // (`serverHarnessConnected`), the user leaves step 4, or the wizard unmounts — so
+  // the try cap was the one thing making the sentence false. `refreshOnboarding`
+  // owns the team-identity guard, so every attempt is pinned to the org on screen.
+  // ⛔ #14907 wave 3 (code-review P2): scoped to the BUILD fork. DECISION 12 made
+  // the self fork's last page a success screen that names no connection state at
+  // all, so nothing there renders this poll's result (the stall notice is
+  // `!serverHarnessConnected && isBuildFork`) and the poll was ~900 GETs/hour on a
+  // page the owner ruled is finished — "the snapshot shows up on its own" is the
+  // build arm's standing promise, and it is now the only one.
   // review cycle 3 (P2-8): that promise also cannot be kept by a failing
   // refresh, and the old loop retried every 4 s forever with no counter, no
   // backoff and no surface (the global error banner does not render in welcome
@@ -2295,6 +2300,27 @@ function claimIntentInFlight() {
   // body even though the state already changed. Ticks are skipped while the
   // document is hidden, and the document becoming visible again (or regaining
   // focus) fires one immediate refresh.
+  // #3428/#2937 (lane B3, review cycle 5 item 4): `wizardForkChosen` and the
+  // `wizardFork` / `isBuildFork` derivation are HOISTED above the effects that read
+  // them so `isBuildFork` can be a DEP. It was previously read in the effect BODY
+  // only (a later-declared const cannot sit in a deps array without the
+  // #2426/#2621/#2709 TDZ white-screen), so when `onboarding.fork` flipped to
+  // 'build' while the user sat on step 3 the <h1> re-rendered to "No connection
+  // observed yet" while the sr-only announcement kept "Not connected yet" — none
+  // of the effect's other deps change on that flip. Both surfaces must share the
+  // one derivation; declaring the consts here makes the dep legal.
+  // ⛔ #14907 wave 3 (code-review P2): they are hoisted ABOVE THE STEP-4 POLL as
+  // well, because that poll is the build fork's alone now (see its guard) and its
+  // dep must be legal for the same reason.
+  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the LOCAL echo of the pick (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
+  const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
+  // A REAL answer — never the graph-down sentinel. `flow_unavailable()` serves
+  // every FLOW key as the string 'unavailable', which is truthy and not 'build',
+  // so a bare truthiness test on `wizardFork` would narrate a choice nobody made
+  // (#14907 stage 6 final review, P2). Both the summary paragraph and the
+  // completion lock key on THIS.
+  const forkAnswered = wizardFork === 'self' || wizardFork === 'build'
+  const isBuildFork = wizardFork === 'build'
   const wizardConnectPollRef = React.useRef(null)
   const wizardConnectPollFailsRef = React.useRef(0)
   const wizardConnectPollSuccessesRef = React.useRef(0)
@@ -2302,6 +2328,10 @@ function claimIntentInFlight() {
   const wizardConnectPollInFlightRef = React.useRef(false)
   const [wizardConnectPollStalled, setWizardConnectPollStalled] = React.useState(false)
   React.useEffect(() => {
+    // ⛔ #14907 wave 3 (code-review P2): the fork term comes FIRST — this poll is
+    // the build fork's alone now (DECISION 12 gave the self fork a success screen
+    // that renders nothing this poll can change).
+    if (!isBuildFork) return
     if (!(welcomeMode && authed) || wizardStep !== 4 || serverHarnessConnected) return
     // review cycle 4 (item 9): the failure/stall state was NEVER reset, so it
     // out-lived the effect that produced it. Reachable false state: a user sees
@@ -2415,7 +2445,7 @@ function claimIntentInFlight() {
       window.removeEventListener('focus', onWizardConnectVisible)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardStep, welcomeMode, authed, serverHarnessConnected])
+  }, [wizardStep, welcomeMode, authed, serverHarnessConnected, isBuildFork])
   // #3428/#2937 (lane B3, review cycle 8 item 5): the stall flag was reset ONLY
   // inside the poll effect's setup, which early-returns when `wizardStep !== 4`.
   // Leaving step 4 after a stall therefore kept the flag set, and re-entering
@@ -2455,24 +2485,6 @@ function claimIntentInFlight() {
 
   const [wizardStepAnnounce, setWizardStepAnnounce] = React.useState('')
 
-  // #3428/#2937 (lane B3, review cycle 5 item 4): `wizardForkChosen` and the
-  // `wizardFork` / `isBuildFork` derivation are HOISTED above the step
-  // announcement effect so `isBuildFork` can be a DEP. It was previously read in
-  // the effect BODY only (a later-declared const cannot sit in a deps array
-  // without the #2426/#2621/#2709 TDZ white-screen), so when `onboarding.fork`
-  // flipped to 'build' while the user sat on step 3 the <h1> re-rendered to "No
-  // connection observed yet" while the sr-only announcement kept "Not connected
-  // yet" — none of the effect's other deps change on that flip. Both surfaces
-  // must share the one derivation; declaring the consts here makes the dep legal.
-  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the LOCAL echo of the pick (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
-  const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
-  // A REAL answer — never the graph-down sentinel. `flow_unavailable()` serves
-  // every FLOW key as the string 'unavailable', which is truthy and not 'build',
-  // so a bare truthiness test on `wizardFork` would narrate a choice nobody made
-  // (#14907 stage 6 final review, P2). Both the summary paragraph and the
-  // completion lock key on THIS.
-  const forkAnswered = wizardFork === 'self' || wizardFork === 'build'
-  const isBuildFork = wizardFork === 'build'
   // #14907 stage 6: the fork answer is changeable while setup is unfinished.
   // The predicate is pure and fail-closed (`wizardFlow.js::forkAnswerChangeable`)
   // and it mirrors the SERVER's gate (`state.py::write_fork` accepts a change

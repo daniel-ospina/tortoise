@@ -1324,7 +1324,7 @@ test('#3428/#2937: the build-fork done body names no harness and asserts nothing
     'the build arm withdraws the live-update promise while the poll is stalled')
 })
 
-test('#3428/#2937: the step-3 refresh runs while the not-connected promise can still come true', () => {
+test('#3428/#2937: the done step\'s refresh runs while the not-connected promise can still come true', () => {
   // review cycle 2 (P1-1 + P2-1): the not-connected body promises the
   // connection "shows up here the moment it does". A try cap made that false
   // after ~24 s, so the effect's own guard is the ONLY stop condition. This pins
@@ -1334,14 +1334,18 @@ test('#3428/#2937: the step-3 refresh runs while the not-connected promise can s
   const poll = slice('const wizardConnectPollRef = React.useRef(null)',
                      '// #2361 review-r3 (P2-2)', 'wizard connect poll')
   assert.match(poll,
+    /if \(!isBuildFork\) return/,
+    'the poll is the BUILD fork\'s alone (#14907 wave 3): the self fork\'s last page is a '
+    + 'success screen that renders nothing this poll can change')
+  assert.match(poll,
     /if \(!\(welcomeMode && authed\) \|\| wizardStep !== 4 \|\| serverHarnessConnected\) return/,
     'the poll runs only on the done step (now index 4) with no observed connection')
   assert.match(poll, /setInterval\(/, 'it refreshes on an interval')
   assert.match(poll, /setInterval\(wizardConnectTick, 4000\)/, 'the pinned interval is 4 s')
   assert.match(poll, /clearInterval\(wizardConnectPollRef\.current\)/,
     'the effect must clear its own interval')
-  assert.match(poll, /\}, \[wizardStep, welcomeMode, authed, serverHarnessConnected\]\)/,
-    'the deps must end the poll when the connection lands or the step changes')
+  assert.match(poll, /\}, \[wizardStep, welcomeMode, authed, serverHarnessConnected, isBuildFork\]\)/,
+    'the deps must end the poll when the connection lands, the step changes, or the fork is not the build one')
   // review cycle 3 (P1-C): the interval ARGUMENT and its ref assignment had ZERO
   // coverage — replacing the callback with `void 0`, or dropping the
   // `wizardConnectPollRef.current = setInterval(...)` assignment, left every
@@ -2403,7 +2407,13 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
     + '— and on being the single group allowed to render the Organization-wide switch')
   assert.match(live, /const recordingBlockLeaf = wizardHarnesses\.find\(\(lh\) => HARNESS_RECORDER\[lh\]\) \|\| null/,
     'exactly one group renders it: the first ticked harness whose install writes a recorder')
-  assert.doesNotMatch(live, /HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/,
+  // ⛔ code-review P2: the subject of this negative was DELETED by this PR
+  // (`wizardConnectHarness`), so `/HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/`
+  // could never match again — a gate that is green because it cannot run. It now
+  // names the live node: the self-install list may never gate block 4 at all,
+  // whichever argument is passed (codexDesktop is absent from that list while its
+  // recorder exists, so a self-install gate silently drops the control there).
+  assert.doesNotMatch(live, /HARNESS_SELF_INSTALL\.includes\(/,
     'the self-install list is not the recorder map: codexDesktop is absent from it while its recorder exists')
   // ⛔ review cycle 8: TWO render sites now, mutually exclusive — the state KNOWN
   // arm (the switch) and the UNKNOWN arm (an honest error line, because the
@@ -2432,8 +2442,11 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
   // (the `chatgpt → keyless → codexDesktop → else` ladder). The outer
   // `!capNotice ? … : …` ternary is a different question (who may see the step
   // at all) and block 4 legitimately sits inside the non-capped arm of it.
+  // ⛔ code-review P2: the first disjunct was `wizardConnectHarness`, which this
+  // PR deleted — a dead name in a predicate makes the check narrower than it
+  // reads. The chain's rungs are `leaf === '<name>'` and `wizardKeyless` now.
   const branchChain = ancestors.find((n) => n.type === 'ConditionalExpression'
-    && identifiersOf(n.test).some((id) => id === 'wizardConnectHarness' || id === 'wizardKeyless'))
+    && identifiersOf(n.test).some((id) => id === 'leaf' || id === 'wizardKeyless'))
   assert.equal(branchChain, undefined,
     'block 4 must NOT sit inside an arm of the connect-step branch chain — that is exactly how '
     + '`codexDesktop` (and any leaf not on the final `else`) lost the switch')

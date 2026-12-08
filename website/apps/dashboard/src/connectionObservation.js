@@ -11,10 +11,16 @@
 //
 // Each surface now states the negative arm in its own words, because they are
 // different surfaces with different jobs:
-//   * the wizard's last page names the outstanding ACTION and the harness it
-//     happens in — `Finish connecting in <harness>` (wizardFlow.js).
+//   * the HARNESS step's status strip names the per-harness observation —
+//     `harnessNotSeenLine(<harness>)` — and it is the only surface that makes a
+//     connection claim while a connection is being set up (DECISION 12).
 //   * the Overview card names the outstanding SETUP — `Finish setup` — with the
 //     detail pointing at Settings → Setup guide.
+// ⛔ #14907 wave 3 (code-review P2): the wizard's LAST page used to be the first
+// bullet — `Finish connecting in <harness>`. DECISION 12 replaced that page with a
+// success screen that names no harness and states neither arm, which is why the
+// connection statement lives on the harness step now. `FINISH_CONNECTING` and its
+// `<harness>` suffix are deleted (wizardFlow.js records the deletion).
 // The ban is asserted in overview.test.js: neither phrase may come back.
 
 // The Overview card's negative arm. Short, actionable, and it names the action

@@ -272,12 +272,16 @@ export function harnessConnectionEvidence(state, harness) {
 // done screen's capture-claim sentence, which was the only one. It is recorded
 // rather than silently left behind because the PR's own rule is the opposite
 // ("leaving it behind is how a deleted claim gets re-asserted by the next
-// reader"): deleting it also kills `HARNESS_CAPTURE_SUPPORT`'s last non-test
-// reader and the two derivation pins that iterate it
-// (`harnesses.test.js` #14918 c19/c20), so the removal is a small refactor in its
-// own right rather than a line deletion — filed as a follow-up instead of being
-// done inside this capped PR. Until then it is DEAD CODE kept alive by its tests,
-// and nothing may treat it as a live claim.
+// reader"). The removal is not a one-line deletion — its test blocks are the only
+// readers of the claim VOCABULARY (`present`/`future`/`install-pending`/`none`) —
+// so it is a small refactor in its own right, tracked on #14931 (commented there
+// with this measurement: the seam/leaf domain fix and this function's fate are
+// one decision, and deletion may be cheaper than a seam resolver).
+// ⛔ Scope, corrected: `HARNESS_CAPTURE_SUPPORT` does NOT depend on this function —
+// it is still read by `captureActionForHarness` (this file), `harnessStatusCard.jsx`
+// and `harnesses.js`, so deleting `captureClaimForHarness` leaves that map live.
+// Until #14931 lands it is DEAD CODE kept alive by its tests, and nothing may
+// treat it as a live claim.
 export function captureClaimForHarness(state, harness) {
   if (!HARNESS_CAPTURE_SUPPORT[harness]) return 'none'
   const status = captureStatusForHarness(state, harness)
