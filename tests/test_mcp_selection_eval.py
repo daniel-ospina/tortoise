@@ -13,8 +13,10 @@ both are the failures an instrument must not have:
    model; before this gate, a `pi` that exited non-zero produced a full table of misses and
    exit 0 — indistinguishable from a real graded run that scored nothing.
 
-Deliberately three tests, all driving the CLI as a user does, so the assertions are about
-outputs and behaviours rather than about the scorer's internals. The scripted run is the cheap
+Deliberately a handful of tests, nearly all driving the CLI as a user does, so the assertions
+are about outputs and behaviours rather than about the scorer's internals. The one exception
+(`test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim`) drives two pure
+functions whose inputs a CLI-level fake cannot vary independently. The scripted run is the cheap
 one (`--transport pi` costs money and is never invoked here).
 """
 from __future__ import annotations

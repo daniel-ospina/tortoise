@@ -138,7 +138,8 @@ below) — it is not a reason to delete argument documentation.
 1. **"`short` and `long` score identically run for run (36, 38, 38)"** — a concatenated-batch
    artifact. The easy band is exactly `--batch` (24), so `easy + confusable` made batch 1
    all-easy and every later batch all-confusable. Interleaved, `long` scored 34, 33, 34. The
-   batch order moved the number by ~3 wordings — more than the effect it was used to measure.
+   batch order moved the number by 2–5 wordings (2, 5, 4; mean 3.7) — more than the effect it
+   was used to measure.
 2. **"the write cluster is where the misses are" was, until this cut, inseparable from a
    CALL-ORDER effect** — the confusable band concatenated its clusters too, putting the whole
    write cluster in call 1 and the whole source cluster in the last call. The plan now
