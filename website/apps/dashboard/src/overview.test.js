@@ -12,7 +12,7 @@ import {
   overviewNextAction,
 } from './overview.js'
 import { FINISH_SETUP, NOT_YET_CONFIRMED, harnessConnectionObserved } from './connectionObservation.js'
-import { FINISH_CONNECTING, FINISH_CONNECTING_IN_APP, wizardStageLabel } from './wizardFlow.js'
+import { FINISH_CONNECTING_IN_APP, wizardStageLabel } from './wizardFlow.js'
 import { setupGuide } from './setupGuide.js'
 import { stripComments } from './testSupport.js'
 // #4880/#4365: the live wizard prompt bodies moved from main.jsx into this
@@ -230,7 +230,11 @@ test('#4646 (A): card and wizard step-3 state the SAME fact for the grandfathere
   // observed edge), but no longer share a SENTENCE — each names its own next
   // action. Pin the shared part: the negative arm, on both surfaces.
   assert.equal(card.value, FINISH_SETUP)
-  assert.equal(wizardStageLabel(4, { connected }), FINISH_CONNECTING)
+  // ⛔ #14907 wave 3: the wizard's last page no longer STATES the connection at
+  // all (DECISION 12), so the two surfaces no longer meet on a sentence here —
+  // only on the predicate, asserted above. The wizard's heading is the success
+  // screen's in every state; the CARD is the surface that still reports.
+  assert.equal(wizardStageLabel(4, { connected }), "You're all set")
   assert.doesNotMatch(card.value, /connected/i,
     'the card must not claim a connection it did not observe')
 })
@@ -440,11 +444,18 @@ test('#4646 (G): ONLY the step edge decides — no other served field can flip t
   }
 })
 
-test('#4646 (F): both effects that consume the derivation list it as a dependency', () => {
-  // Round 6, P2: the derivation and the render site are pinned, but the two
-  // effects that consume it were not — dropping `serverHarnessConnected` from
-  // either dep array ships a stale screen (the poll never stops; the step-3
+test('#4646 (F): the step announcement lists every label input it re-derives on', () => {
+  // Round 6, P2: the derivation and the render site are pinned, but the effect that
+  // consumes it was not — dropping `serverHarnessConnected` ships a stale screen (the
   // announcement keeps saying "no connection" under a heading that flipped).
+  //
+  // ⛔ The CONNECT poll is no longer in this pin (code-review P2, seventh round): it
+  // consumes no derivation input at all any more — it runs whenever the PICKER is
+  // mounted and is bounded inside its own effect. Its guard, interval, cleanup and
+  // the BEHAVIOUR of its bound are pinned by `wizardPoll.test.js` on a fake clock
+  // ("≤ N reads, then silence, even when a read hangs"); asserting its source text
+  // here certified the arrangement, not the property, which is how a cap behind an
+  // in-flight guard stayed green.
   //
   // #3728: the announcement half used to spell the WHOLE deps list as a regex,
   // and that frozen list WAS the buggy set — a MISSING dep cannot fail a
@@ -452,8 +463,6 @@ test('#4646 (F): both effects that consume the derivation list it as a dependenc
   // announced stage) stayed absent while this guard stayed green. Membership
   // now, so ADDING a dep stays green and dropping a required one does not.
   const code = stripComments(mainJsxSrc)
-  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*serverHarnessConnected\s*\]/,
-    'the connect poll must re-run when the observed connection lands')
   const call = code.indexOf('setWizardStepAnnounce(')
   assert.notEqual(call, -1, 'the step-announcement effect must exist')
   const depsStart = code.indexOf('}, [', call)
@@ -525,10 +534,9 @@ test('#4646 (E): a graph-down read never reads as connected on EITHER surface', 
   }
   // The card is stricter still — it names the outage outright:
   assert.equal(overviewConnection(outage).value, 'Unavailable')
-  // and the wizard's heading is the honest understatement, not a connected claim:
-  // #14907: the wizard's negative arm names the outstanding ACTION, never the
-  // absent observation.
-  assert.equal(wizardStageLabel(4, { connected: false }), FINISH_CONNECTING)
+  // and the wizard's heading makes no connection claim either way (#14907 wave 3:
+  // the last page is a success screen; the harness step owns the report).
+  assert.equal(wizardStageLabel(4, { connected: false }), "You're all set")
 })
 
 test('#4646 (E2): a non-array `completed_steps` carrying the marker never reads as connected', async () => {
@@ -608,11 +616,16 @@ test('#14907: the disconnected card names the outstanding action, not the observ
 test('#14907: the banned observation phrases are gone from BOTH surfaces', () => {
   const card = overviewConnection({ status: 'active', completed_steps: ['team-named'] })
   assert.equal(card.value, FINISH_SETUP)
-  // The wizard's last page, per harness state.
-  assert.equal(wizardStageLabel(4), FINISH_CONNECTING)
-  assert.equal(wizardStageLabel(4, { paused: true }), FINISH_CONNECTING)
-  assert.equal(wizardStageLabel(4, { harnessName: 'Claude Code' }), 'Finish connecting in Claude Code')
+  // The wizard's last page. #14907 wave 3: the self fork's heading is the success
+  // screen's in every state (DECISION 12 moved the connection report to the
+  // harness step); the build fork still states its outstanding action.
+  assert.equal(wizardStageLabel(4), "You're all set")
+  assert.equal(wizardStageLabel(4, { paused: true }), "You're all set")
+  assert.equal(wizardStageLabel(4, { connected: false }), "You're all set")
   assert.equal(wizardStageLabel(4, { buildFork: true }), FINISH_CONNECTING_IN_APP)
+  // the build fork's ONE report: with the connection observed its page says so,
+  // so the heading says the success state (never a contradicting "not connected").
+  assert.equal(wizardStageLabel(4, { buildFork: true, connected: true }), "You're all set")
   // …and the words themselves are unreachable. `connectionObservation.js` no
   // longer exports them, so this is a source-level ban rather than a string
   // comparison — the phrase cannot come back through those modules at all.
@@ -1173,4 +1186,20 @@ test('#3103 decision: the rescue panel keeps ENGINE terms (nodes / edges) — ar
   assert.match(decisionBlock, /OVERRIDES:/,
     '#3103: a deliberate departure from #2361 needs its OVERRIDES line, so a future ' +
     'lane holding that rule does not tidy this away as drift')
+})
+
+// ── #14907 wave 3: the harness step's two sentences ────────────────────────
+test('#14907 w3: the harness sentences name the harness, and the list never invents a plural', async () => {
+  const mod = await import('./connectionObservation.js')
+  assert.equal(mod.harnessSeenLine('Claude Code'), 'Success. Claude Code just called Tortoise.')
+  assert.equal(mod.harnessNotSeenLine('Claude Code'), "We haven't seen Claude Code call Tortoise yet.")
+  assert.equal(mod.harnessNameList(['Claude Code']), 'Claude Code')
+  assert.equal(mod.harnessNameList(['Claude Code', 'Cursor']), 'Claude Code or Cursor')
+  assert.equal(mod.harnessNameList(['Claude Code', 'Cursor', 'Pi']), 'Claude Code, Cursor or Pi')
+  assert.equal(mod.harnessNameList([]), '')
+  assert.equal(mod.harnessNameList(null), '')
+  // …and the warning's heading is the SAME sentence the strip prints, so one
+  // fact cannot be stated two ways on one page.
+  assert.equal(mod.harnessNotSeenLine(mod.harnessNameList(['Claude Code', 'Cursor'])),
+    "We haven't seen Claude Code or Cursor call Tortoise yet.")
 })
