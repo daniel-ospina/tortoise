@@ -222,6 +222,17 @@ class TestANonStringKindIsRefused:
         assert calls, "the read never happened, so 'served' was not measured"
 
 
+def _mode_args(mode: str) -> dict:
+    """The discriminator the arm being exercised actually needs (#15429).
+
+    `tag=` SELECTS the `tag` arm and `kind=` filters the exact read, so each
+    enumeration arm refuses the other's discriminator. A fixture that hands
+    `tag="t"` to every mode now meets that refusal instead of the arm it meant to
+    exercise — which would make the case grade the refusal, not its subject.
+    """
+    return {"tag": "t"} if mode == "tag" else {}
+
+
 class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
     """#12372 / #12455 carried here from the archived `tortoise_query`.
 
@@ -258,7 +269,7 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
     def test_a_non_point_entity_type_is_refused(self, monkeypatch, mode, bad):
         probe, reads = self._probe(monkeypatch)
         with pytest.raises(ValueError, match="cannot be applied on mode="):
-            probe.search_knowledge(mode=mode, tag="t", entity_type=bad)
+            probe.search_knowledge(mode=mode, **_mode_args(mode), entity_type=bad)
         assert reads == [], (
             f"entity_type={bad!r} on mode={mode!r} must be REFUSED before the read — "
             f"a non-Point request that reaches the accessor is served as Points with an "
@@ -289,7 +300,7 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         # by the gate review). The remedy tail is entirely backticked, so a backtick
         # boundary grades the HEAD clause by construction.
         with pytest.raises(ValueError, match=rf"search_knowledge: [^`]*\b{arg}\b"):
-            probe.search_knowledge(mode=mode, tag="t", **stale)
+            probe.search_knowledge(mode=mode, **_mode_args(mode), **stale)
         assert reads == [], (
             f"{stale!r} on mode={mode!r} must be REFUSED before the read — it is a "
             f"property filter here, not the door's spelling: {reads!r}")
@@ -300,8 +311,8 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         its shipped spelling, so the refusal above must not widen into either."""
         probe, reads = self._probe(monkeypatch)
         for spelling in ("point", "", None):
-            probe.search_knowledge(mode=mode, tag="t", entity_type=spelling)
-        probe.search_knowledge(mode=mode, tag="t")
+            probe.search_knowledge(mode=mode, **_mode_args(mode), entity_type=spelling)
+        probe.search_knowledge(mode=mode, **_mode_args(mode))
         assert len(reads) == 4, (
             f"the entity_type refusal widened into a served spelling on mode={mode!r}: "
             f"{reads!r}")
@@ -328,16 +339,128 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         """#12500's refusal moved here in the same batch — pinned at last (round 2, P2)."""
         probe, reads = self._probe(monkeypatch)
         with pytest.raises(ValueError, match="cannot be applied on"):
-            probe.search_knowledge(mode=mode, tag="t", **knob)
+            probe.search_knowledge(mode=mode, **_mode_args(mode), **knob)
         assert reads == [], f"{knob!r} was dropped instead of refused: {reads!r}"
 
     @pytest.mark.parametrize("mode", ["full_text", "tag"])
     def test_the_confidence_defaults_stay_served(self, monkeypatch, mode):
         probe, reads = self._probe(monkeypatch)
-        probe.search_knowledge(mode=mode, tag="t", min_confidence=0.0,
+        probe.search_knowledge(mode=mode, **_mode_args(mode), min_confidence=0.0,
                                order_by="relevance")
         assert len(reads) == 1, (
             f"the '#12500 not set' spellings must stay served on mode={mode!r}: {reads!r}")
+
+    # ── #15429: a `query` on an ENUMERATION arm, never dropped ─────────
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("dropped_query",
+                             ["Fenwicklow deploys staging production", "   "])
+    def test_a_query_is_refused_on_the_enumeration_arms(
+            self, monkeypatch, mode, dropped_query):
+        """#15429: `full_text` used to ACCEPT `query` and never apply it.
+
+        The arm is a delegation to `list_knowledge` (its own docstring says so), so
+        the text was dropped and the call enumerated the kind's WHOLE population,
+        paging from the start. Measured 2026-12-06 on the hosted graph: a two-hit
+        question answered `total: 39360`, with `hasMore: true` as the only hint —
+        which reads as "more MATCHES", not "your query was never used". A
+        wrong-FULL page is the wrong-empty class inverted, and neither is
+        recoverable by the caller.
+
+        The refusal is the arm's OWN declared rule: `min_confidence`/`order_by`/
+        `entity_type` were already refused here for the same reason
+        (#12500/#12372/#12455). This case exists so `query` cannot slip back out
+        of that list.
+        """
+        probe, reads = self._probe(monkeypatch)
+        # ⛔ The HEAD clause, backtick-bounded, for the reason the `text=`/`page=`
+        # case above spells out: the remedy tail always contains `query=`
+        # (`` `text=` -> hybrid `query=` `` and `` `query=` -> `mode='hybrid'` ``),
+        # so a bare `\bquery\b` search is satisfied on every refusal this arm can
+        # raise — including the sibling `filters`-on-tag one, which would leave the
+        # axis ungraded.
+        with pytest.raises(ValueError, match=r"search_knowledge: [^`]*\bquery\b"):
+            probe.search_knowledge(query=dropped_query, mode=mode, **_mode_args(mode))
+        assert reads == [], (
+            f"query={dropped_query!r} on mode={mode!r} must be REFUSED before the "
+            f"read — served, it answers the whole population as if the text had "
+            f"been applied (#15429): {reads!r}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_the_query_refusal_names_the_mode_that_answers_text(self, monkeypatch, mode):
+        """A refusal must carry a fixable third part (docs/ax/ax-principles.md):
+        the caller recovers in ONE step, not by guessing."""
+        probe, _reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError) as exc:
+            probe.search_knowledge(query="anything", mode=mode, **_mode_args(mode))
+        assert "mode='hybrid'" in str(exc.value), (
+            "the refusal did not name the mode that searches text, so the caller "
+            f"cannot recover from it: {exc.value}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("not_set", [None, ""])
+    def test_the_not_set_query_spellings_stay_served(self, monkeypatch, mode, not_set):
+        """The other half: the refusal must not widen into the ENUMERATION.
+
+        `full_text` is the paged walk the retired `tortoise_paginated_query` sends
+        callers to, so refusing a call that carries no text would break the walk.
+        """
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(query=not_set, mode=mode, **_mode_args(mode))
+        assert len(reads) == 1, (
+            f"query={not_set!r} is the not-set spelling and must stay served on "
+            f"mode={mode!r}: {reads!r}")
+
+    # ── #15429's CLASS, not only its spelling ──────────────────────────
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("knob", [
+        {"threshold": 0.5},
+        {"relationship_filter": "IMPL"},
+        {"traversal_path": "p"},
+        {"agent": "a"},
+        {"topics": ["t"]},
+        {"after": "2026-01-01"},
+        {"before": "2026-02-01"},
+        {"title": "x"},
+        {"body": "y"},
+        {"repo": "o/r"},
+    ])
+    def test_the_other_arm_specific_arguments_are_refused_too(self, monkeypatch, mode, knob):
+        """#15429 fixed `query`; probing the same two arms found 20 MORE arguments
+        accepted-and-dropped. It is the rule this block exists to enforce ("an
+        argument that the door REFUSED, or turned into a PROPERTY, must not be
+        accepted-and-dropped here"), so the class is closed with the instance:
+        a caller who sends `traversal_path=` and is served an UNFILTERED
+        population has the wrong-FULL page again, one argument over (#246)."""
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="cannot be applied on mode="):
+            probe.search_knowledge(mode=mode, **_mode_args(mode), **knob)
+        assert reads == [], f"{knob!r} was dropped instead of refused: {reads!r}"
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_each_arm_refuses_the_others_discriminator(self, monkeypatch, mode):
+        """`tag=` SELECTS the tag arm and `kind=` filters the exact read, so each
+        arm drops the other's — `mode='tag', kind=...` is not a filtered tag read."""
+        probe, reads = self._probe(monkeypatch)
+        other = {"tag": "t"} if mode == "full_text" else {"kind": "statement"}
+        with pytest.raises(ValueError, match="cannot be applied on mode="):
+            probe.search_knowledge(mode=mode, **other)
+        assert reads == [], f"{other!r} on mode={mode!r} was dropped: {reads!r}"
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_the_not_set_spellings_of_those_arguments_stay_served(self, monkeypatch, mode):
+        """The falsy spellings (`0.0`/`None`/`""`/`[]`) are how a caller's default
+        argument list arrives, so the class-completion must not block them — or it
+        would refuse the very calls it was meant to protect."""
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(
+            mode=mode, **_mode_args(mode), threshold=0.0,
+            topics=[], agent="", after="", before="", title="", body="",
+            repo="", relationship_filter=None, traversal_path=None)
+        assert len(reads) == 1, (
+            f"the not-set spellings of the arm arguments were refused on "
+            f"mode={mode!r} — that is a false block: {reads!r}")
 
 
 # ── 3. one hop, and the aliases answer through it ────────────────────────────────────────

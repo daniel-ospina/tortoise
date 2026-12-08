@@ -95,11 +95,12 @@ def normalise(name: str) -> str:
 
 
 #: The ONLY accepted spelling for the exported value — ONE, because a second accepted spelling is a
-#: second truth: `tests/test_capstone_preregistration_9075.py::_SAFE_ENV_VALUES` pins the same value
-#: for the same variable (it guards the workflow-`env:` allow-list), and while this gate blessed the
-#: bare relative path the capstone refused it — a maintainer taking this gate's own documented
-#: alternative got a green gate and a red REQUIRED shard (#15284 review round 3). The expression
-#: resolves to the checkout root, which is also the step's working directory, so nothing is lost.
+#: second truth: this gate is the last reader of it for the same variable (the capstone CI-shape pin
+#: that used to keep a second copy went with the `env:` allow-list it lived on), and while this gate
+#: blessed the bare relative path the capstone refused it — a maintainer taking this gate's own
+#: documented alternative got a green gate and a red REQUIRED shard (#15284 review round 3). The
+#: expression resolves to the checkout root, which is also the step's working directory, so nothing
+#: is lost.
 _EXPORT_PREFIXES = ("${{ github.workspace }}/",)
 
 
@@ -348,7 +349,7 @@ _BASH_LONG_OPTIONS_SILENT = frozenset({"dump-po-strings", "dump-strings", "help"
 #: ⛔ SOME SHORT OPTIONS TAKE AN ARGUMENT (#15284 review round 21): `bash -o pipefail -c '<cmd>'` and
 #: `bash -euo pipefail -c '<cmd>'` RUN the command, and `-eo pipefail` IS a runner spelling: a step
 #: declaring `shell: bash` runs `bash --noprofile --norc -eo pipefail {0}` (`ai-review-gate.yml:913-914`,
-#: `post-merge-validation.yml:461-462`); only a step with NO `shell:` key gets `bash -e {0}`
+#: `.github/actions/install-cpu-torch/action.yml:81`); only a step with NO `shell:` key gets `bash -e {0}`
 #: (`deploy-pages.yml:900-903`). `o` and `O` are
 #: the argument-taking ones, and WITHOUT a following argument bash rejects them outright
 #: (`bash -o -c 'echo RAN'` → `-c: invalid option name`), so the grammar's captured argument decides.
@@ -1122,8 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ THE OVERRIDE ARMS. A job- or step-scoped `PIP_CONSTRAINT` SHADOWS the workflow value
         # for that scope (and a `$GITHUB_ENV` write does so for the rest of the job), so the pins
         # would silently stop applying exactly where they are needed. Every scope is walked and any
-        # value other than the accepted one is refused — the allow-list this mirrors is in
-        # `tests/test_capstone_preregistration_9075.py::_SAFE_ENV_VALUES`.
+        # value other than the accepted one is refused. The capstone CI-shape pin that mirrored
+        # this allow-list went with the rest of its `env:` arms, so this is now the only reader.
         # ⛔ THE RUNTIME ARM. A `run:` body can write `PIP_CONSTRAINT` to `$GITHUB_ENV` (or unset it
         # inline), and that SHADOWS the workflow value for the rest of the job WITHOUT any `env:`
         # scope for the arms below to see — measured: a step doing

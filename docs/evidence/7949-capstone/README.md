@@ -223,10 +223,12 @@ them.** That log renders, for the capture path's `proj.link_source_to_event` cal
 `tortoise/sdk.py` line 15506, and for `_TURN_WRITE_CYPHER` the number `tortoise/sdk.py` line 2408
 — written here WITHOUT the `file:line` form on purpose, because these are not live cites and must
 not be read as such. At the base it ships from (`9152448d7`) those lines are exactly those symbols;
-at THIS head neither number resolves: measured, `15506` is `_missing: list[str] = []` in
-`create_point` (`:14716`) and `2408` is a docstring line (`the caller passes.`) in
-`_capture_turn_texts_with_redactions` (`:2368`); the `#:` comment recording *"Do NOT
-reintroduce a literal tuple at this site"* now sits at `:2491`. `sdk.py` has moved many times since — `git log
+neither number resolves at any head of this PR: measured at `cc182244497b1`, `15506` is prose
+(*"it spends the window and surfaces the graph abort…"*) and `_missing: list[str] = []` is at
+`:18306` inside `_create_point` (`:17474` — the public name `create_point` no longer exists, it
+was privatised by `127294ccadf97`); `2408` is *"a trailing truncation marker off…"*, `the caller
+passes.` is at `:2729` inside `_capture_turn_texts_with_redactions` (`:2689`), and the `#:`
+comment recording *"Do NOT reintroduce a literal tuple at this site"* is at `:2812`. `sdk.py` has moved many times since — `git log
 9152448d7..HEAD -- tortoise/sdk.py` lists every mover at this head, `main`'s and this PR's alike, and
 this paragraph deliberately quotes NO count of them: a number here is one more thing that goes stale
 — so the symbols no longer sit at the numbers the log renders. **§E3 — the census** below is where
@@ -246,18 +248,29 @@ re-derived by this bundle to `774`/`782`), `edges.py:2168-2192` (`link_source_to
 it), and `tortoise/extractor_v2.py:8288-8292` (the **VET** surface, as the S2.2 cause string cites
 it). **They no longer resolve at this head** — they are the stamp's, and a fresh `+N` bump of them
 would name nothing at all (the mechanical-bump defect this paragraph exists to prevent). The LIVE
-positions are the ones the step tables below print, and every one of those is re-derived and
-checked against the tree by the cite sweep.
+positions are the ones the step tables below print. ⚠️ Those numbers were re-derived and
+checked against the tree UNTIL 2026-12-06 — the file-named ones by the bundle's cite sweep,
+the bare call-site ones by the README/probe address pins in
+`test_7949_capstone_verdict_check.py` — when both went with the rest of the `file.py:line`
+pins (AGENTS.md: a pin on an absolute line number measures the artifact ABOUT the product, and
+its only repair is a re-typed number).
+Two of them are still re-checked, because a surviving pin derives them from the tree:
+`test_7949_capstone_measure.py::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
+README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
+table-scoped one: the same two spans also print elsewhere in this document, so a step-table
+row alone dropping or misprinting them would NOT red it. Every other number this table prints —
+the bare `:NNNN` call-site cites and the `sdk.py` fold cite alike — is re-checked by nothing: the symbol each row names is the claim, and the
+number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
-the `result["classify_later"]` block at `:16171-16177` here, not in the log. The `8288-8292` cite is
-the `result["vet"]` block, and it is corrected to `:16181-16185` here — **not** to the `:8534-8538`
+the `result["classify_later"]` block at `:17573-17579` here, not in the log. The `8288-8292` cite is
+the `result["vet"]` block, and it is corrected to `:17583-17587` here — **not** to the `:8559-8563`
 this bundle's issue (#9919) predicted, because the tree moved again between that reading and this
 head; that is precisely the drift this paragraph exists to stop a reader from re-deriving by
 number. (The SYMBOL is what makes
-this line checkable: a bare number in this paragraph is read by no pin — the paragraph is
-`_BUNDLE_HISTORICAL`, deliberately — so a reader re-deriving it must land on the block the sentence
-names, not on the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
+this line checkable: a reader re-deriving it must land on the block the sentence names, not on
+the number alone.) That is deliberate: a scored log is a measurement record and the bundle's rule is
 that a row moves only by RE-RUNNING the probe and removing the file it replaces, never by editing a
 number in place. Read this README (and the probes it pins) for CURRENT cites; read the log for the
 numbers measured at `e0fc940b5`. A re-run under a new `<new-head8>` is the supersede path.
@@ -337,8 +350,8 @@ though the receipt cannot witness them.
 | S0 READ | ✅ | `stats.edus=159`, `stats.chunks=7` across the seven sessions |
 | S1 NARRATE | ✅ | `stats.llm.by_stage.s1` calls = 7 |
 | S2.1 EXTRACT | ✅ | `stats.llm.by_stage.s2` calls = 7; `entities=77 events=38 points=141` |
-| S2.2 VET | ❌ **#9116** | measured at `e0fc940b5`, BEFORE the seam: the pass was ENABLED (`TORTOISE_VET=1`, forced in-process and read back), and its surface **exists** — `extract_session_v2` emits `result["vet"]` UNCONDITIONALLY at `tortoise/extractor_v2.py:16904-16908` — but the meta fold then forwarded `stats` alone, so whether it DID any work was not observable through the receipt (measured: 142 stats keys and 18 receipt keys inspected, `vet` in neither). The fold now COPIES the stage's own counts as `stats["step_witness"]["vet"]` (`tortoise/sdk.py:22434`), so this ❌ is the frozen run's answer, not the seam's reachability |
-| S2.3 CLASSIFY | ❌ **#9116** | same layer, same run: `result["classify_later"]` is built at `extractor_v2.py:16894-16900` and was dropped at the same fold, which now copies it as `stats["step_witness"]["classify_later"]` (`tortoise/sdk.py:22434`) |
+| S2.2 VET | ❌ **#9116** | measured at `e0fc940b5`, BEFORE the seam: the pass was ENABLED (`TORTOISE_VET=1`, forced in-process and read back), and its surface **exists** — `extract_session_v2` emits `result["vet"]` UNCONDITIONALLY at `tortoise/extractor_v2.py:17583-17587` — but the meta fold then forwarded `stats` alone, so whether it DID any work was not observable through the receipt (measured: 142 stats keys and 18 receipt keys inspected, `vet` in neither). The fold now COPIES the stage's own counts as `stats["step_witness"]["vet"]` (`tortoise/sdk.py:22440`), so this ❌ is the frozen run's answer, not the seam's reachability |
+| S2.3 CLASSIFY | ❌ **#9116** | same layer, same run: `result["classify_later"]` is built at `extractor_v2.py:17573-17579` and was dropped at the same fold, which now copies it as `stats["step_witness"]["classify_later"]` (`tortoise/sdk.py:22440`) |
 | S3 RESOLVE | ✅ | `stats.search_queries=105 > 0` and `stats.search_degraded=false` on every session (a degraded search is not S3) |
 | S5 CONNECT | ✅ | the graph write: 433 derived nodes (`Point` 338, `Object` 50, `Event` 45); `stats.operator_endpoints_minted=0`; operator-shaped relationships `IMPL=57 INPUT=58 NAND=10` |
 | S6 COMMIT | ✅ | 338 `:Point` nodes persisted, 170 carrying the commit's `eventId` stamp, 358 `:GraphEvent`s |
@@ -379,7 +392,7 @@ one that pins the wiring.
 
 ⛔ **And PRESENT is not RAN.** `extract_session_v2` emits both keys UNCONDITIONALLY — on the
 flag-OFF arm and on its early-return path the block is `{"enabled": False, "s2": {}, "union":
-{}}` (`extractor_v2.py:15636-15640` — the classify block starts at `:15636`, the vet surface at `:15640` — and `:16894-16900` / `:16904-16908`, the two result blocks). An acceptance test of "a non-empty dict"
+{}}` (`extractor_v2.py:16315-16319` — the classify block starts at `:16315`, the vet surface at `:16319` — and `:17573-17579` / `:17583-17587`, the two result blocks). An acceptance test of "a non-empty dict"
 therefore takes an OFF block as the witness for *the pass ran* and prints `step S2.2 WITNESSED …
 enabled=false, s2={}`: the moment `#9116` copies the sibling key — exactly what this bundle
 instructs — both steps would be WITNESSED on **every** run, including one measured with the
@@ -390,13 +403,13 @@ non-empty S2 stats) fails CLOSED.
 ⛔ **And the FLAG is not ACTIVITY** — the sharper half, and the one this rule got wrong first. The
 first tightened rule accepted `enabled: true` on its own, reading it as "the extractor's OWN
 statement that the gate was open". It is not that: `enabled` is the FLAG, computed BEFORE the pass
-is reached. `vet_enabled` is computed at `extractor_v2.py:15605`, i.e. BEFORE the
-`if not edus:` early return (`:15609`), which emits literally
-`"vet": {"enabled": vet_enabled, "s2": {}, "union": {}}` (`:15640`), and
-each VET pass is gated on the LIST — `if vet_enabled and embed_list:` (`:19435`), `if vet_enabled and
-complete_list:` (`:16189`). So a session with the flag ON and an empty list emits `enabled: True`
+is reached. `vet_enabled` is computed at `extractor_v2.py:16284`, i.e. BEFORE the
+`if not edus:` early return (`:16288`), which emits literally
+`"vet": {"enabled": vet_enabled, "s2": {}, "union": {}}` (`:16319`), and
+each VET pass is gated on the LIST — `if vet_enabled and embed_list:` (`:20114`), `if vet_enabled and
+complete_list:` (`:16868`). So a session with the flag ON and an empty list emits `enabled: True`
 with empty counters and no pass ran (a FAILED vet pass leaves the same shape: `_run_vet_pass` returns
-`{}` on its fail-open path, `:15265-15268`). Because `_witness_block` returns the first positive
+`{}` on its fail-open path, `:15944-15947`). Because `_witness_block` returns the first positive
 ANYWHERE on the run, ONE such session out of seven made S2.2/S2.3 WITNESSED (6/8 → 8/8) — and V5
 would then have passed on a step nobody observed. The rule now requires the flag AND positive
 activity, and a flag-on/zero-activity block gets its OWN cause ("flag on, no pass activity") that is
@@ -406,10 +419,10 @@ to look.
 ⛔ **And that cause cites each surface's OWN code — the CLASSIFY pass is not the VET pass.** It was
 first written once and templated for the surface NAME, so the S2.3 line argued from `vet_enabled`,
 the `if vet_enabled and …` gates and `_run_vet_pass` — code the classify pass never reaches. The
-classify pass has its own flag (`classify_later`, `:15574`), its own early-return block
-(`:15636-15639`), its own gates — `if classify_later and embed_list:` (`:16058`) around `if items:`
-(`:16061`), and `if classify_later and complete_list:` (`:16204`) around `if items:` (`:16214`) — and its
-own fail-open `except` (`:16074` / `:16225`), so an idle classify block comes from no embed list **or
+classify pass has its own flag (`classify_later`, `:16253`), its own early-return block
+(`:16315-16318`), its own gates — `if classify_later and embed_list:` (`:16737`) around `if items:`
+(`:16740`), and `if classify_later and complete_list:` (`:16883`) around `if items:` (`:16893`) — and its
+own fail-open `except` (`:16753` / `:16904`), so an idle classify block comes from no embed list **or
 no classify items**, not from a vet gate. The cites now live in ONE table keyed by the surface
 (`_IDLE_CITES`), and a surface added without its own entry fails loudly rather than borrowing
 another pass's code. Pinned by `test_the_flag_on_cause_is_per_surface_so_a_swap_cannot_pass` and by
@@ -423,8 +436,8 @@ proves the flag; a classify or vet block can legitimately carry `enabled: True, 
 list, no classify items, or a fail-open `except`) while doing nothing, and that shape is
 indistinguishable through a surface that is missing. The cause now says the pass was **ENABLED** and
 that whether it did work is not observable here; the `#9116` attribution — the surface is emitted
-unconditionally at `:16894`/`:16904` and now reaches the receipt through the seam at the meta fold
-`sdk.py:22434` (`"stats": _capture_stats_with_step_witness(out, len(extracted))`) — is updated
+unconditionally at `:17573`/`:17583` and now reaches the receipt through the seam at the meta fold
+`sdk.py:22440` (`"stats": _capture_stats_with_step_witness(out, len(extracted))`) — is updated
 accordingly, and the "where the fix must target" line with it.
 
 Pinned by `test_a_witnessed_vet_surface_makes_s2_2_observed` (8/8 witnessed when the surface is
@@ -450,7 +463,7 @@ derivation target labels are `_DERIVATION_REFERENCES_LABELS` (`edges.py:879`: `E
 got one of them backwards: `extractedFrom` points FROM the derived node
 (`(Point)-[:extractedFrom]->(GraphEvent|Event)`), while `references` points AT it
 (`(Source)-[:references]->(Event|Document)` — `link_source_to_event`, `edges.py:3101-3126`,
-reached from the capture path at `sdk.py:22845` (`proj.link_source_to_event(source_key,
+reached from the capture path at `sdk.py:22851` (`proj.link_source_to_event(source_key,
 event_id)`)). So the rule now applied — printed in the log,
 applied by one Cypher query per label — is:
 
@@ -910,8 +923,8 @@ made V5 pass on a step nobody observed; its derivation figure was also circular 
 defined by the link it measures). `6020cbd5f` (the stamped run THIS one replaces) fixed that rule but
 left two prose defects this round repairs: its flag-on/no-activity cause was templated for the surface
 NAME while every citation in it was the VET pass's, so the S2.3 line sent a reader to code the
-classify pass never runs (`classify_later` at `:10631`, its `if classify_later and …` / `if items:`
-gates at `:10769`/`:10772`/`:10894`/`:10904`), and its absent-surface cause asserted "so the pass RAN"
+classify pass never runs (`classify_later` at `:10645`, its `if classify_later and …` / `if items:`
+gates at `:10783`/`:10786`/`:10908`/`:10918`), and its absent-surface cause asserted "so the pass RAN"
 from the forced-and-read-back flag alone — the very equation `_pass_ran` rejects — so an unobserved
 step read as a pass that ran and was merely hidden. Keeping any of them alongside the corrected run
 would leave two artifacts claiming to be THE measurement. **Superseding is how a row moves: re-run the probe, DELETE
@@ -973,8 +986,8 @@ An earlier revision of it cited
 — a real name in a real file, which pins the **5087** document (`tools/s3_prior_ablation.py`'s
 `PREREG_REL`) and therefore stays GREEN on an edited 7949 registration. That is worse than citing
 nothing: it turns "unchecked" into "checked and green" for exactly the lane this paragraph is
-warning. `test_every_test_name_the_evidence_bundles_cite_exists` resolves a citation's *existence*
-and structurally cannot see its *subject*, so this one is held by
+warning. The (now deleted, 2026-12-06) `test_every_test_name_the_evidence_bundles_cite_exists`
+resolved a citation's *existence* and structurally could not see its *subject*, so this one is held by
 `tests/test_capstone_preregistration_9075.py::test_the_supersession_record_cites_the_pin_that_guards_this_bundles_bytes`
 instead — and reproduce it by hand by appending a byte to `PRE-REGISTRATION.md` and running the cited
 test (it must FAIL) before changing this line.
@@ -1184,23 +1197,30 @@ way: a table whose rows carry the literal string `HEAD` is red by this repo's ow
 
 The pipeline's OWN path WAS `TortoiseSDK.capture_session` (**DELETED by #4282**, 2026-10-27 —
 this bundle's probes now drive the private `sdk._capture_session`) →
-`sdk._extract_session_v2` (`sdk.py:21275`; called at `:20151`) →
-`extractor_v2.extract_session_v2` (`extractor_v2.py:15480`), which calls, in one pass.
+`sdk._extract_session_v2` (`sdk.py:21281`; called at `:20157`) →
+`extractor_v2.extract_session_v2` (`extractor_v2.py:16159`), which calls, in one pass.
 
-📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds is
-re-derived from the tree at the head it is stamped at and is paired with the symbol it names —
-plus a short quote for the `sdk.py` cites — so a number that stops resolving is self-detecting:
-**the symbol is authoritative and the line is a convenience**. Where a cite cannot be pinned
-without drift it is symbol-only on purpose. (`tests/test_7949_capstone_measure.py` pins the cite
-each cause string and the composition line carry, so one cannot be dropped silently; the
-number's resolution is checked against the tree when it is re-derived.)
+📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds WAS
+re-derived from the tree at the head it was stamped at, paired with the symbol it names — plus a
+short quote for the `sdk.py` cites. ⛔ THE SWEEP THAT RESOLVED THEM WAS DELETED 2026-12-06, with
+the rest of the line-number pins (`AGENTS.md`: a pin on an absolute line number measures the
+artifact about the product) — and it is NOT replaced by a general check. TWO NARROW LEGS DO STILL
+GRADE SOMETHING HERE, and naming them keeps this box from over-claiming in the other direction:
+`tests/test_7949_capstone_measure.py` pins the cite each cause string carries (a pin on the
+EMITTER, not on these numbers), and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+grades the S2.2/S2.3 `extractor_v2.py` spans below against `_EXTRACTOR_SITES` (see the ⚠️ paragraph
+below, above the step table). Every OTHER number here is graded by nothing: **the symbol is authoritative
+and the line is a convenience that may be stale**, and it resolves only when a reader greps the
+symbol at the head they care about. Where a cite could not be pinned without drift it was written
+symbol-only.
 
-⚠️ **What that sweep can and cannot read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
-they_do` resolves a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
+⚠️ **What the sweep could and could not read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
+they_do` resolved a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
 prefixed cite
 says which tree to look in. A bare `` `:NNNN` `` / `` `:NNNN-NNNN` `` continuation — the shape the
 step table and the S2.2/S2.3 paragraphs use for the second and later cites into a file they have
-already named — names no file, so that sweep does not match it and CANNOT resolve it. The per-
+already named — names no file, so that sweep did not match it and could not resolve it. That leg
+is deleted now, with the rest of the line-number pins (2026-12-06). The per-
 surface numbers are still checked, from the other side: `_EXTRACTOR_SITES` derives each of them
 from the tree and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers` requires
 this document and the `docs/00_index.md` row to print exactly those numbers. Every OTHER bare
@@ -1210,13 +1230,13 @@ the same lesson (cite the symbol, not the line).
 
 | step | call site | witness the probe reads | on the receipt? |
 |---|---|---|---|
-| S0 READ | `_edus_from_conversation` `:15608` | `stats["edus"]`, `stats["chunks"]` | ✅ |
-| S1 NARRATE | `run_s1` `:19350` | `stats["llm"]["by_stage"]["s1"]`, `story_arc` | ✅ (`story_arc` is off-receipt; `by_stage` carries it) |
-| S2.1 EXTRACT | `run_s2` `:19382` | `by_stage["s2"]`, item counts | ✅ (`embed_list` is off-receipt; `by_stage` carries it) |
-| S2.2 VET | `_run_vet_pass` `:19436` | `result["vet"]` — built at `extractor_v2.py:16904-16908`, copied onto the receipt at the meta fold `sdk.py:22434` as `stats["step_witness"]["vet"]` | ✅ reachable (#9116 seam) — and WITNESSED by the shipped post-seam run: `stats["step_witness"]["vet"]` `enabled=true`, `s2={"candidates": 40, "by_outcome": {"KEEP": 40}}` (the SUPERSEDED `e0fc940b5` log is the one that predates the seam) |
-| S2.3 CLASSIFY | `_apply_classify_kinds` `:16063` | `result["classify_later"]` — built at `extractor_v2.py:16894-16900`, copied at the same fold as `stats["step_witness"]["classify_later"]` | ✅ reachable (#9116 seam) — and WITNESSED by the shipped post-seam run: `enabled: true`, `s2 = {"adjudication_calls": 1, "assigned_llm": 7, …}` (`assigned_llm` is the evidence it did work, so this is not an idle pass) |
-| S3 RESOLVE | `search_graph` `:16079` | `result["search"]`, copied as `stats["step_witness"]["search"]` (mode/degraded/queries_run/hits); `stats["search_queries"]`/`stats["search_degraded"]` were already on the receipt | ✅ |
-| S5 CONNECT | `execute_embed` `:16805` (+ `run_s4` `:16100` gap filler) | `stats["s4_merge"]` | ✅ (gap-filler counters) — `capstone_measure.py` uses the graph write + `stats["operator_endpoints_minted"]` |
+| S0 READ | `_edus_from_conversation` `:16287` | `stats["edus"]`, `stats["chunks"]` | ✅ |
+| S1 NARRATE | `run_s1` `:20029` | `stats["llm"]["by_stage"]["s1"]`, `story_arc` | ✅ (`story_arc` is off-receipt; `by_stage` carries it) |
+| S2.1 EXTRACT | `run_s2` `:20061` | `by_stage["s2"]`, item counts | ✅ (`embed_list` is off-receipt; `by_stage` carries it) |
+| S2.2 VET | `_run_vet_pass` `:20115` | `result["vet"]` — built at `extractor_v2.py:17583-17587`, copied onto the receipt at the meta fold `sdk.py:22440` as `stats["step_witness"]["vet"]` | ✅ reachable (#9116 seam) — and WITNESSED by the shipped post-seam run: `stats["step_witness"]["vet"]` `enabled=true`, `s2={"candidates": 40, "by_outcome": {"KEEP": 40}}` (the SUPERSEDED `e0fc940b5` log is the one that predates the seam) |
+| S2.3 CLASSIFY | `_apply_classify_kinds` `:16742` | `result["classify_later"]` — built at `extractor_v2.py:17573-17579`, copied at the same fold as `stats["step_witness"]["classify_later"]` | ✅ reachable (#9116 seam) — and WITNESSED by the shipped post-seam run: `enabled: true`, `s2 = {"adjudication_calls": 1, "assigned_llm": 7, …}` (`assigned_llm` is the evidence it did work, so this is not an idle pass) |
+| S3 RESOLVE | `search_graph` `:16758` | `result["search"]`, copied as `stats["step_witness"]["search"]` (mode/degraded/queries_run/hits); `stats["search_queries"]`/`stats["search_degraded"]` were already on the receipt | ✅ |
+| S5 CONNECT | `execute_embed` `:17484` (+ `run_s4` `:16779` gap filler) | `stats["s4_merge"]` | ✅ (gap-filler counters) — `capstone_measure.py` uses the graph write + `stats["operator_endpoints_minted"]` |
 | S6 COMMIT | `execute_embed` payload | `result["payload"]`, copied as `stats["step_witness"]["commit"]` (payload_produced + the count the write loop RESOLVED — created or folded onto an existing canonical, so a fully-folded capture reports the folded count, never 0) | ✅ — `capstone_measure.py` additionally reads the committed `:Point` nodes and their `eventId` stamps off the live graph |
 
 `capstone_run.py` binds `result = captured` and hands `observe_steps` the receipt itself — the
@@ -1226,7 +1246,7 @@ steps unobserved and refused at G5 for EVERY input. That was a property of the c
 not of §4.4 or of the pipeline: the steps' surfaces are BUILT unconditionally, and the surface the
 probe was handed did not say so. The drop was one layer ABOVE the extractor — it builds
 `result["vet"]` and `result["classify_later"]`, and the SDK's meta fold
-(`tortoise/sdk.py:22434`, `"stats": _capture_stats_with_step_witness(out, len(extracted))` inside
+(`tortoise/sdk.py:22440`, `"stats": _capture_stats_with_step_witness(out, len(extracted))` inside
 `_extract_session_v2`) forwarded `stats` and `error_census` only.
 
 **#9116 LANDED that seam** — `_capture_step_witness` (``tortoise/sdk.py``) copies each stage's own

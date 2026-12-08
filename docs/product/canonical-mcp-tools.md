@@ -768,16 +768,22 @@ folded into the list above; two were filed as issues: **#4113** (surface guards 
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
 
-**Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
-**the target grows 27 → 28.** Two approvals, both executed in that PR:
+**Amended 2026-12-07** (owner ruling, granted in session; relayed here by **PR #15496**) —
+**the target grows 27 → 28.** Two approvals:
 
 1. **`tortoise_choices`** — the ONE write door for the choice-set primitive of **#15195**:
    `operation` (`add`/`retire`/`merge`, **defaulting to the additive `add`**), `word` (six, closed),
-   `members`, `retire`, optional `set`.
+   `members`, `retire`, optional `set`. A 28th tool may not arrive unmeasured
+   (`evals/mcp-surface/cases.py`), so its served path is measured in the change that lands it.
 2. **`graph_overview(section="choices")`** — one section value plus four addressing parameters
    (`read`, `source`, `set`, `decision`) on an existing approved door. `read` **defaults to
    `browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers
    it rather than failing the call.
+
+**The approved surface landed in PR #15519; the 28th door lands in its own change**, and that change
+is what raises `high_water_counts.tools` 27 → 28. ⛔ Recording the approval is not the same as
+executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
+absent from the baseline on purpose until it.
 
 **Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
 the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —
@@ -792,8 +798,8 @@ support edges) and is named in the new door's description so the two are not con
 
 **Counts after this amendment**: MCP tools **27 → 28**; SDK public methods unchanged at **39** (the
 door is served by the SDK's private `_choice_set_write` seam, so no 40th public method is minted);
-retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in
-**PR #15519** with the reason recorded in the manifest, because a re-cut cannot raise that pin
-silently.
+retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
+change that lands the door, with the reason recorded in the manifest, because a re-cut cannot raise
+that pin silently.
 `approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
 records the amendment.

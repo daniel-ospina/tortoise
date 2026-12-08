@@ -46,7 +46,10 @@ only safe if it costs no precision:
   participle MODIFIES `claims`, which is the same slot as the pinned
   `which archived report has the Q3 numbers`. Routing a modifier is how the
   round-2/4/5 hijacks came back; the caller's way to the population is the
-  unqualified form or ``ended_scope=True``;
+  unqualified form — ⛔ NOT ``ended_scope=True``, which no public door forwards
+  (`search_knowledge` refuses a bound filter it cannot apply on `hybrid`, and on
+  `full_text` reinterprets it as a property filter that matches nothing, so it
+  answers ZERO ROWS);
 * **a constraint is still not dropped in silence** — `what has ended in Q3`,
   `what was retired this quarter` and `list what we retired last quarter` keep
   the relevance read, because `in Q3` / `this quarter` are narrowings the
@@ -226,9 +229,9 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     so the "silently drops it, serves the default population" claim was never
     reproducible here. Measured on this tree instead (the `fastmcp` version
     `uv.lock` pins): the tool schema carries `additionalProperties: False` and the
-    call raises — so the three paths over the two doors fail DIFFERENTLY, two
-    silently (`search_knowledge`'s `hybrid` arm serving the default population, its
-    `full_text` arm serving zero rows) and this one loudly.
+    call raises — so the three paths over the two doors fail DIFFERENTLY, ONE
+    silently (`search_knowledge`'s `full_text` arm serving zero rows; its `hybrid`
+    arm REFUSES the bound filter since #15429) and this one loudly.
 
     ⛔ AND THE DOOR IS THE LIVE ONE (PR #14780 review, finding 6). The row used to
     build the tool from `tortoise_search` — the RETIRED shim — while this same file

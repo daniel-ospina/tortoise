@@ -258,8 +258,28 @@ REQUIRED_SET: dict[str, tuple[str, str]] = {
         "well as the merge; removing it silently restores #5433. This entry recorded "
         "the PRE-#6272 world (#6169 was opened 2026-09-28, #6272 landed 2026-09-30) and "
         "was the one thing making the guard's own measurement fail: the guard asserted "
-        "the config did not name it, and the config did. Live protection lists SEVEN "
-        "contexts and this is the seventh (#6144)",
+        "the config did not name it, and the config did. Live protection listed SEVEN "
+        "contexts when #6144 added this entry; it is NINE since #15291 promoted the two "
+        "security checks — this stays one of them",
+    ),
+    "secrets (gitleaks)": (
+        "queue",
+        "a credential committed in a PR (`.github/workflows/security.yml`). Added as "
+        "ADVISORY with the workflow (#15287) and promoted to a required ENTRY condition "
+        "here (#15291) — until then a red gitleaks did not block a merge, which made the "
+        "check a dashboard. Entry because contract point 4 makes `queue_conditions` the "
+        "entry gate under `branch_protection_injection_mode: merge`: a merge-time entry "
+        "would be redundant with the injection and would only refuse AFTER a batch had "
+        "been built and tested (see `.mergify.yml`)",
+    ),
+    "dependencies (dependency-review)": (
+        "queue",
+        "a high-severity vulnerable dependency merged in a PR. Promoted with gitleaks "
+        "for the same reason and with the same entry-not-merge constraint (#15291). "
+        "`dependency-audit (pip-audit, scheduled)` is deliberately NOT here: it is "
+        "`schedule`-only, so it is a permanent `skipped` on PRs AND on every queue batch, "
+        "and naming it would deadlock entry forever — that class, not a "
+        "`pull_request`-scoped job, is what the deadlock warning is for",
     ),
 }
 
@@ -1534,8 +1554,10 @@ def run(live: bool = False) -> tuple[int, list[str], list[str]]:
     dq, dm = declared_lists()
     injected = injected_names()
     # The enumeration is the LIVE-required set, so it — not `dq | dm` — is the
-    # expected total. `dq | dm` omitted every `injected` name, which is how a
-    # SEVEN-context live protection could read as "six" and still pass.
+    # expected total. `dq | dm` omitted every `injected` name, which is how a live
+    # protection ONE SHORTER than the enumeration could read as complete and still
+    # pass (seven when this was written; the count is nine since #15291 and will
+    # move again, so the sentence states the shape rather than a number).
     expected = set(REQUIRED_SET)
 
     violations = (

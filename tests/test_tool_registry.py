@@ -452,7 +452,7 @@ class TestCapabilityMapLiteralIntegrity:
     and `test_tool_risk_tiers.py` all passed. The only instrument that saw it was `ruff`'s `F601`
     (`agent-infra-ci / lint`), and `lint` is NOT one of `main`'s required contexts (required:
     `pricing-artifact`, `docs`, `test-isolation`, `license-surface`, `legal-e2e`,
-    `python-ci-gate`, `ai-review-gate`). So a duplicate that carried a WRONG value would win
+    `python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`). So a duplicate that carried a WRONG value would win
     silently at merge time and no REQUIRED job would red: the guard would still report on the
     name the last pair happened to hold. This pins the class in the required `python-ci-gate`.
     """

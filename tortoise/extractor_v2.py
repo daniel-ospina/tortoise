@@ -194,6 +194,12 @@ from ._gate_memo import GateMemo
 from .entity_resolver import normalize_entity_name  # #12296: the alias fold
 from .env_truthy import env_flag, is_truthy  # #4097: the declared truthy contract
 
+# #15456: the ONE terminal-exclusion predicate (``live._terminal_excluded``) — the
+# structural prior leg must read the same liveness rule every other Point reader
+# reads. ``live`` is a LEAF (its only imports are stdlib), so this cannot cycle,
+# and re-spelling the clause here is exactly the #2901 defect class.
+from .live import _terminal_excluded
+
 # #5006: D12/O4's FUSION half — the union of both sides' attachments, executed
 # at S3 after the S2.2b verdict. Stdlib-only, so importing it costs nothing on
 # the capture path.
@@ -3048,45 +3054,469 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     return out
 
 
-def _enrich_point_priors(sdk, points: list[dict]) -> None:
+def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     """D7: ONE batched Cypher fetches aboutObject names + when/created_at
     for the candidate point ids and merges them INTO the row dicts (in
     place) — the classifier's entity gate (D2) + later-date guard (CG-2)
     inputs. Anti-N+1: a single query for the whole candidate set. Best-
     effort: any failure leaves the rows un-enriched (never degrades the
-    search). Mock/embedded callers without a projection are skipped."""
+    search). Mock/embedded callers without a projection are skipped.
+
+    #15456: the same read also collects the attached entity **ids** (Object via
+    ``aboutObject``, Subject via ``aboutSubject``), because a candidate point's
+    attachments are one of the two seed sets the structural prior leg traverses
+    from. Two ``OPTIONAL MATCH``es would multiply the rows (|o| x |s|) — every
+    collect is ``DISTINCT`` for that reason, and the names half keeps its
+    existing meaning exactly.
+
+    ⛔ Returns the FAILURE, or None. "best-effort" was enough while this read only
+    decorated rows: an un-enriched row is still a correct candidate. #15456 gave
+    it a second, load-bearing role — the point-side SEEDS — so a failed read here
+    now silently shrinks the structural prior set, and the leg's own contract says
+    a leg that silently degrades is the measured-absence shape §4.4 I1 is about.
+    Returning the message lets the caller report it on ``structural_prior.error``
+    instead of letting ``rows: 0`` / an under-count read as "nothing is attached".
+    A skip that is BY DESIGN (no points, no projection, no ids) is None, not a
+    failure; the leg reports its own "no projection" arm.
+    """
     if not points:
-        return
+        return None
     get_proj = getattr(sdk, "_get_proj", None)
     if get_proj is None:
-        return
+        return None
     try:
         proj = get_proj()
-    except Exception:  # noqa: BLE001, RUF100 — best-effort enrichment
-        return
+    except Exception as e:  # noqa: BLE001, RUF100 — best-effort enrichment
+        return f"{type(e).__name__}: {e}"
     ids = [str(p.get("id") or "") for p in points if p.get("id")]
     if not ids:
-        return
+        return None
     try:
-        rows = proj.g.query(
+        # ⛔ `ro_query`, not `query`: this is a pure READ, and `query` is
+        # GRAPH.QUERY — the verb that CREATES the named graph. Same rule the
+        # traversal statement follows (#15456); a minting verb on a read path is a
+        # graph-minting defect waiting for an empty projection.
+        rows = proj.g.ro_query(
             "MATCH (p:Point) WHERE p.id IN $ids "
             "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
-            "RETURN p.id, collect(o.name), p.when, p.createdAt",
+            "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
+            "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
+            "collect(DISTINCT o.id), collect(DISTINCT s.id)",
             params={"ids": ids}).result_set
-    except Exception:  # noqa: BLE001, RUF100 — enrichment is best-effort
-        return
+    except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
+        return f"{type(e).__name__}: {e}"
     by_id = {str(row[0]): row for row in rows}
     for p in points:
         row = by_id.get(str(p.get("id") or ""))
         if not row:
             continue
         names = [n for n in (row[1] or []) if n]
-        if names:
-            p["about_entities"] = names
+        # ⛔ SET ON EVERY ROW THIS READ COVERED, empty included: `_attachments_preserved`
+        # (#5006) reads the key as the prior's attachment set and fails OPEN on an
+        # absent one, so leaving `[]` unset made a point with NO `aboutObject` edge
+        # read as UNKNOWN. It bit only the caller that did not run the traversal,
+        # because `search_graph` keeps the FTS dict when both legs find the same
+        # point — so the two producers disagreed about one key (#15470 review,
+        # measured: a fold silently dropped the candidate's attachments). Rows this
+        # read did NOT cover (`not row`, above) stay untouched: unknown is correct
+        # there, and fail-open follows.
+        p["about_entities"] = names
         if row[2]:
             p["when"] = row[2]
         if row[3]:
             p["created_at"] = row[3]
+        # #15456: the traversal seeds, not classifier inputs — kept OFF
+        # ``about_entities`` so the entity gate's documented meaning (the
+        # ``aboutObject`` names) does not widen silently with this change.
+        object_ids = [str(i) for i in (row[4] or []) if i]
+        subject_ids = [str(i) for i in (row[5] or []) if i]
+        if object_ids:
+            p["about_object_ids"] = object_ids
+        if subject_ids:
+            p["about_subject_ids"] = subject_ids
+    return None
+
+
+def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, list[str]]:
+    """The entity ids the structural prior leg traverses FROM (#15456).
+
+    Two sources, and they answer different halves of the same question:
+
+    * **the entity legs' own resolved rows** — a capture that names an entity
+      gets that entity's prior set, whether or not the new sentence's wording
+      would have surfaced any of its claims. These are read PRE-FOLD
+      (``results["entities"]``), which is strictly wider than the folded set and
+      independent of it: the fold maps a retired carrier onto its survivor, and
+      the carrier keeps its edges, so both ids are worth traversing. It also
+      keeps this leg working when the fold REFUSES (``_PriorFoldUnresolvable``)
+      — a fold that cannot answer must not silently empty the traversal too.
+    * **the entities a CANDIDATE POINT is attached to** (from
+      ``_enrich_point_priors``). This is the recursion that makes the leg
+      useful for subjects: the entity legs derive queries for ``object`` only,
+      so a Subject-kind entity never arrives through them — but a claim the
+      point leg DID retrieve carries its own ``aboutSubject`` id.
+
+    Label-scoped, per ``_entity_facts``' rule: an unlabelled ``id`` match scans
+    every label in the graph, and ``id`` is a natural key on exactly two of them.
+    """
+    seeds: dict[str, list[str]] = {label: [] for label, _rel in _STRUCTURAL_REL_BY_LABEL}
+    seen: set[str] = set()
+
+    def _add(label: str, ids: list[str]) -> None:
+        bucket = seeds.setdefault(label, [])
+        for rid in ids:
+            if rid and rid not in seen:
+                seen.add(rid)
+                bucket.append(rid)
+
+    for row in (results.get("entities") or {}).values():
+        rid = str(row.get("id") or "")
+        # Every row in `results["entities"]` entered from an ``object``/``subject``
+        # leg, so the label map always knows it. A row it does not know is not
+        # guessed at: labelling it wrong would silently traverse the wrong label
+        # and report a measured absence of the priors that exist.
+        label = entity_labels.get(rid)
+        if rid and label:
+            _add(label, [rid])
+    # ⛔ The label vocabulary is derived from `_STRUCTURAL_REL_BY_LABEL`, never
+    # re-spelled as literals: `_bound` counts `seeds.items()` while the traversal
+    # loop iterates the constant, so a bucket created under a label the constant
+    # does not carry would be COUNTED and never TRAVERSED — the "record and read
+    # disagree" inversion this leg's report exists to prevent. A third attachment
+    # label added to the constant without a seed field here is caught at import by
+    # the assertion below rather than at runtime by a wrong number.
+    for row in (results.get("points") or {}).values():
+        for label, _rel in _STRUCTURAL_REL_BY_LABEL:
+            _add(label, [str(i) for i in (row.get(_SEED_FIELD[label]) or []) if i])
+    return seeds
+
+
+def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
+                           session_id: str | None = None,
+                           enrich_error: str | None = None) -> dict:
+    """#15456: live claims ATTACHED to the entities this capture resolved.
+
+    One query per attachment label that HAS SEEDS — one in a capture that
+    resolved objects only, two once a retrieved point carries an
+    ``aboutSubject`` edge of its own — and capped rows per entity, mirroring the
+    existing legs' bounds. ⚠️ **Not "always one":** the entity legs derive
+    ``object`` queries only, but the point-side seed source (a candidate point's
+    own attachment) puts the Subject bucket in play, which is the half
+    ``_STRUCTURAL_REL_BY_LABEL`` exists to keep. The liveness rule is
+    ``live._terminal_excluded`` — the ONE terminal predicate, never a hand-rolled
+    status set (#2901: a hand-written subset is how ``outdated`` was omitted from
+    three readers) — so a superseded/retracted claim cannot enter the prior set
+    as a live contradiction target.
+
+    ⛔ **It only widens the candidate set.** ``classify_consolidation``'s
+    value-difference test still decides, so this leg cannot MANUFACTURE a
+    contradiction — it can only stop missing one. That is why it is allowed to
+    fail open: a read that raises returns the priors the other legs found, and a
+    capture is never blocked by it. The failure is REPORTED
+    (``report["error"]``) rather than swallowed, because a leg that silently
+    degrades is the measured-absence shape §4.4 I1 is about.
+
+    Two things are deliberately NOT done here:
+
+    * no new ``query_coverage`` leg — the failure policy's leg vocabulary is
+      section-keyed (``LEG_BY_SECTION``) and ``_short_legs`` iterates ``LEGS``,
+      so a fourth leg key would grade a lookup PARTIAL while naming no short leg
+      in the S4 note;
+    * no ``about_entities`` synthesis beyond what the traversal itself proves:
+      the row IS attached to the entity it was reached through, so that name is
+      set — the same key ``_enrich_point_priors`` fills from ``aboutObject``.
+
+    Returns ``{"rows": [...], "report": {...}}``; the rows are in the SAME shape
+    the FTS point leg produces (``{id, content, kind}`` + the enrichment fields),
+    because they land in the same list.
+
+    ``report`` carries ``entities`` (the seeds this leg ACTUALLY traversed, after
+    the per-label cap), ``rows``, ``error``, ``ran``, and — because a bound that
+    narrows coverage must not read as a measurement of the whole set (review P2,
+    measured: 70 seeds offered, 60 traversed, report said 70) — ``seeds_capped``
+    and ``rows_capped`` (whether the SEED cap or the RUN cap narrowed the set). Both
+    are PRESENT AND BOOLEAN on every path, early returns included: a documented
+    member has to be indexable where it does not fire. Two lanes hit the same
+    inversion and both halves are kept: the COUNT is what was read, and the FLAG
+    is what says a wider set existed.
+
+    ⛔ The ranking is COMPLETE AT EVERY SIZE: the window is a correlated
+    ``CALL { … ORDER BY … LIMIT $fetch }``, so the fetched rows ARE the entity's
+    newest and the retained per-entity window is the newest at any attachment
+    count (#15495 — the earlier `collect(p)[0..$fetch]` returned an ARBITRARY
+    subset past 64 that no caller-side sort could repair).
+    """
+    #: `entities` counts the seeds this leg will ACTUALLY traverse: the binder
+    #: applies `_STRUCTURAL_PRIOR_MAX_SEEDS` per label, so counting the raw buckets
+    #: would report coverage the run did not have — a capture with 75 attached
+    #: objects would say `entities: 75` while traversing 60, and the 15 it never
+    #: looked at would read as "traversed, nothing attached", the very inversion
+    #: this key exists to prevent. One `_bound` dict feeds both the count and the
+    #: loop below, so the record and the read cannot disagree.
+    _bound = {label: (ids or [])[:_STRUCTURAL_PRIOR_MAX_SEEDS]
+              for label, ids in seeds.items()}
+    #: ⛔ AND THE COUNT ALONE STILL CANNOT SAY THE SET WAS NARROWED: `entities: 60`
+    #: reads identically whether 60 seeds existed or 75 did and 15 were capped. The
+    #: flag is one bool over the same two maps, so it cannot drift from the count it
+    #: qualifies. (A second count — `seeds_traversed` beside an `entities` of the raw
+    #: total — was the first cut of this fix and was dropped in favour of the peer's
+    #: count plus this flag: two numbers invite reading the wrong one.)
+    report: dict = {"entities": sum(len(v) for v in _bound.values()),
+                    "seeds_capped": any(
+                        len(seeds.get(label) or []) > len(bound)
+                        for label, bound in _bound.items()),
+                    "rows": 0, "rows_capped": False,
+                    "error": None, "ran": False}
+    if enrich_error:
+        # The point-side seeds were never read, so a missing attachment below is NOT
+        # evidence of absence. Reported as PARTIAL (rows may still be > 0 through the
+        # entity-leg seeds) rather than swallowed, which is this leg's own rule and
+        # §4.4 I1's: `rows: 0` + `error: None` reads as "traversed, nothing attached".
+        report["error"] = (
+            f"point-seed enrichment did not run ({enrich_error}) — attachments "
+            "reachable only through a candidate point are UNMEASURED, not absent")
+    if not report["entities"]:
+        return {"rows": [], "report": report}
+    get_proj = getattr(sdk, "_get_proj", None)
+    if not callable(get_proj):
+        # ⛔ NOT `error: None`. The documented contract reads `rows: 0` + `error:
+        # None` as *"the leg ran and found nothing"*, so returning that shape from
+        # a client that holds no graph reports a measured absence where there was
+        # no measurement — the exact inversion §4.4 I1 is about, and the reverse
+        # of this leg's own reason for existing. `error` is the "did NOT run"
+        # signal here, which is what the Returns block says it is.
+        report["error"] = "no projection (sdk._get_proj) — traversal did not run"
+        return {"rows": [], "report": report}
+    try:
+        graph = getattr(get_proj(), "g", None)
+    except Exception as e:  # noqa: BLE001, RUF100 — fail open, report the failure
+        report["error"] = f"{type(e).__name__}: {e}"
+        return {"rows": [], "report": report}
+    if graph is None:
+        # Same rule as the no-projection arm above: nothing was traversed.
+        report["error"] = "the projection holds no graph — traversal did not run"
+        return {"rows": [], "report": report}
+    live_pred = _terminal_excluded("p.status")
+    found: dict[str, dict] = {}
+    #: ``(entity id, row id)`` pairs already charged against a per-entity budget.
+    #: The budget is per ENTITY, so a row reachable from several entities must be
+    #: charged to each of them — once. See the cross-label charge below.
+    charged: set[tuple[str, str]] = set()
+    #: Candidates per seed entity, recorded with their ordering key so the
+    #: per-entity cut can be taken AFTER the echo drop AND in a guaranteed
+    #: newest-first order — the graph-side `$fetch` slice is a COST bound only,
+    #: because FalkorDB does not carry `ORDER BY` through `collect` (measured;
+    #: see `test_the_leg_is_bounded_per_entity`).
+    per_seed: dict[str, list[tuple[tuple[str, str], str]]] = {}
+    for label, rel in _STRUCTURAL_REL_BY_LABEL:
+        ids = _bound.get(label) or []
+        if not ids:
+            continue
+        cypher = (
+            f"MATCH (e:{label}) WHERE e.id IN $ids "
+            # ⛔ The `WITH e` BARRIER is load-bearing, not decoration (#6976):
+            # a variable filtered in one clause and RE-BOUND by a following
+            # MATCH loses that predicate on FalkorDB 6.0.1 — measured there,
+            # the id anchor is dropped and the query returns OTHER entities'
+            # rows. The traversal is an id-scoped read; without the barrier it
+            # silently becomes a whole-label scan of every attachment.
+            # ⛔ The top-N per entity goes in a CORRELATED `CALL { WITH e ... LIMIT }`
+            # subquery, NOT in `WITH e, collect(p)[0..$fetch]`. MEASURED on
+            # FalkorDB 6.0.1, both halves on a 200-claim entity:
+            #   - `WITH e, p ORDER BY ... WITH e, collect(p)[0..$fetch]` does NOT
+            #     preserve the order through the aggregation: it returns an
+            #     ARBITRARY subset (16 claims -> kept p4, p5, p9..p14, missed the
+            #     newest p15), so the newest rows can be dropped BEFORE Python ever
+            #     sees them and no caller-side sort can repair it.
+            #   - the correlated form returns the true newest eight (`p192..p199`
+            #     of 200), so the window and the ranking agree.
+            # The `RETURN` therefore carries NO aggregation: `collect(DISTINCT ...)`
+            # is what destroyed the order, and the seed's own name is no longer
+            # needed here — `about_entities` is filled from the point's COMPLETE
+            # `aboutObject` set after the cut (a seed-only name made
+            # `_attachments_preserved` refuse folds the row does support, which
+            # re-mints a duplicate of an identical claim).
+            f"CALL {{ WITH e MATCH (p:Point)-[:{rel}]->(e) "
+            f"WHERE {live_pred} "
+            "RETURN p ORDER BY coalesce(p.createdAt, '') DESC, p.id LIMIT $fetch } "
+            # `e.id` travels WITHOUT an aggregation: the seed the row was reached
+            # through has to reach the caller (it is charged to that entity's budget),
+            # and `collect(DISTINCT e.id)` is exactly what would destroy the window's
+            # order. One row per (point, seed) pair is the query's own grain.
+            "RETURN p.id, p.content, p.pointKind, p.when, p.createdAt, e.id"
+        )
+        answered = False
+        try:
+            # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
+            # GRAPH.QUERY — the verb that CREATES the named graph when it does
+            # not exist. The same rule `event_store.py` states at its own read
+            # boundary, and the one the privatisation ratchet holds on an untyped
+            # receiver: a reader must not mint the store it was asked to read.
+            #
+            # ⛔ `$fetch`, not `$per`: the per-entity slice is cut IN THE GRAPH,
+            # i.e. BEFORE the turn-echo drop below, while an echo is still a
+            # candidate. Turn Points are attached to the same Objects a capture
+            # resolves (`sdk.session_link` wires `(turn Point)-[:aboutObject]->
+            # (Object)`, #3664) and carry `createdAt`, so they sort FIRST — with
+            # a `$per` cut, eight newer echoes fill every slot and the genuine
+            # attached claim is evicted, leaving `rows: 0` + `error: None`,
+            # which this leg's own contract reads as "ran and found nothing".
+            # Measured on the lane container: 0/3 echoes -> the claim is present;
+            # 8/9 echoes -> it is gone. The sibling point leg has the same
+            # contract the other way round — `_fts_rows` takes
+            # `exclude_turn_echo_session` so the exclusion happens BEFORE its
+            # `[:limit]` cut (#4509: "no over-fetch, no caller-side drop") — and
+            # because this raw Cypher cannot call the canonical Python predicate,
+            # the equivalent is to over-fetch here and re-apply the cut AFTER the
+            # drop, in `ORDER BY` order, per entity.
+            rows = graph.ro_query(
+                cypher,
+                params={"ids": ids,
+                        "fetch":
+                            _STRUCTURAL_PRIOR_PER_ENTITY
+                            * _STRUCTURAL_ECHO_OVERFETCH}).result_set
+            # A query ANSWERED: the traversal executed, which `rows: 0` alone cannot
+            # say once a PARTIAL failure exists. Set per answered label, not before the
+            # loop: an unreachable graph raises here for every label, so nothing was
+            # traversed and the render must still say "did not run" (the arm that pins
+            # that wording uses a projection whose read raises). Between the two, a run
+            # that answered one label and failed another is PARTIAL and says so.
+            report["ran"] = True
+            answered = True
+            # ⛔ The shading is INSIDE the `try` on purpose: an `IndexError` on a
+            # short row, or a result set that raises while iterating, would
+            # otherwise escape this leg and abort the capture — the docstring's
+            # "a capture is never blocked by it" is a promise about the whole
+            # read, not just the call.
+            for r in rows or []:
+                rid = str(r[0] or "")
+                if not rid:
+                    continue
+                # `e.id` comes back UNAGGREGATED (`collect(DISTINCT ...)` is what
+                # destroyed the graph window's order), so it is ONE id, not a list.
+                seed_ids = [str(r[5])] if len(r) > 5 and r[5] else []
+                if rid in found:
+                    # ⛔ CHARGED BEFORE THE DEDUPE, NOT AFTER IT (review P2, measured).
+                    # Deduped ACROSS labels: a claim attached to both an Object and
+                    # a Subject is ONE prior, so it keeps one row entry — but the
+                    # BUDGET is per ENTITY, and skipping the charge here charged the
+                    # row only to the first label's seeds. Measured: an Object seed
+                    # whose 8 slots were full evicted a prior that a Subject seed had
+                    # been reached by and had every slot free for, and the report
+                    # still read `rows: 8, error: None` — the same window artefact
+                    # (a slot bookkeeping limit presenting as "not attached") that
+                    # the over-fetch above exists to remove.
+                    charge_key = (str(found[rid].get("created_at") or ""), rid)
+                    for eid in seed_ids:
+                        if (eid, rid) not in charged:
+                            charged.add((eid, rid))
+                            per_seed.setdefault(eid, []).append((charge_key, rid))
+                    continue
+                row = {"id": rid,
+                       "content": str(r[1] or ""),
+                       "kind": "" if r[2] is None else str(r[2])}
+                if r[3]:
+                    row["when"] = r[3]
+                if r[4]:
+                    row["created_at"] = r[4]
+                # #2552/#4509: this capture's OWN turn echoes are TRANSCRIPT, not
+                # memory — the S3 prior set must never contain them, or the claim
+                # being extracted NOOP-folds onto the wording it was extracted from.
+                # The canonical predicate (not a re-spelled id shape), imported at
+                # the use site so this module does not take on ``retrieval``'s import
+                # cost at module load (the ``fallback_snapshot`` idiom). An attached
+                # echo is a defect in a writer, and it is dropped HERE rather than
+                # trusted to be absent.
+                if session_id:
+                    from .retrieval import is_turn_echo_row
+                    if is_turn_echo_row(
+                            session_id, {"id": rid, "content": row["content"],
+                                         "point_kind": row["kind"]}):
+                        # ⛔ The slot is NOT consumed: the echo is transcript, so it
+                        # must not count against the entity's budget — that is the
+                        # eviction this over-fetch exists to undo.
+                        continue
+                # The per-entity cut the graph used to apply, re-applied BELOW so
+                # it lands AFTER the echo drop — and in an order this function can
+                # actually guarantee (see the `per_seed` note above). A row
+                # reachable from SEVERAL entities is charged to each of them,
+                # including across labels (the dedupe arm above).
+                found[rid] = row
+                charge_key = (str(row.get("created_at") or ""), rid)
+                for eid in seed_ids:
+                    if (eid, rid) not in charged:
+                        charged.add((eid, rid))
+                        per_seed.setdefault(eid, []).append((charge_key, rid))
+        except Exception as e:  # noqa: BLE001, RUF100 — best-effort leg
+            # ⛔ COMPOSED, never assigned over — the same rule the rows' enrichment
+            # failure follows below (~:3494). The loop runs once per attachment
+            # LABEL, so a second failure would otherwise erase the first, and an
+            # already-set message can hold the point-SEED read's failure, which is
+            # the one that says the point-side seeds are UNMEASURED. Reporting only
+            # the last failure turns a two-sided gap into a one-sided one, which is
+            # the same measured-absence inversion the composition exists to stop —
+            # merely one layer down.
+            _label_msg = f"{type(e).__name__}: {e}"
+            report["error"] = (f"{report['error']}; {_label_msg}"
+                               if report["error"] else _label_msg)
+            # ⛔ ONLY the QUERY's own failure means none of this label's seeds were
+            # traversed. A raise inside the shading loop comes AFTER the graph
+            # answered, so its rows are already in `found` and `report["rows"]`;
+            # subtracting every seed there reported `entities: 0, rows: n` — the
+            # record reading as narrower than the rows it shipped.
+            if not answered:
+                report["entities"] -= len(ids)
+            continue
+    # ⛔ THE PER-ENTITY CUT IS TAKEN HERE, ON EACH ROW'S OWN KEY. The graph window
+    # above is exact (correlated `CALL ... ORDER BY ... LIMIT`), so this is the
+    # SECOND half of one rule, not a repair of a bad first half: the window is
+    # `_STRUCTURAL_PRIOR_PER_ENTITY * _STRUCTURAL_ECHO_OVERFETCH` so that this
+    # capture's own turn echoes — dropped just above, newest-first — cannot consume
+    # the entity's budget, and what survives is then cut to the per-entity cap. Cut
+    # on arrival order instead and an echo-heavy entity keeps the wrong rows.
+    retained: set[str] = set()
+    for _eid, entries in per_seed.items():
+        entries.sort(reverse=True)
+        retained |= {rid for _key, rid in entries[:_STRUCTURAL_PRIOR_PER_ENTITY]}
+    all_retained = sorted((row for rid, row in found.items() if rid in retained),
+                          key=lambda r: (str(r.get("created_at") or ""), r["id"]),
+                          reverse=True)
+    rows = all_retained[:_STRUCTURAL_PRIOR_MAX_ROWS]
+    # ⛔ `about_entities` is filled from the point's COMPLETE `aboutObject` set by
+    # the SAME one-read enrichment the FTS point leg uses — never from the seed the
+    # traversal happened to arrive through. Measured (#15470 review): a prior
+    # attached to Acme AND Globex, reached via Acme only, carried
+    # `about_entities: ['Acme']`; `_attachments_preserved` (#5006's fold guard) then
+    # refused a fold the row fully supports, and an IDENTICAL claim was re-minted as
+    # a duplicate point. Two producers of one key must not disagree about it.
+    # ⛔ A row whose attachment set we just READ keeps a KNOWN-EMPTY set (`[]`)
+    # rather than the key being absent: absent reads as UNKNOWN to that guard, which
+    # is fail-OPEN, and a prior reached only through `aboutSubject` would then permit
+    # a fold that silently drops the candidate's attachment (#15470 review). Reading
+    # "no Object attached" as unknown is the inversion this leg exists to close.
+    # ⛔ AND THE READ CAN FAIL, which is why it is SPLIT: on success every row gets the
+    # known-empty set; on failure NO row is given one (a fabricated `[]` would state a
+    # measured absence) and the failure is REPORTED — the same rule the point-side
+    # seeds follow above, and the one that stops a starved enrichment from reading as
+    # "these claims are attached to nothing". Measured defect: the return was discarded
+    # (`… is None` used only as a predicate), so a failed read left every row with NO
+    # key — UNKNOWN to `_attachments_preserved`, i.e. fail-OPEN — and said nothing.
+    _enrich_err = _enrich_point_priors(sdk, rows) if rows else None
+    if _enrich_err:
+        # ⛔ COMPOSED, never assigned over: the point-SEED read can fail too, and its
+        # message is the one that says the point-side seeds are unmeasured.
+        _rows_msg = (f"prior enrichment did not run ({_enrich_err}) — the traversed "
+                     "rows' attachment sets are UNMEASURED, not absent")
+        report["error"] = (f"{report['error']}; {_rows_msg}"
+                           if report["error"] else _rows_msg)
+    report["rows"] = len(rows)
+    # ⛔ PRESENT AND BOOLEAN ON EVERY PATH, like `seeds_capped`: initialised `False` in
+    # the literal above and flipped here, because a key that exists only on a truncated
+    # run makes `report["rows_capped"]` a KeyError on the ordinary one — a documented
+    # member of the shape has to be indexable where it does not fire.
+    if len(all_retained) > len(rows):
+        report["rows_capped"] = True
+    return {"rows": rows, "report": report}
 
 
 #: S3's entity legs address ONE label each, and a prior row carries no label (the
@@ -3412,10 +3842,37 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # measured absence, which §4.4 I1 makes
                                        # license a CREATE.
          "points": [{id, content, kind}],
+         "structural_prior": {entities: int, seeds_capped: bool, rows: int,
+                              rows_capped: bool, error: str|None, ran: bool},
+                                       # #15456: the traversal leg's own record.
+                                       # `rows` are ALREADY inside `points`
+                                       # (they are added to the same union the
+                                       # classifier reads); this only says how
+                                       # the leg went. `ran` is the ONE "did it
+                                       # execute" signal: `rows: 0` alone cannot
+                                       # separate "traversed, nothing attached"
+                                       # from "stopped before the query" once a
+                                       # PARTIAL failure exists (a failed
+                                       # enrichment read leaves zero point-side
+                                       # seeds while the entity legs still
+                                       # traversed). `error` set + `ran: False`
+                                       # means the traversal did not run — the
+                                       # graph is NOT proven attachment-free.
+                                       # `seeds_capped` / `rows_capped` say the
+                                       # seed cap or the run cap NARROWED the
+                                       # set — a count alone reads identically
+                                       # whether the set was complete or cut.
          "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
                                        # run order — the RENDER's round-robin
                                        # input (the `points` list stays the
-                                       # query-major union the classifier reads)
+                                       # query-major union the classifier reads).
+                                       # #15456: a FINAL group carries the ids
+                                       # the attachment traversal contributed, so
+                                       # those rows get a share of the render
+                                       # instead of falling to its remainder
+                                       # sweep (which an ordinary 2-query point
+                                       # leg never reaches). Present only when
+                                       # the leg added a row.
          "events": [{id, content, kind}], "queries_run": int,
          "query_coverage": {"derived"|"ran"|"failed": {leg: int}},
          "query_results": {"ran": [key], "failed": [key]}}
@@ -3435,20 +3892,34 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # worst place to have one (#5095 review A5).  ``point_query_groups`` (#14691)
     # is the same contract for the same reason: it is in the documented Returns
     # block, so it must exist here too, empty.
+    # #15456: ``structural_prior`` is the THIRD key under that same rule — the
+    # documented shape has to be indexable on the two EARLY exits (an
+    # unsearchable backend, a missing client), because those are exactly the
+    # paths where the traversal could not run and where a consumer reads
+    # ``["error"]`` to find out why. ⛔ ``error`` is SET on both, mirroring
+    # ``reason``: the documented contract reads ``rows: 0`` + ``error: None`` as
+    # *"the leg ran and found nothing"*, and nothing ran here at all. Reporting
+    # the zeroed shape would state a measured absence on the two paths where the
+    # measurement was most completely skipped — the inversion §4.4 I1 is about.
     empty = {"mode": mode, "degraded": True, "reason": None,
              "entities": [], "points": [], "events": [], "queries_run": 0,
              "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
-             "query_results": {"ran": [], "failed": []}}
+             "query_results": {"ran": [], "failed": []},
+             "structural_prior": {"entities": 0, "seeds_capped": False,
+                                  "rows": 0, "rows_capped": False,
+                                  "error": None, "ran": False}}
     if not _is_searchable_backend(mode, sdk):
         store = ("FalkorDBLite (embedded)"
                  if _sdk_backend_is_embedded(sdk) else repr(mode))
         empty["reason"] = (f"S3 skipped: active backend is {store} — the real "
                            "graph (FalkorDB via docker/redis URI or hosted API) "
                            "is required, not FalkorDBLite")
+        empty["structural_prior"]["error"] = empty["reason"]
         return empty
     if sdk is None:
         empty["reason"] = "S3 skipped: no graph client (sdk) provided"
+        empty["structural_prior"]["error"] = empty["reason"]
         return empty
 
     queries = _derive_queries(embed_list, story)
@@ -3536,7 +4007,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                 first = False
     except Exception as e:  # backend unreachable — degrade, don't raise
         degraded = f"S3 degraded: graph search failed ({type(e).__name__}: {e})"
-    _enrich_point_priors(sdk, list(results["points"].values()))
+    _enrich_error = _enrich_point_priors(sdk, list(results["points"].values()))
     # ⛔ D-1 (`#12244`'s root, at the site no issue names) — #12296's non-negotiable:
     # the candidate set the verdict sees must exclude every node a merge retired.
     # One pass, after the union, so BOTH exits carry the same folded set and a
@@ -3598,7 +4069,77 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         # create record say `found: None`, never `found: false` (#5095).
         ran_keys = [k for k in ran_keys
                     if not k.startswith(("object:", "subject:"))]
+    # ── #15456: the STRUCTURAL prior leg — traversal, not sentence search ──
+    #
+    # Runs AFTER the entity fold (and after `_enrich_point_priors`, which supplies
+    # the point-side seeds) and BEFORE either exit, so BOTH return paths carry the
+    # same `structural_prior` record. It reads its seeds from the PRE-fold entity
+    # rows deliberately: a fold that refused must not also empty the traversal,
+    # and a merge-retired carrier keeps its ``about*`` edges. Placed on the
+    # degraded path too — where the seed set is empty, so the leg issues no query
+    # and contributes nothing rather than being special-cased away.
+    #
+    # It ADDS rows and never removes any, and it decides nothing: the widened
+    # candidate set still goes through `classify_consolidation`. That is the whole
+    # safety argument for the leg being fail-open (see `_structural_prior_rows`).
+    structural = _structural_prior_rows(
+        sdk, _structural_prior_seeds(results, entity_labels),
+        session_id=session_id, enrich_error=_enrich_error)
+    _seed_leg_failures = sorted({k for k in failed_keys
+                                 if k.split(":", 1)[0] in _ENTITY_LABEL})
+    if not structural["report"].get("entities") and _seed_leg_failures:
+        # ⛔ The OTHER zero-row inversion, and it is not the enrichment one. This leg
+        # had no seed entity at all — but "no entity resolved" is itself a RESULT of
+        # the legs above: each of their failures is non-fatal (the run continues on
+        # the remaining legs), so a capture whose entity queries all failed arrives
+        # here with empty seeds and would otherwise report `entities: 0, rows: 0,
+        # error: None` — which this leg's own contract reads as "traversed, nothing
+        # attached". It traversed NOTHING because nothing supplied it a seed. The
+        # degraded exit below covers the degraded path only; this is the live one.
+        _seed_msg = (
+            "the legs that supply seed entities FAILED "
+            f"({', '.join(_seed_leg_failures[:4])}"
+            f"{'…' if len(_seed_leg_failures) > 4 else ''}) — the attachment "
+            "traversal had nothing to start from, so whether a candidate already "
+            "exists on an attachment edge is UNMEASURED")
+        # COMPOSED, never assigned over (the rule the leg's own sibling sites follow):
+        # `entities: 0` can coexist with an already-set enrichment failure, and the
+        # two name different halves of the same starved traversal.
+        structural["report"]["error"] = (
+            f"{structural['report']['error']}; {_seed_msg}"
+            if structural["report"].get("error") else _seed_msg)
+    _present_point_ids = {str(pid) for pid in results["points"]}
+    _structural_ids: list[str] = []
+    for _row in structural["rows"]:
+        if _row["id"] in _present_point_ids:
+            continue
+        results["points"][_row["id"]] = _row
+        _structural_ids.append(_row["id"])
+    # #15456 / #14691: the traversal's rows are a FOURTH source of point rows, so
+    # they need their own round-robin group or the render starves them. They land
+    # in `points` but in NO group, and `_round_robin_points` only reaches an
+    # ungrouped row through its remainder sweep — which runs `if len(out) < cap`.
+    # The point leg now offers a full `_POINT_PRIOR_WINDOW` per query, so two
+    # queries fill the 40-row cap on their own: in the ordinary capture the sweep
+    # is never reached and an attached prior is in the candidate set the
+    # classifier adjudicates but absent from the prompt the gap reviewer reads.
+    # A group of their own makes them a SHARE of the render instead of the tail
+    # of it. Appended only when non-empty so no empty group appears in a run that
+    # traversed nothing.
+    if _structural_ids:
+        point_groups.append(_structural_ids)
     if degraded is not None:
+        # ⛔ The THIRD "did not run" path, and it was the one still reporting the
+        # clean shape. `degraded` is reachable only from the FIRST query, so no
+        # entity/point row survived, so the seed set is necessarily empty and
+        # `_structural_prior_rows` returns through its zero-seed arm with
+        # `error: None`. A reader would then infer "traversed, nothing attached"
+        # from a run whose graph was unreachable — the measured-absence inversion
+        # this whole key exists to prevent, on the most common production failure.
+        # The outer `degraded`/`reason` pair already says the search did not run;
+        # the leg's own report has to say the same thing about the leg.
+        if not structural["report"].get("error"):
+            structural["report"]["error"] = degraded
         return {
             "mode": mode, "degraded": True, "reason": degraded,
             "entities": entities,
@@ -3612,6 +4153,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             # zero" from "not reported".
             "query_coverage": coverage,
             "query_results": {"ran": [], "failed": []},
+            # #15456: reported on BOTH exits so a reader never has to infer
+            # whether the traversal leg ran — which is why `error` is set above
+            # rather than left `None` on this exit.
+            "structural_prior": structural["report"],
         }
     out = {
         "mode": mode, "degraded": False, "reason": reason,
@@ -3622,6 +4167,15 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         "queries_run": q_run,
         "query_coverage": coverage,
         "query_results": {"ran": ran_keys, "failed": failed_keys},
+        # #15456: the structural prior leg's own record — SIX members, every one
+        # present on every exit (`entities`, `seeds_capped`, `rows`, `rows_capped`,
+        # `error`, `ran`). `error` is the fail-open report: the capture proceeds on
+        # the other legs' priors, and the run says the traversal did not run instead
+        # of letting its absence read as "nothing is attached". `ran` is the ONE "did
+        # it execute" signal; `seeds_capped` / `rows_capped` say the SEED cap or the
+        # RUN cap narrowed the set, which the bare counts cannot distinguish from a
+        # complete read.
+        "structural_prior": structural["report"],
     }
     if entities_unresolved:
         out["entities_unresolved"] = entities_unresolved
@@ -3870,6 +4424,48 @@ def _render_search_results(search: dict) -> str:
         return (f"{empty_note}\n\n(no graph search results)"
                 if empty_note else "(no graph search results)")
     note = _failure_policy.lookup_note(search)
+    # #15456 / #5095 I1: the attachment traversal's failure has to reach the PASS
+    # THAT DECIDES, not only the run's report. `lookup_state` grades the query
+    # legs (object/event/point), and the traversal is deliberately not one of
+    # them (a fourth key would grade a lookup PARTIAL while `_short_legs` — which
+    # iterates `LEGS` — named no short leg). Without this clause the prompt is
+    # byte-identical between "the traversal ran and found nothing attached" and
+    # "the traversal did not run", which is a measured absence the reviewer is
+    # invited to conclude from. The asymmetry is stated, not hidden: the traversal
+    # can only WIDEN the candidate set, so its failure never forbids the work —
+    # it forbids the identity claim that rests on it.
+    _structural = search.get("structural_prior") or {}
+    if _structural.get("error"):
+        # ⛔ TWO shapes, because the leg has two failure modes and the absolute
+        # wording was wrong for one of them: a per-LABEL or enrichment failure sets
+        # `error` and CONTINUES, so rows that WERE traversed are real and are
+        # rendered in this same prompt. Telling the reviewer "did not run" directly
+        # above rows the leg did return is a claim the prompt itself falsifies.
+        # ⛔ `ran` — NOT `rows` — is the discriminator: a failed enrichment read can
+        # leave `rows: 0` on a run that DID traverse the entity-leg seeds, and keying
+        # the split on `rows` asserted "the ATTACHMENT TRAVERSAL did not run" beside
+        # `entities: 1` (measured, #15470 review).
+        if _structural.get("ran"):
+            _sp_what = (
+                "the ATTACHMENT TRAVERSAL did not COMPLETE — "
+                f"{_structural['error']}; the prior rows below ARE real, but "
+                "claims reachable only through the part that did not answer are "
+                "missing from the set")
+            _sp_infer = (
+                "so a candidate whose only attachment is on the unread half is "
+                "UNRESOLVED — not absent")
+        else:
+            _sp_what = ("the ATTACHMENT TRAVERSAL did not run — "
+                        f"{_structural['error']}")
+            _sp_infer = (
+                "so whether a candidate already exists ON AN ATTACHMENT EDGE "
+                "is UNRESOLVED — not absent")
+        _sp_note = (
+            f"({_sp_what}; {_sp_infer}. "
+            "Emit EVERY candidate you would have emitted anyway and complete the "
+            "list as usual; do NOT record a link_before_create entry for a "
+            "candidate resting on an attachment you could not check.)")
+        note = f"{note}\n\n{_sp_note}" if note else _sp_note
     if search.get("degraded"):
         # A degraded lookup has no priors to render (the handler is reachable
         # only from the FIRST query, so zero rows were collected) — the note is
@@ -7366,6 +7962,89 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: search results", "never invent an id"). The render narrowing touches the
 #: PROMPT only; the fold decision still reads the full union above.
 _POINT_PRIOR_WINDOW = 40
+
+
+# ── #15456: the STRUCTURAL prior leg ────────────────────────────────────────
+#
+# The point leg above is a FULL-TEXT search of the extraction's own output: it
+# asks "does this SENTENCE appear in the corpus", and it ranks. Measured
+# consequence (#15456, the #15428 harness): the same contradiction pair captured
+# five times wired 1/5, because a prior whose wording does not rank inside the
+# 40-row window is simply not in the set `classify_consolidation` adjudicates
+# against — recall degrades as the corpus grows, without any code changing.
+#
+# The edges that answer the question structurally already exist
+# (`docs/ONTOLOGY.md` §3.2 — ``aboutObject`` "what Object this describes", and
+# the §5 Subject binder's ``aboutSubject``), so "which claims are attached to
+# this entity" is a traversal, not a search. These two constants are its bound:
+# the leg is ONE query per attachment label per capture (two at most), and the
+# rows it may contribute are capped per attached entity AND for the run.
+#
+#: Rows the structural leg takes from EACH attached entity (#15456).
+_STRUCTURAL_PRIOR_PER_ENTITY = 8
+
+#: How many candidates the traversal fetches per entity for every one it will
+#: KEEP. The graph-side slice runs before the caller-side turn-echo drop, and
+#: echoes sort newest-first on the same edges, so a 1x fetch lets eight attached
+#: turn Points evict every genuine attached prior (#15456 review P2, measured).
+#: The final per-entity cut is re-applied in Python, after the drop, in the same
+#: newest-first order — this constant only sets the over-fetch headroom, so it
+#: trades one bounded read for the drop not being starved.
+#:
+#: ⛔ The bound is PER ENTITY PER LABEL (`8 x 8 = 64`), and that is NOT the run's
+#: fetches: the slice is cut in the GRAPH, so `seeds x 64 x labels` rows cross the
+#: socket before the Python-side cut discards all but `_STRUCTURAL_PRIOR_PER_ENTITY`
+#: per entity. `seeds` is every pre-fold entity row PLUS every attached id of every
+#: candidate point (whose own window is `_POINT_PRIOR_WINDOW` per query), so on a
+#: capture whose point leg fills its windows this is a real transfer, not 64 rows —
+#: `_STRUCTURAL_PRIOR_MAX_SEEDS` below is what caps it. Stated rather than derived
+#: from the constant, because "bounded" here is a bound on what the leg CONTRIBUTES
+#: (`_STRUCTURAL_PRIOR_MAX_ROWS`), not on what it reads.
+_STRUCTURAL_ECHO_OVERFETCH = 8
+#: Hard ceiling on rows the structural leg contributes to ONE capture's prior set
+#: — the set ``classify_consolidation`` scans per candidate claim, so it is a
+#: cost bound as much as a recall bound.
+_STRUCTURAL_PRIOR_MAX_ROWS = 60
+#: Ceiling on the SEEDS bound into one traversal statement, per label. Without it
+#: the read is unbounded even though the RETAINED set is not: a capture whose
+#: point leg fills `_POINT_PRIOR_WINDOW` rows contributes every attachment id of
+#: every row, so the statement could materialise `fetch x |seeds|` rows to return
+#: at most `_STRUCTURAL_PRIOR_MAX_ROWS`. Seeds are deduped and insertion-ordered
+#: (entity-leg rows first, then the point-side attachments), so the cap is
+#: deterministic. It costs recall only where more than this many DISTINCT
+#: entities are in play in one capture, and the leg only ever widens the
+#: candidate set, so a seed past the cap degrades to the FTS-only prior set.
+_STRUCTURAL_PRIOR_MAX_SEEDS = _STRUCTURAL_PRIOR_MAX_ROWS
+#: ``(attachment label, relationship)`` — the two labels THIS LEG SEEDS.
+#: ⛔ BOTH, because they are written by different producers: capture writes
+#: ``aboutObject`` (§3.2) and the subject binder writes ``aboutSubject`` for a
+#: declared §5 Subject kind. A leg reading one of them misses half the graph's
+#: attachments, and which half depends on the entity's KIND — so the omission
+#: would look like "that claim was never attached".
+#: ⛔ NOT a census of attachment edges — and the counts are two DIFFERENT facts, so
+#: name neither loosely: ``capture_fold._FOLD_ATTACHMENT_RELS`` is the SEVEN the fold
+#: can mint (``aboutObject``/``aboutSubject``/``aboutEvent``/``aboutSource``/
+#: ``aboutAction``/``aboutDocument``/``aboutPoint``), while
+#: ``projection.edges._VALID_ABOUT_EDGE_PREDICATES`` is the FIVE that constant admits —
+#: the same set WITHOUT ``aboutSource`` AND WITHOUT ``aboutAction`` (7 − 2 = 5; naming
+#: only one of the two omissions is arithmetic that does not close). Those two edges
+#: are out of scope HERE because this leg seeds ``:Object`` and ``:Subject`` nodes
+#: only, and of the seven none of the other five reaches either label — production
+#: writes ``(Event)-[:aboutPoint]->(Point)`` and ``(Point)-[:aboutSource]->(Source)``,
+#: which are different node pairs.
+_STRUCTURAL_REL_BY_LABEL = (("Object", "aboutObject"),
+                            ("Subject", "aboutSubject"))
+
+#: The point-row field carrying each attachment label's ids, keyed by the SAME
+#: labels `_STRUCTURAL_REL_BY_LABEL` declares. The `assert` is the guard, not
+#: documentation: adding a label to the constant without a field here would make
+#: `_structural_prior_seeds` raise on the FIRST capture that reads a point, which
+#: is the loud failure, where a missing bucket is a silent wrong number.
+_SEED_FIELD = {"Object": "about_object_ids", "Subject": "about_subject_ids"}
+assert set(_SEED_FIELD) == {label for label, _rel in _STRUCTURAL_REL_BY_LABEL}, (
+    "_SEED_FIELD and _STRUCTURAL_REL_BY_LABEL must name the same labels: "
+    f"{sorted(_SEED_FIELD)} vs "
+    f"{sorted(label for label, _rel in _STRUCTURAL_REL_BY_LABEL)}")
 
 
 class DecisionRecord:
@@ -11621,6 +12300,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # a merge creates none). This list is the merge's whole evidence trail: the
     # survivor, the union it must carry, and the losing candidate's provenance.
     merges: list[dict] = []
+    # #15428: the consolidation DECISION trail — one bounded row per candidate
+    # that reached `classify_consolidation` on the point path. It exists because
+    # the two states a silent contradiction pair leaves behind are the SAME
+    # observable: two live points with `relationships: []`, whether the prior was
+    # never retrieved or was retrieved and the value test declined. Everything
+    # needed to tell them apart is computed here — the prior set the classifier
+    # was handed (`idx["points"]`) and this record per candidate — and every
+    # lane that investigated #15428 had to re-derive it by guesswork.
+    #
+    # ⛔ No candidate text and no prior text rides these rows: the decision, its
+    # reason code, the overlap and the matched id are what a receipt can carry
+    # (`sdk._capture_step_witness` forwards them; see its bound).
+    consolidation_decisions: list[dict] = []
     # #2552 (op_04, F2): point-level supersede refs collected from the
     # embed points (a NEW point whose ``supersedes`` names an EARLIER-session
     # claim surfaced by the S3 search) — resolved after the loop against the
@@ -11880,6 +12572,17 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             merge_flagged=bool(_merge_verdict_keys(
                 str(p.get("name") or _raw_content).strip()) & merge_flagged),
             current_date=when_valid or session_date)
+        # #15428: the decision RECORD — see `consolidation_decisions` above. One
+        # row per adjudicated candidate, whichever way it went (ADD included: a
+        # silent pair is an ADD, and "ADD over N priors" is the answer the
+        # diagnostic exists to give).
+        consolidation_decisions.append({
+            "surface": "point",
+            "decision": decision.decision,
+            "reason": decision.reason,
+            "overlap": round(float(decision.overlap or 0.0), 3),
+            "prior_id": decision.prior_id or "",
+        })
         pid = _content_id("pt", content)
         if decision.decision == "NOOP":
             # D4: no payload point — the record rides result["noops"] and
@@ -12320,6 +13023,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             {"content": content, "about_entities": [], "search_keys": [],
              "when": None, "tier": ""},
             idx["points"], entity_mentions=None, current_date=session_date)
+        # #15428: same record, same reasons — the mint is a second
+        # `classify_consolidation` caller and a diagnostic that covered only one
+        # of them would report a partial decision set as the whole one.
+        consolidation_decisions.append({
+            "surface": "operator_endpoint",
+            "decision": _decision.decision,
+            "reason": _decision.reason,
+            "overlap": round(float(_decision.overlap or 0.0), 3),
+            "prior_id": _decision.prior_id or "",
+        })
         if _decision.decision == "NOOP":
             pid = _decision.prior_id or _content_id("pt", content)
             noops.append({
@@ -13487,6 +14200,21 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "supersessions": supersessions,
         "chain_notes": llm_chain_notes + chain_notes,
         "link_before_create": link_before_create,
+        # #15428: the consolidation DIAGNOSTIC. `priors` counts the rows
+        # `classify_consolidation` actually receives — the same `idx` lists both
+        # of its call sites pass, never the raw search hits (a row without
+        # content is filtered out by `_index_search`, so it is not a prior any
+        # candidate could have matched) — and `candidates` is one bounded record
+        # per adjudication. Together they are the only way to tell
+        # "the prior was never retrieved" from "the prior was retrieved and the
+        # value test declined": identical to every other observable, which is
+        # why #15428 cost several investigations and two wrong conclusions.
+        "consolidation": {
+            "priors": {"points": len(idx["points"]),
+                       "entities": len(idx["entities"]),
+                       "events": len(idx["events"])},
+            "candidates": consolidation_decisions,
+        },
         "warnings": warnings,
         "minted_kinds": minted,
         "relations": payload_relations,   # #10999 — RESULT-level (see above)
@@ -16822,6 +17550,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # #10999: no relations when S5 itself failed — the channel
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
+                  # #15428: no adjudication happened — the block is present and
+                  # EMPTY rather than absent, so a reader of this exit cannot
+                  # mistake "S5 never ran" for "S5 adjudicated against no
+                  # priors". `priors: {}` is the not-reported shape the receipt
+                  # seam grades; it is never a fabricated zero.
+                  "consolidation": {"priors": {}, "candidates": []},
                   "batch_normalisation": batch_norm,
                   "admission": admission,
                   "connection_dispatch": connection_dispatch,
@@ -16978,6 +17712,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["embed_list"] = complete_list
     result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
     result["search"] = search
+    # #15428: `result["consolidation"]` — the consolidation DIAGNOSTIC (the prior
+    # set `classify_consolidation` was handed, and one record per candidate it
+    # judged) is produced by S5 and rides `execute_embed`'s return, which IS this
+    # dict. It lives there because that is where `idx` — the very prior set both
+    # `classify_consolidation` call sites pass — is in scope, so the count is read
+    # from the classifier's own input rather than re-derived one layer up.
+    # Always present and additive: an empty `candidates` is a real, reportable
+    # answer (the run adjudicated nothing), and the block is what makes a silent
+    # contradiction pair answerable after the fact — the two shapes it separates
+    # (`priors=0`: the prior was never retrieved; `priors=N, decision=ADD`: it was
+    # in front of the classifier and the decision declined) are otherwise the SAME
+    # observable, which is why every investigation of #15428 had to guess.
     # #5095 (§4.4 G3): the identity surface — always present, additive. It says
     # which candidates the run committed WITHOUT ever checking them against the
     # graph, so nothing about an unrun lookup is silent (I2). The held/averted
