@@ -186,6 +186,38 @@ figure**, including the zero-loss column. `arm_falkordb` and `arm_postgres` are 
 from `tools/m3_fts_leg_recall.py`, so a match means the world has not moved; a mismatch would have
 meant it had.
 
+### 1.1 A second independent run, 7 h later — `artifact-repeat.json`
+
+This record originally carried a declared gap: *one box, one run* (§5). The repeat M3 committed for the
+same reason now exists here too — `artifact-repeat.json`, produced by re-running `probe.py` from a
+fresh private lane container (`fdb-lane-6bcdbd19fb`, port 16390) and a fresh
+`paradedb/paradedb:0.26.6-pg16`, **7 h after** the primary at 19:15Z vs 12:06Z on the same box.
+
+**Every measured value is identical — not merely every score.** All five arms' `ranks` maps are
+byte-equal (300 per-query ranks × 5 arms = **1,500 rank values, zero differences**), and so are
+`comparisons` and `verdict`:
+
+| arm | committed 12:06Z | repeat 19:15Z | ranks identical |
+|---|---|---|---|
+| `falkordb/tokens_off` | 0.7133 | **0.7133** | ✅ |
+| `falkordb/tokens_on` | 0.9633 | **0.9633** | ✅ |
+| `pg/tokens_off` | 0.7267 | **0.7267** | ✅ |
+| `pg/tokens_on` | 0.9500 | **0.9500** | ✅ |
+| `pg/native` | 0.9633 | **0.9633** | ✅ |
+
+The only fields that moved are `measured_at`, the throwaway graph names (`m4q_191540_{on,off}`) and
+`ms_per_query` — which is the box-load figure §4.5 already says must not be quoted as a result
+(the repeat: 1.59 / 1.75 / 1.04 / 1.09 / 1.09 ms/q against 1.90 / 1.89 / 1.12 / 1.13 / 1.19).
+
+⇒ **The rank order is reproducible across independent runs and independent containers**, so the k=3
+non-significance, the k=4–6 band and the k ≥ 13 identity are properties of the two retrievers on this
+corpus, not of one run's index build.
+
+A **third** run (19:17Z, captured verbatim in the lane's `WORKTREE-REPORT.md` suite 2) returned the
+same five scores and the same rank maps again. `verify_repeat.py` (this directory) is the standing
+check for the pair above — it reports `rank values compared: 1500`, `checks: 23, failed: 0` — and it
+is an **instrument, not a gate**: nothing in CI runs it.
+
 ---
 
 ## 2. The mechanism: `_` is a word character in BOTH stores
@@ -270,10 +302,12 @@ to build an arm for is now the shipped path.*
   the product builds. It is the ceiling.
 - **The corpus is a sample of strings captures contain, not a census of `:Object` rows** — same declared
   limit as `#11901`. Pinned and reproducible, not representative.
-- **One box, one run.** M3 committed a second independent run (`artifact-repeat.json`) because a
-  re-index window can book a present name as a miss; this lane reproduces four independently-committed
-  numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
-  says so instead of pretending to a repeat it did not run.
+- **One box** — now **two runs on it** (§1.1). M3 committed a second independent run
+  (`artifact-repeat.json`) because a re-index window can book a present name as a miss. The primary run
+  here reproduced four independently-committed numbers exactly *and* M3's k=3 discordant-pair object;
+  a second run at 19:15Z (7 h later, fresh containers) is **rank-identical on all 1,500 rank values**.
+  The residual that remains is therefore *one box*, not *one run* — cross-box reproducibility is still
+  unmeasured, and no claim in this document depends on the box.
 - **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
   pg_search BM25 both weight a term by its inverse document frequency, which is a function of the document
   count — so the **k ≥ 13 identity** (and the k=3 non-significance) and the k=4–6 gaps are figures **at N = 300**, while M4's motivating graph is
