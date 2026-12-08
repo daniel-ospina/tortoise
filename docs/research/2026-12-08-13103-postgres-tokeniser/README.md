@@ -38,55 +38,46 @@ index but FIVE fulltext labels, and the other four (`:Point`, `:Event`, `:Subjec
 unmodelled here; the subgraph seed resolver's width-5 gap (−4.57 pts, p = 0.021) is significant and stays
 an open residual.**
 
-| width | the leg / product path that reads here | its surface | full pop. (n=300) | tokens-controlled | verdict |
+**The one surface this run measures, and the one path it is a statement about:**
+
+| width | leg / product path | surface | full pop. (n=300) | tokens-controlled | verdict |
 |---|---|---|---|---|---|
 | **3** | the derived-entity fold's **`object` leg** — `search_graph(limit=3)` → `_fts_rows`, the capture-time noun prior | **`:Object` by `name` — exactly this corpus** | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | **no detectable cost, on the right surface** |
-| 3 | the same fold's **`event` leg** | `:Event` subject + name — not modelled | — | — | not measured |
-| **5** | the subgraph seed resolver, `_resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | `:Point` topic text | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant — but a Point surface this corpus does not model** |
-| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | `:Point` topic text (the default) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero — also a Point surface |
-| 40 | the point prior leg, `_POINT_PRIOR_WINDOW` — **the point leg does not read 3** | `:Point` | inferred | inferred | not measured |
-| 200 | the review pool, `limit=200` | `:Point` | inferred | inferred | not measured |
 
-⛔ **The 40 and 200 cells are INFERRED, not measured** — `artifact.json`'s `ks` are `3,5,10,15` only. The
-inference is sound (both arms are already `1.0000` at k=15 with **zero discordant pairs**, and recall
-cannot fall as k grows, so they stay identical at 40 and 200) but it is a monotonicity argument about the
-**`:Object`-name** surface, and it does **not** transfer to Points.
+⛔ **Everything else the index drop touches is UNMEASURED, and it is not covered by this row.** The index
+being dropped is not one index — `_FULLTEXT_INDEX_LABEL_FIELDS` (`tortoise/projection/__init__.py`)
+declares **FIVE** fulltext labels, and this run models **one**:
 
-⛔ **And the index being dropped is not an Object index — it is FIVE fulltext indexes.**
-`_FULLTEXT_INDEX_LABEL_FIELDS` (`tortoise/projection/__init__.py`) declares
-`Point` · `Event` (`subject`+`name`) · `Subject` (`name`) · `Object` (`name`) · `Source` (`_searchText`, the
-#125 Document FTS). **This run models exactly ONE of the five.** The rest are reachable at the search
-surface through the caller's `entity_type` (`tortoise_search` forwards it, and `security.ENTITY_TYPE_LABELS`
-maps `subject→Subject`, `document`/`source→Source`):
-
-| label | what it holds | modelled here? | read by (width) |
+| label | what it holds | modelled? | widths its call sites read (formula, not a closed list) |
 |---|---|---|---|
-| **`Object`** | `name` | ✅ **yes — this corpus** | derived-entity `object` leg (**3**); `tortoise_search(entity_type='object')` (**10**); anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (**20**) |
-| `Point` | content ∪ search_keys ∪ quote | ❌ no | `_resolve_subgraph_seed` (**5**); default `entity_type` (**10**); point prior leg `_POINT_PRIOR_WINDOW` (**40**); review pool (**200**) |
-| `Event` | `subject` + `name` | ❌ no | derived-entity `event` leg (**3**); `tortoise_search(entity_type='event')` (**10**); **`_search_sessions` / `tortoise_search_sessions` candidate pool — `max(limit*5, 50) + offset`, so ≥50** |
-| `Subject` | `name` | ❌ **no — never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='subject')` (**10**) |
-| `Source` / `Document` | **`_searchText` — prose** | ❌ **no — never mentioned in an earlier cut of this brief** | `tortoise_search(entity_type='source'\|'document')` (**10**) |
+| **`Object`** | `name` | ✅ **yes — this corpus** | the derived-entity `object` leg (3); `assembly.fts_objects` (**8**); `tortoise_search(entity_type='object')` (10); the anti-alias anchor pass, `_ENTITY_ANCHOR_CANDIDATES` (20) |
+| `Point` | content ∪ search_keys ∪ quote | ❌ **no** | `_resolve_subgraph_seed` (5); the default `entity_type` (10); `_issue_insight`'s `max(limit*5, 20)`; `_recall_state`'s `max(limit*3, 30)`; the point prior leg `_POINT_PRIOR_WINDOW` (40); `_recall_gaps`' `min(max(limit*3, 50), 10000)` (60 at the default 20); the review pool (200); **plus whatever `limit` a caller passes** |
+| `Event` | `subject` + `name` | ❌ **no** | the derived-entity `event` leg (3); `tortoise_search(entity_type='event')` (10); `_search_sessions` / `tortoise_search_sessions` — `max(limit*5, 50) + offset`, so **≥50** |
+| `Subject` | `name` | ❌ **no** | `tortoise_search(entity_type='subject')` (10) |
+| `Source` / `Document` | **`_searchText` — prose** | ❌ **no** | `tortoise_search(entity_type='source'\|'document')` (10) |
 
-⚠️ **`:Object` is the one label cleared, and only because the corpus measures its surface — a width cannot
-be substituted for another.** The corpus measures Object-name at `3/5/10/15` and both arms are `1.0000` at
-`k=15` with zero discordant pairs, so the Object widths `10` and `20` are **identical by the same
-monotonicity argument the 40/200 cells use** — that half is conservative, not a gap. It does **not** extend
-to another label, and it does **not** extend to a width on a label whose arms are still diverging: on the
-same surface the same pair is −1.33 (p=0.557) at k=3, −2.67 (p=0.021) at k=5 and −0.67 (p=0.500) at k=10,
-so an `:Event` measurement at k=3 bounds **nothing** at `≥50`, which is where the customer session door
-reads it.
+⚠️ **What the Object result does and does not buy, stated precisely — an earlier cut of this paragraph got
+it wrong.** The arms are identical **only from k=15 up** (both `1.0000`, zero discordant pairs), so every
+Object width `≥15` — 20, and anything wider — is covered by monotonicity. Width **8 and 10 are *measured*
+and are *not* identical**: `pg/tokens_on` finds 298/300 where the graph finds 300/300, i.e. −0.67 pts,
+2 lost, p = 0.50 (`artifact.json` `comparisons[...]["k10"]`, and the same two rows at k=8 re-derived from
+`ranks`). An earlier cut claimed widths 10 and 20 were "identical by the same monotonicity argument as
+40/200" — false for 10, and it is corrected here rather than reworded.
 
-⛔ **How this list was enumerated, so its boundary is inspectable:** `_FULLTEXT_INDEX_LABEL_FIELDS` for the
-labels, then every call site of `_tortoise_fts_query` / `run_fts_query` / `_fts_rows` / `_search_sessions`
-for the widths. **It is not a proof of exhaustiveness** — a genuinely new FTS read path added later, or one
-this pass missed, is not covered by it. An earlier cut of this table enumerated three labels, and a later
-one a single width for `:Event`; both were incomplete in exactly this way, which is why the method is
-stated here rather than implied.
+⚠️ **And for a label this run does not measure, NOTHING is covered — monotonicity does not transfer across
+labels.** The non-monotone shape of the Object pair is exactly why: it is −1.33 (p=0.557) at k=3, −2.67
+(p=0.021) at k=5 and −0.67 (p=0.500) at k=10. An `:Event` measurement at 3 therefore bounds nothing at
+`≥50`, and the 40/200 Point widths are not "inferred from the k=15 identity" — that identity is an
+`:Object` fact.
 
-⛔ **`:Source` is prose**, which is the distribution most likely to move under a scorer change, and it is
-the leg #125/#3518 exists to keep findable. An earlier cut of this brief listed the remaining work as
-":Point at 5/10/40/200 plus `:Event` at 3" — **incomplete**, and a reader acting on it would measure
-Point and Event, drop the index, and silently kill Document/Subject FTS with no measurement and no mention.
+⛔ **How this list was built, so its boundary is inspectable:** `_FULLTEXT_INDEX_LABEL_FIELDS` for the
+labels, then the call sites of `_tortoise_fts_query` / `run_fts_query` / `_fts_rows` / `_search_sessions` /
+`fts_objects` for the widths — written as **formulas**, because the set is open-ended (a caller-supplied
+`limit` exists) and a bare list of numbers has already been wrong twice. **It is not a proof of
+exhaustiveness:** a new FTS read path added later, or one this pass missed, is not covered by it.
+
+⛔ **`:Source` is prose**, the distribution most likely to move under a scorer change, and the leg
+#125/#3518 exists to keep findable.
 
 ### 0.1 What this run clears, and what it does not
 
@@ -110,11 +101,14 @@ surface, and it shows no detectable cost.
 * the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes — which is why
   the point leg is listed at 40, not 3 — and the review pool reads at `limit=200`.
 
-⇒ **What must still be measured before an index is dropped:** the **`:Point`** surface (content / topic
-  text) at **5, 10, 40 and 200**; the **`:Event`** leg at **10** and at the **`≥50` session-search candidate
-  pool** (`_search_sessions` — `tortoise_search_sessions`' only FTS read) as well as at 3; and, at the
-  width-10 search surface, **`:Subject`** (`name`) and **`:Source`/`:Document`** (**`_searchText`, prose**).
-  The k=5 significance is the one sign the answer on Point may not be free.
+⇒ **What must still be measured before an index is dropped — as a RULE, because the width set is
+open-ended:** for each of the four unmodelled labels (`:Point`, `:Event`, `:Subject`, `:Source`), every
+width **below 15** that any of its call sites passes, read from §0's per-label table. `:Point` alone is
+5 · 10 · `max(limit*5,20)` · `max(limit*3,30)` · 40 · `min(max(limit*3,50),10000)` · 200 · any
+caller-supplied `limit`; `:Event` is 3 · 10 · `max(limit*5,50)+offset`. **Widths ≥15 on those labels are
+NOT covered either** — the k=15 identity that would bound them is an `:Object` fact, and
+`:Point` is unmeasured at every width. The k=5 significance is the one sign the answer on Point may not
+be free.
 
 ⛔ Three earlier cuts of this section were each wrong, and all three are recorded rather than quietly
 reworded: the first called k=5 *"not a width the product reads"* (false — it is the seed resolver); the
@@ -244,11 +238,13 @@ to build an arm for is now the shipped path.*
   count — so the **k=15 identity** (and the k=3 non-significance) and the k=5 gap are figures **at N = 300**, while M4's motivating graph is
   **20k → 90k nodes**. Low materiality for a name-identity lookup (the target is usually the only document
   holding every term), which is why it is declared here rather than treated as a blocker.
-* **Four of the five fulltext labels are not modelled at all** — §0/§0.1. The width-3 `object` leg is
-  this corpus's surface and is cleared; the same index drop also removes FTS over **five labels** —
-  **`_FULLTEXT_INDEX_LABEL_FIELDS`** is `Point`, `Event`, `Subject`, `Object`, `Source` — across **every width
-  any of their call sites passes** (§0's per-label table enumerates them; `:Event` is read at 3, 10 and
-  `≥50`, so measuring it at 3 bounds nothing at 50).
+* **Four of the five fulltext labels are not modelled at all, at ANY width** — §0/§0.1. The width-3
+  `object` leg is this corpus's surface and is cleared; the same index drop also removes FTS over
+  `_FULLTEXT_INDEX_LABEL_FIELDS` = `Point`, `Event`, `Subject`, `Object`, `Source`. §0's per-label table gives
+  each one's widths **as formulas**, because the set is open-ended (a caller-supplied `limit` exists) and a
+  bare list of numbers was wrong twice. ⛔ **For those labels NOTHING is covered — not even widths ≥15:**
+  the k=15 identity that bounds wider Object widths is an `:Object` fact and does not transfer across
+  labels. **This list is not claimed exhaustive** either — a new FTS read path added later is not covered.
 * **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) even though no arm here models the
   Point width it is read at, and it is carried as an **open residual**, not dismissed.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
