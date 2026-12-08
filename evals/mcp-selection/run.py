@@ -80,15 +80,18 @@ def _variant_reach(short: dict[str, str] | None = None
                    ) -> tuple[list[tuple[str, str, str]], list[str], int, int]:
     """What the SHORT projection reaches: moved doors, manual-bearing doors, char totals.
 
-    ONE derivation, taken from `build_catalogue` itself, so the self-check and the `--check`
-    line cannot disagree about which doors it treats or how much it moves on them.
+    ONE derivation, taken from `build_catalogue` itself, so the reach line and the self-check
+    cannot compute it two ways.
 
-    ⛔ SCOPE IS THE DOORS THE PROJECTION ACTUALLY RESOLVES, so an authored door is EXCLUDED.
-    `build_catalogue` resolves a door through `shorten()` only when `--short-file` does not
-    name it, and an authored EMPTY description is the EXTREME OF THE CLAIM UNDER TEST — not a
-    projection defect (the same reason the comment above `build_catalogue` uses `n in short`
-    rather than `short.get(n) or …`). Scoring an authored door here would refuse a short file
-    for making exactly the claim this eval exists to measure (#15595 review cycle 4).
+    ⛔ A `short` MAP EXCLUDES THE DOORS IT AUTHORS — and that is the REACH LINE's convention,
+    not the function's invariant: `check()` passes NO map, so its arms see every door
+    `shorten()` can cut (the projection's integrity does not depend on what the file authored —
+    scoping them there made a PARTIAL file refuse a projection it had not replaced, #15595).
+    The exclusion exists for the reach line, which reports what THIS RUN leaves to the
+    projection: `build_catalogue` resolves a door through `shorten()` only when `--short-file`
+    does not name it, and an authored EMPTY description is the EXTREME OF THE CLAIM UNDER TEST
+    — not a projection defect (the same reason `build_catalogue` uses `n in short` rather than
+    `short.get(n) or …`).
     """
     authored = short or {}
     long_pairs = [(n, d) for n, d in build_catalogue("long", False, {}) if n not in authored]

@@ -386,4 +386,8 @@ def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tm
     ok = _run("--check", "--short-file", str(good))
     assert ok.returncode == 0, ok.stderr
     assert "1 door(s) authored by `--short-file`" in ok.stdout, ok.stdout
-    assert "resolves 27/28 doors" in ok.stdout, ok.stdout
+    # ⛔ DERIVED, not literalled: a literalled `27/28` is exactly the shape this file forbids
+    # elsewhere (:72-76, :104-107) — it reds the day a 29th door lands and its cheapest repair
+    # is editing a constant. The surface grew to 28 in #15540, so that is a live treadmill.
+    doors = len(_module().live_descriptions())
+    assert f"resolves {doors - 1}/{doors} doors" in ok.stdout, ok.stdout
