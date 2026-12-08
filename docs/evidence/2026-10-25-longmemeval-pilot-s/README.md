@@ -47,6 +47,11 @@ sha above.
 >
 > **Judge in one line, where a reader reads it:** `judge: deepseek-v4-pro`, **therefore NOT comparable
 > to the published figures, which use `gpt-4o-2024-08-06`.**
+>
+> ⚠️ **The QA figure also carries an unexcluded empty-answer risk whose presence is unknown and whose
+> effect, if present, is deflation — §8.1,
+> [#15550](https://github.com/daniel-ospina/tortoise/issues/15550).** Not a measured bias: see §8.1 for
+> what was fixed (the cause) and what was not (the detection).
 
 ## 0. Why this document exists
 
@@ -360,6 +365,17 @@ Each divergence, so a reader can discount in the right direction:
    *rubric* is byte-identical (hash `82d07b0de05daa48`), the *grader* is not. Both directions of bias
    are possible (a stricter grader deflates, a more permissive one inflates) and this run measured
    neither — so the direction is **unknown**, not "conservative".
+
+   > ⚠️ **Annotated 2026-12-08 (#15537), not rewritten.** "This run measured neither" remains true of
+   > **the pilot itself**, but it is no longer the whole picture, and read alone it now disagrees with
+   > `docs/benchmarks/comparison-systems.md` §0.1's Judge row. A **separate #1949 near-miss probe on the
+   > same two judge models** returned **3/3 over-credited for `deepseek-v4-flash` and 3/3 for
+   > `deepseek-v4-pro` — 6/6 across the two**; at the **1/50** near-miss rate `judge.py`'s #1949
+   > decision record carries (a recorded rate, not one this probe measured) that is ≈ **+2 points, an
+   > UPWARD bias** on that class. Recorded in `docs/benchmarks/longmemeval-500q/run-report.md` §1.1. So
+   > the accurate three-part statement is: **unknown for this run's own measurements; measured UPWARD on
+   > the near-miss class by a separate probe; the remaining classes unmeasured** — never
+   > "conservative", and never a flat "unknown" either.
 2. **Ingest mode.** `deterministic` writes turn points + raw chunks and **no operators/NANDs**, and the
    belief layer is `inert` (`posture.belief_layer: "inert"`, `questions_with_ep: 0`). This measures a
    raw-content retrieval baseline, **not** Tortoise's epistemic layer. Per this issue's own rule the
@@ -407,6 +423,20 @@ wrong", and `integrity.valid` is `true` either way. §4.2 removed the *cause* on
 model) can re-open it silently. Not fixed here because the fix is a new census class
 (`reader:empty_answer`) and therefore a change to the integrity contract, its rate-limit semantics and
 a set of pinned report tests — a scope of its own, not a rider on a measurement lane.
+
+**Tracked as its own defect: #15550.** Consequence for this directory, stated where the number is and
+**with the direction settled while its presence stays open**: §4.2 fixed the *cause* on this provider **before** the scored
+50-question run, and the one measured instance above is labelled *pre-fix* — so **no empty answer is
+known to sit inside the 0.6600**. But because the class is undetected, one **cannot be excluded**
+either. The QA 0.6600 therefore carries an **unexcluded risk whose presence is unknown and whose
+effect, if present, is deflation** (an empty reader answer is scored 0), not a measured bias and not
+a claim that the true score *is* higher: which way the score would move is settled — it cannot move
+up — so the open question is only whether the class occurred inside this run at all.
+That is how it is cited in `docs/benchmarks/comparison-systems.md` §0.1/§0.2 (date, base commit,
+substituted judge, `inert` belief posture, staleness and this risk, all named in the same block).
+⛔ It is cited as a **historical
+instrument reading and explicitly NOT as belief-layer evidence**, and it does **not** fill the 500-Q
+row: the issue behind that row, #2105, is **re-opened as POSTPONED**, not completed.
 
 ### 8.2 ⛔ The publication door stamps the OFFICIAL judge pin on a substituted judge (§5)
 
@@ -483,8 +513,21 @@ cd docs/evidence/2026-10-25-longmemeval-pilot-s
 ```
 
 Nothing inside `receipt` was edited — `judge_pin`, `verdict: "pass"` and `receipt_valid: true` are
-**the defect's real output**, kept as evidence (§5, §8.2), which is exactly why the marker is needed:
-`validate_receipt` on this file still returns `[]`.
+**the defect's real output**, kept as evidence (§5, §8.2), which is exactly why the marker is needed.
+
+> ⚠️ **Annotated 2026-12-08 (#15537), correcting a present-tense claim that is no longer true — the
+> sentence above is kept, not rewritten.** It previously ended "`validate_receipt` on this file still
+> returns `[]`". That held only under the **pre-#9992** validator, on the base this run was produced
+> on; it does **not** hold on `main` today. The committed `tools/longmem_eval/w7_publish.py` refuses
+> this receipt with the two issues that record the defect itself: `receipt.judge_pin:
+> 'longmemeval-official-anscheck-gpt4o-2024-08-06-v1' does not belong to the judge the report records
+> ('deepseek-v4-pro' — expected 'unpinned:deepseek-v4-pro') (#8486)`, and `receipt.verdict: a run
+> graded by 'deepseek-v4-pro' … cannot publish 'pass' — R12 forbids substituting the judge in the
+> official number (#8486)`. So #9992's fix **landed as intended**, and the marker is right for the
+> opposite of the reason the old sentence gave: the gate now **rejects** this artifact. That is the
+> same fact `docs/benchmarks/comparison-systems.md` §1 rule 5 states from the other side when it
+> records that the §0.1 pilot has **no valid receipt** — the only receipt in this directory is this
+> one, committed as the artifact of a defect, not as a publication.
 
 ### 9.2 Re-deriving every aggregate from `per-question-outcomes.tsv`
 

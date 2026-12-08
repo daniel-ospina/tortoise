@@ -130,6 +130,14 @@ _AMENDMENT_TOOL = (
     re.compile(r"^\d+\.\s*\*\*`tortoise_([a-z0-9_]+)`\*\*", re.M),
 )
 
+#: The beta doc's `MCP-only addition (no SDK twin)` table. A tool with no SDK method row
+#: cannot appear among the NUMBERED rows `_beta_twins` reads, so this table is the only
+#: place that doc declares it — the 2026-12-07 amendment's `choices` lives here and
+#: nowhere else. Read it (never type the name) for the same reason the numbered rows are
+#: read: a doc-only edit must move the reader or the reader must refuse.
+_MCP_ONLY_HEADING = "MCP-only addition"
+_MCP_ONLY_ROW = re.compile(r"^\|\s*`([a-z][a-z0-9_]*)`\s*\|")
+
 #: A cell that carries no MCP twin (an em dash, an en dash or a hyphen).
 _NO_TWIN = {"", "—", "–", "-"}
 
@@ -255,6 +263,28 @@ def _amendment_tools(canonical: Path) -> list[str]:
     return sorted({m.group(1) for p in _AMENDMENT_TOOL for m in p.finditer(text)})
 
 
+def _mcp_only_tools(beta: Path) -> list[str]:
+    """Names the beta doc's `MCP-only addition` table declares, in table order.
+
+    A tool with no SDK twin has no numbered row for `_beta_twins` to read, so this table is
+    where that doc declares it. `choices` (the 2026-12-07 amendment's 28th target) is the
+    first such name to arrive after `manage_sources`, and skipping the table is what made
+    this reader refuse on its own documents: 28 stated, 27 yielded.
+    """
+    names: list[str] = []
+    lines = _read(beta).splitlines()
+    start = next((i for i, line in enumerate(lines) if _MCP_ONLY_HEADING in line), None)
+    if start is None:
+        return names
+    for line in lines[start + 1:]:
+        if not line.startswith("|"):
+            break
+        match = _MCP_ONLY_ROW.match(line)
+        if match:
+            names.append(match.group(1))
+    return names
+
+
 def mcp_target_count(beta: Path | None = None, canonical: Path | None = None) -> int:
     """The MCP target count, READ from both docs — which must state the same number."""
     beta = Path(beta or BETA_DOC)
@@ -298,7 +328,24 @@ def load_approved_tools(
     _frontmatter(beta, "beta surface")
 
     names = _beta_twins(beta)
-    names.extend(_amendment_tools(canonical))
+    # The beta doc's MCP-only table and the canonical doc's amendments may declare a name
+    # that the numbered rows ALREADY yielded (`manage_sources` is all three: row 3's twin,
+    # the MCP-only table, and the #3540 amendment sentence), and that overlap is the
+    # documents' deliberate redundancy — two documents stating one target. So each source is
+    # checked for an INTERNAL repeat, and the composition keeps the first occurrence.
+    for label, extra in (
+        ("the beta doc's MCP-only table", _mcp_only_tools(beta)),
+        ("the canonical doc's amendments", _amendment_tools(canonical)),
+    ):
+        if len(extra) != len(set(extra)):
+            repeated = sorted({n for n in extra if extra.count(n) > 1})
+            raise ApprovalUnreadable(
+                f"{label} lists {repeated} more than once — a duplicate would be probed "
+                "twice and counted twice."
+            )
+        for name in extra:
+            if name not in names:
+                names.append(name)
 
     if len(names) != len(set(names)):
         duplicated = sorted({n for n in names if names.count(n) > 1})

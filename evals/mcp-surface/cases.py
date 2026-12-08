@@ -193,7 +193,7 @@ CASES = [
         "tool": "tortoise_manage_sources",
         "args": {"action": "list"},
         "expect": {"sources.github_issues.enabled": True, "sources.agent_sessions.scope": "source"},
-        "why": "the configured source set comes back as a non-empty three-row envelope, not an empty one. ⛔ LIMIT — stated because this is the one line in the table whose assertions are both weak: `scope` is a literal the handler emits unconditionally (`mcp_server.py:9853/9860/9865`) and `enabled` falls back to `default=True` when the projection carries no intent flag (`_flag_on`), so neither can distinguish \"read on\" from \"defaulted\". What this line proves is that `_sources_view` ran and the projection was not `_UNAVAILABLE`; the enable/disable WRITE and its read-back are V2's arm (`test_manage_sources_disable_arm_lands_and_is_read_back`).",
+        "why": "the configured source set comes back as a non-empty three-row envelope, not an empty one. ⛔ LIMIT — stated because this is the one line in the table whose assertions are both weak: `scope` is a literal the handler emits unconditionally (`_sources_view`, `tortoise/mcp_server.py` — cited by symbol, not by line: three rows each emitting the `scope` literal, and a line number here rotted within a release) and `enabled` falls back to `default=True` when the projection carries no intent flag (`_flag_on`), so neither can distinguish \"read on\" from \"defaulted\". What this line proves is that `_sources_view` ran and the projection was not `_UNAVAILABLE`; the enable/disable WRITE and its read-back are V2's arm (`test_manage_sources_disable_arm_lands_and_is_read_back`).",
     },
     {
         "tool": "tortoise_register_source",

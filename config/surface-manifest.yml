@@ -24,16 +24,19 @@
 # cannot be green by construction.
 #
 #
-# RAISED 27 → 28 (tools) on 2026-12-07 by #15540 / #15195. The owner approved ONE
-# new door, `tortoise_choices`, and the target moved 27 → 28. The raise is recorded
-# HERE, in the generator's header, and not only in a committed comment BECAUSE `cut`
-# rewrites the body from the derived document: a note sitting beside `high_water_counts`
-# in the .yml was deleted by the next re-cut (measured — the diff was that block and
-# nothing else), which would erase the audit reason for a raised growth pin SILENTLY,
-# the exact failure the pin exists to make impossible. `tools/surface_guard`'s step 7
-# only reds `live > pin`, so a pin raised without a reason reads identically to slack.
-# The SDK count is unchanged: the door is served by the private `_choice_set_write`
-# seam, so no 40th public method was minted.
+# RAISED 27 → 28 (tools) on 2026-12-07, by the door the owner APPROVED. The refusal
+# this pin exists for says a re-cut "CANNOT raise this pin silently", so the raise is
+# recorded HERE — in the header, which a cut RE-EMITS — because the earlier copy of
+# this note lived as a hand-added comment beside `high_water_counts`, where the next
+# `cut` deleted it without a word (measured: a cut against this tree dropped the block
+# while `tools: 28` survived — a raise left with no reason attached). Authorised by
+# `docs/product/canonical-mcp-tools.md`'s "Amended 2026-12-07" (relayed by PR #15519):
+# the owner approved ONE new door, `tortoise_choices` (target 27 -> 28), which #15540
+# landed. `counts:` now derives 28, so the pin sits AT the live surface — the same
+# rule as every LOWERED line below, read in the other direction: slack ABOVE the live
+# surface is a false PASS waiting to happen, and so is a ceiling BELOW an approved door.
+# The SDK count is unchanged (39): the door is served by the private
+# `_choice_set_write` seam, so no 40th public method was minted.
 #
 # LOWERED 28 → 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED
 # `tortoise_ingest` — the LAST door outside the approved 27. The door could not leave
@@ -271,7 +274,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 6e41ce63d64eeb49813859a63cfe60494abcade0
+cut_at_commit: 949f2c298bd0cc4041c735cd9a78197986a3ac09
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform

@@ -5,12 +5,28 @@
 > `docs/benchmarks/comparison-systems.md` §3.1 (replacing the PENDING
 > 500-Q row), update the §0 publication-status table + §5 receipts index,
 > and log the fill in the §7 errata log as an annotated update (never a
-> silent edit). All values are derived from the committed runner report +
-> receipt in `docs/benchmarks/longmemeval-500q/` (this commit); the
-> receipt is machine-built + validated (`tools/longmem_eval/w7_publish.py`).
+> silent edit). ⛔ **Corrected 2026-12-08 (#15537):** this header previously said
+> *"All values are derived from the committed runner report + receipt in
+> `docs/benchmarks/longmemeval-500q/` (this commit)"* — **no such report or
+> receipt is committed.** The directory holds `gate-evidence.json` and
+> `run-report.md` only, and `run-report.md` records
+> `RUN STATUS (this commit): PENDING — full-run NOT executed`. The rows below are a
+> **pre-drafted template**, not derived output; the values they will carry come
+> from the receipt `w7_publish` produces **when the run executes**, and it is
+> machine-built + validated (`tools/longmem_eval/w7_publish.py`).
 > **Sequencing caveat from the epic §2.6 ordering note still applies** to
 > the W4-gate evidence (see the doc's §0) — this fill covers the 500-Q row
 > only.
+>
+> ⛔ **This handoff is still unfulfilled, and #2105 is re-opened as POSTPONED**
+> (#15537, 2026-12-08 — the owner postponed the run behind contradiction
+> detection and MCP evals). The rows below are **not** to be pasted yet.
+> ⛔ **The committed 50-question pilot is NOT a fill and must not be pasted as
+> one**: different sample (`deterministic` ingest, no belief layer), substituted
+> judge (`deepseek-v4-pro`, not `gpt-4o-2024-08-06`), different measurement date.
+> It is cited **with every qualifier** as an annotation in
+> `docs/benchmarks/comparison-systems.md` §0.1, and the `PENDING` row stays
+> `PENDING`.
 
 ## Tortoise rows (§3.1 — replace the PENDING 500-Q row)
 
@@ -26,7 +42,25 @@
 
 ## §0 publication-status update
 
-The Tortoise 500-Q row's **PENDING** status is resolved by this fill
+**This section describes the update to apply WHEN the run lands. It is not a
+statement about the present** — correct annotation required, and it is made
+here (#15537, 2026-12-08) because the text below previously said in the
+present tense that the row *is* resolved, which no artifact supports:
+
+- ❌ It said: *"The Tortoise 500-Q row's **PENDING** status is resolved by this
+  fill (receipt committed by #2105)"*. **No such receipt is committed** —
+  `docs/benchmarks/longmemeval-500q/` contains `gate-evidence.json` and
+  `run-report.md` only, and `run-report.md` records
+  `RUN STATUS (this commit): PENDING — full-run NOT executed`.
+- ✅ The present state: **#2105 is re-opened as POSTPONED** (owner decision —
+  the run is gated behind contradiction detection and MCP evals), the row in
+  `comparison-systems.md` **stays `PENDING`**, and nothing in this file is to be
+  pasted yet. The committed 50-question pilot is **not** a fill: it is a
+  different sample (`deterministic` ingest, no belief layer), a substituted
+  judge (`deepseek-v4-pro`, not `gpt-4o-2024-08-06`) and a different date — it
+  is cited as an annotation at `comparison-systems.md` §0.1.
+
+**When the run DOES land**, the row's `PENDING` status is resolved by that fill
 (receipt committed by #2105); the W3-b why-layer row stays PENDING. Per the
-doc's sequencing caveat, the W4-gate evidence (post-fix-wave survival pass
-on the frozen corpus) remains a named pending handoff — no row claims it.
+doc's sequencing caveat, the W4-gate evidence (post-fix-wave survival pass on
+the frozen corpus) remains a named pending handoff — no row claims it.
