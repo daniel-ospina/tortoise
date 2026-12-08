@@ -29,10 +29,12 @@ uv run python tools/test_lane.py run -- tests/test_mcp_selection_eval.py -q
 It gates the table itself (labels name live tools, every item has ≥2 wordings, the
 distractor set is fixed, and the scorer **can** report a miss), and it holds the one guard
 an instrument must have: a transport that fails, misaligns its indices, or drifts its reply
-schema exits non-zero and prints **no scored table** — only the `⛔ INCOMPLETE` line and its
-`answered`/`expected` counts, because a table of near-zeros is indistinguishable from a
-surface that missed. No model call — the `pi` transport is faked on `PATH` — so it is safe
-on every PR.
+schema exits non-zero, and its text mode prints **no scored table** — only the `⛔ INCOMPLETE`
+line and its `answered`/`expected` counts, because a table of near-zeros is indistinguishable
+from a surface that missed. ⛔ `--json` still emits the report (that dump is the debugging
+artifact), so the file must say for itself that it is not a measurement: it carries
+`"complete": false` and the per-condition `gaps`, and the exit is non-zero. No model call —
+the `pi` transport is faked on `PATH` — so it is safe on every PR.
 
 ## The four comparisons
 

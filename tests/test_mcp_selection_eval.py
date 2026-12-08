@@ -47,6 +47,17 @@ def _wordings(band) -> int:
     return sum(len(c["queries"]) for c in band if not c.get("arguable"))
 
 
+def _has_condition_row(stdout: str) -> bool:
+    """Did a SCORED condition row get printed? Structural on purpose.
+
+    ⛔ A literal denominator (`"/24" not in stdout`) is vacuous the moment the easy band grows
+    to 25 wordings — the documented way to extend this table — because a regressed row would
+    read `long 0/25` and the guard would pass green with the scored table back.
+    """
+    return any(ln.startswith(("long ", "long+", "short ", "short+"))
+               for ln in stdout.splitlines())
+
+
 def _run(*args: str, path_prefix: Path | None = None) -> subprocess.CompletedProcess:
     import os
 
@@ -97,7 +108,7 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     proc = _run("--transport", "pi", path_prefix=tmp_path)
     assert proc.returncode != 0, f"a dead transport exited 0:\n{proc.stdout}"
     assert "TRANSPORT FAILED" in proc.stderr
-    assert "/24" not in proc.stdout, "a dead transport still printed a scored table"
+    assert not _has_condition_row(proc.stdout), "a dead transport still printed a scored table"
 
     off_by_one = tmp_path / "zero-based" / "pi"
     off_by_one.parent.mkdir()
@@ -118,7 +129,8 @@ def test_a_dead_or_misaligned_transport_is_not_reported_as_a_score(tmp_path):
     assert "INCOMPLETE" in proc.stderr
     # ⛔ No scored table on THIS shape either: round 3 measured it printing one
     # (`long 0/24 … 2/38`), and a caller capturing stdout quotes the table, not the code.
-    assert "/24" not in proc.stdout, f"a misaligned transport still printed a scored table:\n{proc.stdout}"
+    assert not _has_condition_row(proc.stdout), (
+        f"a misaligned transport still printed a scored table:\n{proc.stdout}")
     # The premise: a 0-based reply answers SOME trials (the ones whose 1-based reading still
     # lands in range), so a positive count proves this ran the misalignment path. Zero would
     # mean the fake saw no requests — the vacuity this assertion exists to catch.
