@@ -78,7 +78,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count is 27** (it was 26), because the two retired
+moves the other way: the **MCP target count became 27** (it was 26), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -489,9 +489,8 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then
-  #15195's `tortoise_choices` REGISTRATION (#15540, the owner's 2026-12-07 amendment) — the one
-  wave that ADDS an advertised door without retiring another — = 28, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the choices-registration wave's +1 (#15195's `tortoise_choices` door, #15540, the owner's 2026-12-07 amendment — the FIRST wave in this chain that ADDS an advertised door, and the reason this
+  parenthetical is not a subtraction-only record) = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
   SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
   as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
@@ -510,8 +509,8 @@ name — so the composed surface is:
   and the advertised 28 → the approved **27**. That is the target reached: the migration the
   rest of this amendment describes is COMPLETE. ⛔ ONE APPROVED GROWTH FOLLOWED IT, and it is the
   only move in this chain that goes the other way: #15195's `tortoise_choices` (#15540) REGISTERED
-  the 28th door — the owner's 2026-12-07 amendment above — so the advertised half went 27 → 28 and
-  the served total 109 → 110, and **28 is the live advertised count at this head** (the same
+  the 28th door — the owner's 2026-12-07 amendment above — and **it took it 27 → 28**, so the
+  served total 109 → 110 too, and **28 is the live advertised count at this head** (the same
   `surface_manifest.py check` names it).
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
@@ -804,8 +803,11 @@ support edges) and is named in the new door's description so the two are not con
 
 **Counts after this amendment**: MCP tools **27 → 28**; SDK public methods unchanged at **39** (the
 door is served by the SDK's private `_choice_set_write` seam, so no 40th public method is minted);
-retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
+retired-forward unchanged at 82. `config/surface-manifest.yml`'s `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
 change that lands the door, with the reason recorded in the manifest, because a re-cut cannot raise
-that pin silently.
+that pin silently. The **MCP target count is 28** (it was 27), and this paragraph is the
+present-tense record of it: the 2026-10-17 amendment above now reads `became 27`, because
+`tools/surface-target-check.py` reads the target from the ONE present-tense statement here and a
+second one would make the target unreadable rather than ambiguous.
 `approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
 records the amendment.
