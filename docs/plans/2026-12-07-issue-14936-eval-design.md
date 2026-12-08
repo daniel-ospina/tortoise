@@ -305,10 +305,13 @@ What those runs establish, and what they do not:
 - **Conversely, #7947 says nothing about over-cap documents** — its corpus contains none. So arm 1's actual
   question is genuinely unmeasured: *for a document over the cap, does supplying the raw pieces change recall?*
 - **⇒ Arm 1 is a coverage measurement, and its expected direction is small on the only evidence that exists** —
-  adding raw to a narrative prompt produced **no detectable arm difference at n=25** (pooled Δ4 pp, holdout
-  Δ−10 pp). The arm must report what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and what it costs in seam
-  duplication; it must **not** be written up as "if this closes the loss, fixing the summariser is the wrong
-  project". It cannot promote or kill that conclusion.
+  adding raw to a narrative prompt produced **no detectable arm difference at n=25**: run 2's pooled gap is
+  4 pp (48.0 % narrative vs 52.0 % raw), and its holdout **Δ +10.0 pp against the narrative** (`Δ = narrative
+  loss − raw loss` = 70.0 − 60.0; the bound subset +16.7 pp). Signs are written in that convention throughout,
+  and they flip across the split, which is why nothing here supports an expected direction. The arm must report
+  what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and what it costs in seam duplication; it must **not** be
+  written up as "if this closes the loss, fixing the summariser is the wrong project". It cannot promote or
+  kill that conclusion.
 - **The mechanism does not depend on the arm.** §4.2's piece-bounded cap is the owner's ruling on its own merits;
   arm 1 prices its effect.
 
