@@ -134,8 +134,20 @@ The clock is evaluated on byte arrival, so a live-but-silent stream is detected 
 to one keepalive interval late: the short leg therefore reserves
 `_DIAGNOSIS_MARGIN` = one keepalive (15 s) + 5 s to write the frame and have it
 read, which is why its default is 60 − 20 = 40 s — worst case 55 s, inside the
-client's 60 s. It also clears the one measured slow handshake (15.55 s cold, a
-35.4 s stall after ~100 s idle), so a legitimately slow enumeration is not cut.
+client's 60 s.
+
+⛔ THE SHORT LEG ALSO CARRIES A SILENCE CAP, AND IT DELIBERATELY GIVES UP THE
+LONGEST MEASURED STALL. `_phase_timeout` bounds its `read` at `_DIAGNOSIS_MARGIN`,
+so a gap with no bytes at all past ~20 s is answered as a timeout even inside the
+40 s budget (without that bound, a keepalive landing just before the deadline
+bought a FRESH full budget of silence — a 40 s budget answered at ~80 s, past the
+client's 60 s). So the 40 s budget still clears a **15.55 s** cold start, but the
+**35.4 s** stall after ~100 s idle is now cut at the margin rather than at 40 s.
+That is the trade: 35.4 s of silence already exceeds what the client's 60 s can
+accommodate with a diagnosis that arrives in time, and a diagnosis that arrives
+after the client gave up is the defect #15535 exists to remove. The cap is the
+short leg's ALONE — the `tools/call` leg keeps its whole budget, so a legitimately
+quiet hour-long call is never cut.
 
 The LONG leg is derived from the client's own budget the same way — `callTool`
 allows 3 600 000 ms, so its default is 3600 − 20 = 3580 s: a call that
@@ -442,15 +454,23 @@ class _BudgetExpired(Exception):
     `detail` is the clause the timeout message appends after the budget.
     """
 
-    def __init__(self, messages: list[Any], detail: str) -> None:
+    def __init__(self, messages: list[Any], detail: str,
+                 silence_bound: float | None = None) -> None:
         super().__init__(detail)
         self.messages = messages
         self.detail = detail
+        #: Set ONLY when the bound that fired was the short leg's SILENCE cap rather
+        #: than the leg's own budget. The timeout message names that bound instead of
+        #: the budget, because with the shipped defaults the cap (20 s) is what a
+        #: silent stall trips, and telling an operator to raise a 40 s budget that did
+        #: not fire prescribes a knob that cannot move it (#15544 review, R3).
+        self.silence_bound = silence_bound
 
 
 def _timeout_message(
     kind: str, budget: float, url: str, detail: str, *, delivered: bool,
     phase: str | None = None,
+    silence_bound: float | None = None,
 ) -> str:
     """The named error for a budget the bridge exhausted — never silence.
 
@@ -472,7 +492,23 @@ def _timeout_message(
     move it, is #15535's own defect — a diagnosis that cannot resolve the failure —
     in the one arm this module advertises as the actionable one.
     """
-    if delivered:
+    if delivered and silence_bound is not None:
+        # The SHORT leg's read cap fired, not the leg's budget: with the shipped
+        # defaults a silent stall trips the 20 s cap long before the 40 s budget, so
+        # naming the budget here would report a bound that did not fire and prescribe
+        # a knob that cannot widen the cap (#15544 review, R3).
+        cause = (
+            f"this {kind} request to {url} sent no bytes for more than "
+            f"{silence_bound:g}s ({detail}). That is the handshake leg's SILENCE "
+            f"bound, not its {budget:g}s budget — the endpoint's keepalive period is "
+            f"{_KEEPALIVE_CADENCE:g}s, so a longer gap is treated as a stalled stream. "
+            f"This is the BRIDGE's cap, not the endpoint's verdict — the server may "
+            f"still be working on the request."
+        )
+        remedy = (
+            f"`{_KNOBS[kind]}` raises the total budget but NOT this silence bound."
+        )
+    elif delivered:
         cause = (
             f"this {kind} request to {url} exceeded the bridge's {budget:g}s "
             f"budget ({detail}). This is the BRIDGE's cap, not the endpoint's "
@@ -672,6 +708,7 @@ def _partial_reply(
 def _response_messages(
     response: httpx.Response, expected_ids: list, sent: Connection,
     deadline: float | None = None,
+    silence_bound: float | None = None,
 ) -> tuple[list[Any], str]:
     """The JSON-RPC messages the response carries, read WITHOUT waiting for EOF.
 
@@ -794,7 +831,8 @@ def _response_messages(
         # out on the exception, because a timeout must never fabricate an error for
         # an id the server answered (see `_BudgetExpired`).
         raise _BudgetExpired(
-            messages, f"the response stream timed out ({redact(str(exc), sent.key)})") from exc
+            messages, f"the response stream timed out ({redact(str(exc), sent.key)})",
+            silence_bound=silence_bound) from exc
     return messages, ""
 
 
@@ -1161,7 +1199,8 @@ def forward(
                     )
 
                 messages, snippet = _response_messages(
-                    response, expected_ids, connection, deadline)
+                    response, expected_ids, connection, deadline,
+                    silence_bound=None if kind == "call" else _DIAGNOSIS_MARGIN)
                 missing = _unanswered(payload, messages)
                 if missing:
                     # A request MUST be answered. A reply with no JSON-RPC message for
@@ -1188,7 +1227,8 @@ def forward(
         # client reading that retries a write that already completed.
         return _partial_reply(
             payload, exc.messages, -32603,
-            _timeout_message(kind, budget, url, exc.detail, delivered=True),
+            _timeout_message(kind, budget, url, exc.detail, delivered=True,
+                             silence_bound=exc.silence_bound),
             connection.key, state,
         )
     except httpx.TimeoutException as exc:

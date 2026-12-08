@@ -351,7 +351,10 @@ the same class reached by a variable-name mismatch).
    capped at that same 20 s margin. That cap is a SILENCE bound on the handshake
    leg only — a gap longer than the margin with no bytes is reported as a timeout
    even inside the budget, which is deliberate, while the `tools/call` leg is left
-   uncapped so a legitimately quiet hour-long call is never truncated. Both resolved
+   uncapped so a legitimately quiet hour-long call is never truncated. Neither knob
+   raises the connect/write/pool phases, which are each capped at 10 s: those bound
+   the wait before a request is handed over, not the wait for a reply, and a longer
+   connect is reported as unreachable rather than waited out. Both resolved
    values are printed at startup beside the credential line, and a malformed value
    falls back to its default.
 

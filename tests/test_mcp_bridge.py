@@ -2039,6 +2039,56 @@ def test_the_read_bound_reserves_the_diagnosis_margin():
     assert mcp_bridge._phase_timeout(small, mcp_bridge._DIAGNOSIS_MARGIN).read == small
 
 
+def test_forward_hands_each_leg_the_read_bound_that_belongs_to_it(upstream):
+    """The leg-aware cap AT THE CALL SITE — the assertion the helper test cannot make.
+
+    ⛔ The case above asserts `_phase_timeout`'s own output, which is the helper's
+    default parameter, not the wiring in `forward`. Measured (#15544 review, mutation):
+    passing `silence_cap=_DIAGNOSIS_MARGIN` for BOTH legs — the exact regression that
+    answers a 3 600 s `tools/call` at 20 s of silence, i.e. Direction 2 again — left
+    the whole suite GREEN, because every behavioural test runs with budgets below the
+    margin, where `min(remaining, 20)` never differs from `remaining`.
+
+    So this drives `forward` with the SHIPPED defaults and reads the `timeout=` that
+    actually reaches httpx. `_Client.stream` raises before any response exists, which
+    is the shortest path to the bound without a 20 s clock.
+    """
+    import httpx
+
+    from tortoise import mcp_bridge
+
+    seen: list[httpx.Timeout] = []
+
+    class _Client:
+        def stream(self, *_a, **kwargs):
+            seen.append(kwargs["timeout"])
+            raise httpx.ReadTimeout("stalled")
+
+    budgets = {
+        "handshake": mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT,
+        "call": mcp_bridge._DEFAULT_TIMEOUT,
+    }
+    payloads = {
+        "call": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "tortoise_dream", "arguments": {}}},
+        "handshake": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    }
+
+    mcp_bridge.forward(_Client(), {}, payloads["call"], budgets)
+    assert seen[-1].read > mcp_bridge._DEFAULT_TIMEOUT / 2, (
+        "the CALL leg was handed a read bound of "
+        f"{seen[-1].read:g}s, not its own {budgets['call']:g}s budget — a legitimately "
+        "quiet hour-long call would be truncated at that bound, which is the half of "
+        "#15535 this issue exists to remove")
+
+    mcp_bridge.forward(_Client(), {}, payloads["handshake"], budgets)
+    assert seen[-1].read <= mcp_bridge._DIAGNOSIS_MARGIN, (
+        "the HANDSHAKE leg was handed a read bound of "
+        f"{seen[-1].read:g}s — without the {mcp_bridge._DIAGNOSIS_MARGIN:g}s silence cap "
+        "a keepalive landing just before the deadline buys a fresh full budget and the "
+        "named error lands past the client's own 60 s")
+
+
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────
 
 
