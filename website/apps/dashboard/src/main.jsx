@@ -2462,14 +2462,19 @@ function claimIntentInFlight() {
   // #3428/#2937: the declared-before-use ordering #2621's TDZ fix required is
   // gone with connectedOnceRef — `effectivelyPaused` now reads the projection
   // only, so there is no ref to hoist.
-  // #14907: the harness page's LIVE connection line. `serverHarnessConnected`
-  // is the server-observed edge, and the whole point of the line is that it can
-  // arrive WHILE the user is on this page (they just pasted the prompt into
-  // their agent) — without a poll the line would only ever appear after some
-  // unrelated refresh. Deliberately a separate, simpler effect from the done
-  // step's poll: that one owns a stall/backoff contract for a standing promise
-  // ("it shows up here the moment it does"), which this page makes with one
-  // sentence and no timing claim.
+  // #14907: the harness page's LIVE evidence. The value the page shows can arrive
+  // WHILE the user is on this page (they just pasted the prompt into their agent),
+  // and the reader is the PICKER itself: `harnessConnectionEvidence(onboarding, …)`
+  // draws the evidence tick on every family and surface row, ticked or not — so
+  // without a poll the tick would only ever appear after some unrelated refresh.
+  // The status strip and block 4 read the same projection once a leaf is picked.
+  // (The rationale here used to describe a deleted Organization-wide `
+  // serverHarnessConnected` line; that line is gone, the poll is not.)
+  // Deliberately a separate, simpler effect from the done step's poll: that one
+  // owns a stall/backoff contract for a standing promise, which this page makes
+  // with one sentence and no timing claim. It also stops as soon as the org-wide
+  // edge lands — from then on the per-harness evidence is what moves, and the
+  // advance/re-check reads are what refresh it.
   React.useEffect(() => {
     if (!(welcomeMode && authed) || wizardStep !== 2 || serverHarnessConnected) return
     let active = true
@@ -4381,16 +4386,24 @@ function claimIntentInFlight() {
   // them (a live-updating dialog heading is a thrash nobody asked for).
   const [wizardAdvanceWarn, setWizardAdvanceWarn] = React.useState(null)
   const wizardAdvanceWarnRef = React.useRef(null)
+  // #2392 a11y: the trigger the dialog must return focus to. Declared beside the
+  // refs above for the same TDZ reason the effect is.
+  const wizardAdvanceRestoreRef = React.useRef(null)
   // #14907 wave 3: the advance warning is a real modal — the background goes
-  // inert and focus moves into it (#2392's set: `applyBackgroundInert` +
-  // `containTabFocus` + Escape + focus restore).
-  // ⛔ THE EFFECT LIVES HERE, beside the state, and NOT up with the poll effects
+  // inert, focus moves into it, and on close it goes BACK to the trigger
+  // (#2392's set: `applyBackgroundInert` + `containTabFocus` + Escape + restore).
+  // ⛔ The restore lives in the CLEANUP, not in each close handler: three paths
+  // dismiss the dialog (Escape, backdrop, and the two buttons) and a restore
+  // written beside one of them silently misses the others — the shape this file
+  // has already paid for once. The cleanup runs on every close because the effect
+  // is keyed on a DERIVED boolean, so it fires even though the dialog's own node
+  // is gone by then.
+  // ⛔ AND THE EFFECT LIVES HERE, beside the state, and NOT up with the poll effects
   // (where it was first written): `wizardAdvanceWarn` is a `const` declared at
   // this line, so a derivation up there reads it in its TDZ and the whole
   // dashboard renders BLANK — the #2426/#3728 white-screen class, caught here by
   // the Playwright journey (every test in the module failed on an empty <body>)
-  // rather than by any unit test. It is keyed on a DERIVED boolean so the release
-  // runs on close even though the dialog's own node is gone by then.
+  // rather than by any unit test.
   const wizardAdvanceWarnArmed = Boolean(wizardAdvanceWarn)
   React.useEffect(() => {
     if (!wizardAdvanceWarnArmed || typeof document === 'undefined') return undefined
@@ -4399,7 +4412,7 @@ function claimIntentInFlight() {
     const release = applyBackgroundInert(el, document)
     if (typeof el.focus === 'function'
       && !(el.contains && el.contains(document.activeElement))) el.focus()
-    return () => { release() }
+    return () => { release(); restoreFocus(wizardAdvanceRestoreRef) }
   }, [wizardAdvanceWarnArmed])
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
@@ -6747,6 +6760,11 @@ function claimIntentInFlight() {
       .filter((h) => Boolean(HARNESS_RECORDER[h]))
       .filter((h) => !harnessConnectionEvidence(latest, h))
     if (unseen.length > 0) {
+      // #2392 a11y: remember what had focus BEFORE the dialog opens, so dismissing
+      // it returns the user there — not to <body>. Captured here because this is
+      // the one place the dialog is opened, and at this instant the trigger (the
+      // advance button) still owns focus.
+      rememberFocusedTrigger(wizardAdvanceRestoreRef)
       setWizardAdvanceWarn({ names: unseen.map((h) => harnessDisplayName(h)) })
       return
     }
@@ -10947,9 +10965,27 @@ function claimIntentInFlight() {
                                 const picked = leaves.filter((id) => wizardHarnesses.includes(id))
                                 const seen = leaves.some((id) => harnessConnectionEvidence(onboarding, id))
                                 return (
-                                  <button key={f.id} type="button"
+                                  <React.Fragment key={f.id}>
+                                  {/* ⛔ code-review P1/P2: the evidence tick is DECORATIVE
+                                      (aria-hidden), so the fact it carries — the server holds
+                                      per-harness evidence for this family — needs a text
+                                      alternative, or it reaches assistive tech nowhere (the
+                                      strip states it only for TICKED leaves, and
+                                      `aria-pressed` here says which family is OPEN, not which
+                                      is connected). ⛔ It must NOT live inside the button: any
+                                      text there joins the accessible NAME, which renamed the
+                                      control "Claude — connected" and broke four Playwright
+                                      journeys that locate it by `name="Claude", exact=True`
+                                      (measured: `4 failed, 49 passed` against a real preview).
+                                      A described-by sibling states the same fact without
+                                      touching the name. */}
+                                  {seen && (
+                                    <span className="sr-only" id={`harness-seen-family-${f.id}`}>connected</span>
+                                  )}
+                                  <button type="button"
                                     className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
-                                    aria-pressed={picked.length > 0}
+                                    aria-pressed={Boolean(activeFamily && activeFamily.id === f.id)}
+                                    aria-describedby={seen ? `harness-seen-family-${f.id}` : undefined}
                                     onClick={() => {
                                       setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
                                       // #14907: a family click REVEALS its surfaces; it
@@ -10970,15 +11006,8 @@ function claimIntentInFlight() {
                                         and never for the three teach-human leaves, whose OAuth
                                         attribution is the NEXT wave. */}
                                     {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
-                                    {/* ⛔ code-review P2: the tick is DECORATIVE (aria-hidden),
-                                        so without this companion the one fact it carries — the
-                                        server holds per-harness evidence for this family —
-                                        reaches assistive tech nowhere: the strip states it only
-                                        for TICKED leaves, and `aria-pressed` on this button says
-                                        "selected", not "connected". The text sits INSIDE the
-                                        button so it joins its accessible name. */}
-                                    {seen && <span className="sr-only"> — connected</span>}
                                   </button>
+                                  </React.Fragment>
                                 )
                               })}
                             </div>
@@ -10988,18 +11017,25 @@ function claimIntentInFlight() {
                                   const on = wizardHarnesses.includes(sf.id)
                                   const seen = harnessConnectionEvidence(onboarding, sf.id)
                                   return (
-                                    <button key={sf.id} type="button"
+                                    <React.Fragment key={sf.id}>
+                                    {/* same text alternative as the family row: a described-by
+                                        sibling, never text inside the button (the name is how
+                                        every journey and every screen reader finds it) */}
+                                    {seen && (
+                                      <span className="sr-only" id={`harness-seen-surface-${sf.id}`}>connected</span>
+                                    )}
+                                    <button type="button"
                                       className={'harness-surface' + (on ? ' active' : '')}
                                       aria-pressed={on}
+                                      aria-describedby={seen ? `harness-seen-surface-${sf.id}` : undefined}
                                       onClick={() => { setWizardFamilyOpen(activeFamily.id); toggleWizardHarness(sf.id) }}>
                                       <span className="harness-surface-name">
                                         {sf.name}
                                         {seen && <span className="harness-check" aria-hidden="true"> ✓</span>}
-                                        {/* same text alternative as the family row above */}
-                                        {seen && <span className="sr-only"> — connected</span>}
                                       </span>
                                       {sf.hint && <span className="harness-surface-hint">{sf.hint}</span>}
                                     </button>
+                                    </React.Fragment>
                                   )
                                 })}
                               </div>

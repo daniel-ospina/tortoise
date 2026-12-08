@@ -132,6 +132,10 @@ const DEP_NAMES = [
   // a tick made on the self arm survives into the build and mint-cap arms; these
   // two deps are what the handler reads to tell whether the picker is on screen.
   'isBuildFork', 'capNotice',
+  // #14907 wave 3 (#2392 a11y): the dialog returns focus to its trigger on close,
+  // so the handler now remembers the trigger and the effect restores it. Both are
+  // free variables of `wizardHarnessContinue` and must exist in this sandbox.
+  'rememberFocusedTrigger', 'wizardAdvanceRestoreRef',
 ]
 
 const SERVER_PAYLOAD = Object.freeze({
@@ -211,6 +215,8 @@ function environment(overrides = {}) {
     harnessConnectionEvidence: () => true,
     harnessDisplayName: (h) => ({ claude: 'Claude Code', 'claude-web': 'Claude Web' }[h] || h),
     setWizardAdvanceWarn: (v) => { env.warnCalls.push(v) },
+    rememberFocusedTrigger: (ref) => { env.restoreRef = ref; env.remembered = true },
+    wizardAdvanceRestoreRef: { current: null },
     refreshOnboarding: async () => ({ applied: true, superseded: false }),
     ...overrides,
   }

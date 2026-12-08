@@ -599,16 +599,30 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // the checkmark: present only from per-harness evidence, in BOTH rows
   assert.equal((connect.match(/\{seen && <span className="harness-check" aria-hidden="true">/g) || []).length, 2,
     'the family row and the surface row each render the evidence checkmark')
-  // ⛔ code-review P2: the tick is aria-hidden, and the strip states the fact only for
-  // TICKED leaves — so the tick needs a text alternative or "this harness is connected"
-  // is conveyed ONLY visually on an unticked row. One companion per tick, and it must
-  // not itself be hidden.
-  const srCompanions = connect.match(/\{seen && <span className="sr-only">[^<]*<\/span>\}/g) || []
+  // ⛔ code-review P1/P2: the tick is aria-hidden and the strip states the fact only
+  // for TICKED leaves, so the tick needs a text alternative — but ⛔ NOT text inside
+  // the button: anything there joins the accessible NAME, which renamed the control
+  // "Claude — connected" and broke four Playwright journeys that locate it by
+  // `name="Claude", exact=True` (measured: 4 failed, 49 passed on a real preview).
+  // The shape is a described-by sibling: one sr-only node per tick, and an
+  // `aria-describedby` that names it.
+  const describedBy = connect.match(/aria-describedby=\{seen \? `harness-seen-(?:family|surface)-\$\{[^}]+\}` : undefined\}/g) || []
+  assert.equal(describedBy.length, 2,
+    'both evidence ticks must describe themselves through aria-describedby — a decorative '
+    + 'checkmark with no text is invisible to assistive tech')
+  const srCompanions = connect.match(/<span className="sr-only" id=\{`harness-seen-(?:family|surface)-/g) || []
   assert.equal(srCompanions.length, 2,
-    'each evidence tick needs an sr-only companion — a decorative checkmark with no text is '
-    + 'invisible to assistive tech, and the strip cannot answer for an unticked harness')
-  assert.doesNotMatch(connect, /<span className="sr-only" aria-hidden/, 
-    'the companion must NOT be aria-hidden — that would restore the defect it exists to fix')
+    'each aria-describedby target must exist — one sr-only node per ticked row')
+  // ⛔ The `aria-describedby` shape is deliberate: text placed INSIDE the button
+  // becomes part of the accessible NAME (measured: it renamed the control
+  // "Claude — connected" and broke four e2e journeys that locate it by
+  // `name="Claude", exact=True`). The e2e suite is the guard for that class; here
+  // the assertion is that the tick itself stays aria-hidden and the state rides a
+  // description, not the label.
+  assert.equal((connect.match(/aria-describedby=\{seen \?/g) || []).length, 2,
+    'the state must ride aria-describedby on both rows — never the button label')
+  assert.doesNotMatch(connect, /<span className="sr-only" aria-hidden/,
+    'the companion must NOT be aria-hidden — that restores the defect it exists to fix')
   assert.equal((connect.match(/harnessConnectionEvidence\(onboarding, (id|sf\.id)\)/g) || []).length, 2,
     'and each derives it from the per-harness evidence for its own leaves — never from another harness')
   // #14907: NOTHING is selected on load — the old `|| HARNESS_FAMILIES[0]`
@@ -1141,9 +1155,11 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
     assert.doesNotMatch(done, deleted,
       `#14907 wave 3 (DECISION 12) deleted this from the last page: ${deleted}`)
   }
-  // the exact copy, from the ONE constant, so a re-typed block reds here.
-  assert.match(mainJsx, /text=\{DECIDE_PROMPT\}/, "the block renders DECIDE_PROMPT")
-  assert.match(mainJsx, /label=\{COPY_PROMPT_LABEL\}/, 'the one control is labelled from the constant')
+  // the exact copy, from the ONE constant, so a re-typed block reds here. Sliced to
+  // the LIVE done branch (`done` above): a file-wide match is satisfied by the
+  // archived rollback render, which is exactly what the slice exists to exclude.
+  assert.match(done, /text=\{DECIDE_PROMPT\}/, "the block renders DECIDE_PROMPT")
+  assert.match(done, /label=\{COPY_PROMPT_LABEL\}/, 'the one control is labelled from the constant')
 })
 
 test('#14907/#14918: the pick-established gate requires a real PICK — no fork term, no default', () => {
