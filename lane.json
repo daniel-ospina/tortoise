@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-tr-15520-1796694141-p2703208-fbf2aefb",
+  "_sha": "c0beb0a5fee8bc29fd9e04fbfac6f7cd558f297f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/tr-15520.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr15520-tr"
+    },
+    {
+      "kind": "sha",
+      "value": "1ee6baaa555d7d571c2e4d50b49f65c8f89c6fa1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tr-15520"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3200,
+  "duration_s": 2610,
+  "ended_at": 1796696751,
+  "exit_code": 143,
+  "heartbeat_at": 1796696751,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-tr-15520-1796694141-p2703208-fbf2aefb",
+  "lease_until": 1796699951,
+  "pid": 2703208,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796694141,
+  "state": "FAILED",
+  "tag": "tr-15520",
+  "worktree": "/home/cmux/tortoise/.worktrees/tr-15520"
+}
