@@ -4,7 +4,8 @@
 **Status:** design. No run has been executed. Every number below is either a **measured anchor** (cited) or
 **PENDING** — there are no invented values.
 **Supersedes:** the eval section of `2026-12-01-issue-14936-epic-scope.md` §7, on four points the owner has
-since ruled on (dual track, per-stage attribution, steps 2/3 in scope, and the no-summariser arm).
+since ruled on (dual track, per-stage attribution, steps 2/3 in scope, and **raw pieces for over-cap
+documents** — `#7947` records it as "the no-summariser arm", a name §6 retires).
 
 ---
 
@@ -15,7 +16,7 @@ broken general long-term memory. A **business operating-model set** — which is
 be good at, and which LongMemEval cannot measure — tells us whether the fix works. The experiment that comes
 **first** is the one that decides *where the loss is caused*: **raw pieces for over-cap documents** (arm 1) —
 map over every piece, so an over-cap source stops showing the mapper **nothing at all**. It is **not the cheapest
-arm**: §4.2 prices it at ≈7 / ≈62 / ≈11 S2 calls and it is the only arm that *increases* per-document token
+arm**: §4.2 prices it at ≈11 / ≈62 / ≈7 S2 calls for S1/S2/S3 and it is the only arm that *increases* per-document token
 spend substantially. It is first because the owner's 2026-12-07 ruling (§4.3) makes it **the candidate fix** and
 puts **every prompt edit behind it**.
 
@@ -43,11 +44,17 @@ epic exists to prevent, and a good Track B with a red Track A means we fixed one
 **The machinery already ships — in two pieces, and they are not interchangeable.**
 
 ```bash
-# 1. the MEASUREMENT slice: deterministic, type-stratified, 50 questions
-python -m tools.longmem_eval.run_protocol run 3        # writes pilot_stratified_50.json
+# 1. the MEASUREMENT slice: deterministic, type-stratified, 50 questions (step 3)
+#    ⚠️ step 3 is a RUN step GATED on steps 1 and 2. On a fresh protocol state it refuses with
+#    "earlier steps not passed (next pending: 1)" — record those gates first:
+#      python -m tools.longmem_eval.run_protocol gate 1 --pass
+#      python -m tools.longmem_eval.run_protocol gate 2 --pass
+python -m tools.longmem_eval.run_protocol run 3
+#    ⚠️ it writes to the protocol's RUN DIR, not the cwd:
+#      .longmemeval_cache/runs/pilot_stratified_50.json      (DEFAULT_RUN_DIR)
 
-# 2. run an arm against it
-python -m tools.longmem_eval.run --data pilot_stratified_50.json
+# 2. run an arm against that slice — path is the one step 3 printed above
+python -m tools.longmem_eval.run --data .longmemeval_cache/runs/pilot_stratified_50.json
 
 # wiring smoke only — first-N-in-dataset-order, NOT a measurement subset
 python -m tools.longmem_eval.run --split s --limit 10
@@ -281,7 +288,8 @@ follow:
    and it frames how the raw is read — but nothing is permanently lost without them.
 2. **Arm 1 stops being a curiosity and becomes the candidate fix.** If raw reaching the mapper closes the loss,
    the architectural change dominates every prompt edit — **architecturally cheap** (one new refusing splitter
-   plus a bound that already exists), **not cheap in tokens** (§4.2 prices the ≈7 / ≈62 / ≈11 multiplier on
+   plus a bound that already exists), **not cheap in tokens** (§4.2 prices the ≈11 / ≈62 / ≈7 multiplier
+   for S1/S2/S3 on
    customer-billed extraction usage). "Cheap" here never means "free to run".
 
 **⇒ The problem statement is restated, not deleted.** The loss is real and measured (150 rows, 65 A-class items,
@@ -334,7 +342,7 @@ a 4.0 pp qualifier-loss gap where the `lost_evidence` gap is 2.2 pp).
 
 | # | arm | change | why it is worth a run |
 |---|---|---|---|
-| **1** | **RAW PIECES for over-cap documents** *(previously named **NO SUMMARISER** — that name is wrong and is retired: the summariser **stays**, only the mapper's raw input changes; see §4.3 for the owner's reframing)* | split the source into length-bounded pieces (§4.2) and let the mapping stage see **every** piece's raw text, so an over-cap document stops showing the mapper 0 % of its source | **The candidate fix (§4.3).** For documents over the cap the mapper currently sees no raw at all (§4.1), so this arm is the only measurement of whether supplying it moves recall — and the owner has ruled that if it does, it dominates every prompt edit. ⛔ **It does not test "is the summariser the loss carrier": that configuration has been run twice, and the raw was already in the prompt both times — see the block below before writing an expected direction.** **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈7 / ≈62 / ≈11 at 8,000 chars for the ladder's three sources), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
+| **1** | **RAW PIECES for over-cap documents** *(previously named **NO SUMMARISER** — that name is wrong and is retired: the summariser **stays**, only the mapper's raw input changes; see §4.3 for the owner's reframing)* | split the source into length-bounded pieces (§4.2) and let the mapping stage see **every** piece's raw text, so an over-cap document stops showing the mapper 0 % of its source | **The candidate fix (§4.3).** For documents over the cap the mapper currently sees no raw at all (§4.1), so this arm is the only measurement of whether supplying it moves recall — and the owner has ruled that if it does, it dominates every prompt edit. ⛔ **It does not test "is the summariser the loss carrier": that configuration has been run twice, and the raw was already in the prompt both times — see the block below before writing an expected direction.** **Cost:** the S2 call count multiplies by `ceil(chars / piece_size)` (≈11 / ≈62 / ≈7 for S1/S2/S3 at 8,000 chars), and extraction is customer-billed in tokens, so report spend and seam duplication, not only quality |
 | **2** | core example-set de-bias | the `OPERATIONAL KNOWLEDGE` keep-examples get non-coding instances | keys on nothing; external evidence says example distribution is the strongest lever |
 | **3** | word swap | `"logistics"` → a neutral term, everything else fixed | the cheapest discriminator of the "same word, two meanings" mechanism |
 | **4** | pack durable rule (5a) | each domain's durable/ephemeral paragraph admits approvals/assignments/meetings | the permitted half of the pack edit |
@@ -354,7 +362,7 @@ This configuration is in the repo's measured history. `#7947`, **pre-registered 
 differing in exactly one value — `story = compile_stories(chunk_stories)` (**narrative**) vs
 `story = _edus_to_text(edus)` (**raw — the summariser bypassed**) — same pinned model, same `run_s2`, same
 chunking, same `edus`, corpus `tests/eval/write_path/` wp01–wp07, 25 planted qualifiers. Record: decision row
-**D3** and the run blocks in `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` §10 (`:1415`, `:1497-1560`).
+**D3** in §9 (`:1415`) and the run blocks in §10 — run 1 at `:1519`, run 2 at `:1607`.
 
 | run | artifact | raw (summariser bypassed) | narrative | holdout — the decision input |
 |---|---|---|---|---|
@@ -379,7 +387,7 @@ What those runs establish, and what they do not:
   4 pp (48.0 % narrative vs 52.0 % raw), and its holdout **Δ +10.0 pp against the narrative** (`Δ = narrative
   loss − raw loss` = 70.0 − 60.0; the bound subset +16.7 pp). Signs are written in that convention throughout,
   and they flip across the split, which is why nothing here supports an expected direction **for the
-  summariser-carrier question**. The arm must report what it buys in tokens (≈7 / ≈62 / ≈11 calls, §4.2) and
+  summariser-carrier question**. The arm must report what it buys in tokens (≈11 / ≈62 / ≈7 calls for S1/S2/S3, §4.2) and
   what it costs in seam duplication. It **cannot promote or kill D3** — that conclusion ("is the summariser the
   loss carrier") needs D3's registered two-arm experiment on clean receipts, and the two #7947 runs are its
   only evidence so far.
