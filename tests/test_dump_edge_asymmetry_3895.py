@@ -29,6 +29,13 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# The presence-gated DETACH-then-DELETE helper, NOT a blind
+# `select_graph(name).delete()`: a blind DELETE against a name a concurrent sweep
+# just dropped re-creates it as an AOF-invisible phantom whose later GRAPH.DELETE
+# poisons the append-only file (#2961). It is also the sanctioned drop form for
+# `tools/sdk_privatise.py`'s untyped-receiver ratchet, which counts a bare
+# `.delete(` on an untypeable receiver as residue and REDS when the count rises.
+from tests._embedded import _drop_one_graph
 from tortoise.hosted_api import _is_export_skip_node
 from tortoise.hosted_backup import (
     DUMP_FORMAT,
@@ -468,10 +475,7 @@ def test_swap_helper_salvages_a_legacy_payload_and_reports_the_drops():
             # The live graph carries the real edge — the salvage is not a wipe.
             assert ("p1", "IMPL", "p3") in _edge_uids(proj.db.select_graph(live))
         finally:
-            import contextlib
-
-            with contextlib.suppress(Exception):
-                proj.db.select_graph(live).delete()
+            _drop_one_graph(proj, live, drop=True)
             proj.close()
 
 
@@ -490,7 +494,6 @@ def test_wedged_swap_salvages_a_legacy_payload_fork_free(monkeypatch):
     ``restore_graph`` call, or drop the ``dropped_edges`` term from its count
     check — either way the promotion raises and this test fails.
     """
-    import contextlib
 
     import tortoise.hosted_backup as hb
     from tortoise.fork_slot import ForkSlotRecovery, ForkSlotWedgedError
@@ -538,8 +541,7 @@ def test_wedged_swap_salvages_a_legacy_payload_fork_free(monkeypatch):
             assert ("p1", "IMPL", "p3") in _edge_uids(
                 proj.db.select_graph(live))
         finally:
-            with contextlib.suppress(Exception):
-                proj.db.select_graph(live).delete()
+            _drop_one_graph(proj, live, drop=True)
             proj.close()
 
 
@@ -556,7 +558,6 @@ def test_wedged_swap_does_not_echo_the_promotion_fault(monkeypatch):
     Mutation (RED): add ``: {promo_exc}`` back to that ``RuntimeError`` and the
     absence assertion fails.
     """
-    import contextlib
 
     import tortoise.hosted_backup as hb
     from tortoise.fork_slot import ForkSlotRecovery, ForkSlotWedgedError
@@ -597,8 +598,7 @@ def test_wedged_swap_does_not_echo_the_promotion_fault(monkeypatch):
             assert "internal-cache-7" not in message, message
             assert "NOAUTH" not in message, message
         finally:
-            with contextlib.suppress(Exception):
-                proj.db.select_graph(live).delete()
+            _drop_one_graph(proj, live, drop=True)
             proj.close()
 
 
