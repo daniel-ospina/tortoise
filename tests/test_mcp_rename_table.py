@@ -620,8 +620,13 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    assert n_targets == 27, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 27"
+    # #15195: the owner approved the CHOICE-SET door on 2026-12-07, which moved the
+    # approved target surface 27 -> 28 (`tortoise_choices` is the 28th). The constant
+    # follows THAT AMENDMENT, not the registry: it stays hand-typed precisely so a
+    # target added without an approval still reds here. #15540 landed the door and
+    # left this pin — and the bucket sentence it reads — one step behind the tree.
+    assert n_targets == 28, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 
