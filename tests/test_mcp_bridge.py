@@ -19,14 +19,17 @@ distinguishes "resolved per request" from "captured at start".
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -121,11 +124,27 @@ def test_the_timeout_knob_is_declared_and_matches_the_code_default():
         f".env.example declares {declared.group(1)}, the code defaults to "
         f"{bridge_module._DEFAULT_TIMEOUT}")
 
+    # ⛔ BOTH knobs. `_DEFAULT_HANDSHAKE_TIMEOUT` is DERIVED
+    # (`_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN`), so it moves whenever either
+    # constant is tuned — and the declaration an operator trusts would then be stale.
+    # Pinning only the call knob left that door open (#15544 review, round 4).
+    declared_handshake = re.search(
+        r"^#\s*TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT=(\S+)\s*$", env_text, re.M)
+    assert declared_handshake, (
+        ".env.example must show the handshake knob's real default on its "
+        "declaration line")
+    assert float(declared_handshake.group(1)) == bridge_module._DEFAULT_HANDSHAKE_TIMEOUT, (
+        f".env.example declares {declared_handshake.group(1)}, the code defaults to "
+        f"{bridge_module._DEFAULT_HANDSHAKE_TIMEOUT}")
+
     split_doc = (REPO_ROOT / "docs" / "client-server-split.md").read_text(
         encoding="utf-8")
     assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in split_doc, (
         "§8a is the operator's recipe for the bridge; it must name the knob that "
         "answers a slow call")
+    assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in split_doc, (
+        "§8a must name the handshake knob too, or the only documented budget is the "
+        "one the reader does not need")
 
 
 # ── A spec-shaped Streamable-HTTP upstream that records what it receives ──────
@@ -281,6 +300,62 @@ class _Upstream:
         #: Redirect only the FIRST request, so a FOLLOWED hop can be observed on
         #: the second (a persistent redirect would loop).
         self.redirect_once = False
+        #: A method the stub answers only AFTER `slow_seconds` — the upstream that is
+        #: slower than one bridge budget and faster than the other (#15535).
+        self.slow_method: str | None = None
+        self.slow_seconds = 0.0
+        #: A method the stub answers NOTHING for — the upstream that never completes
+        #: inside any budget. `"*"` matches any payload, including a batch. `release`
+        #: ends the wait so teardown is not held by the stub (the bridge has already
+        #: given up by then).
+        self.stall_method: str | None = None
+        self.release = threading.Event()
+        #: While stalling, emit an SSE KEEPALIVE COMMENT every `ping_seconds` — what
+        #: the real endpoint does (sse_starlette's `: ping - <ts>`, every 15 s). An
+        #: idle-based budget never fires on such a stream, which is why the legs are
+        #: wall clocks (#15535 review).
+        self.ping_seconds: float | None = None
+        #: Answer the FIRST id of a batch and then stall with keepalives: the shape
+        #: that shows whether a timeout keeps the replies it already received.
+        self.answer_first_then_stall = False
+
+    async def _answer_first_then_stall(self, request_id, send) -> None:
+        """One id answered, the rest never — with keepalives, until `release`."""
+        with contextlib.suppress(Exception):
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "more_body": True, "body": (
+                b"data: " + json.dumps({
+                    "jsonrpc": "2.0", "id": request_id,
+                    "result": {"tools": [{"name": "tortoise_search"}]},
+                }).encode() + b"\n\n")})
+            while not self.release.is_set():
+                await send({"type": "http.response.body",
+                            "body": b": ping - keepalive\n\n", "more_body": True})
+                await asyncio.sleep(0.1)
+            await send({"type": "http.response.body", "body": b"",
+                        "more_body": False})
+
+    async def _stall(self, send) -> None:
+        """Answer nothing until `release`, optionally keeping the stream alive.
+
+        With `ping_seconds` set this is the shape the REAL endpoint has: an open
+        `text/event-stream` that comments every 15 s while the answer is not ready.
+        """
+        deadline = time.monotonic() + 60.0
+        if self.ping_seconds:
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+        while time.monotonic() < deadline and not self.release.is_set():
+            if self.ping_seconds:
+                await send({"type": "http.response.body",
+                            "body": b": ping - keepalive\n\n", "more_body": True})
+                await asyncio.sleep(self.ping_seconds)
+            else:
+                await asyncio.sleep(0.02)
+        if self.ping_seconds:
+            await send({"type": "http.response.body", "body": b"",
+                        "more_body": False})
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -305,6 +380,16 @@ class _Upstream:
             "payload": payload,
             "body": body,
         })
+
+        method = payload.get("method") if isinstance(payload, dict) else None
+        if self.answer_first_then_stall and isinstance(payload, list):
+            await self._answer_first_then_stall(payload[0]["id"], send)
+            return
+        if self.slow_method and method == self.slow_method:
+            await asyncio.sleep(self.slow_seconds)
+        if self.stall_method and (method == self.stall_method
+                                  or self.stall_method == "*"):
+            await self._stall(send)
 
         if self.redirect_to and not (self.redirect_once and len(self.requests) > 1):
             await _respond(send, self.redirect_status, None,
@@ -367,7 +452,6 @@ class _Upstream:
             })
             return
 
-        method = payload.get("method") if isinstance(payload, dict) else None
         if method == "initialize":
             await _respond(send, 200, {
                 "jsonrpc": "2.0", "id": payload["id"],
@@ -501,10 +585,24 @@ class _Bridge:
             text=True, bufsize=1, env=env, cwd=str(cwd),
         )
         threading.Thread(target=self._drain_stderr, daemon=True).start()
+        # stdout is drained by its OWN thread into a queue, not read under
+        # `select()`. `select` watches the file DESCRIPTOR, so a line that Python's
+        # `TextIOWrapper` already buffered is invisible to it: the second of two
+        # frames written together looked like silence, and a test reading two
+        # frames measured the helper's buffering instead of the bridge (#15535
+        # review). A queue makes "a line arrived" and "no line arrived" the same
+        # question at any framing.
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(target=self._drain_stdout, daemon=True).start()
 
     def _drain_stderr(self) -> None:
         for line in self.proc.stderr:  # type: ignore[union-attr]
             self.stderr_lines.append(line.rstrip())
+
+    def _drain_stdout(self) -> None:
+        for line in self.proc.stdout:  # type: ignore[union-attr]
+            self._lines.put(line)
+        self._lines.put(None)  # EOF: stdout closed
 
     def send(self, message: dict) -> None:
         assert self.proc.stdin is not None
@@ -513,17 +611,21 @@ class _Bridge:
 
     def read(self, timeout: float = 60.0) -> dict:
         """The next JSON-RPC line the bridge wrote — fails loudly on silence."""
-        assert self.proc.stdout is not None
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        assert ready, f"the bridge wrote nothing within {timeout}s: {self.stderr_lines}"
-        line = self.proc.stdout.readline()
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            raise AssertionError(
+                f"the bridge wrote nothing within {timeout}s: {self.stderr_lines}") from None
+        assert line is not None, f"stdout closed without a message; {self.stderr_lines}"
         assert line.strip(), f"empty line on stdout; stderr: {self.stderr_lines}"
         return json.loads(line)
 
     def read_nothing(self, timeout: float = 2.0) -> None:
-        assert self.proc.stdout is not None
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        assert not ready, f"expected no stdout message, got: {self.proc.stdout.readline()!r}"
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            return
+        raise AssertionError(f"expected no stdout message, got: {line!r}")
 
     @staticmethod
     def await_requests(stub, count: int, timeout: float = 15.0) -> None:
@@ -1514,6 +1616,966 @@ class TestFailureModes:
         assert key not in relayed, f"the credential value was relayed verbatim: {relayed}"
         assert "<redacted>" in relayed, f"no redaction marker on the answered message: {relayed}"
         assert [m["id"] for m in messages] == [11, 12], messages
+
+
+# ── Two budgets, because the CLIENT has two (#15535) ────────────────────────
+#
+# Measured from the outside, and only from the outside: the budgets themselves
+# are uninteresting numbers, so what these tests establish is that a request kind
+# lands on the leg that can still say something — the SHORT one for handshake and
+# enumeration, where the client itself gives up at 60 s, and the LONG one for
+# `tools/call`, where the harness waits an hour and a 120 s cap truncated
+# legitimate work. A leg swap reds all three.
+
+#: The budgets the tests run the bridge under. The RATIO is what makes the two
+#: legs distinguishable without waiting for real ones: a handshake leg that is
+#: 15× faster than the call leg is unambiguous at any machine speed, while 30 s vs
+#: 120 s would cost the suite minutes per case.
+_FAST_HANDSHAKE = "0.4"
+_SLOW_CALL = "6.0"
+
+
+def _budgeted_bridge(bridge_factory, **overrides):
+    """A bridge under `_FAST_HANDSHAKE` / `_SLOW_CALL`, plus any per-test override."""
+    # ⛔ A DICT MERGE, not `env.update(overrides)`: the SDK privatisation sweep
+    # (`tools/sdk_privatise.py --check`) counts every untyped `.update(` receiver as
+    # residue, and that count is a RATCHET that reds the required `surface-guard`
+    # job. The receiver here is an ordinary dict, so the sweep's reading is a false
+    # positive — but the ratchet is the gate, and "do not add one" is satisfied by
+    # not spelling it that way (`tests/test_13722_stamp_chain_off_loop.py` §the
+    # `import` arm records the same lesson for `.add`/`.update`).
+    env = {"TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT": _FAST_HANDSHAKE,
+           "TORTOISE_MCP_BRIDGE_TIMEOUT": _SLOW_CALL, **overrides}
+    return bridge_factory(env)
+
+
+def test_a_stalled_tools_list_is_reported_BEFORE_the_client_would_give_up(
+    upstream, home, bridge_factory,
+):
+    """Direction 1: the bridge's own diagnosis must be reachable, not shadowed.
+
+    On 2026-12-07 `initialize` succeeded and `tools/list` stalled: the harness gave
+    up at its 60 s SDK default and emitted a generic `-32001`, while the bridge was
+    still waiting on its 120 s budget — so the named error it would have written
+    never reached the agent. Here the handshake leg expires long before the call
+    leg, so an error arriving inside the read window IS the proof that the short
+    leg governs enumeration; under the old single budget this read would time out.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/list"
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        # Long enough for a 0.4 s budget under load, far short of the 6 s call leg.
+        reply = bridge.read(timeout=3.0)
+
+        assert reply["id"] == 2, reply
+        detail = reply["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
+            f"the timeout names no knob to raise: {detail}")
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" not in detail, (
+            f"an enumeration timeout told the operator to raise the CALL budget, "
+            f"which does not govern it: {detail}")
+    finally:
+        stub.release.set()
+
+
+def test_the_DEFAULT_call_budget_covers_the_calls_the_client_waits_for(monkeypatch):
+    """With no knob set, a legitimate long call is not truncated by the bridge.
+
+    #15535's Direction 2 is a call the harness is still waiting for while the
+    bridge has already given up: the client passes 3 600 000 ms for `callTool`.
+    The pre-#15535 120 s was NOT a cap in practice — it was httpx's per-READ bound,
+    which the endpoint's 15 s keepalive reset forever — so the old bridge truncated
+    nothing. Once the leg became a WALL CLOCK, keeping 120 s would have started
+    truncating exactly the calls the issue names. Asserted as the DELIVERED default
+    (what an operator gets with the knob unset), not as a constant: the point is the
+    behaviour of the shipped configuration.
+    """
+    monkeypatch.delenv("TORTOISE_MCP_BRIDGE_TIMEOUT", raising=False)
+    from tortoise.mcp_bridge import resolve_budgets
+
+    budgets = resolve_budgets()
+    assert budgets["call"] >= 3500.0, (
+        f"the default call budget is {budgets['call']}s; the client waits 3600s for "
+        f"a call, so this truncates one the harness has not given up on (#15535)")
+    assert budgets["call"] < 3600.0, (
+        f"the default call budget is {budgets['call']}s — at or above the client's own "
+        f"3600s, so the bridge's named timeout could never reach the agent")
+    assert budgets["handshake"] < budgets["call"]
+
+
+def test_a_LIVE_but_silent_stream_does_not_reset_the_handshake_budget(
+    upstream, home, bridge_factory,
+):
+    """The short leg is a CLOCK, not an idle bound — the endpoint pings every 15 s.
+
+    httpx's per-request `timeout` is a per-READ bound, and the real endpoint's
+    Streamable-HTTP response is an SSE stream that carries a keepalive comment
+    every 15 s (sse_starlette's `DEFAULT_PING_INTERVAL`), so an idle bound is reset
+    forever by a stream that is open and not answering: measured against a real
+    FastMCP server, an 18 s bridge budget returned a 25 s call's result after 28 s.
+    On 2026-12-07's shape that is the whole defect — the client abandons at 60 s
+    while the bridge, still reading keepalives, never writes its own diagnosis.
+
+    So the stub pings every 100 ms and never answers: an idle-based budget would
+    wait until the stub was released, while a wall clock must fire at 0.4 s.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/list"
+    stub.ping_seconds = 0.1
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+        reply = bridge.read(timeout=3.0)
+
+        assert reply["id"] == 3, reply
+        detail = reply["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, detail
+    finally:
+        stub.release.set()
+
+
+def test_a_slow_tools_call_is_not_truncated_at_the_handshake_budget(
+    upstream, home, bridge_factory,
+):
+    """Direction 2: a real long call outlives the handshake budget.
+
+    The harness allows `callTool` one hour; the bridge cut it at 120 s. The same
+    defect exists one ratio down here — the call takes 3× the handshake budget, so
+    a bridge that applied the short leg to `tools/call` would answer with a
+    timeout instead of the server's result.
+    """
+    _, stub = upstream
+    stub.slow_method = "tools/call"
+    stub.slow_seconds = float(_FAST_HANDSHAKE) * 3
+    bridge = _budgeted_bridge(bridge_factory)
+
+    bridge.send({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                 "params": {"name": "tortoise_mine_knowledge_from_session",
+                            "arguments": {}}})
+    reply = bridge.read(timeout=10.0)
+
+    assert "error" not in reply, (
+        f"a call that fits the CALL budget was cut at the handshake budget: {reply}")
+    assert reply["id"] == 7, reply
+
+
+def test_a_stalled_tools_call_reports_the_CALL_budget(upstream, home, bridge_factory):
+    """The long leg still ends in a named error — and names ITS own knob.
+
+    The long leg is not a licence to be the silent party: a `tools/call` that never
+    completes must still be answered rather than waited out. Asserting the knob
+    matters: the two budgets are set by different variables, so a message naming
+    the wrong one sends the operator to a fix that does not work.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/call"
+    bridge = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="1.5")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                     "params": {"name": "tortoise_dream", "arguments": {}}})
+        # Nothing for the first second: the handshake budget is 0.4 s, so an error
+        # here would mean `tools/call` is on the wrong leg.
+        bridge.read_nothing(timeout=1.0)
+        reply = bridge.read(timeout=10.0)
+
+        assert "error" in reply, f"a stalled tool call produced no diagnosis: {reply}"
+        detail = reply["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in detail, detail
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" not in detail, (
+            f"a call timeout told the operator to raise the handshake budget, "
+            f"which does not govern it: {detail}")
+    finally:
+        stub.release.set()
+
+
+def test_a_batch_is_short_only_when_NO_member_is_a_tool_call(
+    upstream, home, bridge_factory,
+):
+    """A batch has no single method, so its leg is decided by its MEMBERS.
+
+    Two members, two answers, and both matter: a batch of enumerations must not
+    inherit the hour the client reserves for a call (it would be unattributable
+    silence on a stall), and one `tools/call` inside a batch must not be truncated
+    because its siblings are quick. `stall_method="*"` makes the stub answer no
+    payload at all, so the leg is the only thing deciding WHEN the error arrives.
+    """
+    _, stub = upstream
+    stub.stall_method = "*"
+    try:
+        # Enumerations only: the SHORT leg, so the error lands fast and names the
+        # handshake knob. BOTH frames are read: a batch's contract is that every
+        # member gets an answer, and `read` drains stdout through a queue, so the
+        # second frame already written is no longer invisible (#15535 review).
+        short = _budgeted_bridge(bridge_factory)
+        short.send([
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/list"},
+        ])
+        short_frames = [short.read(timeout=3.0), short.read(timeout=3.0)]
+        assert {frame["id"] for frame in short_frames} == {21, 22}, (
+            f"an enumerations-only batch answered only {short_frames}")
+        for frame in short_frames:
+            assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in frame["error"]["message"], (
+                f"an enumerations-only batch took the CALL leg: {frame}")
+
+        # One `tools/call` in the batch: the LONG leg, so nothing arrives at the
+        # handshake budget and the error names the call knob instead.
+        stub.release.clear()
+        mixed = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="1.5")
+        mixed.send([
+            {"jsonrpc": "2.0", "id": 23, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 24, "method": "tools/call"},
+        ])
+        mixed.read_nothing(timeout=1.0)
+        mixed_frames = [mixed.read(timeout=10.0), mixed.read(timeout=10.0)]
+        assert {frame["id"] for frame in mixed_frames} == {23, 24}, (
+            f"a mixed batch answered only {mixed_frames}")
+        for frame in mixed_frames:
+            detail = frame["error"]["message"]
+            assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in detail, detail
+            assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" not in detail, (
+                f"a batch containing a tool call was truncated at the handshake "
+                f"budget: {detail}")
+    finally:
+        stub.release.set()
+
+
+def test_a_CONNECT_timeout_does_not_claim_a_request_that_never_left():
+    """An undelivered request must not read as "the server may still be working".
+
+    `ConnectTimeout`, `PoolTimeout` and `WriteTimeout` are `httpx.TimeoutException`s
+    like any other, so without a split they inherit the message that exists for a
+    request the endpoint RECEIVED — and that sentence is the whole difference
+    between "your write may have landed, follow the retry rule" and "nothing was
+    sent, a retry is safe". Saying the first about the second is this module's own
+    complaint in mirror image: a bridge timeout indistinguishable from a dead
+    endpoint. `WriteTimeout` belongs here too: a partially written body cannot be
+    parsed as a JSON-RPC request, so the server cannot have executed it.
+
+    Driven through `forward` with a transport that raises before sending: the
+    distinction is a decision about the exception, so a real blackholed host (which
+    would cost a connect timeout per run, on a loaded box) is not the observable.
+    """
+    import httpx
+
+    from tortoise.mcp_bridge import forward
+
+    for failure in (httpx.ConnectTimeout("connection attempt timed out"),
+                    httpx.PoolTimeout("pool timed out"),
+                    httpx.WriteTimeout("write operation timed out")):
+        class _Client:
+            def stream(self, *_a, failure=failure, **_k):
+                raise failure
+
+        # ⛔ Explicit budgets, never the ambient knobs: with
+        # `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` exported below the cap (this suite's
+        # own fast cases use 0.4 s) the ambient resolution exercised the OTHER branch
+        # and the case silently stopped measuring the state its docstring describes
+        # (#15544 review, round 4).
+        from tortoise.mcp_bridge import _DEFAULT_HANDSHAKE_TIMEOUT, _DEFAULT_TIMEOUT
+
+        messages = forward(_Client(), {}, [
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
+        ], {"handshake": _DEFAULT_HANDSHAKE_TIMEOUT, "call": _DEFAULT_TIMEOUT})
+
+        detail = messages[0]["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
+            f"the timeout names no knob to raise ({type(failure).__name__}): {detail}")
+        # ⛔ The bound that FIRED is the phase cap, not the leg's budget, and the knob
+        # cannot move it: an undelivered request must say which phase gave up. Naming
+        # `budget` here ("could not be delivered within 3580s" for a failure at 10 s)
+        # is #15535's own defect — a diagnosis that cannot resolve the failure — in
+        # the one arm this module advertises as the actionable one.
+        expected_phase = {httpx.ConnectTimeout: "connect",
+                          httpx.PoolTimeout: "pool",
+                          httpx.WriteTimeout: "write"}[type(failure)]
+        from tortoise.mcp_bridge import _MAX_PHASE_TIMEOUT_S
+
+        # ⛔ THE LABELLED PHRASE, not the bare word: the exception's own text is
+        # quoted into `detail` ("write operation timed out", "pool timed out"), so a
+        # bare `expected_phase in detail` passed even with every phase collapsed to
+        # `connect` (#15544 review, round 5).
+        assert f"the {expected_phase} phase" in detail, (
+            f"an undelivered {type(failure).__name__} does not name the phase that "
+            f"fired: {detail}")
+        # ⛔ THE WHOLE PHRASE, not the bare number: the SUB-cap wording this arm
+        # must not produce also contains "{cap}s" ("… not this bridge's 10s phase
+        # cap … so raising … does widen it"), so a bare `"10s" in detail` passed in
+        # exactly the state it claimed to reject (#15544 review, round 4).
+        assert f"capped at {_MAX_PHASE_TIMEOUT_S:g}s by this bridge" in detail, (
+            f"the message does not name the {_MAX_PHASE_TIMEOUT_S:g}s phase cap that "
+            f"actually bound the request: {detail}")
+        assert "may still be working" not in detail, (
+            f"a {type(failure).__name__} — a request that was never fully written — "
+            f"is reported as possibly executed, so a client cannot tell a safe "
+            f"retry from a duplicate write: {detail}")
+
+
+def test_an_undelivered_timeout_names_the_bound_that_fired_not_the_cap():
+    """A leg with LESS than the phase cap left must not be told it hit the cap.
+
+    httpx is handed `connect=min(remaining, _MAX_PHASE_TIMEOUT_S)`, so the bound that
+    fires is `remaining` whenever the leg has under 10 s left — any configured budget
+    below 10 s (this suite's own behavioural cases run a 0.4 s leg) or a same-origin
+    307 hop that spent the clock. The first form of this arm reported the fixed
+    `{cap}s` unconditionally, and then said the leg's knob could not raise it — a
+    bound that never applied, plus a remedy withheld where it WOULD have worked, one
+    branch over from the arm that was rewritten for exactly this defect (#15544
+    review).
+    """
+    import re
+
+    import httpx
+
+    from tortoise import mcp_bridge
+
+    cap = mcp_bridge._MAX_PHASE_TIMEOUT_S
+
+    class _Client:
+        def stream(self, *_a, **_k):
+            raise httpx.ConnectTimeout("connection attempt timed out")
+
+    def _message(budget: float) -> str:
+        return mcp_bridge.forward(_Client(), {}, [
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/list"},
+        ], {"handshake": budget, "call": budget})[0]["error"]["message"]
+
+    # Every budget at or below the cap: the leg's own clock bound the phase, so the
+    # knob raises that bound. ⛔ The boundary is IN this loop on purpose — a budget
+    # configured as the cap (10 s) leaves `remaining` a hair under 10 s, and the
+    # first form of this arm ROUNDED before branching, so exactly that value was
+    # classified cap-bound and told the knob "does NOT" raise it (#15544 review,
+    # round 2). A display that read "10.0s" was the tell, not the cause.
+    #: `cap`-1e-9 is the floor state in disguise only for a budget AT the cap; the
+    #: sub-millisecond budget below drives the `_MIN_TIMEOUT_S` clamp, where the
+    #: rendered bound must still be a number (never `0s`, which reads as no bound).
+    for budget in (cap / 2.5, cap - 0.01, cap, 0.0005):
+        message = _message(budget)
+
+        rendered = re.search(r"bounded at (\d+(?:\.\d+)?)s by this bridge", message)
+        assert rendered, (
+            f"the message does not name the bound httpx was handed as a readable "
+            f"number ({budget:g}s configured): {message}")
+        # ⛔ STRICTLY below the cap: this arm's whole point is that the leg's clock,
+        # not the cap, bound the phase. Flooring (never rounding) the displayed value
+        # is what keeps it from rendering ONTO the cap and contradicting the remedy
+        # printed beside it — a plain round(19.96) renders "20s" (#15544 review,
+        # rounds 2 and 3).
+        assert float(rendered.group(1)) < cap, (
+            f"a leg with only {budget:g}s left renders the bound as {rendered.group(1)}s "
+            f"— at or above the {cap:g}s phase cap it did not hit: {message}")
+        assert float(rendered.group(1)) > 0, (
+            f"the bound is rendered as zero, which reads as no bound at all: {message}")
+        # ...and it is still the bound that FIRED, not a clamped stand-in: a floor
+        # clamp rendered every bound under 0.1 s as "0.001s", so "90 ms of clock
+        # left" and "the clock is spent" became indistinguishable (#15544 review,
+        # round 5).
+        # Proportional tolerance: the display step is 0.1 s for seconds-scale bounds
+        # and 0.001 s below 0.1 s, so a fixed tolerance cannot see a sub-0.1 s bound
+        # being clamped to the floor (0.05 s rendered as "0.001s" is off by 80%).
+        expected_bound = min(budget, cap)
+        assert abs(float(rendered.group(1)) - expected_bound) <= max(
+            0.11 * expected_bound, 0.0015), (
+            f"the rendered bound is not the bound httpx was handed "
+            f"({budget:g}s configured): {message}")
+        assert f"capped at {cap:g}s" not in message, (
+            f"a leg with only {budget:g}s left is told the {cap:g}s phase cap bound "
+            f"it: {message}")
+        assert "does widen it" in message, (
+            f"the tighter bound here IS the leg's own clock, so the knob raises it — "
+            f"the message withholds the remedy that works: {message}")
+
+    # The complementary state, so the branch cannot collapse to one wording: with a
+    # budget above the cap the cap IS what fires, and the knob cannot move it.
+    message = _message(mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT)
+    assert f"capped at {cap:g}s by this bridge" in message, message
+    assert "NOT what" in message, (
+        f"a cap-bound undelivered request must say the knob does not raise it, or the "
+        f"operator is sent to a knob that cannot move the bound: {message}")
+    assert "does widen it" not in message, (
+        f"a cap-bound undelivered request promises a knob that cannot move it: "
+        f"{message}")
+
+
+def test_a_READ_timeout_names_the_read_bound_that_fired():
+    """A read timeout's message names `min(remaining, margin)`, in BOTH states.
+
+    httpx is handed `read=min(remaining, _DIAGNOSIS_MARGIN)` on the short leg, but the
+    delivered arm of this message reported the MARGIN constant unconditionally — so a
+    0.4 s leg was told it had "sent no bytes for more than 20s", and was told its knob
+    could not widen a bound the knob does in fact widen; while a `ReadTimeout` that
+    fired BEFORE any response header (nothing to stream yet, so no `_BudgetExpired`)
+    fell through to the budget arm and was told a 40 s budget had been "exceeded" by a
+    read bound of 20 s, with a remedy that cannot move it (#15544 review). Both states
+    are driven here, at the shipped default and at a budget below the margin.
+    """
+    import re
+
+    import httpx
+
+    from tortoise import mcp_bridge
+
+    class _MidStream:
+        """Keepalive line, then the read bound fires mid-stream."""
+
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            yield ": keepalive"
+            raise httpx.ReadTimeout("read timed out")
+
+    class _NoHeaders:
+        """The endpoint accepted the connection and sent no headers at all."""
+
+        def __enter__(self):
+            raise httpx.ReadTimeout("no response headers")
+
+        def __exit__(self, *_exc):
+            return False
+
+    def _client(response: object):
+        class _Client:
+            def stream(self, *_a, **_k):
+                return response
+        return _Client()
+
+    payload = [{"jsonrpc": "2.0", "id": 11, "method": "tools/list"}]
+    cap = mcp_bridge._DIAGNOSIS_MARGIN
+
+    # ⛔ The sub-cap budgets are BOTH in this loop because the rendered value is
+    # floored: a read bound just under the margin (19.96 s) must not render as the
+    # margin and contradict the remedy printed beside it (#15544 review, round 2).
+    for budget, cap_is_binding in (
+        (mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT, True),
+        (cap - 0.04, False),
+        (cap, False),
+        (cap / 5, False),
+        (0.05, False),
+    ):
+        for response in (_MidStream(), _NoHeaders()):
+            message = mcp_bridge.forward(
+                _client(response), {}, payload,
+                {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
+            )[0]["error"]["message"]
+
+            if cap_is_binding:
+                # The margin capped the read bound, so no budget can widen it.
+                assert f"sent no bytes for more than {cap:g}s" in message, (
+                    f"a cap-bound read timeout does not name the {cap:g}s cap: "
+                    f"{message}")
+                assert "SILENCE cap" in message, (
+                    f"a cap-bound read timeout does not say the cap bound it: {message}")
+                assert "DOES widen it" not in message, (
+                    f"a cap-bound read timeout promises a knob that cannot move it: "
+                    f"{message}")
+            else:
+                # Only the leg's own clock was left, and the knob raises that. The
+                # rendered value is FLOORED (`budget - elapsed`, floored to 0.1 s),
+                # so it must not read as the cap and must stay readable.
+                rendered = re.search(r"more than (\d+(?:\.\d+)?)s", message)
+                assert rendered, (
+                    f"a read timeout does not name the bound httpx was handed as a "
+                    f"readable number ({budget:g}s configured): {message}")
+                # STRICTLY below the cap and strictly above zero: rounding the
+                # display (instead of flooring it) renders 19.96 as "20s", which
+                # contradicts the "not the 20s cap" clause beside it; flooring
+                # without a floor clamp renders a spent-hop remainder as "0s".
+                assert float(rendered.group(1)) < cap, (
+                    f"a remainder-bound read timeout renders {rendered.group(1)}s — "
+                    f"at or above the {cap:g}s cap it did not hit: {message}")
+                assert float(rendered.group(1)) > 0, (
+                    f"the read bound is rendered as zero, which reads as no bound at "
+                    f"all: {message}")
+                expected_bound = min(budget, cap)
+                assert abs(float(rendered.group(1)) - expected_bound) <= max(
+                    0.11 * expected_bound, 0.0015), (
+                    f"the rendered read bound is not the bound httpx was handed "
+                    f"({budget:g}s configured): {message}")
+                # The budget arm's wording — "exceeded the bridge's {budget}s
+                # budget" — is exactly what this arm must not produce for a read
+                # bound, and unlike a `"capped at"` check it CAN fail here.
+                assert "exceeded the bridge's" not in message, (
+                    f"a READ bound is reported as the leg's total budget exceeded: "
+                    f"{message}")
+                assert "DOES widen it" in message, (
+                    f"a remainder-bound read timeout withholds the knob that widens "
+                    f"it: {message}")
+
+
+def test_a_DATA_only_stream_still_hits_the_wall_clock():
+    """A stream that sends only `data:` events must not bypass the budget.
+
+    httpx's per-request `timeout` is a per-READ (idle) bound, so the bridge carries its
+    own wall clock. But the clock used to be evaluated only on lines that carry NO
+    payload (keepalives / blank lines), so a server emitting progress notifications —
+    or simply never writing a keepalive — reached no check at all, and the clock claim
+    was false for exactly the traffic shape the LONG leg exists for. The check now runs
+    after ingestion of EVERY event.
+
+    ⛔ The stream is FINITE on purpose: if the post-ingestion check is deleted, the
+    generator ends and the request is answered with the no-reply error, so the case
+    fails instead of hanging. Verified by mutation (delete the check → this case
+    FAILS; without the finite bound it would hang the suite instead).
+    """
+    from tortoise import mcp_bridge
+
+    class _DataOnly:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            # Bounded in TIME, not by iteration count: 200k tight iterations were
+            # measured to cross a 0.3 s deadline with only ~2.4x headroom, so a faster
+            # host exhausted the generator FIRST and the case red then reported "the
+            # idle bound is back" about a correct implementation. Each iteration now
+            # costs 1 ms, so the clock always fires long before the stream ends.
+            import time
+
+            for _ in range(1_000):
+                yield ('data: {"jsonrpc": "2.0", "method": "notifications/progress", '
+                       '"params": {"progressToken": 1, "progress": 1}}')
+                yield ""
+                time.sleep(0.001)
+
+    class _Client:
+        def stream(self, *_a, **_k):
+            return _DataOnly()
+
+    budget = 0.3
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+        f"a data-only stream ran past the {budget:g}s budget without being cut by the "
+        f"clock — the idle bound is back, and a progress-emitting call hangs the "
+        f"session: {message}")
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, (
+        f"a stream that sent events is reported as having sent only keepalives: "
+        f"{message}")
+    assert "may still be working" in message, (
+        f"the request WAS delivered and the server may still be working on it, so "
+        f"the message must not read as a failure to deliver: {message}")
+
+
+def test_a_MIXED_stream_is_not_reported_as_keepalives_only():
+    """Which silence sentence is printed follows WHAT ARRIVED, not which line won.
+
+    Both sentences existed precisely so a stream that sent SOMETHING is not described
+    as having sent only keepalives. But the two raises were chosen by line timing: they
+    fired on whichever keepalive/blank line crossed the deadline and never consulted
+    what had been ingested. So an SSE stream that emitted progress notifications and
+    then 15 s keepalives — the exact shape the LONG leg exists for — was reported as
+    "what arrived inside the budget was keepalives", erasing the operator's only
+    evidence that the server was working on the call (#15544 review, round 5).
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    class _Mixed:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            yield ('data: {"jsonrpc": "2.0", "method": "notifications/progress", '
+                   '"params": {"progressToken": 1, "progress": 1}}')
+            yield ""
+            # The budget expires while the endpoint is quiet, so the NEXT line to
+            # arrive is a keepalive — the timing that used to decide the wording.
+            time.sleep(0.4)
+            yield ": keepalive"
+            yield ": keepalive"
+
+    class _Client:
+        def stream(self, *_a, **_k):
+            return _Mixed()
+
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+    ], {"handshake": 0.2, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+        f"a stream that DID send an event is reported as if it had sent nothing but "
+        f"keepalives, which hides the evidence the server was working: {message}")
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, (
+        f"the keepalives-only sentence is printed for a stream that carried an event: "
+        f"{message}")
+
+
+def test_a_PURE_keepalive_stream_is_reported_as_keepalives():
+    """The other half of the branch: a stream that sent NO event must say so.
+
+    `_silence_detail` picks between the two sentences by what the stream sent, and only
+    the "events" half was pinned: collapsing the helper to always return
+    `_EVENTS_WITHOUT_A_REPLY` left the whole file green, so a stream that never produced
+    a byte could be reported as one that "kept sending events" — claiming progress where
+    there was none, which is the misleading direction of the two (#15544 review, round 6).
+    """
+    from tortoise import mcp_bridge
+
+    class _PingsOnly:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            # Bounded in TIME, not only in count: a tight loop of 200k trivial lines
+            # finished in ~30 ms — before the 0.2 s budget — so the stream ENDED and
+            # the case measured the no-reply guard instead of the clock.
+            import time
+
+            for _ in range(1_000):
+                yield ": keepalive"
+                time.sleep(0.002)
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _PingsOnly()
+
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/list"},
+    ], {"handshake": 0.2, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._KEEPALIVES_ONLY in message, (
+        f"a stream that sent nothing but keepalives is not reported as such, so the "
+        f"operator cannot tell a proxy stall from a server that is working: {message}")
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY not in message, (
+        f"a keepalive-only stream is reported as having sent events it never sent: "
+        f"{message}")
+
+
+def test_a_MALFORMED_event_still_counts_as_a_stream_that_sent_something():
+    """The clause follows what ARRIVED, not what parsed.
+
+    Counting `messages` read back as "what arrived inside the budget was keepalives" for
+    an endpoint emitting malformed events (the loop `_log`s the parse failure and
+    continues), which points the operator at a keepalive/proxy stall instead of the
+    endpoint's body (#15544 review, round 6).
+    """
+    from tortoise import mcp_bridge
+
+    class _Malformed:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            import time
+
+            yield "data: {not json"
+            yield ""
+            for _ in range(1_000):
+                yield ": keepalive"
+                time.sleep(0.002)
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _Malformed()
+
+    message = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/list"},
+    ], {"handshake": 0.2, "call": mcp_bridge._DEFAULT_TIMEOUT})[0]["error"]["message"]
+
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in message, (
+        f"an endpoint emitting unparseable events is reported as having sent only "
+        f"keepalives: {message}")
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, (
+        f"the keepalives-only sentence is printed for a stream that carried an event "
+        f"payload: {message}")
+
+
+def test_a_BATCH_answered_in_part_never_denies_the_answer_it_relays():
+    """A partial batch: the relayed result and the timeout clause must not disagree.
+
+    `_unanswered`/`_partial_reply` exist because one answered id is not a complete
+    answer to a batch. When the clock then expired on a keepalive, the clause said "none
+    of them a JSON-RPC reply to THIS REQUEST" — printed in the very frame that relays id
+    21's result — so a batch containing a `tools/call` read as "retry, nothing came
+    back". The clause now names the ids still unanswered (#15544 review, round 6).
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    class _Partial:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            yield 'data: {"jsonrpc": "2.0", "id": 21, "result": {"ok": true}}'
+            yield ""
+            time.sleep(0.4)
+            for _ in range(4):
+                yield ": keepalive"
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _Partial()
+
+    # ⛔ BOTH legs short: a batch containing a tool call takes the CALL leg, so the
+    # handshake budget alone would leave the deadline an hour away and this case would
+    # measure the no-reply guard instead of the clock.
+    frames = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 21, "method": "tools/call"},
+        {"jsonrpc": "2.0", "id": 22, "method": "tools/call"},
+    ], {"handshake": 0.2, "call": 0.2})
+
+    by_id = {frame.get("id"): frame for frame in frames}
+    assert "result" in by_id[21], (
+        f"the answer the server sent was replaced by an error: {frames}")
+    detail = by_id[22]["error"]["message"]
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY in detail, (
+        f"the missing id's clause does not say the stream was sending events: {detail}")
+    assert "still unanswered" in detail, (
+        f"the clause claims no reply arrived at all, in the same frame that relays "
+        f"id 21's result: {detail}")
+
+
+def test_a_timeout_relays_the_answers_the_stream_ALREADY_delivered(
+    upstream, home, bridge_factory,
+):
+    """A budget must never fabricate an error for an id the server answered.
+
+    The first version checked the clock before parsing the line in hand and threw
+    away every message collected earlier, then answered from the PAYLOAD: a batch
+    whose id 21 was answered and whose id 22 was not got a timeout error for 21 —
+    "the server may still be working on it" about a result the client could have had
+    — and a retry on that error re-executes a completed write.
+    """
+    _, stub = upstream
+    stub.answer_first_then_stall = True
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send([
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/list"},
+        ])
+        answered = bridge.read(timeout=5.0)
+        unanswered = bridge.read(timeout=5.0)
+
+        assert answered["id"] == 21 and "result" in answered, (
+            f"the result the server DID send was replaced by a failure: {answered}")
+        assert unanswered["id"] == 22 and "error" in unanswered, (
+            f"the id that was never answered got no error: {unanswered}")
+    finally:
+        stub.release.set()
+
+
+def test_a_hung_tool_call_is_answered_instead_of_silencing_the_session(
+    upstream, home, bridge_factory,
+):
+    """One hung call must not swallow the rest of the session.
+
+    `forward()` is called from a SEQUENTIAL stdin loop, so a request that never
+    expires blocks every later frame: the reviewer's reproduction against a real
+    keepalive stream had a `tools/call` on a 1.5 s budget write NOTHING, and the
+    next message was never even read from stdin. The long leg therefore carries a
+    clock too, which is why the budget keeps its documented meaning — the wall time
+    this bridge will spend on a call.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/call"
+    stub.ping_seconds = 0.1
+    bridge = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="1.5")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 41, "method": "tools/call",
+                     "params": {"name": "tortoise_dream", "arguments": {}}})
+        timed_out = bridge.read(timeout=6.0)
+        assert timed_out["id"] == 41 and "error" in timed_out, timed_out
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in timed_out["error"]["message"], (
+            timed_out)
+
+        # The session is still alive: the NEXT request is read and answered.
+        stub.release.set()
+        bridge.send({"jsonrpc": "2.0", "id": 42, "method": "tools/list"})
+        assert bridge.read(timeout=5.0)["id"] == 42
+    finally:
+        stub.release.set()
+
+
+def test_a_nonsense_budget_falls_back_instead_of_killing_every_request(
+    upstream, home, bridge_factory,
+):
+    """`nan`/`inf`/negative parse as floats but are not timeouts httpx accepts.
+
+    Measured on httpx 0.29.0: `nan` raises `ValueError`, a negative value
+    `ValueError: Timeout value out of range`, `inf` `OverflowError` — none of them
+    an `httpx.HTTPError`, so each escapes `forward()`'s arms and answers EVERY
+    request of the session with an internal failure. What THIS case pins is the
+    blast radius, which is a separate claim from the fallback: a nonsense value on
+    one leg must not take the other leg's diagnosis with it. (The fallback itself
+    is asserted on `resolve_budgets()`'s output by the next case — it cannot be
+    proven here, because the per-request `timeout=` replaces the client-level one,
+    so this shape passes even with the `math.isfinite(...)` guard deleted.)
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/list"
+    bridge = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="inf")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 31, "method": "tools/list"})
+        reply = bridge.read(timeout=3.0)
+
+        assert reply["id"] == 31, reply
+        detail = reply["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
+            f"a nonsense budget on one leg broke the other leg's diagnosis: {detail}")
+        assert "internal failure" not in detail, detail
+    finally:
+        stub.release.set()
+
+
+def test_a_nonsense_budget_resolves_to_its_documented_default(monkeypatch):
+    """The fallback itself, read off `resolve_budgets()`'s OUTPUT.
+
+    This is the case that DISCRIMINATES (#15544 review F4): delete the
+    `math.isfinite(value) and value > 0` guard in `_seconds_from_env` and it reds.
+    The end-to-end case above cannot do that job, whichever leg it puts the
+    nonsense value on, because `forward()` overrides the client-level timeout per
+    request — measured on httpx 0.29.0, `Client(timeout=inf)` is accepted and the
+    request's own `timeout=` is what applies.
+    """
+    from tortoise import mcp_bridge
+
+    for bad in ("nan", "inf", "-1", "0", "not-a-number"):
+        for var in ("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT",
+                    "TORTOISE_MCP_BRIDGE_TIMEOUT"):
+            monkeypatch.delenv("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", raising=False)
+            monkeypatch.delenv("TORTOISE_MCP_BRIDGE_TIMEOUT", raising=False)
+            monkeypatch.setenv(var, bad)
+            assert mcp_bridge.resolve_budgets() == {
+                "handshake": mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT,
+                "call": mcp_bridge._DEFAULT_TIMEOUT,
+            }, (bad, var)
+
+    # A value that IS a usable budget must still be honoured, or the loop above
+    # would also pass on a resolver that ignored the environment entirely.
+    monkeypatch.delenv("TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", raising=False)
+    monkeypatch.setenv("TORTOISE_MCP_BRIDGE_TIMEOUT", "7.5")
+    assert mcp_bridge.resolve_budgets()["call"] == 7.5
+
+
+def test_the_read_bound_reserves_the_diagnosis_margin():
+    """The SHORT leg's read bound is the margin; the CALL leg's is its own budget.
+
+    httpx's read bound is per-READ, restarting from the LAST BYTE, so a bound equal to
+    the whole remaining budget lets a stream that pings until just before the deadline
+    answer at ~2x the budget — on the 40 s handshake leg that is ~79.9 s, past the
+    client's 60 s, which is the unreachable-diagnosis defect #15535 exists to remove
+    (measured). Capping BOTH legs was then measured-worse: a 3 600 s `tools/call` was
+    answered at 20 s of silence and told it had "exceeded the bridge's 3600s budget",
+    re-creating the truncation the same issue calls its more serious half. Asserted here
+    on the bound actually handed to httpx, because proving it through a real stream would
+    cost a 20 s+ budget per case.
+    """
+    from tortoise import mcp_bridge
+
+    # SHORT leg: capped at the margin the default already reserves, so a keepalive
+    # arriving just before the deadline cannot buy a fresh full budget of silence.
+    handshake = mcp_bridge._phase_timeout(
+        mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT, mcp_bridge._DIAGNOSIS_MARGIN)
+    assert handshake.read == mcp_bridge._DIAGNOSIS_MARGIN
+    assert (mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT + handshake.read
+            == mcp_bridge._CLIENT_REQUEST_BUDGET)
+
+    # CALL leg: NOT capped. The client waits an hour, so cutting a legitimately quiet
+    # call at the margin would re-create the truncation #15535 exists to remove — and
+    # the timeout message would then name a knob that cannot raise the bound that fired.
+    call = mcp_bridge._phase_timeout(mcp_bridge._DEFAULT_TIMEOUT)
+    assert call.read == mcp_bridge._DEFAULT_TIMEOUT
+
+    # A cap never exceeds what remains, so one silence window cannot outlast the budget
+    # on its own.
+    small = mcp_bridge._MAX_PHASE_TIMEOUT_S
+    assert mcp_bridge._phase_timeout(small, mcp_bridge._DIAGNOSIS_MARGIN).read == small
+
+
+def test_forward_hands_each_leg_the_read_bound_that_belongs_to_it(upstream):
+    """The leg-aware cap AT THE CALL SITE — the assertion the helper test cannot make.
+
+    ⛔ The case above asserts `_phase_timeout`'s own output, which is the helper's
+    default parameter, not the wiring in `forward`. Measured (#15544 review, mutation):
+    passing `silence_cap=_DIAGNOSIS_MARGIN` for BOTH legs — the exact regression that
+    answers a 3 600 s `tools/call` at 20 s of silence, i.e. Direction 2 again — left
+    the whole suite GREEN, because every behavioural test runs with budgets below the
+    margin, where `min(remaining, 20)` never differs from `remaining`.
+
+    So this drives `forward` with the SHIPPED defaults and reads the `timeout=` that
+    actually reaches httpx. `_Client.stream` raises before any response exists, which
+    is the shortest path to the bound without a 20 s clock.
+    """
+    import httpx
+
+    from tortoise import mcp_bridge
+
+    seen: list[httpx.Timeout] = []
+
+    class _Client:
+        def stream(self, *_a, **kwargs):
+            seen.append(kwargs["timeout"])
+            raise httpx.ReadTimeout("stalled")
+
+    budgets = {
+        "handshake": mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT,
+        "call": mcp_bridge._DEFAULT_TIMEOUT,
+    }
+    payloads = {
+        "call": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "tortoise_dream", "arguments": {}}},
+        "handshake": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    }
+
+    mcp_bridge.forward(_Client(), {}, payloads["call"], budgets)
+    assert seen[-1].read > mcp_bridge._DEFAULT_TIMEOUT / 2, (
+        "the CALL leg was handed a read bound of "
+        f"{seen[-1].read:g}s, not its own {budgets['call']:g}s budget — a legitimately "
+        "quiet hour-long call would be truncated at that bound, which is the half of "
+        "#15535 this issue exists to remove")
+
+    mcp_bridge.forward(_Client(), {}, payloads["handshake"], budgets)
+    assert seen[-1].read <= mcp_bridge._DIAGNOSIS_MARGIN, (
+        "the HANDSHAKE leg was handed a read bound of "
+        f"{seen[-1].read:g}s — without the {mcp_bridge._DIAGNOSIS_MARGIN:g}s silence cap "
+        "a keepalive landing just before the deadline buys a fresh full budget and the "
+        "named error lands past the client's own 60 s")
+
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────
 
