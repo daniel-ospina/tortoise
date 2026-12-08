@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15535-continue-1796762192-p780877-c4acf412",
+  "_sha": "501f069478760e1ef03c9f73e6155f4c5f85d844",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15535-continue.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15535-bridge-timeout"
+    },
+    {
+      "kind": "sha",
+      "value": "ef4ce7ea0875a33203d59dbe036aed327d9a6582"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15535-continue"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 169,
+  "ended_at": 1796762361,
+  "exit_code": 0,
+  "heartbeat_at": 1796762361,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15535-continue-1796762192-p780877-c4acf412",
+  "lease_until": 1796798961,
+  "pid": 780877,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796762192,
+  "state": "DONE",
+  "tag": "15535-continue",
+  "worktree": "/home/cmux/tortoise/.worktrees/15535-continue"
+}
