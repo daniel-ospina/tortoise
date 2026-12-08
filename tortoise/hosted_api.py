@@ -33352,10 +33352,17 @@ def _provision_graph(org: dict, name: str,
                     "post-insert re-count failed (fail-closed #686): "
                     "team=%s ref=%s error=%s", org["id"], ref, e)
                 _rollback_graph(org["id"], graph)
+                # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
+                # and `_rollback_graph` is best-effort by its own contract (a
+                # failed rollback only logs "leak risk"), so the graph CAN
+                # survive. Say what is true — the rollback was attempted — and
+                # tell the caller what to do if it did not take (review P2).
                 raise HTTPException(
                     status_code=500,
-                    detail=(f"Quota check failed ({ref}). Nothing was created; "
-                            "quote the reference if you report this.")) from None
+                    detail=(f"Quota check failed ({ref}). The new graph was "
+                            "rolled back; if it still appears in your graph "
+                            "list, quote the reference when you report "
+                            "this.")) from None
             if after > int(max_graphs):
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
