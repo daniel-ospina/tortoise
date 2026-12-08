@@ -87,7 +87,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > later slices, and the design of record is
 > `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
 >
-> **Update, 2026-12-06 — that text is IN the document now, and trimmed to state the model.**
+> **Update, 2026-12-06 — that text is IN the document now.**
 > The slices that carry the reversal — `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
 > (S8) — reached `ONTOLOGY.md`, approved verbatim on **#15147** (Daniel, in session 2026-12-04, *"ok fine"*;
 > comment `7402558083`, of the diff in comment `7397315645`):
@@ -120,13 +120,18 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word like every
 > knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a `decision`
 > additionally carries an `outcome` whose legal states are §5's table. §5's second rationale block (`The decision
-> lifecycle is a departure from An Event is a dated fact`) restated the rule the table above it already states, so
-> it is gone. The old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal
-> dogfooding, there is nothing to migrate, and the handling stays in the code's own comment where it belongs. The
-> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
-> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
-> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
-> the three sentences above are the approved replacement.
+> lifecycle is a departure from An Event is a dated fact`) restated the table above it; its one clause the table
+> does not state — that a replacement writes the lifecycle word (and `endedAt` if unset) on the earlier decision —
+> survives as the `OVERRIDES` line in `tortoise/live.py` and in the v3.40 entry above, not here. The
+> old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal dogfooding, so the
+> write-side refusal lives in the code's own comment (`domain_loader._POINT_KINDS_REMOVED`); a stored legacy
+> `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object relocation is
+> **#15336**'s open cross-layer work. The options block's pointer to §5's Object Kind Vocabulary note was dropped —
+> that note does not make the *reasons never hang off the decision* rule — leaving §2 as the citation. The §4.5
+> pointer hunk that the v3.40 approval covered was withheld rather than applied, because its premise (one declared
+> exception) was reversed by #15179; the three sentences above are **#15527**'s text, not that approval's, and
+> their exact text awaits the owner's word on **#15147**, comment `7500304936`. Until that comment exists this
+> entry records a **proposed** change: the text is in this document, but it is not owner-approved text.
 >
 > **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
 > model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
