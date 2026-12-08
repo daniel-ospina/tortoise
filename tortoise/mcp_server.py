@@ -9413,8 +9413,7 @@ def tortoise_mine_conversations(transcript: str | None = None,
         # so an `OSError` here stringifies with an absolute server path.
         # `_scrub_error` removes hosts, NOT paths — so the fault is logged with
         # its traceback and the caller gets the curated refusal (#15356).
-        logging.getLogger("tortoise.mcp").error(
-            "mine setup failed: %s", exc, exc_info=True)
+        _log.error("mine setup failed: %s", exc, exc_info=True)
         return _SafeError({
             "error": "mine setup failed - the miner could not be initialised; "
                      "the cause is in the server log"})
@@ -9799,8 +9798,7 @@ def tortoise_onboarding_seed(org_name: str | None = None,
         # leaving one raw `str()` beside the renderer is how a re-registration
         # reintroduces the defect (#15356). `_scrub_error` removes hosts, not
         # paths, so the curated refusal is what the caller gets.
-        logging.getLogger("tortoise.mcp").error(
-            "seed failed: %s", exc, exc_info=True)
+        _log.error("seed failed: %s", exc, exc_info=True)
         return _SafeError({
             "error": "seed failed - the seed could not be applied; the "
                      "cause is in the server log"})
