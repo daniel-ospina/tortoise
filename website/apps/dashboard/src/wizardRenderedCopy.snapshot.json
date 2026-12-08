@@ -20,6 +20,13 @@
       "[]",
       "[{ id: 'a' }]"
     ],
+    "onboarding": [
+      "null",
+      "{ install_probe_claude: true }"
+    ],
+    "leaf": [
+      "'claude'"
+    ],
     "h": [
       "\"claude\"",
       "\"claude-desktop\"",
@@ -39,10 +46,6 @@
       "\"chatgpt\"",
       "null"
     ],
-    "doneHarnessName": [
-      "\"Claude Code\"",
-      "\"your agent\""
-    ],
     "harnessKey": [
       "\"tk_snapshot\""
     ],
@@ -54,65 +57,6 @@
     ]
   },
   "nodes": [
-    {
-      "family": "wizard-note",
-      "kind": "expression",
-      "renders": [
-        {
-          "label": "team=null,keys=[]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team=null,keys=[{ id: 'a' }]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team={ max_api_keys: 1 },keys=[]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team={ max_api_keys: 1 },keys=[{ id: 'a' }]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key needs a free slot, and your plan's 1 are all in use — revoke one or upgrade first. Need more? Contact support@premiselabs.co.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-note",
-      "kind": "inline",
-      "renders": [
-        {
-          "label": "",
-          "text": "We don't create a key until we can read the keys your organization already has — creating one now could spend a plan slot on a key you already hold.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-note",
-      "kind": "local-const",
-      "renders": [
-        {
-          "label": "",
-          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "snippet",
-      "kind": "expression",
-      "renders": [
-        {
-          "label": "harnessKey=\"tk_snapshot\"",
-          "text": "curl https://api.premiselabs.co/v1/points \\\n  -H \"Authorization: Bearer tk_snapshot\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"content\":\"my first application is set up\"}'",
-          "tags": []
-        }
-      ]
-    },
     {
       "family": "wizard-caption",
       "kind": "data",
@@ -359,11 +303,75 @@
     },
     {
       "family": "wizard-caption",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='claude'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='claude'",
+          "text": "Success. Pi just called Tortoise.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "team=null,keys=[]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team=null,keys=[{ id: 'a' }]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team={ max_api_keys: 1 },keys=[]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team={ max_api_keys: 1 },keys=[{ id: 'a' }]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key needs a free slot, and your plan's 1 are all in use — revoke one or upgrade first. Need more? Contact support@premiselabs.co.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
       "kind": "inline",
       "renders": [
         {
           "label": "",
-          "text": "Success. Your agent called Tortoise.",
+          "text": "We don't create a key until we can read the keys your organization already has — creating one now could spend a plan slot on a key you already hold.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "local-const",
+      "renders": [
+        {
+          "label": "",
+          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "snippet",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "harnessKey=\"tk_snapshot\"",
+          "text": "curl https://api.premiselabs.co/v1/points \\\n  -H \"Authorization: Bearer tk_snapshot\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"content\":\"my first application is set up\"}'",
           "tags": []
         }
       ]
