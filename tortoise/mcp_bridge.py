@@ -103,6 +103,30 @@ A request that comes back with no JSON-RPC reply is answered with a named error
 rather than with silence: a bridge that writes nothing leaves the harness waiting
 forever, which is indistinguishable from a slow call.
 
+TIMEOUT BUDGETS (#15535): one value cannot serve every request kind, because the
+CLIENT does not use one value. The pi harness's `mcp-client` extension gives
+`initialize` its entry's `timeoutMs` (60 000 ms for `tortoise`), `tools/list` the
+MCP python SDK's `DEFAULT_REQUEST_TIMEOUT_MSEC = 60000` — the entry's `timeoutMs`
+is NOT applied to it — and `callTool` 3 600 000 ms, passed explicitly. So the
+bridge runs TWO legs: a SHORT one for handshake and enumeration (`initialize`,
+`tools/list`, `notifications/*`; default half the client's 60 s, knob
+`TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT`) and the LONG one for everything else,
+notably `tools/call` (`TORTOISE_MCP_BRIDGE_TIMEOUT`, default 120 s).
+
+The short leg exists so that the bridge is NEVER THE SILENT PARTY: a budget at or
+above the client's means the client gives up first, and the named error this
+module writes for a timeout — naming the leg, the budget and the knob that raises
+it — is then unreachable by construction, which is exactly what the harness's
+generic `-32001` hid on 2026-12-07. The startup log prints both resolved budgets
+beside the credential line, so a lane's log makes the arithmetic visible.
+
+⛔ These are the CLIENT's numbers, not ours, and they are not versioned with this
+repo (they live in agent-infra's `extensions/mcp-client`). If a harness lowers its
+per-request budget below the bridge's short leg, the diagnosis becomes
+unreachable again: lower the short leg (or its knob) — raising the harness's entry
+`timeoutMs` changes neither budget, because it is threaded into the handshake
+only.
+
 All diagnostics go to STDERR: stdout carries JSON-RPC and nothing else.
 """
 from __future__ import annotations
@@ -126,10 +150,48 @@ from tortoise.mcp_client import (
 #: the named code for "a credential resolved but this request carried none".
 NOT_CARRIED_CODE = "MCP-CREDENTIAL-NOT-CARRIED"
 
-#: Seconds per forwarded request. A `tortoise_search` carries the server's wait
-#: budget, so this is deliberately generous; raise it with
-#: `TORTOISE_MCP_BRIDGE_TIMEOUT` when a call is legitimately slow.
+#: Seconds per forwarded `tools/call` — the LONG leg. A `tortoise_search` carries
+#: the server's wait budget, so this is deliberately generous; raise it with
+#: `TORTOISE_MCP_BRIDGE_TIMEOUT` when a call is legitimately slow. Handshake and
+#: enumeration do NOT use this value (`_DEFAULT_HANDSHAKE_TIMEOUT`, #15535).
 _DEFAULT_TIMEOUT = 120.0
+
+#: The smallest per-request budget any KNOWN client gives this server, in seconds
+#: — the number the handshake leg must stay BELOW. Derived, not chosen:
+#:
+#:   * `tools/list` (and every request that is neither `initialize` nor
+#:     `callTool`) runs under the MCP python SDK's
+#:     `DEFAULT_REQUEST_TIMEOUT_MSEC = 60000`; a harness entry's `timeoutMs` is
+#:     not applied to it;
+#:   * `initialize` runs under that entry's `timeoutMs`, 60 000 ms for `tortoise`.
+#:
+#: Both are 60 s. A bridge budget at or above this is a diagnosis the client has
+#: already stopped waiting for (#15535).
+_CLIENT_REQUEST_BUDGET = 60.0
+
+#: Seconds allowed for `initialize`, `tools/list` and `notifications/*` — HALF the
+#: client's budget, so the bridge's own named timeout frame is written with ~30 s
+#: of the client's clock still running: the bridge must never be the silent party
+#: (#15535). Raise it with `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` — never above
+#: `_CLIENT_REQUEST_BUDGET`, or the diagnosis becomes unreachable again.
+_DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET / 2
+
+#: The methods that are a handshake or an enumeration rather than a tool CALL.
+#: Everything else — notably `tools/call` — takes the long leg, because the
+#: harness allows a tool call 3 600 000 ms and truncating one is the more serious
+#: half of #15535.
+_SHORT_METHODS = frozenset({"initialize", "tools/list"})
+
+#: The notification namespace: sent with no id, expecting no reply, budgeted with
+#: the handshake rather than with a tool call.
+_SHORT_METHOD_PREFIXES = ("notifications/",)
+
+#: The knob that governs each leg, named in a timeout error so the operator knows
+#: what to raise rather than guessing which of the two budgets they hit.
+_KNOBS = {
+    "handshake": "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT",
+    "call": "TORTOISE_MCP_BRIDGE_TIMEOUT",
+}
 
 _AUTH_STATUSES = (401, 403)
 
@@ -144,6 +206,54 @@ _METHOD_PRESERVING_REDIRECTS = frozenset({307, 308})
 #: How many same-origin hops one forwarded message may take before the bridge
 #: reports a loop. `/mcp` → `/mcp/` is one; three is already generous.
 _MAX_REDIRECT_HOPS = 3
+
+
+def _is_short_method(method: Any) -> bool:
+    """True for a handshake/enumeration method — the ones a client gives ~60 s."""
+    return isinstance(method, str) and (
+        method in _SHORT_METHODS or method.startswith(_SHORT_METHOD_PREFIXES))
+
+
+def _budget_kind(payload: Any) -> str:
+    """Which budget leg this message takes: `"handshake"` or `"call"`.
+
+    Read from `payload["method"]` — the field `_headers()` already reads, so there
+    is ONE parser for "what is this message", not a second one beside it.
+
+    A JSON-RPC BATCH is classified by its members: short only when EVERY member is
+    short, because one `tools/call` inside a batch is still a call the client will
+    wait an hour for. A message with no readable method (a client RESPONSE relayed
+    upstream) takes the long leg: nothing identifies it as a handshake.
+    """
+    members = payload if isinstance(payload, list) else [payload]
+    methods = [member.get("method") for member in members if isinstance(member, dict)]
+    if methods and all(_is_short_method(method) for method in methods):
+        return "handshake"
+    return "call"
+
+
+def _seconds_from_env(name: str, default: float) -> float:
+    """`name` as seconds, or `default` — a malformed value never fails a session."""
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def resolve_budgets() -> dict[str, float]:
+    """The two resolved budgets by leg: `{"handshake": s, "call": s}`.
+
+    `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs the handshake/enumeration leg,
+    `TORTOISE_MCP_BRIDGE_TIMEOUT` the `tools/call` leg; each falls back to its own
+    default, and an unparseable value falls back rather than killing the session.
+    Resolved ONCE at startup and logged there, so a lane's log shows the arithmetic
+    instead of leaving an operator to infer which budget a timeout came from.
+    """
+    return {
+        "handshake": _seconds_from_env(
+            "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT", _DEFAULT_HANDSHAKE_TIMEOUT),
+        "call": _seconds_from_env("TORTOISE_MCP_BRIDGE_TIMEOUT", _DEFAULT_TIMEOUT),
+    }
 
 
 def _log(message: str) -> None:
@@ -537,7 +647,10 @@ def _capture_protocol_version(messages: list[Any], state: dict) -> None:
                 state["protocol_version"] = version
 
 
-def forward(client: httpx.Client, state: dict, payload: Any) -> list[Any]:
+def forward(
+    client: httpx.Client, state: dict, payload: Any,
+    budgets: dict[str, float] | None = None,
+) -> list[Any]:
     """Send one client message upstream and return the messages to write back.
 
     Sequential by design (see the module docstring): one request is fully
@@ -546,7 +659,14 @@ def forward(client: httpx.Client, state: dict, payload: Any) -> list[Any]:
     The credential is resolved ONCE per forwarded message and used for that whole
     exchange — the header AND the refusal's evidence — so the two can never
     describe different resources.
+
+    `budgets` is `resolve_budgets()`'s mapping, passed in so a session resolves it
+    once; this message's own leg is chosen from its `method` (#15535).
     """
+    if budgets is None:
+        budgets = resolve_budgets()
+    kind = _budget_kind(payload)
+    budget = budgets[kind]
     expected_ids = _request_ids(payload)
     connection = resolve_connection()
     url = connection.url
@@ -555,7 +675,7 @@ def forward(client: httpx.Client, state: dict, payload: Any) -> list[Any]:
     try:
         while True:
             with client.stream(
-                "POST", url, content=body,
+                "POST", url, content=body, timeout=budget,
                 headers=_headers(connection, state, payload),
             ) as response:
                 session_id = response.headers.get("mcp-session-id")
@@ -694,6 +814,19 @@ def forward(client: httpx.Client, state: dict, payload: Any) -> list[Any]:
                         ),
                     ]
                 break
+    except httpx.TimeoutException as exc:
+        # A BUDGET THE BRIDGE EXHAUSTED IS STILL A DIAGNOSIS, and it is the one
+        # the harness cannot reconstruct: it either emits its own generic -32001
+        # or waits out a budget an order of magnitude larger. Naming the leg, the
+        # budget and the knob is what makes the next occurrence quotable (#15535).
+        return _errors_for(
+            payload, -32603,
+            f"MCP bridge timeout: this {kind} request to {url} exceeded the "
+            f"bridge's {budget:g}s budget ({redact(str(exc), connection.key)}). "
+            f"This is the BRIDGE's cap, not the endpoint's verdict — the server "
+            f"may still be working on the request. Raise "
+            f"{_KNOBS[kind]} to wait longer.",
+        )
     except httpx.HTTPError as exc:
         return _errors_for(
             payload, -32603,
@@ -726,12 +859,9 @@ def _live_key() -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the bridge until stdin closes. Returns a process exit code."""
-    try:
-        timeout = float(os.environ.get("TORTOISE_MCP_BRIDGE_TIMEOUT", _DEFAULT_TIMEOUT))
-    except ValueError:
-        timeout = _DEFAULT_TIMEOUT
     connection = resolve_connection()
     state: dict[str, Any] = {"session_id": None, "protocol_version": None}
+    budgets = resolve_budgets()
     _log(f"forwarding stdio → {connection.url}")
     _log(
         f"credential: {connection.source}" if connection.key else
@@ -739,6 +869,17 @@ def main(argv: list[str] | None = None) -> int:
         f"requests go out unauthenticated and a 401 becomes a named "
         f"{REFUSAL_CODE} refusal"
     )
+    _log(f"budgets: handshake/enumeration {budgets['handshake']:g}s "
+         f"({_KNOBS['handshake']}), tools/call {budgets['call']:g}s ({_KNOBS['call']})")
+    if budgets["handshake"] >= _CLIENT_REQUEST_BUDGET:
+        # The arithmetic an operator cannot otherwise see: at or above the client's
+        # own budget the CLIENT gives up first, so the named timeout this bridge
+        # would write is never read. Say so at startup rather than leaving it to be
+        # rediscovered during an outage (#15535).
+        _log(f"WARNING: handshake budget {budgets['handshake']:g}s is at or above the "
+             f"smallest known client budget {_CLIENT_REQUEST_BUDGET:g}s — a stalled "
+             f"handshake/enumeration is abandoned by the CLIENT first, so the "
+             f"bridge's own named timeout will not reach it")
 
     # `follow_redirects=False` IS the security property, not a default: httpx
     # re-issues a cross-origin 307/308 with the SAME body and drops only
@@ -747,7 +888,11 @@ def main(argv: list[str] | None = None) -> int:
     # (GHSA-5h93-6whr-6q8j). `forward()` decides each hop itself — same-origin
     # 307/308 only — so the redirect the endpoint really needs (`/mcp` → `/mcp/`,
     # #2864) still works.
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    #
+    # The client's timeout is the LONG leg: `forward()` overrides it per message
+    # with the leg that message belongs to (#15535), so this value only decides
+    # what a request that somehow reached the client without one would use.
+    with httpx.Client(timeout=budgets["call"], follow_redirects=False) as client:
         for line in sys.stdin:
             line = line.strip()
             if not line:
@@ -761,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
                                             f"{_redact_any(str(exc), connection.key)}"}})
                 continue
             try:
-                messages = forward(client, state, payload)
+                messages = forward(client, state, payload, budgets)
             except Exception as exc:
                 # ANY internal fault is answered, not raised: a bridge that exits
                 # on a bad frame leaves the harness waiting with no diagnosis, and

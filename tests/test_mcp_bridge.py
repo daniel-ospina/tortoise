@@ -19,6 +19,7 @@ distinguishes "resolved per request" from "captured at start".
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import select
@@ -281,6 +282,15 @@ class _Upstream:
         #: Redirect only the FIRST request, so a FOLLOWED hop can be observed on
         #: the second (a persistent redirect would loop).
         self.redirect_once = False
+        #: A method the stub answers only AFTER `slow_seconds` — the upstream that is
+        #: slower than one bridge budget and faster than the other (#15535).
+        self.slow_method: str | None = None
+        self.slow_seconds = 0.0
+        #: A method the stub answers NOTHING for — the upstream that never completes
+        #: inside any budget. `release` ends the wait so teardown is not held by the
+        #: stub (the bridge has already given up by then).
+        self.stall_method: str | None = None
+        self.release = threading.Event()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -305,6 +315,14 @@ class _Upstream:
             "payload": payload,
             "body": body,
         })
+
+        method = payload.get("method") if isinstance(payload, dict) else None
+        if self.slow_method and method == self.slow_method:
+            await asyncio.sleep(self.slow_seconds)
+        if self.stall_method and method == self.stall_method:
+            deadline = time.monotonic() + 60.0
+            while time.monotonic() < deadline and not self.release.is_set():
+                await asyncio.sleep(0.02)
 
         if self.redirect_to and not (self.redirect_once and len(self.requests) > 1):
             await _respond(send, self.redirect_status, None,
@@ -367,7 +385,6 @@ class _Upstream:
             })
             return
 
-        method = payload.get("method") if isinstance(payload, dict) else None
         if method == "initialize":
             await _respond(send, 200, {
                 "jsonrpc": "2.0", "id": payload["id"],
@@ -1514,6 +1531,119 @@ class TestFailureModes:
         assert key not in relayed, f"the credential value was relayed verbatim: {relayed}"
         assert "<redacted>" in relayed, f"no redaction marker on the answered message: {relayed}"
         assert [m["id"] for m in messages] == [11, 12], messages
+
+
+# ── Two budgets, because the CLIENT has two (#15535) ────────────────────────
+#
+# Measured from the outside, and only from the outside: the budgets themselves
+# are uninteresting numbers, so what these tests establish is that a request kind
+# lands on the leg that can still say something — the SHORT one for handshake and
+# enumeration, where the client itself gives up at 60 s, and the LONG one for
+# `tools/call`, where the harness waits an hour and a 120 s cap truncated
+# legitimate work. A leg swap reds all three.
+
+#: The budgets the tests run the bridge under. The RATIO is what makes the two
+#: legs distinguishable without waiting for real ones: a handshake leg that is
+#: 15× faster than the call leg is unambiguous at any machine speed, while 30 s vs
+#: 120 s would cost the suite minutes per case.
+_FAST_HANDSHAKE = "0.4"
+_SLOW_CALL = "6.0"
+
+
+def _budgeted_bridge(bridge_factory, **overrides):
+    """A bridge under `_FAST_HANDSHAKE` / `_SLOW_CALL`, plus any per-test override."""
+    env = {"TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT": _FAST_HANDSHAKE,
+           "TORTOISE_MCP_BRIDGE_TIMEOUT": _SLOW_CALL}
+    env.update(overrides)
+    return bridge_factory(env)
+
+
+def test_a_stalled_tools_list_is_reported_BEFORE_the_client_would_give_up(
+    upstream, home, bridge_factory,
+):
+    """Direction 1: the bridge's own diagnosis must be reachable, not shadowed.
+
+    On 2026-12-07 `initialize` succeeded and `tools/list` stalled: the harness gave
+    up at its 60 s SDK default and emitted a generic `-32001`, while the bridge was
+    still waiting on its 120 s budget — so the named error it would have written
+    never reached the agent. Here the handshake leg expires long before the call
+    leg, so an error arriving inside the read window IS the proof that the short
+    leg governs enumeration; under the old single budget this read would time out.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/list"
+    bridge = _budgeted_bridge(bridge_factory)
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        # Long enough for a 0.4 s budget under load, far short of the 6 s call leg.
+        reply = bridge.read(timeout=3.0)
+
+        assert reply["id"] == 2, reply
+        detail = reply["error"]["message"]
+        assert "handshake" in detail, detail
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
+            f"the timeout names no knob to raise: {detail}")
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" not in detail, (
+            f"an enumeration timeout told the operator to raise the CALL budget, "
+            f"which does not govern it: {detail}")
+    finally:
+        stub.release.set()
+
+
+def test_a_slow_tools_call_is_not_truncated_at_the_handshake_budget(
+    upstream, home, bridge_factory,
+):
+    """Direction 2: a real long call outlives the handshake budget.
+
+    The harness allows `callTool` one hour; the bridge cut it at 120 s. The same
+    defect exists one ratio down here — the call takes 3× the handshake budget, so
+    a bridge that applied the short leg to `tools/call` would answer with a
+    timeout instead of the server's result.
+    """
+    _, stub = upstream
+    stub.slow_method = "tools/call"
+    stub.slow_seconds = float(_FAST_HANDSHAKE) * 3
+    bridge = _budgeted_bridge(bridge_factory)
+
+    bridge.send({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                 "params": {"name": "tortoise_mine_knowledge_from_session",
+                            "arguments": {}}})
+    reply = bridge.read(timeout=10.0)
+
+    assert "error" not in reply, (
+        f"a call that fits the CALL budget was cut at the handshake budget: {reply}")
+    assert reply["id"] == 7, reply
+
+
+def test_a_stalled_tools_call_reports_the_CALL_budget(upstream, home, bridge_factory):
+    """The long leg still ends in a named error — and names ITS own knob.
+
+    The long leg is not a licence to be the silent party: a `tools/call` that never
+    completes must still be answered rather than waited out. Asserting the knob
+    matters: the two budgets are set by different variables, so a message naming
+    the wrong one sends the operator to a fix that does not work.
+    """
+    _, stub = upstream
+    stub.stall_method = "tools/call"
+    bridge = _budgeted_bridge(bridge_factory, TORTOISE_MCP_BRIDGE_TIMEOUT="1.5")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                     "params": {"name": "tortoise_dream", "arguments": {}}})
+        # Nothing for the first second: the handshake budget is 0.4 s, so an error
+        # here would mean `tools/call` is on the wrong leg.
+        bridge.read_nothing(timeout=1.0)
+        reply = bridge.read(timeout=10.0)
+
+        assert "error" in reply, f"a stalled tool call produced no diagnosis: {reply}"
+        detail = reply["error"]["message"]
+        assert "TORTOISE_MCP_BRIDGE_TIMEOUT" in detail, detail
+        assert "call" in detail, detail
+        assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" not in detail, (
+            f"a call timeout told the operator to raise the handshake budget, "
+            f"which does not govern it: {detail}")
+    finally:
+        stub.release.set()
+
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────
 

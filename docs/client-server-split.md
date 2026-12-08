@@ -322,11 +322,20 @@ the same class reached by a variable-name mismatch).
    Server text is quoted as evidence, but a credential VALUE echoed back by the
    server is redacted before it reaches the harness's transcript or logs.
 
-   One operational knob: `TORTOISE_MCP_BRIDGE_TIMEOUT` is the seconds allowed per
-   forwarded request (default 120, declared in `.env.example`). It is generous on
+   Two operational knobs, because the CLIENT does not use one budget per kind
+   (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` is the seconds allowed per forwarded
+   `tools/call` (default 120, declared in `.env.example`) and
+   `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` the seconds allowed for `initialize`,
+   `tools/list` and `notifications/*` (default 30). The call budget is generous on
    purpose because a `tortoise_search` carries the server's own wait budget; a
    legitimately slow call is answered by raising it, not by reading the resulting
-   timeout as an outage. A malformed value falls back to the default.
+   timeout as an outage. The handshake budget is deliberately BELOW the harness's
+   own per-request budget (60 000 ms for `initialize` and for `tools/list`, which
+   takes the MCP SDK's `DEFAULT_REQUEST_TIMEOUT_MSEC` rather than the entry's
+   `timeoutMs`), so the bridge writes its own named timeout before the client
+   abandons the request — a bridge budget above the client's makes its diagnosis
+   unreachable. Both are printed at startup beside the credential line, and a
+   malformed value falls back to its default.
 
 **WHICH SOURCE IS ACTUALLY LIVE — stated, because "reads the live environment" is
 too generous.** The bridge is a CHILD process, so its environment is a snapshot
