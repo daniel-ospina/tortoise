@@ -2577,12 +2577,14 @@ def create_backup(
         coverage = verify_ledger(storage, ledger)
     except Exception as e:
         _delete_backup_objects(storage, backup_id)
-        # #15356: this class is a plain `RuntimeError`, which the tenant-facing
-        # `backups_create` arm RELAYS (it is the curated population there). An
-        # interpolated `{type(e).__name__}: {e}` would therefore put a foreign
-        # exception's text in the response body — the channel the split exists
-        # to keep closed. The cause still travels via `from e`, and the
-        # boundary logs it with `exc_info=True`.
+        # #15356: this class carries a curated message and is NOT relayed — the
+        # tenant-facing `backups_create` handler has a dedicated
+        # `except BackupVerificationError` arm that genericises it behind an
+        # `err_` reference (the ledger's coverage text names object keys, so it
+        # is carved out of that handler's relay). The foreign text is kept out
+        # of the MESSAGE anyway, as defence in depth: the text that IS logged
+        # (with `exc_info=True`, and via `from e`) never needs to be in a
+        # message an arm could later be reordered to relay.
         raise BackupVerificationError(
             f"backup {backup_id}: read-back verification could not complete "
             "— refusing to report a backup whose coverage was never read back"

@@ -1610,6 +1610,22 @@ def test_r2storage_transport_fault_raises_the_foreign_type(monkeypatch):
     with pytest.raises(StorageUnavailable, match="R2 upload failed"):
         store.upload("backups/team-001/dump.enc", b"x")
 
+    # #15356 review round 10 P2: the CLIENT is resolved OUTSIDE the guarded
+    # region, so ``_s3()``'s OWN curated config error must reach the caller as
+    # a plain ``RuntimeError`` — re-wrapping it as ``StorageUnavailable`` would
+    # genericise a self-hoster's only remedy (``boto3`` lives in the
+    # ``backups`` extra, so setting ``R2_*`` without it lands exactly here).
+    # Reverting the hoist reds HERE.
+    def _no_boto3():
+        raise RuntimeError(
+            "boto3 not installed — install with: pip install 'tortoise[backups]'")
+
+    monkeypatch.setattr(store, "_s3", _no_boto3)
+    with pytest.raises(RuntimeError) as excinfo:
+        store.upload("backups/team-001/dump.enc", b"x")
+    assert not isinstance(excinfo.value, StorageUnavailable), excinfo.value
+    assert "boto3 not installed" in str(excinfo.value)
+
 
 def test_r2storage_requires_config(monkeypatch):
     for var in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"):
