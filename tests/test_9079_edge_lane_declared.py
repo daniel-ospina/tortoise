@@ -2,11 +2,14 @@
 closing the write handle (#9079 / #9124) does not refuse the product's own edge
 mints.
 
-`tortoise/projection/edges.py::_EdgeHandlers.create_edge` reaches the
+⚠️ PAST TENSE, and that is the point of this file: BEFORE this declaration,
+`tortoise/projection/edges.py::_EdgeHandlers.create_edge` reached the
 projection's guarded write handle (`self.g`) with **no authorization scope and
 no journal record**, and its three typed wrappers
-(`create_owned_by`/`create_managed_by`/`create_authored_by`) are one funnel onto
-the same statement:
+(`create_owned_by`/`create_managed_by`/`create_authored_by`) were one funnel onto
+the same statement. It now runs inside `_structural_edge_write_scope()` and
+journals each edge (`_record_structural_edges`) — see the carrier paragraphs
+below, which are the present-tense claim:
 
     MATCH (s:L {k:$sv}) MATCH (t:M {k:$tv}) MERGE (s)-[:<predicate>]->(t)
 

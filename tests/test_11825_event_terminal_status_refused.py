@@ -64,9 +64,14 @@ lines carry the departure, on #15147 and on #13100:
    `superseded`+endedAt — and `sdk._validate_bundle` refuses the same thing the door
    refuses, at Phase 1, so `ingest` cannot half-commit a bundle it would then raise on.
    ⛔ `outcome` is RETIRED (#15195): a decision's SELECTION is its `selectedIn` edges,
-   so *concluded* is `endedAt` + zero or more selection edges and "called off a
-   decision that already chose" is the one refusal the table cannot see (it needs the
-   edge count, which the doors read and Phase 1 — having no edges — does not).
+   so *concluded* is `endedAt` + zero or more selection edges. "Called off a decision
+   that already chose" is the one row this file's Phase-1 test does NOT ask about: the
+   count lives on EDGES, an `entities[]` item carries none, and Phase 1 would have to
+   read the bundle's `connections` — ⚠️ and that leg is where the hole is today: a
+   bundle can declare the decision `deprecated` AND a `selectedIn` connection, and
+   `ingest` writes it through the raw projection primitive, reaching the state the
+   doors refuse (measured, filed as #15608). Do not read this file as claiming Phase 1
+   is complete.
    `tests/test_15147_decision_state_table.py` pins the pure predicate and every row;
    this file pins the DOORS.
 5. **no over-block.** A `:Point` / `:Subject` / `:Object` still takes a terminal status,
@@ -133,8 +138,15 @@ from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 #: All of them are correct answers to the question these tests ask, and none may be
 #: weakened: the assertion is the STATE (nothing stored, nothing journalled), so
 #: the pattern accepts any of them and the ordering is the production code's to
-#: decide — a sixth wording is a matter of adding it here, not of relaxing the
+#: decide — another wording is a matter of adding it here, not of relaxing the
 #: state assertion.
+#:
+#: ⛔ Deliberately NOT a member: the CALLED-OFF arm (`live.py`, "this decision
+#: already SELECTED … cannot be CALLED OFF"). It is a real refusal from the same
+#: predicate, but it needs a `selectedIn` edge and none of the fixtures here carry
+#: one, so adding it to the pattern would widen 20-odd assertions to accept a
+#: refusal none of them was written for. The two tests that CAN reach it match its
+#: text directly.
 _EITHER_REFUSAL = (
     r"(status .{0,120}was refused"
     r"|not writable on an :Event"
@@ -1485,9 +1497,14 @@ class TestTheBundleValidationDoor:
     ⛔ Since #15147 the arm asks the SAME TWO questions the door asks: the
     VOCABULARY (is this one of the four words?) and, for a `decision` item, the
     STATE TABLE (does `(status, endedAt)` have a row?). A Phase 1 that asked only
-    one of them would still half-commit the other's refusals. (#15195 retired
-    `outcome`; the one refusal Phase 1 CANNOT mirror is "a decision that chose
-    cannot be called off", because a bundle carries no edges to count.)
+    one of them would still half-commit the other's refusals.
+
+    ⚠️ #15195 retired `outcome`, and "a decision that chose cannot be called off"
+    is the row this arm does not judge: its input is an EDGE COUNT, and the
+    `entities[]` item carries no edges. ⛔ That is a statement about THIS ARM, not
+    about the model being enforced end to end — a bundle whose `connections` leg
+    adds `selectedIn` to a decision it also declares `deprecated` reaches the
+    refused state (measured; #15608).
     """
 
     @pytest.mark.parametrize("status", _REFUSED_WORDS)
@@ -2036,10 +2053,13 @@ class TestTheGuardDoesNotOverBlock:
     """The Event guard is about :Events; it must not narrow the other labels.
 
     ⛔ #12592 narrowed ONE thing these cases touch: a bare
-    ``status='superseded'`` is now refused on every label (ONTOLOGY §4.3 — the
-    word names its successor), so the `superseded` control names its partner.
-    The #11825 question is unchanged: the label still takes a terminal status, it
-    is only the partnerless spelling that stopped landing.
+    ``status='superseded'`` is refused on the KNOWLEDGE labels — ``:Point``,
+    ``:Object``, ``:Subject`` (ONTOLOGY §4.3: the word names its successor) — so
+    the `superseded` control names its partner. ⚠️ An ``:Event`` is EXEMPT: #15147
+    governs its lifecycle, where `superseded` + `endedAt` is a legal row (measured;
+    this test class's fixtures are knowledge labels only). The #11825 question is
+    unchanged: the label still takes a terminal status, it is only the partnerless
+    spelling that stopped landing.
     """
 
     def test_a_point_still_takes_a_terminal_status(self, sdk):
