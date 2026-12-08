@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 27 as of the 2026-10-17 #3540 amendment; it was 26)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 28 as of the 2026-12-07 #15195 amendment; 27 from the 2026-10-17 #3540 one; it was 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -244,8 +244,8 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28**, and then
 > **#14919 BUILT the destination the batch's THIRD door needed
 > (`POST /v1/graphs/{graph_id}/ingest`), moved its only caller onto it and ARCHIVED
-> `tortoise_ingest`, so it took it 28 → 27** — **which is the live advertised count at this
-> head, and the owner's approved target** (`uv run python tools/surface_manifest.py check` is
+> `tortoise_ingest`, so it took it 28 → 27** — **which WAS the live advertised count at that
+> head, and the owner's approved target then** (`uv run python tools/surface_manifest.py check` is
 > the live count). ⛔ That third door is the one case in this whole chain where the archive
 > could not be a deletion: the destination had to be BUILT first, because the approved SDK row
 > needs a DATABASE HANDLE the calling CLI does not hold — which is why the door existed at all.
@@ -477,7 +477,7 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **27 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -489,11 +489,13 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then
+  #15195's `tortoise_choices` REGISTRATION (#15540, the owner's 2026-12-07 amendment) — the one
+  wave that ADDS an advertised door without retiring another — = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **109** rows (27 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (109 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 109` — and `surface_manifest.py check` re-derives the 27/82 split.
+  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -506,14 +508,18 @@ name — so the composed surface is:
   destination it needed (`POST /v1/graphs/{graph_id}/ingest`) was BUILT and its only caller
   (`tools/curate_graph.py`'s `IngestWriter`) moved onto it, so the served total fell 110 → 109
   and the advertised 28 → the approved **27**. That is the target reached: the migration the
-  rest of this amendment describes is COMPLETE.
+  rest of this amendment describes is COMPLETE. ⛔ ONE APPROVED GROWTH FOLLOWED IT, and it is the
+  only move in this chain that goes the other way: #15195's `tortoise_choices` (#15540) REGISTERED
+  the 28th door — the owner's 2026-12-07 amendment above — so the advertised half went 27 → 28 and
+  the served total 109 → 110, and **28 is the live advertised count at this head** (the same
+  `surface_manifest.py check` names it).
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 27**, not the served 109, so it cannot total a served population;
+  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
