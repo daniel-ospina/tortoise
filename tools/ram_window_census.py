@@ -24,8 +24,10 @@ sized from the graph's byte total alone. This tool reports, per tenant:
    registered as STOCK, because a seed the ledger never saw registered is
    `unstocked` and sits outside the rate (*"not stock" is not "stock but
    cold"*). `--record-stock` is (ii): nothing in the tree wrote a stock line
-   before it, so `record_stock` had no caller and the rate stayed `n/a` beside a
-   `stock 0 keys` denominator. ⛔ It is an OPERATOR step, not a read-path write:
+   into a PRODUCTION ledger before it — `record_stock` had no production caller
+   (the one call site is `docs/evidence/7983-cost-magnitudes/probes/ledger_probe.py`,
+   which writes stock into its own scratch ledger for a one-off measurement) — so
+   the rate stayed `n/a` beside a `stock 0 keys` denominator. ⛔ It is an OPERATOR step, not a read-path write:
    registering stock from the read path would only ever register keys that were
    read, which drives `f` toward 1 and destroys the number `f` exists to be.
 3. **Touched-node share** (`f`) — the fraction of resident nodes any traversal
@@ -455,7 +457,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record-stock", action="store_true",
                     help="register the graph's keys as STOCK in the ledger — "
                          "the denominator the seed hit rate and f are divided "
-                         "by (operator step; nothing wrote it before #15546). "
+                         "by (operator step; no PRODUCTION caller wrote it "
+                         "before #15546). "
                          "Requires --ledger: it must be the file the doors "
                          "record into")
     ap.add_argument("--stock-limit", type=int, default=1_000_000,

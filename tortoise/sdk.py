@@ -1446,12 +1446,19 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
     return out
 
 
-#: The labels a subgraph SEED can NAME — the SAME set
-#: `TortoiseSDK._resolve_subgraph_seed`'s Cypher accepts, declared once so the
-#: graph door has one spelling of it. ⛔ NOT the set `_fault_in_seed` may READ: a
-#: seed can name any of these five, but the record answers only the labels whose
-#: row reproduces the cache node (`record_serve.ENTITY_UNION_LABELS`) — see that
-#: function's scope note. Order is the graph query's own.
+#: The labels a subgraph SEED can NAME — the same five
+#: `TortoiseSDK._resolve_subgraph_seed`'s Cypher accepts. ⛔ **TWO SPELLINGS, ON
+#: PURPOSE, and the statement must not interpolate this tuple**: §17.1's
+#: write-handle census proves that statement READ-ONLY by resolving its text
+#: through the AST, and an f-string over this value resolves to `<unresolved>` —
+#: censused as an UNDECLARED mutating write. So the Cypher carries the literal and
+#: THIS TUPLE IS ITS PYTHON-SIDE MIRROR, pinned equal by
+#: `tests/test_recall_gaps_subgraph.py::test_the_seed_query_names_its_labels_as_a_LITERAL`
+#: (which also refuses a re-introduced interpolation). ⛔ NOT the set
+#: `_fault_in_seed` may READ: a seed can name any of these five, but the record
+#: answers only the labels whose row reproduces the cache node
+#: (`record_serve.ENTITY_UNION_LABELS`) — see that function's scope note. Order is
+#: the graph query's own.
 _SUBGRAPH_SEED_LABELS: tuple[str, ...] = (
     "Point", "Object", "Subject", "Event", "Source")
 
