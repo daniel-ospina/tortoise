@@ -620,8 +620,14 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    assert n_targets == 27, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 27"
+    #
+    # The owner ruling of 2026-12-07 (`docs/product/canonical-mcp-tools.md` →
+    # "Amended 2026-12-07": "**the target grows 27 → 28**") approved a SECOND:
+    # `choices`, the choice-set write door landed by #15540 with the
+    # `high_water_counts.tools` raise. Also a target ADDITION — #15540 registered
+    # the door itself, so this is the map/surface count moving with it.
+    assert n_targets == 28, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 
