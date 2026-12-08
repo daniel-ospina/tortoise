@@ -4129,6 +4129,19 @@ surfaces:
   # network, no model call; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
   # carve_out-registered (this fixture is embedded-native, not one of the 17).
   - test_15428_capture_consolidation_diagnostic.py
+  # #15541: the #15473 diagnostic must still answer AFTER the response is gone —
+  # the receipt and `GET /v1/sessions/<id>` serve the SAME `capture_diagnostics`
+  # object, it is persisted on the session (so a fresh process still answers),
+  # and a session that never collected one reads `null` rather than a fabricated
+  # `{}`. Registered `core` for the same measured reason as the row above: the
+  # subject is the capture write path (`tortoise/sdk.py` and
+  # `tortoise/hosted_api.py` — both select `api`/`core`; `sdk.py` is a
+  # SHARED_MODULE, full matrix), and the projection declaration it binds
+  # (`tortoise/session_projection.py`) is read by every session surface.
+  # Hermetic: embedded SDK + canned extraction, no network, no model call, no
+  # provider key; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
+  # carve_out-registered (the fixture is embedded-native, not one of the 17).
+  - test_15541_capture_diagnostics_persist.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's

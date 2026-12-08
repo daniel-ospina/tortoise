@@ -61,6 +61,13 @@ DETAIL = {
     ],
     "extracted_points": [],
     "source": "cli",
+    # #15541: the persisted #15473 capture diagnostic — a DETAIL-only field, so
+    # the fixture carries it in the shape the endpoint serves (an object, or
+    # `null` when the session has none) for the same reason the rest of this
+    # fixture carries its fields: the binding below is what stops a declared
+    # field from being silently absent.
+    "capture_diagnostics": {"search": {"mode": "graph"},
+                            "consolidation": {"priors": {"points": 2}}},
 }
 
 # A positional row exactly as `list_sessions`' SQL RETURN clause produces it.
@@ -271,7 +278,11 @@ def test_detail_projection_is_the_shared_list_plus_detail_only_fields():
     """The detail payload is the shared projection plus the detail extras."""
     assert set(SESSION_DETAIL_FIELDS) >= set(SESSION_LIST_FIELDS)
     extras = set(SESSION_DETAIL_FIELDS) - set(SESSION_LIST_FIELDS)
-    assert extras == {"turn_points", "extracted_points", "source"}
+    assert extras == {"turn_points", "extracted_points", "source",
+                      # #15541: the capture diagnostic is a DETAIL question ("why
+                      # did THIS capture not relate two contradictory claims?"),
+                      # so it stays off the list projection on purpose.
+                      "capture_diagnostics"}
     missing = [f for f in SESSION_DETAIL_FIELDS if f not in DETAIL]
     assert not missing, f"detail fixture is missing declared field(s): {missing}"
 
