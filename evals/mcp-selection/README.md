@@ -22,7 +22,9 @@ python3 evals/mcp-selection/run.py --json > r.json
 
 `uv run pytest tests/test_mcp_selection_eval.py -q` gates the table itself (labels
 name live tools, every item has ≥2 wordings, the distractor set is fixed, and the
-scorer **can** report a miss) — no model call, so it is safe on every PR.
+scorer **can** report a miss), and it holds the one guard an instrument must have: a
+transport that fails or misaligns its indices exits non-zero instead of printing a
+table of zeros. No model call, so it is safe on every PR.
 
 ## The four comparisons
 
@@ -46,12 +48,22 @@ scorer **can** report a miss) — no model call, so it is safe on every PR.
 
 **`--transport scripted`** is a BM25 ranker over the descriptions. It answers *"does
 the description's own vocabulary reach its tool, more than a sibling's or a foreign
-tool's"* — reproducibly, with no model and no cost. It is a **lower bound and not a
-selection accuracy**: it cannot follow a synonym (`save that` is not `create`), so it
-under-reports a surface that a model navigates easily. Measured on this table it is
-54% easy / 34% confusable, which is a fact about the ranker, not about our tools.
-**Never quote it as our selection accuracy.** It is here because it is the mode CI
-can run, and because it moves when a description moves.
+tool's"* — reproducibly, with no model and no cost. It is a **deterministic proxy that
+under-reports in aggregate, not a selection accuracy**: it cannot follow a synonym
+(`save that` is not `create`), so it under-reports a surface that a model navigates
+easily. Measured on this table it is 54% easy / 34% confusable, which is a fact about
+the ranker, not about our tools. **Never quote it as our selection accuracy.**
+
+⛔ It is **not a lower bound per case**, and the recorded runs falsify that reading: BM25
+answers `tortoise_approve_merge` correctly on both wordings in all four conditions while a
+graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
+wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
+Only **in aggregate** does it under-report (26/62 against ~61/62). Every condition carries
+`"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
+It is here because it is the mode CI can run, and because it moves when a description moves —
+which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
+does **not** transfer to this eval: 34% against ~98% shows the deterministic number is not a
+proxy for the graded one here.
 
 **`--transport pi`** is the graded number: a real model, tool definitions in, tool
 names out. Every call runs with no builtin tools, no `AGENTS.md`, no skills and no
@@ -63,7 +75,7 @@ degrade the tail by attention alone.
 ## Measured — 3 graded runs (2026-12-08, `deepseek-flash`, 62 wordings, 4 conditions)
 
 A single model run is **not** a point estimate: two runs of the SAME condition differed
-by up to 4 of 38 wordings. So the table below is three full runs of every condition
+by up to 3 of 38 wordings. So the table below is three full runs of every condition
 (12 calls each, ~3.5 min per run), and it is read as a range, not a score.
 
 | condition | easy (of 24) | confusable (of 38) | args ok (of 62) | our tokens | share |
@@ -74,10 +86,13 @@ by up to 4 of 38 wordings. So the table below is three full runs of every condit
 | short + distractors | 24, 24, 24 | 36, 34, 36 | 44, 47, 44 | 4,310 | 92% |
 
 **The one sentence the numbers support:** the how-to text is free to remove for tool
-CHOICE — `short` and `long` produce the *same* confusable scores run for run (36, 38,
-38 in both) for 945 fewer tokens (5,256 → 4,310, −18%) — while the surface's one
-reproducible selection defect is `tortoise_choices` absorbing intents that belong to
-`write_question` and `create_entity`.
+CHOICE **in the surface-alone condition** — there `short` and `long` produce the *same*
+confusable scores run for run (36, 38, 38 in both) for 945 fewer tokens (5,256 → 4,310,
+−18%). It is **not** free in the aggregate condition, which is the one this eval exists to
+measure: with the 30 foreign tools loaded, `long` beats `short` in 2 of 3 runs (37/38/35
+against 36/34/36 — higher by 4 on one run), so a reader must not carry the equality across
+to a real user's tool load. The surface's one reproducible selection defect is
+`tortoise_choices` absorbing intents that belong to `write_question`.
 
 What that sentence does **not** cover, stated because each is a limit of the reading:
 
@@ -85,7 +100,9 @@ What that sentence does **not** cover, stated because each is a limit of the rea
   36 → 38 with nothing changed, so a "gain" of 1–2 wordings is not a finding. Only a
   difference that holds across all three runs is read as one, and the only such
   difference is `write_question` → `tortoise_choices`, which appears in **every** run
-  and on **every** one of its four wordings at least once.
+  and on **every** one of its four wordings at least once. ⛔ `create_entity` appears in
+  the miss lists of some runs but does not hold across all three, so it is **not**
+  called a defect — naming it in a headline would apply a weaker rule than this one.
 - **The distractor tax is small and near the floor.** 36.7 with the 30 foreign tools
   against 37.3 without is one wording at n=38, and the no-distractor cell is itself
   unstable (36–38). Honest reading: no tax reproduced at this n — consistent with the

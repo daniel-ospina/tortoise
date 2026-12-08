@@ -2,7 +2,8 @@
 transport can and cannot conclude — the short version:
 
 * `--transport scripted` (default) — BM25 over the shipped descriptions. No model, no
-  cost. A **LOWER BOUND**, not a selection accuracy: it cannot follow a synonym.
+  cost. A **deterministic proxy that under-reports in aggregate**, not a selection
+  accuracy: it cannot follow a synonym.
 * `--transport pi` — a real model, tool definitions in, tool names out, every call made
   with `-nt -nc -ns -ne` in a scratch cwd so it sees ONLY the catalogue. The graded
   number.
@@ -64,7 +65,9 @@ def shorten(desc: str) -> str:
 
 def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str]) -> list[tuple[str, str]]:
     long = live_descriptions()
-    cat = ([(n, short.get(n) or shorten(d)) for n, d in long.items()] if variant == "short"
+    # `n in short`, not `short.get(n) or …`: an authored EMPTY description is the extreme of
+    # the claim under test ("delete this door's text") and must not fall through silently.
+    cat = ([(n, short[n] if n in short else shorten(d)) for n, d in long.items()] if variant == "short"
            else list(long.items()))
     return cat + (list(C.DISTRACTORS) if with_distractors else [])
 
@@ -121,31 +124,57 @@ _PI = ["pi", "-p", "--no-session", "-nt", "-nc", "-ns", "-ne",
        "--system-prompt", "You are a deterministic tool-selection function. JSON only."]
 
 
+class TransportFailed(RuntimeError):
+    """The model call produced no answer. Not a zero score — an unmeasured trial.
+
+    Raising here is load-bearing: an unanswered trial rendered as a miss is
+    indistinguishable from a real miss, and this eval's whole output is a defect list.
+    """
+
+
 def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) -> list[dict]:
     prompt = _PROMPT.format(catalogue="\n".join(f"{n} :: {d}" for n, d in catalogue),
                             requests="\n".join(f"{i}. {q}" for i, q in enumerate(queries, 1)))
+    last = ""
     for attempt in range(2):
         ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
-        out = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
-                             timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-")).stdout
+        proc = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
+                              timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-"))
+        if proc.returncode != 0:
+            raise TransportFailed(f"the model call exited {proc.returncode}: "
+                                  f"{(proc.stderr or proc.stdout).strip()[:400]}")
+        out = proc.stdout
         body = out[out.find("{"): out.rfind("}") + 1] if "{" in out else ""
         try:
-            return json.loads(body).get("answers", [])
-        except (ValueError, AttributeError):
+            answers = json.loads(body).get("answers", [])
+            if not isinstance(answers, list):
+                raise ValueError(f"'answers' is {type(answers).__name__}, not a list")
+            return answers
+        except (ValueError, AttributeError) as exc:
+            last = f"{exc}: {out.strip()[:400]}"
             continue
-    return []
+    raise TransportFailed(f"no parseable JSON after 2 attempts — {last}")
 
 
 def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
-              batch: int = 24) -> dict[int, dict]:
-    """Answer in batches, renumbered per batch and mapped back to the global index."""
+              batch: int = 24) -> tuple[dict[int, dict], int]:
+    """Answer in batches, renumbered per batch and mapped back to the global index.
+
+    Returns `(answers_by_global_index, malformed)`. A malformed answer is COUNTED, never
+    dropped: an index that is out of range is how a 0-based reply (a plausible off-by-one)
+    disappears entirely and renders as 0% accuracy.
+    """
     got: dict[int, dict] = {}
+    malformed = 0
     for start in range(0, len(queries), batch):
         chunk = queries[start:start + batch]
         for a in _one_call(chunk, catalogue, model):
-            if isinstance(a, dict) and isinstance(a.get("i"), int) and 1 <= a["i"] <= len(chunk):
-                got[start + a["i"]] = a
-    return got
+            i = a.get("i") if isinstance(a, dict) else None
+            if isinstance(i, int) and 1 <= i <= len(chunk):
+                got[start + i] = a
+            else:
+                malformed += 1
+    return got, malformed
 
 
 # --- scoring -------------------------------------------------------------------
@@ -197,17 +226,32 @@ def check() -> list[str]:
     conf = trials(C.CONFUSABLE)
     if score(conf, {i: {"tool": "tortoise_choices"} for i in range(1, len(conf) + 1)})["hits"] >= len(conf):
         bad.append("the scorer reported every case correct — it cannot fail, so it measures nothing")
-    short = shorten(live.get("tortoise_search_knowledge", ""))
-    if "mode selects which question" not in short or "tortoise_get_entity" not in short:
-        bad.append("shorten() cut selection material (dispatch enum or sibling pointer) — the variant is a ruin")
-    if "DOES NOT ROUTE" in short:
-        bad.append("shorten() kept the how-to block — the variant measures nothing")
+    labelled = {c["tool"] for c in items}
+    unlabelled = sorted(set(live) - labelled)
+    if unlabelled:
+        bad.append(f"live tools with no labelled case: {unlabelled} — a door nothing asks for is untested")
+    # The projection is checked as a PROPERTY of the function, never against a live door's
+    # current wording: asserting on `tortoise_search_knowledge`'s text reds every run — including
+    # the paid one — on an unrelated copy edit, and a guard keyed to a phrase that is later
+    # removed becomes a no-op that passes on a `shorten()` which removes nothing.
+    probe = "Lead sentence, stating what the tool is.\n\n\u26d4 DO NOT do the thing.\nReturns {\"ok\": true}"
+    if shorten(probe) != "Lead sentence, stating what the tool is.":
+        bad.append(f"shorten() did not reduce a synthetic manual to its lead paragraph: {shorten(probe)!r}")
+    long_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
+    short_chars = sum(len(d) for _, d in build_catalogue("short", False, {}))
+    if not 0 < short_chars < long_chars * 0.95:
+        bad.append(f"the short variant does not shrink the corpus ({short_chars}/{long_chars}) — "
+                   f"it would be measuring `long` against itself")
     return bad
 
 
 def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
-    report: dict = {"transport": transport, "model": model if transport == "pi" else None,
-                    "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE)},
+    graded = transport == "pi"
+    report: dict = {"transport": transport, "graded": graded,
+                    "model": model if graded else None,
+                    "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE),
+                              "easy_wordings": sum(len(c["queries"]) for c in C.EASY),
+                              "confusable_wordings": sum(len(c["queries"]) for c in C.CONFUSABLE)},
                     "distractors": len(C.DISTRACTORS), "conditions": {}}
     for variant in ("long", "short"):
         for with_d in (False, True):
@@ -216,11 +260,13 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
             other = tokens("".join(d for n, d in cat if not n.startswith("tortoise_")))
             easy, conf = trials(C.EASY), trials(C.CONFUSABLE)
             queries = [q for _, q in easy + conf]
-            if transport == "scripted":
-                answers = {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}
+            if not graded:
+                answers, malformed = {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}, 0
             else:
-                answers = ask_model(queries, cat, model, batch)
+                answers, malformed = ask_model(queries, cat, model, batch)
             report["conditions"][f"{variant}{'+distractors' if with_d else ''}"] = {
+                "graded": graded,
+                "answered": len(answers), "expected": len(queries), "malformed": malformed,
                 "tools_offered": len(cat),
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
@@ -232,8 +278,10 @@ def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
 
 def render(report: dict) -> str:
     out = [f"transport: {report['transport']}"
-           + (f" ({report['model']})" if report["model"] else " — deterministic ranker, LOWER BOUND only"),
-           f"wordings: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable items"
+           + (f" ({report['model']})" if report["model"] else
+              " — deterministic proxy; under-reports in aggregate and is NOT a selection accuracy"),
+           f"items: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable"
+           f" ({report['bands']['easy_wordings']} + {report['bands']['confusable_wordings']} wordings)"
            f" · distractors: {report['distractors']} (fixed)", "",
            f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
     for key, b in report["conditions"].items():
@@ -243,6 +291,12 @@ def render(report: dict) -> str:
                    f" {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
     out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
             "A `long` row minus its `short` twin is what the description tokens bought."]
+    short_ = [k for k, b in report["conditions"].items() if b["answered"] < b["expected"]]
+    if short_:
+        out += ["", f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked "
+                    f"(see `answered`/`malformed` per condition). A cell short of trials under-reports "
+                    f"because the model did not answer, NOT because the surface missed: re-run before "
+                    f"quoting anything above."]
     seen, misses = set(), []
     for b in report["conditions"].values():
         for band in ("easy", "confusable"):
@@ -276,8 +330,23 @@ def main() -> int:
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss")
         return 0
     short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
-    report = run(args.transport, args.model, short, args.batch)
+    unknown = sorted(set(short) - set(live_descriptions()))
+    if unknown:
+        print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
+        return 2
+    try:
+        report = run(args.transport, args.model, short, args.batch)
+    except TransportFailed as exc:
+        print(f"\u26d4 TRANSPORT FAILED — {exc}\n"
+              f"No table was produced. This is not a 0% score: nothing was measured.", file=sys.stderr)
+        return 1
     print(json.dumps(report, indent=2) if args.json else render(report))
+    gaps = {k: (b["answered"], b["expected"]) for k, b in report["conditions"].items()
+            if b["answered"] < b["expected"]}
+    if gaps:
+        print(f"\u26d4 INCOMPLETE — unanswered trials in {gaps} (answered, expected). This is NOT a "
+              f"score: exit is non-zero so no caller can record it as a measurement.", file=sys.stderr)
+        return 1
     return 0
 
 
