@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -2020,7 +2021,7 @@ def test_a_READ_timeout_names_the_read_bound_that_fired():
         """Keepalive line, then the read bound fires mid-stream."""
 
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
@@ -2129,7 +2130,7 @@ def test_a_DATA_only_stream_still_hits_the_wall_clock():
 
     class _DataOnly:
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
@@ -2189,7 +2190,7 @@ def test_a_MIXED_stream_is_not_reported_as_keepalives_only():
 
     class _Mixed:
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
@@ -2236,7 +2237,7 @@ def test_a_PURE_keepalive_stream_is_reported_as_keepalives():
 
     class _PingsOnly:
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
@@ -2282,7 +2283,7 @@ def test_a_MALFORMED_event_still_counts_as_a_stream_that_sent_something():
 
     class _Malformed:
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
@@ -2330,7 +2331,7 @@ def test_a_BATCH_answered_in_part_never_denies_the_answer_it_relays():
 
     class _Partial:
         status_code = 200
-        headers = {"content-type": "text/event-stream"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
 
         def __enter__(self):
             return self
