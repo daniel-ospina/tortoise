@@ -31,42 +31,54 @@ pinned 300 names.
 | `pg/tokens_on` | **Postgres fed the same repaired term list the graph leg emits** — the question | **0.9500** | 0.9700 | 0.9933 | 1.0000 |
 | `pg/native` | Postgres' own analyser on the sanitised query — the ceiling, not a shipping candidate | 0.9633 | 0.9833 | 1.0000 | 1.0000 |
 
-**Does dropping the graph's fulltext index cost measurable search quality? On the `:Object`-name surface
-this corpus measures: not at k=3 or k=10, and identical from k=15 up — but there IS a significant gap at
-k=5 (−4.57 pts, p=0.021), and every product path that reads these widths queries *Points*, which no arm
-here measures. So this run does not decide the trade-off; it narrows what remains to the point surface.**
+**Does dropping the graph's fulltext index cost measurable search quality? On the one live product path
+this corpus actually models — the capture-time noun-matching prior, which reads `:Object` by `name` at
+width 3 — no: −3.43 pts, p = 0.307, not distinguishable from zero. Every *other* width the product reads
+queries `:Point`, which no arm here measures; the subgraph seed resolver's width-5 gap (−4.57 pts,
+p = 0.021) is significant and stays an open residual.**
 
-| width | the product path that reads here | **its `entity_type`** | full pop. (n=300) | tokens-controlled | verdict on the **`:Object`-name** surface |
+| width | the leg / product path that reads here | its surface | full pop. (n=300) | tokens-controlled | verdict |
 |---|---|---|---|---|---|
-| **3** | the derived-entity folds, `extractor_v2._fts_rows` (default `limit=3`) | `point` for the point leg, else the caller's | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | not distinguishable from zero |
-| **5** | the subgraph seed resolver, `_resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | **`point`** (explicit) | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant** |
-| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | **`point`** (the default) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero |
-| 15 / 40 / 200 | `_POINT_PRIOR_WINDOW = 40` (point prior) and the review pool, `limit=200` | **`point`** (both) | **0.00, ZERO discordant** | **0.00, ZERO discordant** | **identical** |
+| **3** | the derived-entity fold's **`object` leg** — `search_graph(limit=3)` → `_fts_rows`, the capture-time noun prior | **`:Object` by `name` — exactly this corpus** | −1.33 pts, p = 0.557 | **−3.43 pts, 9 gained / 15 lost, p = 0.307** | **no detectable cost, on the right surface** |
+| 3 | the same fold's **`event` leg** | `:Event` subject + name — not modelled | — | — | not measured |
+| **5** | the subgraph seed resolver, `_resolve_subgraph_seed` → `_tortoise_fts_query(limit=5)` | `:Point` topic text | −2.67 pts, p = 0.021 | **−4.57 pts, 1 gained / 9 lost, p = 0.021** | **significant — but a Point surface this corpus does not model** |
+| **10** | the search surface, `_tortoise_fts_query` / `tortoise_search` (default 10) | `:Point` topic text (the default) | −0.67 pts, p = 0.500 | **−1.14 pts, 0 gained / 2 lost, p = 0.500** | not distinguishable from zero — also a Point surface |
+| 40 | the point prior leg, `_POINT_PRIOR_WINDOW` — **the point leg does not read 3** | `:Point` | inferred | inferred | not measured |
+| 200 | the review pool, `limit=200` | `:Point` | inferred | inferred | not measured |
 
-### 0.1 The surface mismatch — the reason this run does not decide the trade-off
+⛔ **The 40 and 200 cells are INFERRED, not measured** — `artifact.json`'s `ks` are `3,5,10,15` only. The
+inference is sound (both arms are already `1.0000` at k=15 with **zero discordant pairs**, and recall
+cannot fall as k grows, so they stay identical at 40 and 200) but it is a monotonicity argument about the
+**`:Object`-name** surface, and it does **not** transfer to Points.
 
-⛔ **Every row above measures one thing: an `:Object` `name` looked up by its own text.** `arm_falkordb`
-writes through `_upsert_object` and queries `entity_type="object"`; `arm_postgres` queries a flat
-`(id, name)` table. That is the corpus — and it is **not** the surface the product paths read.
+### 0.1 What this run clears, and what it does not
 
-**Every path whose width this run measured queries Points**, not Objects:
+**It clears the width-3 `object` leg — and that is the path that matters most.** `search_graph` derives
+`{"object","event","point"}` queries and calls `_fts_rows` per leg at `limit=3`; the **`object` leg**
+queries the Object FTS index, which is declared over **`name`** alone —
+`tortoise/projection/__init__.py`'s `("Object", ["name"])`, whose own comment says *"the extractor's
+entity search (existing items by name) needs the Object FTS leg"*. `tortoise/sdk.py` names the same call
+site: *"the capture-time noun-matching prior — `extractor_v2._fts_rows` calls THIS function at `limit=3`
+for every derived entity query"*. So the k=3 arm is **not** a proxy for that path; it **is** that path's
+surface, and it shows no detectable cost.
 
-* `_resolve_subgraph_seed` passes `entity_type="point"` explicitly at `limit=5` (the subgraph seed
-  resolver, reached from the registered MCP tool `tortoise_recall(mode="subgraph")`);
-* `_tortoise_fts_query`'s `entity_type` **default is `"point"`**, and so is `tortoise_search`'s — so
-  the "search surface at width 10" row is a **Point** surface unless the caller overrides it;
-* the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes, and the review
-  pool reads at `limit=200` — both Points.
+**It does not clear the Point surface**, and every other measured width is a Point width:
 
-⇒ An earlier cut of this brief scoped that caveat to **k=5 alone** and let the k=3/k=10/40/200 rows read as
-if they cleared those paths. They do not: they are name-surface results, and asserting them of the point
-surface is the same mismatch — just quieter. The zero-discordant identity at k=15 is a genuine bound on
-**recall saturation** (both arms are already 1.0000, so they stay identical at 20/40/200) but it is a bound
-on the **`:Object`-name** surface, and it does **not** transfer to Points.
+* `_resolve_subgraph_seed` passes `entity_type="point"` explicitly at `limit=5` (reached from the
+  registered MCP tool `tortoise_recall(mode="subgraph")`);
+* `_tortoise_fts_query`'s `entity_type` **default is `"point"`**, and so is `tortoise_search`'s — so the
+  width-10 "search surface" is a **Point** surface unless the caller overrides it;
+* the point prior leg asks for `_POINT_PRIOR_WINDOW` = **40** whatever the caller passes — which is why
+  the point leg is listed at 40, not 3 — and the review pool reads at `limit=200`.
 
-⇒ **What must be measured before an index is dropped: the `:Point` surface (content / topic text) at the
-widths the product reads — 3, 5, 10, 40 and 200.** This run covers none of them, and the k=5 significance
-is the one sign that the answer may not be free.
+⇒ **What must still be measured before an index is dropped: the `:Point` surface (content / topic text)
+at 5, 10, 40 and 200 — plus the `event` leg at 3.** The k=5 significance is the one sign the answer there
+may not be free.
+
+⛔ Two earlier cuts of this section were wrong in opposite directions, and both are recorded rather than
+quietly reworded: the first called k=5 *"not a width the product reads"* (false — it is the seed
+resolver); the second overcorrected to *"every product path that reads these widths queries Points"*
+(also false — the width-3 `object` leg reads Objects, by name, which is this corpus).
 
 ⚠️ **Within its own surface the residual is concentrated, not diffuse** (§4.4): on Postgres the `definite`
 and `ident` classes are **better** than the graph (`+4` and `+2` rows at k=3) and the `path` class is
@@ -184,14 +196,17 @@ to build an arm for is now the shipped path.*
   re-index window can book a present name as a miss; this lane reproduces four independently-committed
   numbers exactly *and* M3's k=3 discordant-pair object, which is the same evidence at lower cost, and
   says so instead of pretending to a repeat it did not run.
-* **The whole corpus is the `:Object`-name surface** — §0.1. Every product path whose width this run
-  measured reads **Points** (`entity_type="point"` is the default on both `_tortoise_fts_query` and
-  `tortoise_search`, explicit at `limit=5`, and both `_POINT_PRIOR_WINDOW`=40 and the `limit=200` review
-  pool are point-only). So none of these deltas may be read as a statement about point-surface quality, and
-  the k=5 significance is the one sign the answer there may not be free. **The `:Point` surface at the
-  widths the product reads is the open measurement.**
-* **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) and is carried as an
-  **open residual**, not dismissed.
+* **The whole corpus is 300 documents, and both scorers' IDF is N-dependent.** RediSearch TF-IDF and
+  pg_search BM25 both weight a term by its inverse document frequency, which is a function of the document
+  count — so the k=3 identity and the k=5 gap are figures **at N = 300**, while M4's motivating graph is
+  **20k → 90k nodes**. Low materiality for a name-identity lookup (the target is usually the only document
+  holding every term), which is why it is declared here rather than treated as a blocker.
+* **The `:Point` surface and the `event` leg are not modelled at all** — §0.1. The width-3 `object` leg is
+  this corpus's surface and is cleared; the other measured widths are Point widths, and the `event` leg is
+  untouched. **The open measurement is the `:Point` surface (content / topic text) at 5, 10, 40 and 200,
+  plus `:Event` at 3.**
+* **The k=5 gap is significant on this surface** (−4.57 pts, p = 0.021) even though no arm here models the
+  Point width it is read at, and it is carried as an **open residual**, not dismissed.
 * **`pg/native` switch-independence was measured, not assumed** — its rank map is identical across both
   passes (`native_switch_independence.identical_rank_maps_across_both_passes = true`), which is the
   self-check that it never calls `production_terms`.
@@ -269,14 +284,15 @@ is the **store/scorer**, not our term builder.
 
 ### 4.5 Cost
 
-The committed run measured **1.20–1.88 ms/query** (Postgres arms 1.20–1.22, graph arms 1.87–1.88), i.e.
-both stores are within ~1 ms of each other at 300 documents.
+Both stores land within about **1 ms/query of each other at 300 documents** (Postgres consistently the
+faster of the two on this box).
 
-⛔ **This is not a latency measurement, and the number must not be quoted as a result.** The SAME five arms
-measured **1.08–1.64**, then **1.17–1.97**, then **1.20–1.88** across three runs — the spread tracks **box
-load**, not the stores, and a static figure here goes stale on the next run. (An earlier cut of this section
-quoted one run's range while the artifact in the tree held another, and a commit message claimed every
-README number re-derived from the artifact when this one did not. Both are corrected rather than reworded.)
+⛔ **That ordering is the only stable statement, and ms/query is NOT a result of this PR.** Across four runs
+the SAME five arms measured **1.08–1.64**, **1.17–1.97**, **1.20–1.88** and **1.12–1.90** — the spread
+tracks **box load**, not the stores. Two earlier cuts of this section quoted a single run's exact range and
+then went stale the moment the artifact was regenerated (one while a commit message still claimed every
+README number re-derived from the artifact). Rather than chase the artifact with a static number, the
+figure is stated as the invariant: sub-millisecond-to-about-1-ms apart, at 300 documents, on a shared box.
 
 The speed argument that actually matters belongs to M4 (`docs/evidence/12766-fulltext-restore/`) and is
 about the **instance block** on restore, not query latency.
@@ -288,7 +304,9 @@ about the **instance block** on restore, not query latency.
 * **The restore block itself.** M4 owns that: bystander worst ping **358.9 ms → 1535.2 ms**
   (20k → 90k nodes) with the index kept, **10.6 ms → 41.2 ms** dropped. Quoted here as context from the
   committed logs, not re-run.
-* **Whether the index should move.** Not this lane's call (§0).
+* **Whether the index should move.** Not this lane's call (§0). What this run does settle is that the
+  **one live path whose surface it models — the width-3 `object` leg, the capture-time noun prior — shows
+  no detectable cost**; the Point surface, where every other measured width lives, does not.
 * **A production graph.** Nothing here touched one: the FalkorDB target is this worktree's own private
   lane container (`tools/test_lane.py`, `fdb-lane-643b66df89`, port 16391, throwaway `m4q_*` graphs);
   Postgres is a local `paradedb/paradedb:0.26.6-pg16` on 127.0.0.1:16550. `arm_falkordb` asserts the

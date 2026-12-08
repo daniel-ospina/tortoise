@@ -400,8 +400,23 @@ def run(args: argparse.Namespace) -> int:
     # NOT be one arm and the restricted figure below would be discarding real
     # signal. Refuse instead of publishing a dilution that is not there.
     if "pg/tokens_on" in art["arms"] and "pg/native" in art["arms"]:
+        # ⛔ The set this block derives is the ON-state one, and it must SAY so:
+        # without this line it inherits whatever the last Postgres loop iteration
+        # left in the environment, which happens to be ON today (review cycle 4,
+        # P2). `--arm postgres` alone, or a reordered loop, would silently ship
+        # the OFF set here — and the resulting `125 of 300` is quoted in the
+        # README and the index row, so a wrong set would be a wrong published
+        # number with nothing to catch it. The assert below is the catch.
+        _set_switch(True)
         _deg = {r["id"] for r in rows
                 if m3.arm_terms(m3._sanitise(r["name"]))[1]}
+        _on_n = art["arms"]["pg/tokens_on"].get("degenerate_n")
+        if _on_n is not None and _on_n != len(_deg):
+            raise SystemExit(
+                f"REFUSED: the degenerate set derived for the ON state has "
+                f"{len(_deg)} rows but `pg/tokens_on` recorded {_on_n} — the "
+                f"`degenerate_control_break` block would publish the wrong "
+                f"set (it is quoted in the README and the docs index).")
         _t = art["arms"]["pg/tokens_on"]["ranks"]
         _n = art["arms"]["pg/native"]["ranks"]
         _same = sum(1 for i in _deg if _t.get(i) == _n.get(i))
