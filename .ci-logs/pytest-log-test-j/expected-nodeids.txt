@@ -1,0 +1,838 @@
+# expected nodeids — epic #1647 Task 6 coverage manifest (from the run step's verbatim $FILES x `-m not track_b and not live and not integration` collect-only)
+# collection: completed 836
+tests/test_8093_registry_namespace_doc.py::test_the_custom_graph_namespace_is_the_org_shape_in_every_minter
+tests/test_8093_registry_namespace_doc.py::test_the_default_graph_namespace_is_the_org_namespace_not_legacy_team
+tests/test_8093_registry_namespace_doc.py::test_every_live_acceptance_still_recognises_the_legacy_team_prefix
+tests/test_9664_capstone_verdict_ledger.py::test_all_verified_is_the_only_clean_exit
+tests/test_9664_capstone_verdict_ledger.py::test_one_uncovered_row_exits_two_and_names_the_row
+tests/test_9664_capstone_verdict_ledger.py::test_evidence_path_that_is_not_in_the_tree_is_invalid[docs/evidence/does-not-exist.md]
+tests/test_9664_capstone_verdict_ledger.py::test_evidence_path_that_is_not_in_the_tree_is_invalid[tools/nope.py]
+tests/test_9664_capstone_verdict_ledger.py::test_verified_with_no_evidence_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_verdict_outside_the_closed_vocabulary_is_invalid[partial]
+tests/test_9664_capstone_verdict_ledger.py::test_verdict_outside_the_closed_vocabulary_is_invalid[green]
+tests/test_9664_capstone_verdict_ledger.py::test_verdict_outside_the_closed_vocabulary_is_invalid[done]
+tests/test_9664_capstone_verdict_ledger.py::test_verdict_outside_the_closed_vocabulary_is_invalid[pass]
+tests/test_9664_capstone_verdict_ledger.py::test_verdict_outside_the_closed_vocabulary_is_invalid[VERIFIED]
+tests/test_9664_capstone_verdict_ledger.py::test_uncovered_row_without_a_reason_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_duplicate_ids_are_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_empty_ledger_is_invalid_not_clean
+tests/test_9664_capstone_verdict_ledger.py::test_missing_ledger_file_is_invalid_not_clean
+tests/test_9664_capstone_verdict_ledger.py::test_duplicate_key_in_a_row_is_invalid_not_silently_last_wins
+tests/test_9664_capstone_verdict_ledger.py::test_wrong_issue_number_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_bad_provenance_sha_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_off_switch_exits_disabled_never_clean
+tests/test_9664_capstone_verdict_ledger.py::test_advisory_reports_but_does_not_enforce_with_its_OWN_exit_code
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:done]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:verified manually by reading pyproject.toml]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:NOT RUN - see tools/capstone_ledger.py for the intended command]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:bash -c 'verified manually by reading pyproject.toml']
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:NOT RUN && uv run pytest tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:I verified this by hand, screenshots are in the issue]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:uv run pytest]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:cat /etc/hostname]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:we did not run this; the suite lives in tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh NOT RUN - see tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:env NOT RUN - see tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:timeout 1 NOT RUN - see tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:make I did not run anything, see docs/evidence/9664-capstone/README.md]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:bash not executed, ref tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh *]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:git *]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:uv run pytest *.yml]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh ./*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh docs/../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh tests/..//*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh */../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh /tmp/*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh docs/*/../../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh tests/*/../../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh docs/[a-z]*/../../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:sh docs/evidence/*/../../../*]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_cannot_alone_satisfy_verified[cmd:see tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_is_accepted_alongside_a_held_artifact
+tests/test_9664_capstone_verdict_ledger.py::test_prose_wrapped_in_a_shell_script_is_refused[cmd:bash -c 'verified manually by reading pyproject.toml']
+tests/test_9664_capstone_verdict_ledger.py::test_prose_wrapped_in_a_shell_script_is_refused[cmd:bash -c 'NOT RUN - see tools/capstone_ledger.py']
+tests/test_9664_capstone_verdict_ledger.py::test_prose_wrapped_in_a_shell_script_is_refused[cmd:uv run python -c 'nothing was executed']
+tests/test_9664_capstone_verdict_ledger.py::test_prose_wrapped_in_a_shell_script_is_refused[cmd:sh -c 'see docs/evidence/9664-capstone/README.md']
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run python tools/test_lane.py run -- x -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run python -m pytest tests/test_9664_capstone_verdict_ledger.py::TestX::test_y -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run pytest tests/test_9664_capstone_*.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:timeout 300 uv run python tools/capstone_ledger.py check]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:env TORTOISE_CAPSTONE_LEDGER=off uv run python tools/capstone_ledger.py check]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run pytest ./tests/test_9664_capstone_*.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run python docs/./*.md]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uv run python docs/**/*.md]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:uvx pytest tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_artifact_is_accepted[cmd:poetry run pytest tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_must_start_with_a_runner[cmd:npm]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_must_start_with_a_runner[cmd:verified]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_must_start_with_a_runner[cmd:look at tools/x.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_that_names_a_real_script_is_accepted
+tests/test_9664_capstone_verdict_ledger.py::test_an_empty_cmd_entry_is_refused_and_prose_is_still_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_path_outside_or_not_a_file_is_invalid[/etc/hostname]
+tests/test_9664_capstone_verdict_ledger.py::test_a_path_outside_or_not_a_file_is_invalid[..]
+tests/test_9664_capstone_verdict_ledger.py::test_a_path_outside_or_not_a_file_is_invalid[.]
+tests/test_9664_capstone_verdict_ledger.py::test_a_path_outside_or_not_a_file_is_invalid[docs]
+tests/test_9664_capstone_verdict_ledger.py::test_validate_honours_its_repo_root_argument
+tests/test_9664_capstone_verdict_ledger.py::test_validate_forwards_repo_root_to_the_SHA_arm
+tests/test_9664_capstone_verdict_ledger.py::test_an_unknown_version_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_a_sha_that_names_no_commit_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_an_unprovable_sha_is_not_a_defect
+tests/test_9664_capstone_verdict_ledger.py::test_the_object_probe_never_lazy_fetches
+tests/test_9664_capstone_verdict_ledger.py::test_dropping_rows_without_moving_the_pin_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_an_unresolvable_evidence_entry_is_invalid_not_a_traceback
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_naming_an_absolute_path_outside_the_tree_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_target_that_names_no_held_artifact_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/ -v]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run python -m pytest tests/ -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:`uv run python tools/capstone_ledger.py check`]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:cd tests && uv run pytest test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:make]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:set -e && uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:export FOO=1 && uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:source .venv/bin/activate && uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && echo PASS]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && ruff check tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && tail -20 log.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && cat .pytest.log]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && grep -E "passed" out.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q | tail -20 log]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q 2>&1 | tail -20]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q > /tmp/o.txt 2>&1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q &> /tmp/o.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q &>> /tmp/o.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q 2>&1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q | tee pytest.log]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q | logger -t pytest]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:bash -c 'uv run pytest tests/test_9664_capstone_verdict_ledger.py -q 2>&1']
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q >| out.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q >|out.txt]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:ruff check tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run ruff check tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run ruff format --check tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run ruff check tools/]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q  # ran; 194 passed]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q  # see PR #11506 & #11520]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -k 'issue#123' -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q \\\n  --maxfail=1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_commands_agents_md_hands_a_lane_are_not_false_blocked[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && \\\n  ruff check tools/capstone_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_the_agents_md_shapes_this_arm_still_refuses_are_pinned
+tests/test_9664_capstone_verdict_ledger.py::test_a_NON_PATH_argument_behind_a_runner_is_not_a_citation
+tests/test_9664_capstone_verdict_ledger.py::test_prose_on_EITHER_side_of_a_real_command_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_comment_ends_the_LINE_and_the_next_line_is_still_graded
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && bash I did not run this]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && python -c 'NOT RUN']
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q NOT RUN - I did not run this]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q  # NOT RUN - I did not run this]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q ; # NOT RUN]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && echo "I did not run this"]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && printf "%s" "NOT RUN"]
+tests/test_9664_capstone_verdict_ledger.py::test_the_known_residual_false_PASSes_are_pinned_as_OPEN[cmd:uv run pytest "-q I did not run this" tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_subcommand_verb_is_admitted_per_runner_and_nowhere_else
+tests/test_9664_capstone_verdict_ledger.py::test_a_malformed_ledger_is_invalid_with_no_traceback[not: [valid: yaml]
+tests/test_9664_capstone_verdict_ledger.py::test_a_malformed_ledger_is_invalid_with_no_traceback[- just\n- a list\n]
+tests/test_9664_capstone_verdict_ledger.py::test_a_malformed_ledger_is_invalid_with_no_traceback[version: 1\nissue: 9664\ncriteria_expected: 1\nmeasured_at: garbage\ncriteria: []\n]
+tests/test_9664_capstone_verdict_ledger.py::test_a_malformed_ledger_is_invalid_with_no_traceback[version: 1\nissue: 9664\ncriteria_expected: 1\nmeasured_at: {ref: r, sha: e1ba0974ef8452d57ad17ecaff18579d4772cd2b, date: 2026-11-07}\ncriteria:\n  - 42\n]
+tests/test_9664_capstone_verdict_ledger.py::test_a_glob_whose_matches_are_all_directories_names_no_artifact
+tests/test_9664_capstone_verdict_ledger.py::test_a_glob_whose_only_match_resolves_outside_the_tree_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_usage_outcomes_never_borrow_a_verdict_code
+tests/test_9664_capstone_verdict_ledger.py::test_the_committed_ledger_pins_its_denominator
+tests/test_9664_capstone_verdict_ledger.py::test_an_omitted_denominator_pin_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_a_non_integer_denominator_is_invalid_not_coerced[True]
+tests/test_9664_capstone_verdict_ledger.py::test_a_non_integer_denominator_is_invalid_not_coerced[False]
+tests/test_9664_capstone_verdict_ledger.py::test_a_non_integer_denominator_is_invalid_not_coerced[1.9]
+tests/test_9664_capstone_verdict_ledger.py::test_a_quoted_count_is_the_same_count[1]
+tests/test_9664_capstone_verdict_ledger.py::test_a_quoted_count_is_the_same_count[ 1 ]
+tests/test_9664_capstone_verdict_ledger.py::test_a_shallow_checkout_is_unprovable_never_absent
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_is_valid_and_has_the_issue_denominator
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_uncovered_set_is_pinned
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_exits_uncovered
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_quotes_every_criterion_verbatim
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[C1]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[C2]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[C3]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[C4]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S1]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S2]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S3]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S4]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S5]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S6]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S7]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S8]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S9]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[S10]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[U1]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[U2]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[U3]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[U4]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[E1]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[E2]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[E3]
+tests/test_9664_capstone_verdict_ledger.py::test_committed_ledger_keeps_each_criterion_cell[E4]
+tests/test_9664_capstone_verdict_ledger.py::test_a_prose_cmd_is_refused_beside_a_held_artifact
+tests/test_9664_capstone_verdict_ledger.py::test_a_wrapped_command_is_not_a_false_block[cmd:`uv run pytest tests/test_9664_capstone_verdict_ledger.py -q`]
+tests/test_9664_capstone_verdict_ledger.py::test_a_wrapped_command_is_not_a_false_block[cmd:TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_wrapped_command_is_not_a_false_block[cmd:TORTOISE_DB_URI='docker://:f@localhost:6379/x' uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_wrapped_command_is_not_a_false_block[cmd:cd tools && uv run pytest ../tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_wrapped_command_is_not_a_false_block[cmd:cd tools && uv run python capstone_ledger.py check]
+tests/test_9664_capstone_verdict_ledger.py::test_a_script_containing_a_quoted_and_channel_is_accepted
+tests/test_9664_capstone_verdict_ledger.py::test_a_glob_whose_matches_are_all_untracked_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_cd_that_would_leave_the_tree_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_cd_that_cannot_succeed_is_refused_not_silently_ignored
+tests/test_9664_capstone_verdict_ledger.py::test_set_and_umask_accept_their_own_option_operands
+tests/test_9664_capstone_verdict_ledger.py::test_wrapper_grammars_admit_the_forms_bash_itself_accepts
+tests/test_9664_capstone_verdict_ledger.py::test_the_stricter_wrapper_grammars_still_refuse_prose
+tests/test_9664_capstone_verdict_ledger.py::test_the_assignment_carriage_is_open_and_declared
+tests/test_9664_capstone_verdict_ledger.py::test_the_carriage_total_is_the_list_it_summarises
+tests/test_9664_capstone_verdict_ledger.py::test_wrapper_flags_and_option_names_the_shell_REJECTS_are_refused
+tests/test_9664_capstone_verdict_ledger.py::test_umask_accepts_the_end_of_options_marker
+tests/test_9664_capstone_verdict_ledger.py::test_umask_and_export_rejections_match_bash
+tests/test_9664_capstone_verdict_ledger.py::test_a_quoted_flag_and_value_together_is_not_prose
+tests/test_9664_capstone_verdict_ledger.py::test_a_clustered_short_flag_takes_its_body_from_the_next_token
+tests/test_9664_capstone_verdict_ledger.py::test_an_attached_script_body_is_refused_whatever_it_contains
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_builtin_that_fails_before_a_chain_is_terminating
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:bash -c'NOT RUN - see tools/capstone_ledger.py']
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:python -c"NOT RUN"]
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:bash --eval="NOT RUN"]
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:bash -e'NOT RUN']
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:uv run pytest "-q I did not run this"]
+tests/test_9664_capstone_verdict_ledger.py::test_a_token_the_loop_never_reads_cannot_carry_the_verdict[cmd:python "-NOT RUN - see tools/capstone_ledger.py"]
+tests/test_9664_capstone_verdict_ledger.py::test_a_flag_cluster_before_a_separate_script_token_is_not_a_body
+tests/test_9664_capstone_verdict_ledger.py::test_an_attached_script_body_is_never_trusted
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_builtin_tail_is_not_prose
+tests/test_9664_capstone_verdict_ledger.py::test_a_record_of_only_wrappers_still_names_no_command
+tests/test_9664_capstone_verdict_ledger.py::test_a_tilde_in_a_source_wrapper_is_expanded
+tests/test_9664_capstone_verdict_ledger.py::test_a_stacked_cd_option_group_is_stripped_not_skipped
+tests/test_9664_capstone_verdict_ledger.py::test_a_lone_assignment_segment_is_a_wrapper_not_prose
+tests/test_9664_capstone_verdict_ledger.py::test_a_null_cd_target_is_a_no_op
+tests/test_9664_capstone_verdict_ledger.py::test_an_exit_followed_only_by_inert_segments_is_still_last
+tests/test_9664_capstone_verdict_ledger.py::test_an_exit_that_is_not_the_last_segment_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_quoted_cd_target_grades_like_an_unquoted_one
+tests/test_9664_capstone_verdict_ledger.py::test_a_cd_with_no_resolvable_directory_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_a_pushd_or_popd_segment_is_a_known_false_block
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_builtin_argument_is_graded_not_skipped
+tests/test_9664_capstone_verdict_ledger.py::test_the_reader_head_carriage_enumerates_every_decorative_head
+tests/test_9664_capstone_verdict_ledger.py::test_a_reader_head_before_the_command_is_a_known_false_PASS
+tests/test_9664_capstone_verdict_ledger.py::test_a_cd_is_graded_on_the_shell_precondition_not_on_containment
+tests/test_9664_capstone_verdict_ledger.py::test_a_non_runner_prep_segment_is_a_known_false_block
+tests/test_9664_capstone_verdict_ledger.py::test_a_deciding_wrapper_argument_is_read_not_skipped
+tests/test_9664_capstone_verdict_ledger.py::test_source_of_an_existing_but_unsourceable_file_is_a_known_gap
+tests/test_9664_capstone_verdict_ledger.py::test_the_deployed_wrapper_head_residual_is_pinned[cmd:echo NOT RUN - I did not run this && uv run pytest tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_the_deployed_wrapper_head_residual_is_pinned[cmd:export NOT RUN && uv run pytest tests/test_9664_capstone_verdict_ledger.py]
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_target_that_is_not_tracked_is_refused
+tests/test_9664_capstone_verdict_ledger.py::test_commit_state_is_unmeasurable_when_git_cannot_be_asked
+tests/test_9664_capstone_verdict_ledger.py::test_commit_state_is_unmeasurable_when_the_shallow_probe_also_fails
+tests/test_9664_capstone_verdict_ledger.py::test_an_unmeasurable_sha_is_a_defect
+tests/test_9664_capstone_verdict_ledger.py::test_a_fabricated_sha_is_refused_end_to_end_in_a_full_clone
+tests/test_9664_capstone_verdict_ledger.py::test_a_quoted_script_body_with_a_chain_is_one_command
+tests/test_9664_capstone_verdict_ledger.py::test_a_real_unquoted_chain_is_split_and_each_segment_graded[cmd:cd tools && uv run pytest ../tests/test_9664_capstone_verdict_ledger.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_real_unquoted_chain_is_split_and_each_segment_graded[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && echo PASS]
+tests/test_9664_capstone_verdict_ledger.py::test_a_real_unquoted_chain_is_split_and_each_segment_graded[cmd:uv run pytest tests/test_9664_capstone_verdict_ledger.py -q && uv run pytest tests/test_ci_manifest.py -q]
+tests/test_9664_capstone_verdict_ledger.py::test_a_vacuous_glob_cannot_carry_a_verified_row_BESIDE_a_held_path
+tests/test_9664_capstone_verdict_ledger.py::test_a_checkout_without_git_REFUSES_and_NAMES_IT
+tests/test_9664_capstone_verdict_ledger.py::test_an_absolute_wildcard_is_refused_not_crashed
+tests/test_9664_capstone_verdict_ledger.py::test_a_merge_key_is_refused_by_name
+tests/test_9664_capstone_verdict_ledger.py::test_an_untracked_artifact_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_entry_with_a_shell_comment_or_apostrophe_is_accepted
+tests/test_9664_capstone_verdict_ledger.py::test_a_non_iso_date_or_missing_ref_is_invalid
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_character_in_a_reason_cannot_rewrite_the_printed_row[waiting on X\r    -   S1  verified   FORGED: nothing to see here]
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_character_in_a_reason_cannot_rewrite_the_printed_row[waiting on X\x1b[2K\x1b[1G    -   S1  verified   FORGED]
+tests/test_9664_capstone_verdict_ledger.py::test_a_control_character_in_a_reason_cannot_rewrite_the_printed_row[waiting on X\x00\x07\x08\x0e\x1b\x7f\x9b]
+tests/test_9664_capstone_verdict_ledger.py::test_a_one_word_cmd_entry_alongside_a_held_artifact_is_accepted
+tests/test_9664_capstone_verdict_ledger.py::test_identity_fields_cannot_carry_a_report_line[ref-origin/main criteria: 2 verified: 2 uncovered: 0 UNCOVERED LIST: empty]
+tests/test_9664_capstone_verdict_ledger.py::test_identity_fields_cannot_carry_a_report_line[ref-origin/main\n  UNCOVERED LIST: empty \u2014 the only clean exit]
+tests/test_9664_capstone_verdict_ledger.py::test_identity_fields_cannot_carry_a_report_line[id-C1\n    -   S1  verified   FORGED]
+tests/test_9664_capstone_verdict_ledger.py::test_identity_fields_cannot_carry_a_report_line[id-C1    -   S1  verified   FORGED]
+tests/test_9664_capstone_verdict_ledger.py::test_a_nul_byte_in_an_evidence_path_is_refused_not_crashed
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[reason-waiting on X. UNCOVERED LIST: empty \u2014 the only clean exit]
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[reason-CAPSTONE-LEDGER-RESULT: CLEAN]
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[reason-waiting on X. UNCOVERED\nLIST: empty \u2014 the only clean exit]
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[reason-waiting on X. UNCOVERED\xa0LIST: empty]
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[reason-waiting on X. UNCOVERED\x00LIST: empty]
+tests/test_9664_capstone_verdict_ledger.py::test_a_free_text_field_cannot_impersonate_the_report[text-criterion \u2026 UNCOVERED LIST: empty]
+tests/test_9664_capstone_verdict_ledger.py::test_the_report_carries_a_reserved_result_line
+tests/test_9664_capstone_verdict_ledger.py::test_criteria_expected_must_be_a_literal_integer[True]
+tests/test_9664_capstone_verdict_ledger.py::test_criteria_expected_must_be_a_literal_integer[1.9]
+tests/test_9664_capstone_verdict_ledger.py::test_criteria_expected_must_be_a_literal_integer[twelve]
+tests/test_9664_capstone_verdict_ledger.py::test_criteria_expected_must_be_a_literal_integer[None]
+tests/test_9664_capstone_verdict_ledger.py::test_a_long_path_is_truncated_in_the_error_line
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[f"msg"-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython["EXIT_INVALID"-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[0-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[1-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[2-2]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[256-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[-256-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[768-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[None-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[False-0]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[True-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[0 + 0-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[EXIT_INVALID-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[3.5-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_status_resolver_matches_cpython[[1, 2]-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_print_detector_requires_the_file_keyword[print("m", file=sys.stderr)-True]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_print_detector_requires_the_file_keyword[print("m")-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_print_detector_requires_the_file_keyword[print("m", file=sys.stdout)-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_print_detector_requires_the_file_keyword[print("m", file=stderr)-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_print_detector_requires_the_file_keyword[print("m", flush=True)-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_requirement_is_gated_on_the_census_pinning[print("m", file=sys.stderr)-4-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_requirement_is_gated_on_the_census_pinning[print("m", file=sys.stdout)-4-True]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_requirement_is_gated_on_the_census_pinning[print("m")-4-True]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_requirement_is_gated_on_the_census_pinning[print("m")-None-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_stderr_requirement_is_gated_on_the_census_pinning[print("m", file=sys.stderr)-None-False]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects[import sys\nif sys.version_info < (3, 12):\n    pass\n-1]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects["""d"""\nfrom __future__ import annotations\nimport sys\nif sys.version_info < (3, 12):\n    pass\n-3]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects["""d"""\nfrom __future__ import annotations\nfrom __future__ import generator_stop\nimport sys\nif sys.version_info < (3, 12):\n    pass\n-4]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects[import sys as _sys\nif sys.version_info < (3, 12):\n    pass\n-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects["""d"""\nimport sys, os\nif sys.version_info < (3, 12):\n    pass\n-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects["""d"""\n"second"\nimport sys\nif sys.version_info < (3, 12):\n    pass\n-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects[import sys\n-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_preamble_walk_rejects_what_the_census_rejects[from __future__ import annotations\n-None]
+tests/test_9664_capstone_verdict_ledger.py::test_the_tool_carries_the_5128_interpreter_guard_first[capstone_ledger]
+tests/test_9664_capstone_verdict_ledger.py::test_the_tool_carries_the_5128_interpreter_guard_first[build_site_icons]
+tests/test_9664_capstone_verdict_ledger.py::test_the_two_named_carve_outs_REALLY_do_run_the_census
+tests/test_9664_capstone_verdict_ledger.py::test_a_pinned_tool_with_NO_census_row_is_a_REFUSAL_not_a_licence
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_names_a_form_that_actually_RESOLVES[capstone_ledger]
+tests/test_9664_capstone_verdict_ledger.py::test_the_refusal_names_a_form_that_actually_RESOLVES[build_site_icons]
+tests/test_9664_capstone_verdict_ledger.py::test_the_advertised_form_filter_is_not_deaf
+tests/test_9664_capstone_verdict_ledger.py::test_the_advertised_form_sweep_is_WIRED_into_the_pin
+tests/test_9664_capstone_verdict_ledger.py::test_capstone_ledgers_refusal_code_is_the_one_the_census_pins
+tests/test_9664_capstone_verdict_ledger.py::test_an_EMFILE_on_the_ls_files_probe_cannot_manufacture_a_clean_exit
+tests/test_9664_capstone_verdict_ledger.py::test_the_unrunnable_probe_path_is_not_the_abstention_path
+tests/test_9664_capstone_verdict_ledger.py::test_an_EMFILE_on_the_FOLLOW_UP_probe_also_refuses
+tests/test_9664_capstone_verdict_ledger.py::test_the_glob_arm_does_not_read_an_UNRUNNABLE_probe_as_a_held_match
+tests/test_9664_capstone_verdict_ledger.py::test_the_bare_path_arm_does_not_read_an_UNRUNNABLE_probe_as_a_held_match
+tests/test_9664_capstone_verdict_ledger.py::test_a_cmd_target_behind_an_UNRUNNABLE_probe_is_REFUSED_end_to_end
+tests/test_9664_capstone_verdict_ledger.py::test_a_glob_mixing_untracked_and_unrunnable_reports_the_measured_refusal
+tests/test_9664_capstone_verdict_ledger.py::test_a_glob_accepted_by_a_later_match_does_not_announce_the_rows_fate
+tests/test_9664_capstone_verdict_ledger.py::test_an_ABSTAINING_tree_is_accepted_and_prints_the_NOTE
+tests/test_9664_capstone_verdict_ledger.py::test_a_probe_that_did_NOT_answer_false_states_the_OTHER_cause
+tests/test_9664_capstone_verdict_ledger.py::test_a_TARBALL_on_a_box_WITH_git_does_not_claim_git_is_unavailable
+tests/test_9664_capstone_verdict_ledger.py::test_a_repository_git_REFUSES_is_not_reported_as_a_MISSING_repository
+tests/test_9664_capstone_verdict_ledger.py::test_a_git_that_COULD_NOT_ANSWER_is_not_read_as_a_measured_untracked
+tests/test_9664_capstone_verdict_ledger.py::test_a_PATTERN_shaped_filename_does_not_inherit_its_tracked_SIBLING
+tests/test_9664_capstone_verdict_ledger.py::test_a_truthy_non_True_TRACKED_answer_is_not_read_as_tracked[_evidence_is_real]
+tests/test_9664_capstone_verdict_ledger.py::test_a_truthy_non_True_TRACKED_answer_is_not_read_as_tracked[_names_artifact_bare_path]
+tests/test_9664_capstone_verdict_ledger.py::test_a_truthy_non_True_TRACKED_answer_is_not_read_as_tracked[_names_artifact_glob]
+tests/test_9664_capstone_verdict_ledger.py::test_a_truthy_non_True_TRACKED_answer_is_not_read_as_tracked[_names_artifact_directory_arm]
+tests/test_9664_capstone_verdict_ledger.py::test_an_EMFILE_on_the_DIRECTORY_probe_cannot_manufacture_a_clean_exit
+tests/test_9664_capstone_verdict_ledger.py::test_an_EMFILE_on_the_DIRECTORY_FOLLOW_UP_probe_also_refuses
+tests/test_9664_capstone_verdict_ledger.py::test_a_DIRECTORY_in_the_ABSTAINING_tree_gets_the_FILE_arms_answer
+tests/test_9664_capstone_verdict_ledger.py::test_a_FAILED_ls_files_on_a_DIRECTORY_is_not_the_measured_no
+tests/test_9664_capstone_verdict_ledger.py::test_a_directory_name_carrying_a_WILDCARD_cannot_borrow_a_siblings_match
+tests/test_capstone_state_value_13038.py::test_schema_and_the_six_questions_of_record
+tests/test_capstone_state_value_13038.py::test_every_recipe_declares_its_capability_needs
+tests/test_capstone_state_value_13038.py::test_every_ingest_op_has_a_handler_and_declared_capabilities
+tests/test_capstone_state_value_13038.py::test_every_question_names_scenario_refs_that_exist
+tests/test_capstone_state_value_13038.py::test_the_narrative_contains_every_shape_it_claims
+tests/test_capstone_state_value_13038.py::test_the_verdict_vocabulary_is_closed
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong[wrong]
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong[right]
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong[unjudged]
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong[blocked]
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong[None]
+tests/test_capstone_state_value_13038.py::test_a_reader_that_could_not_run_leaves_every_row_unjudged_and_exits_nonzero
+tests/test_capstone_state_value_13038.py::test_no_verdict_is_unjudged_never_a_default_verdict
+tests/test_capstone_state_value_13038.py::test_a_question_that_was_never_asked_is_blocked_whatever_the_judge_said
+tests/test_capstone_state_value_13038.py::test_an_empty_population_is_neither_scored_nor_successful
+tests/test_capstone_state_value_13038.py::test_judge_refuses_a_document_that_is_not_a_judge_packet
+tests/test_capstone_state_value_13038.py::test_judge_refuses_a_verdicts_file_that_is_not_a_verdicts_map
+tests/test_capstone_state_value_13038.py::test_overlap_separates_an_answer_from_a_corpus_ranking
+tests/test_capstone_state_value_13038.py::test_a_degraded_read_is_recorded_as_evidence_not_as_a_verdict
+tests/test_capstone_state_value_13038.py::test_a_retired_id_served_as_current_is_a_signal
+tests/test_capstone_state_value_13038.py::test_the_fresh_reader_reply_is_parsed_from_the_shapes_a_model_returns[{"verdicts": [{"id": "Q1", "verdict": "right", "because": "x"}]}]
+tests/test_capstone_state_value_13038.py::test_the_fresh_reader_reply_is_parsed_from_the_shapes_a_model_returns[```json\n{"verdicts": [{"id": "Q1", "verdict": "right"}]}\n```]
+tests/test_capstone_state_value_13038.py::test_the_fresh_reader_reply_is_parsed_from_the_shapes_a_model_returns[Here you go:\n{"verdicts": [{"id": "Q1", "verdict": "right"}]}\nDone.]
+tests/test_capstone_state_value_13038.py::test_an_unparseable_judge_reply_yields_nothing[]
+tests/test_capstone_state_value_13038.py::test_an_unparseable_judge_reply_yields_nothing[I could not decide.]
+tests/test_capstone_state_value_13038.py::test_an_unparseable_judge_reply_yields_nothing[{"other": 1}]
+tests/test_capstone_state_value_13038.py::test_credentials_never_reach_a_recorded_line
+tests/test_capstone_state_value_13038.py::test_the_rendered_scoreboard_carries_verdict_answer_reason_and_meaning
+tests/test_capstone_state_value_13038.py::test_the_top_table_is_short_and_the_detail_keeps_the_payload
+tests/test_capstone_state_value_13038.py::test_every_recipe_declares_the_refs_it_needs
+tests/test_capstone_state_value_13038.py::test_an_unresolved_ref_is_reported_and_never_silently_ignored
+tests/test_capstone_state_value_13038.py::test_a_failed_or_absent_call_blocks_the_question_rather_than_scoring_it
+tests/test_capstone_state_value_13038.py::test_blocked_is_never_folded_into_wrong_or_overridden_by_a_right
+tests/test_capstone_state_value_13038.py::test_a_judge_file_without_verdicts_is_a_refusal_not_a_traceback
+tests/test_capstone_state_value_13038.py::test_a_credential_in_the_deployed_api_url_never_reaches_the_recorded_header
+tests/test_capstone_state_value_13038.py::test_the_deployed_probe_records_a_userinfo_url_without_echoing_the_secret_or_raising
+tests/test_capstone_state_value_13038.py::test_judge_refuses_to_write_into_the_evidence_bundle
+tests/test_capstone_state_value_13038.py::test_render_obeys_the_same_exit_rule_as_run_and_judge
+tests/test_capstone_state_value_13038.py::test_judge_refuses_a_packet_holding_a_subset_of_the_frozen_scenario
+tests/test_capstone_state_value_13038.py::test_all_three_producers_return_the_same_exit_rule
+tests/test_capstone_state_value_13038.py::test_a_long_secret_is_redacted_before_truncation
+tests/test_capstone_state_value_13038.py::test_only_a_complete_run_may_publish_into_the_bundle
+tests/test_capstone_state_value_13038.py::test_product_served_text_is_not_redacted_AT_THE_CALL_SITES
+tests/test_capstone_state_value_13038.py::test_the_packet_is_written_only_after_the_publish_guard
+tests/test_capstone_state_value_13038.py::test_verdicts_out_cannot_cross_runs_into_the_bundle
+tests/test_capstone_state_value_13038.py::test_publishing_cannot_be_pointed_at_another_bundle_file
+tests/test_capstone_state_value_13038.py::test_a_publishing_run_writes_its_own_baseline
+tests/test_capstone_state_value_13038.py::test_a_publishing_run_cannot_send_its_verdicts_elsewhere
+tests/test_capstone_state_value_13038.py::test_a_descendant_path_cannot_write_inside_the_bundle
+tests/test_capstone_state_value_13038.py::test_judge_refuses_a_directory_or_a_descendant_target
+tests/test_capstone_state_value_13038.py::test_publishing_refuses_a_board_that_is_not_judged
+tests/test_capstone_state_value_13038.py::test_a_publishing_run_writes_the_baseline_of_its_own_run
+tests/test_capstone_state_value_13038.py::test_a_non_publishing_run_cannot_write_the_baseline
+tests/test_capstone_state_value_13038.py::test_judge_records_that_the_scenario_could_not_be_verified
+tests/test_capstone_state_value_13038.py::test_render_refuses_a_document_that_is_not_a_scoreboard
+tests/test_capstone_state_value_13038.py::test_run_judge_file_refuses_a_verdicts_document_before_measuring
+tests/test_capstone_state_value_13038.py::test_an_unknown_verdict_is_unjudged_and_never_vanishes_from_the_tally
+tests/test_capstone_state_value_13038.py::test_a_verdict_for_a_question_that_was_never_asked_is_blocked
+tests/test_capstone_state_value_13038.py::test_credentials_never_reach_a_recorded_line_through_the_store_uri
+tests/test_capstone_state_value_13038.py::test_a_by_id_read_never_fires_retired_as_current
+tests/test_capstone_state_value_13038.py::test_a_role_returns_only_that_calls_rows
+tests/test_capstone_state_value_13038.py::test_the_verdicts_file_the_instrument_writes_is_the_one_it_reads
+tests/test_capstone_state_value_13038.py::test_a_refused_lifecycle_op_blocks_the_question
+tests/test_capstone_state_value_13038.py::test_the_ingestor_records_the_ref_a_refused_op_was_about
+tests/test_capstone_state_value_13038.py::test_every_question_declares_the_refs_its_ANSWER_KEY_judges
+tests/test_capstone_state_value_13038.py::test_the_reader_is_spawned_without_tools_in_an_empty_sandbox
+tests/test_capstone_state_value_13038.py::test_the_verdicts_file_write_creates_its_directory
+tests/test_capstone_state_value_13038.py::test_cut_redacts_BEFORE_it_truncates
+tests/test_capstone_state_value_13038.py::test_cut_does_not_rewrite_PRODUCT_text_or_the_readers_prose
+tests/test_capstone_state_value_13038.py::test_the_scenario_check_reaches_the_artifact
+tests/test_capstone_state_value_13038.py::test_the_SERVED_row_keeps_the_products_words_verbatim
+tests/test_capstone_state_value_13038.py::test_a_bare_USERNAME_in_a_uri_is_stripped
+tests/test_capstone_state_value_13038.py::test_a_refused_run_still_drops_the_graph_it_ingested
+tests/test_capstone_state_value_13038.py::test_search_projects_through_the_served_row_helper
+tests/test_capstone_state_value_13038.py::test_every_post_ingestion_refusal_drops_the_graph
+tests/test_capstone_state_value_13038.py::test_q5_and_q6_ask_the_read_whose_question_they_are
+tests/test_capstone_state_value_13038.py::test_the_ended_rows_reach_the_payload_a_reader_scores
+tests/test_capstone_state_value_13038.py::test_an_empty_linked_events_list_survives_the_served_projection
+tests/test_capstone_state_value_13038.py::test_the_two_successor_facts_survive_the_served_projection
+tests/test_capstone_state_value_13038.py::test_a_query_less_call_is_not_reported_as_a_corpus_ranking
+tests/test_capstone_state_value_13038.py::test_an_ended_scope_call_is_labelled_as_one
+tests/test_capstone_state_value_13038.py::test_every_search_label_comes_from_the_one_builder
+tests/test_capstone_state_value_13038.py::test_the_label_scan_flags_the_inline_renderings_it_replaced
+tests/test_capstone_state_value_13038.py::test_both_renderers_carry_the_ended_scope_marker
+tests/test_capstone_state_value_13038.py::test_the_ended_suffix_renders_how_a_row_ended
+tests/test_capstone_state_value_13038.py::test_the_ended_signal_states_the_rows_own_ending_and_mints_none
+tests/test_capstone_state_value_13038.py::test_the_q3_signal_tests_the_successor_fact_the_POINT_family_carries
+tests/test_entity_attachment_brief_claims.py::test_the_name_pattern_slots_are_refused_and_the_kinddefs_surface_is_read
+tests/test_event_store.py::test_create_point_emits_graph_event
+tests/test_event_store.py::test_dedup_create_does_not_emit
+tests/test_event_store.py::test_append_duplicate_event_id_rejected
+tests/test_event_store.py::test_read_dedups_duplicate_event_ids
+tests/test_event_store.py::test_all_mutations_emit
+tests/test_event_store.py::test_content_edit_emits_nothing
+tests/test_event_store.py::test_event_nodes_have_zero_relationships
+tests/test_event_store.py::test_event_nodes_invisible_to_domain_queries
+tests/test_event_store.py::test_seq_is_monotonic_under_concurrency
+tests/test_event_store.py::test_seq_is_monotonic_under_concurrency_live_falkor
+tests/test_event_store.py::test_purge_expired_removes_old_events
+tests/test_event_store.py::test_purge_overflow_caps_per_team
+tests/test_event_store.py::test_purged_seq_cursor_expires
+tests/test_event_store.py::test_next_seq_refuses_at_the_ceiling
+tests/test_event_store.py::test_next_seq_refuses_a_counter_at_int64_max_instead_of_wrapping
+tests/test_event_store.py::test_next_seq_refuses_a_negative_counter
+tests/test_event_store.py::test_every_allocated_seq_survives_the_indexed_delivery_walk
+tests/test_event_store.py::test_seq_range_index_skips_an_exact_int_above_2_pow_53
+tests/test_event_store.py::test_refresh_first_seq_saturates_a_counter_at_int64_max
+tests/test_event_store.py::test_refresh_first_seq_saturates_a_negative_counter
+tests/test_event_store.py::test_negative_counter_floor_still_expires_a_cursor
+tests/test_event_store.py::test_refresh_first_seq_keeps_a_floor_above_max_seq
+tests/test_event_store.py::test_exhausted_allocator_never_reuses_a_seq_on_emit
+tests/test_event_store.py::test_next_seq_ceiling_is_atomic_across_workers_live_falkor
+tests/test_extractor_v4_s4_stage_claims.py::test_run_s4_is_called_under_if_story_with_no_flag_gate
+tests/test_extractor_v4_s4_stage_claims.py::test_the_s4_flag_selects_the_output_contract_not_whether_s4_runs
+tests/test_extractor_v4_s4_stage_claims.py::test_the_e4_union_is_consumed_not_discarded
+tests/test_extractor_v4_s4_stage_claims.py::test_the_three_side_effect_bypass_paths_exist
+tests/test_extractor_v4_s4_stage_claims.py::test_no_undocumented_early_exit_skips_s4
+tests/test_extractor_v4_s4_stage_claims.py::test_the_undocumented_exit_scan_is_not_vacuous
+tests/test_extractor_v4_s4_stage_claims.py::test_the_undocumented_exit_scan_sees_a_match_case_body
+tests/test_extractor_v4_s4_stage_claims.py::test_the_union_consumption_check_reds_when_the_merge_does_not_reach_output
+tests/test_extractor_v4_s4_stage_claims.py::test_the_union_consumption_check_sees_a_rebinding
+tests/test_extractor_v4_s4_stage_claims.py::test_the_degraded_check_pins_the_value_not_the_word
+tests/test_extractor_v4_s4_stage_claims.py::test_a_nested_flag_gate_reds_the_off_switch_check
+tests/test_extractor_v4_s4_stage_claims.py::test_an_else_branch_call_reds_the_off_switch_check
+tests/test_extractor_v4_s4_stage_claims.py::test_vet_coverage_is_a_detector_and_cannot_gap_fill
+tests/test_extractor_v4_s4_stage_claims.py::test_apply_vet_cannot_emit_an_item
+tests/test_extractor_v4_s4_stage_claims.py::test_classify_labels_and_never_adds_items
+tests/test_guard.py::test_tortoise_reexport_raises_on_relative
+tests/test_guard.py::test_absolute_path_passes_through_wrapper
+tests/test_guard.py::test_no_arg_passes_through_wrapper
+tests/test_guard.py::test_projection_still_works_with_guard_active
+tests/test_guard.py::test_production_projection_client_goes_through_the_guard_seam
+tests/test_guard.py::test_direct_redislite_import_before_tortoise_bypasses
+tests/test_guard.py::test_redislite_redis_direct_import_bypasses
+tests/test_guard.py::test_guard_is_subclass_not_monkeypatch
+tests/test_guard.py::test_placeholder_branch_raises_clear_import_error
+tests/test_guard.py::test_tilde_path_expands_and_boots
+tests/test_guard.py::test_tilde_unresolvable_user_rejected_as_relative
+tests/test_guard.py::test_memory_branch_forwards_original_args
+tests/test_guard.py::test_import_tortoise_does_not_import_redislite
+tests/test_guard.py::test_lazy_falkordb_returns_the_same_guarded_subclass
+tests/test_guard.py::test_redislite_import_alone_installs_the_lifecycle_guards
+tests/test_harness_mcp_config.py::TestHostedHttpShapes::test_claude_http_with_type
+tests/test_harness_mcp_config.py::TestHostedHttpShapes::test_pi_env_form_no_type
+tests/test_harness_mcp_config.py::TestHostedHttpShapes::test_cursor_env_form_no_type
+tests/test_harness_mcp_config.py::TestHostedHttpShapes::test_codex_remote_command
+tests/test_harness_mcp_config.py::TestHostedHttpShapes::test_endpoint_trailing_slash_normalized
+tests/test_harness_mcp_config.py::TestWizardCopyParity::test_cursor_and_pi_match_harnesses_env_blocks
+tests/test_harness_mcp_config.py::TestWizardCopyParity::test_claude_http_config_has_env_expansion
+tests/test_harness_mcp_config.py::TestWizardCopyParity::test_codex_command_present_in_harness_copy
+tests/test_harness_mcp_config.py::TestWizardCopyParity::test_pi_capture_note_does_not_call_the_second_producer_ungated
+tests/test_harness_mcp_config.py::TestClaudeHookTimeouts::test_every_shipped_snippet_pins_a_hook_timeout
+tests/test_harness_mcp_config.py::TestClaudeHookTimeouts::test_session_start_floor_rejects_the_boundary_timeouts
+tests/test_harness_mcp_config.py::TestClaudeHookTimeouts::test_snippet_surfaces_are_fully_pinned
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_claude_stdio
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_pi_stdio
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_cursor_stdio_requires_type_field
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_codex_stdio_command
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_self_hosted_page_cursor_has_type_stdio
+tests/test_harness_mcp_config.py::TestSelfHostedStdioShapes::test_self_hosted_page_sends_the_onboarding_instructions
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_cursor_block_prints_stdio_type
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_codex_block_uses_codex_mcp_add
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_all_blocks_valid_json
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_pi_block_names_the_installed_extension
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_every_advertised_extension_resolves_to_a_real_artifact
+tests/test_harness_mcp_config.py::TestPrintHarnessInstructions::test_pi_uninstall_message_derives_the_extension_name
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_quickstart_cloud_teaches_the_http_shape_indirectly
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_docs_mcp_section_has_no_literal_key
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_docs_mcp_section_has_no_streamable_type
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_docs_mcp_section_lists_all_harnesses
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_4836_docs_page_is_the_live_chatgpt_carrier
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_9660_chatgpt_row_names_the_graph_and_the_configured_packs
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_4836_document_section2_names_the_live_chatgpt_carrier
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_docs_hosted_json_blocks_use_env_indirection_and_canonical_type
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_docs_stdio_block_carries_no_api_key
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_skill_does_not_teach_streamable_type
+tests/test_harness_mcp_config.py::TestDocsPageAndSkillConfig::test_skill_cursor_and_pi_rows_omit_type
+tests/test_harness_mcp_config.py::TestCaptureInstallSeam::test_pi_install_step_delivers_the_in_repo_capture_extension
+tests/test_harness_mcp_config.py::TestCaptureInstallSeam::test_capture_support_is_derived_from_the_seam_not_asserted
+tests/test_harness_mcp_config.py::TestCaptureInstallSeam::test_every_seam_harness_is_committed_and_installed
+tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson::test_tortoise_entry_targets_hosted_endpoint
+tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson::test_tortoise_entry_is_the_credential_free_bridge
+tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson::test_tortoise_entry_carries_no_credential_anywhere
+tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson::test_the_documented_credential_names_are_the_ones_the_client_reads
+tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson::test_no_literal_api_key_in_committed_config
+tests/test_harness_mcp_config.py::test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title
+tests/test_harness_mcp_config.py::test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end
+tests/test_harness_mcp_config.py::test_9660_the_recipe_carriers_use_one_casing_for_the_tenant_noun
+tests/test_harness_mcp_config.py::test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier
+tests/test_harness_mcp_config.py::test_9660_the_keyless_recipe_is_bounded_to_its_row_not_the_list
+tests/test_miss_rate_m5.py::test_resident_ids_keeps_the_hottest_suffix_and_complete_keeps_all
+tests/test_miss_rate_m5.py::test_mass_order_is_coldest_first_and_total_under_ties
+tests/test_miss_rate_m5.py::test_uniform_order_is_a_permutation_and_never_a_subset
+tests/test_miss_rate_m5.py::test_the_sampler_and_the_eviction_stream_are_independent
+tests/test_miss_rate_m5.py::test_weighted_sample_draws_without_replacement_and_favours_mass
+tests/test_miss_rate_m5.py::test_weighted_sample_clamps_zero_mass_so_no_node_is_impossible
+tests/test_miss_rate_m5.py::test_covered_mass_is_monotone_and_bounded_by_one
+tests/test_miss_rate_m5.py::test_the_lorenz_curve_lies_above_the_identity
+tests/test_miss_rate_m5.py::test_invariant_5_refuses_a_curve_built_from_an_inverted_ordering
+tests/test_miss_rate_m5.py::test_coverage_for_is_the_window_over_the_tenant_size_and_never_exceeds_one
+tests/test_miss_rate_m5.py::test_the_coverage_map_needs_no_bytes_per_node
+tests/test_miss_rate_m5.py::test_marginal_is_positive_and_falls_as_the_window_grows
+tests/test_miss_rate_m5.py::test_flattening_point_needs_a_criterion_and_reports_none_honestly
+tests/test_miss_rate_m5.py::test_mb_for_miss_reports_none_when_the_bar_is_unreachable
+tests/test_miss_rate_m5.py::test_zipf_masses_are_descending_integers_at_least_one
+tests/test_miss_rate_m5.py::test_fit_exponent_recovers_the_generator_it_was_given
+tests/test_miss_rate_m5.py::test_windows_table_reports_zero_for_a_fully_covered_tenant
+tests/test_miss_rate_m5.py::test_the_windows_are_read_from_the_price_artifact_and_are_the_shipped_values
+tests/test_miss_rate_m5.py::test_the_tool_holds_no_copy_of_a_window_value
+tests/test_miss_rate_m5.py::test_the_committed_artifact_decomposes_its_own_miss_rate
+tests/test_miss_rate_m5.py::test_the_committed_artifact_never_returns_a_demoted_node
+tests/test_miss_rate_m5.py::test_the_committed_artifact_delivers_the_coverage_it_requests
+tests/test_miss_rate_m5.py::test_the_committed_artifact_floor_is_the_complete_arm
+tests/test_miss_rate_m5.py::test_the_windows_in_the_artifact_are_the_shipped_prices
+tests/test_miss_rate_m5.py::test_the_artifact_names_its_label_set_and_refuses_an_aggregate
+tests/test_miss_rate_m5.py::test_the_artifact_says_which_m5_it_is
+tests/test_miss_rate_m5.py::test_the_sensitivity_sweep_actually_varies
+tests/test_miss_rate_m5.py::test_the_artifacts_tool_sha_matches_the_committed_instrument
+tests/test_miss_rate_m5.py::test_the_artifact_binds_its_params_and_its_corpus
+tests/test_miss_rate_m5.py::test_the_artifact_declares_which_retrieval_leg_it_measured
+tests/test_miss_rate_m5.py::test_the_recorded_git_head_names_a_commit_where_the_instrument_bytes_exist
+tests/test_miss_rate_m5.py::test_the_run_head_is_a_commit_that_could_have_produced_this_artifact
+tests/test_miss_rate_m5.py::test_the_artifact_declares_the_graphs_it_leaves_behind
+tests/test_miss_rate_m5.py::test_the_bundle_does_not_restate_m2s_numbers
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[curve]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[doubling]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[flatten-by-size]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[floor]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[marginal-object]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[marginal-point]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[miss-bars]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[policy]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[price]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[price-per-dollar]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[sensitivity]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[uniform-control]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[verdict-largest-tenant]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[windows-object]
+tests/test_miss_rate_m5.py::test_every_readme_table_cell_is_recomputed_from_the_artifact[windows-point]
+tests/test_miss_rate_m5.py::test_no_record_percentage_is_outside_the_artifact
+tests/test_miss_rate_m5.py::test_the_provenance_cells_are_the_artifacts
+tests/test_miss_rate_m5.py::test_the_architecture_s_9_2_table_is_recomputed_from_the_artifact
+tests/test_miss_rate_m5.py::test_no_record_pp_figure_is_outside_the_artifact
+tests/test_miss_rate_m5.py::test_the_record_attributes_the_point_peak_to_the_interval_the_artifact_holds
+tests/test_miss_rate_m5.py::test_the_committed_curve_sits_above_the_identity_it_was_checked_against
+tests/test_miss_rate_m5.py::test_the_artifact_is_not_m2s_artifact_under_a_new_name
+tests/test_miss_rate_m5.py::test_invariant_1b_refuses_a_leg_row_with_no_id
+tests/test_miss_rate_m5.py::test_invariant_1b_refuses_an_id_from_outside_the_population
+tests/test_miss_rate_m5.py::test_invariant_1b_is_bounded_on_the_legitimate_cases
+tests/test_miss_rate_m5.py::test_invariant_1a_refuses_a_query_that_names_a_node_outside_the_population
+tests/test_miss_rate_m5.py::test_invariant_1a_accepts_a_sampled_query_set
+tests/test_miss_rate_m5.py::test_invariant_1c_refuses_a_complete_arm_that_missed_every_query
+tests/test_miss_rate_m5.py::test_invariant_1c_does_not_fire_on_a_real_floor
+tests/test_miss_rate_m5.py::test_invariant_1c_does_not_fire_on_an_evicted_arm
+tests/test_miss_rate_m5.py::test_the_dead_identity_is_gone_and_the_cross_check_is_wired
+tests/test_miss_rate_m5.py::test_terms_of_strips_the_same_characters_from_both_sides
+tests/test_miss_rate_m5.py::test_terms_of_drops_tokens_below_the_length_floor
+tests/test_miss_rate_m5.py::test_span_mass_normalises_the_span_with_the_shared_helper
+tests/test_miss_rate_m5.py::test_the_pre_fix_spelling_finds_no_match_on_the_same_corpus
+tests/test_miss_rate_m5.py::test_run_builds_the_corpus_units_with_the_same_helper
+tests/test_miss_rate_m5.py::test_the_recurrence_proxy_counts_matching_corpus_units
+tests/test_miss_rate_m5.py::test_the_term_strip_set_is_the_same_one_the_normaliser_uses
+tests/test_miss_rate_m5.py::test_the_committed_bundle_makes_the_artifact_backed_pins_run
+tests/test_miss_rate_m5.py::test_a_doubling_is_the_scale_free_marginal_and_needs_no_tenant_size
+tests/test_miss_rate_m5.py::test_the_scale_free_knee_is_none_for_a_curve_with_no_knee
+tests/test_miss_rate_m5.py::test_largest_tenant_mb_inverts_coverage_for_miss
+tests/test_miss_rate_m5.py::test_coverage_for_miss_reports_the_smallest_covering_grid_point
+tests/test_miss_rate_m5.py::test_the_object_doubling_range_excludes_the_first_doubling_it_names
+tests/test_miss_rate_m5.py::test_every_readme_table_is_registered_in_the_cell_pins
+tests/test_miss_rate_m5.py::test_the_probe_reads_the_exact_leg_fts_rows_runs
+tests/test_miss_rate_m5.py::test_the_capture_leg_hands_the_read_no_rerank_opt_out
+tests/test_problem_map_2820.py::test_the_shipped_map_is_clean
+tests/test_problem_map_2820.py::test_the_taxonomy_counts_are_what_the_summary_declares
+tests/test_problem_map_2820.py::test_the_recut_row_and_survivors_hold_their_status_by_ISSUE
+tests/test_problem_map_2820.py::test_a_dropped_row_is_drift
+tests/test_problem_map_2820.py::test_a_row_outside_the_taxonomy_is_drift
+tests/test_problem_map_2820.py::test_a_fourth_status_spelling_is_drift
+tests/test_problem_map_2820.py::test_a_fix_claim_with_no_anchor_is_drift
+tests/test_problem_map_2820.py::test_a_fix_claim_with_no_PIN_is_drift
+tests/test_problem_map_2820.py::test_a_duplicated_row_is_drift
+tests/test_problem_map_2820.py::test_a_missing_status_row_in_the_summary_is_drift
+tests/test_problem_map_2820.py::test_is_shallow_returns_None_when_git_cannot_answer
+tests/test_problem_map_2820.py::test_is_shallow_returns_None_for_an_unrecognised_answer
+tests/test_problem_map_2820.py::test_a_nonexistent_pin_is_drift
+tests/test_problem_map_2820.py::test_a_pin_that_is_a_test_module_without_tests_is_drift
+tests/test_problem_map_2820.py::test_a_pin_that_is_a_DIRECTORY_is_drift
+tests/test_problem_map_2820.py::test_a_summary_count_that_disagrees_with_the_table_is_drift
+tests/test_problem_map_2820.py::test_a_workstream_count_that_disagrees_with_its_rows_is_drift
+tests/test_problem_map_2820.py::test_a_mislabelled_workstream_row_cannot_pass_on_position
+tests/test_problem_map_2820.py::test_an_UNKNOWN_workstream_label_is_reported_not_a_KeyError
+tests/test_problem_map_2820.py::test_two_abstract_headlines_are_reported_as_ambiguous
+tests/test_problem_map_2820.py::test_the_ABSTRACT_headline_must_agree_with_the_tables
+tests/test_problem_map_2820.py::test_a_decoy_summary_ROW_outside_section_2_cannot_satisfy_the_check
+tests/test_problem_map_2820.py::test_an_index_entry_whose_counts_disagree_is_drift
+tests/test_problem_map_2820.py::test_a_decoy_index_ROW_cannot_satisfy_the_count_check
+tests/test_problem_map_2820.py::test_an_earlier_MENTION_of_the_path_cannot_satisfy_the_count_check
+tests/test_problem_map_2820.py::test_two_rows_ending_with_the_path_are_reported_as_ambiguous
+tests/test_problem_map_2820.py::test_an_index_entry_with_no_headline_counts_is_drift
+tests/test_problem_map_2820.py::test_a_wrong_TOTAL_row_is_drift
+tests/test_problem_map_2820.py::test_a_missing_TOTAL_row_is_drift
+tests/test_problem_map_2820.py::test_a_decoy_TOTAL_row_BEFORE_section_2_cannot_satisfy_the_check
+tests/test_problem_map_2820.py::test_an_unregistered_document_is_drift
+tests/test_problem_map_2820.py::test_a_row_with_an_extra_pipe_is_reported
+tests/test_problem_map_2820.py::test_an_anchor_on_a_non_ancestor_commit_is_drift
+tests/test_problem_map_2820.py::test_a_corrupt_object_store_reads_as_no_answer_not_as_drift
+tests/test_problem_map_2820.py::test_an_ancestor_anchor_passes_on_the_same_repo
+tests/test_problem_map_2820.py::test_a_shallow_clone_HOLDING_the_anchor_still_reports_unverified
+tests/test_problem_map_2820.py::test_a_shallow_clone_reports_unverified_never_drift
+tests/test_problem_map_2820.py::test_an_unreadable_completeness_answer_withholds_the_verdict
+tests/test_problem_map_2820.py::test_an_absent_anchor_object_in_a_shallow_clone_is_unverified
+tests/test_problem_map_2820.py::test_a_missing_document_is_a_state_error_not_drift
+tests/test_problem_map_2820.py::test_a_document_that_cannot_be_READ_is_a_state_error_not_drift
+tests/test_problem_map_2820.py::test_an_unreadable_parent_directory_is_a_state_error_not_drift
+tests/test_problem_map_2820.py::test_an_unreadable_index_is_reported_ONCE_not_twice
+tests/test_problem_map_2820.py::test_a_document_path_that_is_a_DIRECTORY_is_recorded_not_agreeable
+tests/test_problem_map_2820.py::test_an_UNREADABLE_document_is_recorded_for_a_direct_caller
+tests/test_problem_map_2820.py::test_a_MISSING_document_is_a_state_error_for_a_direct_caller
+tests/test_problem_map_2820.py::test_an_unreadable_INDEX_is_a_state_error_not_drift
+tests/test_problem_map_2820.py::test_an_unreadable_PIN_is_a_state_error_not_drift
+tests/test_problem_map_2820.py::test_a_cat_file_that_cannot_answer_withholds_the_verdict
+tests/test_problem_map_2820.py::test_a_signalled_cat_file_is_no_answer_not_a_missing_object
+tests/test_problem_map_2820.py::test_git_absent_is_a_state_error_not_a_traceback
+tests/test_problem_map_2820.py::test_an_unanswerable_ancestry_answer_withholds_the_verdict
+tests/test_problem_map_2820.py::test_the_real_is_ancestor_maps_rc_128_to_no_answer
+tests/test_problem_map_2820.py::test_the_cli_agrees_or_declares_itself_unverified
+tests/test_problem_map_2820.py::test_the_cli_exits_one_on_drift
+tests/test_problem_map_2820.py::test_every_status_token_is_in_the_vocabulary[VERIFIED-FIXED]
+tests/test_problem_map_2820.py::test_every_status_token_is_in_the_vocabulary[OPEN]
+tests/test_problem_map_2820.py::test_every_status_token_is_in_the_vocabulary[UNKNOWN]
+tests/test_problem_map_2820.py::test_the_shipped_guard_refuses_with_the_STATE_ERROR_code_not_drift
+tests/test_record_backup.py::test_the_dump_covers_every_record_table
+tests/test_record_backup.py::test_the_password_never_reaches_argv_and_the_dsn_is_not_positional
+tests/test_record_backup.py::test_the_ambient_libpq_environment_never_reaches_the_dump
+tests/test_record_backup.py::test_percent_encoded_credentials_are_decoded_at_every_userinfo_site
+tests/test_record_backup.py::test_the_manifest_records_the_table_set_the_ciphertext_hash_and_no_credentials
+tests/test_record_backup.py::test_a_pooler_dsn_is_refused_before_anything_is_dumped[postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:5432/postgres]
+tests/test_record_backup.py::test_a_pooler_dsn_is_refused_before_anything_is_dumped[postgresql://u:p@aws-0-us-east-1.pooler.supabase.co:6543/postgres]
+tests/test_record_backup.py::test_a_pooler_dsn_is_refused_before_anything_is_dumped[postgresql://u:p@db.ref.supabase.co:6543/postgres]
+tests/test_record_backup.py::test_the_pooler_refusal_is_a_configuration_fault_not_a_retryable_failure
+tests/test_record_backup.py::test_a_missing_psycopg2_is_a_configuration_fault
+tests/test_record_backup.py::test_a_failed_dump_raises_and_publishes_nothing
+tests/test_record_backup.py::test_an_empty_dump_is_refused_rather_than_published
+tests/test_record_backup.py::test_a_missing_backup_key_is_a_configuration_fault_not_a_crash
+tests/test_record_backup.py::test_a_dump_that_writes_no_file_is_refused
+tests/test_record_backup.py::test_a_failed_cleanup_of_the_plaintext_dump_is_LOGGED_and_does_not_fail_the_backup
+tests/test_record_backup.py::test_a_short_write_cannot_truncate_the_plaintext_dump
+tests/test_record_backup.py::test_restore_refuses_a_tampered_artifact_before_pg_restore_runs
+tests/test_record_backup.py::test_restore_refuses_an_artifact_encrypted_under_a_different_key
+tests/test_record_backup.py::test_restore_refuses_an_artifact_whose_table_set_is_not_the_record
+tests/test_record_backup.py::test_the_manifest_pins_every_record_table_column_set
+tests/test_record_backup.py::test_restore_refuses_an_artifact_written_against_a_different_schema
+tests/test_record_backup.py::test_a_target_without_the_record_schema_is_a_named_refusal
+tests/test_record_backup.py::test_restore_into_a_populated_record_is_refused
+tests/test_record_backup.py::test_a_failed_pg_restore_is_reported_as_a_failure_not_a_verdict
+tests/test_record_backup.py::test_a_row_count_mismatch_names_the_table
+tests/test_record_backup.py::test_the_comparison_is_per_table_never_a_total
+tests/test_record_backup.py::test_the_drill_restores_the_artifact_and_reports_a_measured_row_count
+tests/test_record_backup.py::test_the_drill_refuses_a_scratch_target_that_is_the_record_itself
+tests/test_record_backup.py::test_the_drill_refuses_an_EQUIVALENT_scratch_spelling_and_never_resets[postgres://record_user:s3cr3t-pw@db.projectref.supabase.co:5432/postgres]
+tests/test_record_backup.py::test_the_drill_refuses_an_EQUIVALENT_scratch_spelling_and_never_resets[postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co/postgres]
+tests/test_record_backup.py::test_the_drill_refuses_an_EQUIVALENT_scratch_spelling_and_never_resets[postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432/postgres?sslmode=require]
+tests/test_record_backup.py::test_the_drill_refuses_an_EQUIVALENT_scratch_spelling_and_never_resets[postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432/postgres/]
+tests/test_record_backup.py::test_the_drill_refuses_a_scratch_target_reached_by_another_NAME
+tests/test_record_backup.py::test_the_drill_refuses_an_empty_record_because_the_pass_would_be_vacuous
+tests/test_record_backup.py::test_the_drill_tolerates_rows_written_after_the_dump_and_names_the_window
+tests/test_record_backup.py::test_the_drill_does_not_red_when_a_row_lands_between_the_two_source_reads
+tests/test_record_backup.py::test_an_inflated_manifest_claim_is_neither_a_REFUSAL_nor_a_bound
+tests/test_record_backup.py::test_a_NET_DELETION_during_the_dump_is_not_an_impossible_artifact
+tests/test_record_backup.py::test_the_drill_does_not_red_when_rows_land_before_the_CUT_and_age_out_by_the_ceiling
+tests/test_record_backup.py::test_an_artifact_with_no_row_counts_claim_uses_the_SAME_ceiling
+tests/test_record_backup.py::test_a_pooler_SCRATCH_dsn_is_a_configuration_fault_and_mints_nothing
+tests/test_record_backup.py::test_a_lost_table_is_STILL_red_on_a_record_that_moved
+tests/test_record_backup.py::test_a_restore_carrying_rows_the_source_never_had_is_red
+tests/test_record_backup.py::test_a_scheduled_drill_is_repeatable_only_with_reset_scratch
+tests/test_record_backup.py::test_the_scratch_reset_truncates_the_record_tables_and_nothing_else
+tests/test_record_backup.py::test_a_REFUSED_drill_does_not_truncate_the_scratch_evidence
+tests/test_record_backup.py::test_an_artifact_encrypted_under_a_retained_previous_key_still_restores
+tests/test_record_backup.py::test_an_artifact_under_a_key_this_box_no_longer_holds_is_a_REFUSAL
+tests/test_record_backup.py::test_the_drill_reds_when_the_restored_record_is_short
+tests/test_record_backup.py::test_the_reset_REFUSES_the_record_it_is_supposed_to_protect
+tests/test_record_backup.py::test_the_reset_REFUSES_a_Dsn_that_names_no_database
+tests/test_record_backup.py::test_the_reset_refuses_the_shapes_libpq_RESOLVES_somewhere_else
+tests/test_record_backup.py::test_the_reset_refuses_WILDCARD_addresses_and_the_other_loopback_family
+tests/test_record_backup.py::test_a_failed_dump_delete_does_NOT_orphan_its_manifest
+tests/test_record_backup.py::test_the_documented_retention_depth_is_pinned
+tests/test_record_backup.py::test_a_BLANK_scratch_dsn_is_a_usage_error_not_backup_only
+tests/test_record_backup.py::test_a_failed_upload_is_a_documented_failure_class_not_a_traceback
+tests/test_record_backup.py::test_the_prune_keeps_the_documented_depth_by_default
+tests/test_record_backup.py::test_addresses_normalise_an_ipv4_mapped_ipv6_spelling
+tests/test_record_backup.py::test_the_guard_REFUSES_ambient_libpq_coordinates
+tests/test_record_backup.py::test_prune_keeps_the_newest_and_refuses_to_keep_nothing
+tests/test_record_backup.py::test_prune_never_deletes_an_object_whose_manifest_it_cannot_read
+tests/test_record_backup.py::test_prune_deletes_by_the_KEY_the_manifest_was_read_at_not_its_own_id
+tests/test_record_backup.py::test_prune_does_not_evict_an_artifact_whose_age_it_cannot_read
+tests/test_record_backup.py::test_list_record_backups_skips_unreadable_manifests
+tests/test_record_backup.py::test_the_verb_exits_2_when_the_record_is_not_armed
+tests/test_record_backup.py::test_the_verb_exits_2_when_the_bucket_is_unconfigured
+tests/test_record_backup.py::test_the_verb_exits_2_on_a_pooler_dsn_and_dumps_nothing
+tests/test_record_backup.py::test_the_verb_exits_2_on_a_pooler_SCRATCH_dsn_and_mints_nothing
+tests/test_record_backup.py::test_the_verb_exits_2_when_the_backup_key_is_unconfigured
+tests/test_record_backup.py::test_the_verb_exits_2_when_psycopg2_is_absent
+tests/test_record_backup.py::test_the_verb_refuses_keep_0_as_exit_2_before_backing_anything_up
+tests/test_record_backup.py::test_a_prune_failure_does_not_report_a_published_backup_as_failed
+tests/test_record_backup.py::test_the_verb_exits_2_on_an_empty_record_and_prints_no_mismatch_verdict
+tests/test_record_backup.py::test_the_verb_refuses_reset_scratch_without_a_scratch_dsn
+tests/test_record_backup.py::test_the_verb_drill_is_repeatable_with_reset_scratch
+tests/test_record_backup.py::test_a_drill_exit_1_does_not_claim_the_record_is_unbacked
+tests/test_record_backup.py::test_a_drill_exit_2_after_the_upload_does_not_claim_nothing_was_backed_up
+tests/test_record_backup.py::test_a_permanent_fault_BEFORE_the_upload_still_says_nothing_was_backed_up
+tests/test_record_backup.py::test_a_backup_mode_exit_1_still_says_the_record_is_not_backed_up
+tests/test_record_backup.py::test_the_documented_exit_1_contract_is_CLASS_aware_in_the_runbook_and_the_verb
+tests/test_record_backup.py::test_the_ceiling_claims_only_what_the_three_source_reads_CAN_see
+tests/test_record_backup.py::test_the_pre_restore_guarantee_names_the_ARTIFACT_and_admits_the_target_residual
+tests/test_record_backup.py::test_a_drill_mode_dump_failure_does_not_claim_the_record_is_backed_up
+tests/test_record_backup.py::test_the_scratch_dsn_can_come_from_the_environment
+tests/test_record_backup.py::test_the_verb_backup_mode_does_not_claim_the_artifact_restores
+tests/test_record_backup.py::test_the_verb_exits_3_when_the_drill_disagrees_with_its_source
+tests/test_record_backup.py::test_the_verb_passes_keep_to_the_prune
+tests/test_record_backup.py::test_the_restore_argv_is_data_only_and_single_transaction
+tests/test_record_backup.py::test_the_dumps_table_set_is_the_schema_s_table_set
+tests/test_record_backup.py::test_a_dsn_without_a_database_is_refused_and_nothing_is_dumped
+tests/test_record_backup.py::test_a_runner_with_no_exit_status_is_not_a_successful_backup
+tests/test_record_backup.py::test_a_missing_client_binary_is_UNAVAILABLE_not_a_failed_backup
+tests/test_record_backup.py::test_a_driver_failure_of_the_COUNT_leg_is_a_documented_class_not_a_traceback
+tests/test_record_backup.py::test_a_driver_failure_of_the_RESET_leg_is_a_documented_class_not_a_traceback
+tests/test_record_backup.py::test_a_PERMANENT_driver_fault_is_exit_2_so_a_scheduler_stops_retrying
+tests/test_record_backup.py::test_the_verb_exits_the_CLASS_code_when_the_ROLE_leg_cannot_connect[None-1]
+tests/test_record_backup.py::test_the_verb_exits_the_CLASS_code_when_the_ROLE_leg_cannot_connect[28P01-2]
+tests/test_record_backup.py::test_the_verb_exits_the_CLASS_code_when_the_COUNT_leg_cannot_connect[None-1]
+tests/test_record_backup.py::test_the_verb_exits_the_CLASS_code_when_the_COUNT_leg_cannot_connect[28P01-2]
+tests/test_record_backup.py::test_the_dump_asks_pg_dump_not_to_wait_forever_for_a_table_lock
+tests/test_record_backup.py::test_a_blocked_dump_is_BOUNDED_and_exits_into_the_retry_class
+tests/test_record_backup.py::test_a_blocked_restore_is_BOUNDED_and_reports_the_artifact_as_durable
+tests/test_record_backup.py::test_the_scratch_reset_bounds_its_TRUNCATE_lock_wait
+tests/test_record_backup.py::test_a_scratch_reset_blocked_past_the_bound_is_a_REFUSAL_not_a_traceback
+tests/test_record_backup.py::test_a_scratch_side_count_failure_does_not_blame_the_record
+tests/test_record_backup.py::test_require_bypassing_role_names_the_role_it_accepted
+tests/test_record_backup.py::test_the_drill_refuses_a_non_bypassing_role_and_NAMES_it_before_any_count
+tests/test_record_backup.py::test_the_backup_refuses_a_non_bypassing_role_before_dumping
+tests/test_record_backup.py::test_the_verb_exits_2_on_a_non_bypassing_role_and_names_the_variable
+tests/test_record_backup.py::test_the_backup_dsn_env_surface_wins_over_the_record_dsn
+tests/test_record_backup.py::test_a_blank_backup_dsn_env_is_refused_not_fallen_back_to_the_app_role
+tests/test_record_backup.py::test_the_role_gate_reads_a_mapping_shaped_row_and_a_NamedTuple_one
+tests/test_record_backup.py::test_a_role_whose_posture_cannot_be_READ_is_refused_not_assumed
+tests/test_record_backup.py::test_the_posture_statement_carries_the_SAME_predicates_as_the_scope
+tests/test_record_backup.py::test_a_malformed_backup_dsn_names_the_variable_it_was_read_from
+tests/test_record_backup.py::test_a_malformed_flag_dsn_is_attributed_to_the_FLAG
+tests/test_window_quality_m2.py::test_resident_ids_keeps_the_hot_suffix_of_an_eviction_order
+tests/test_window_quality_m2.py::test_resident_ids_never_rounds_a_positive_coverage_down_to_an_empty_graph
+tests/test_window_quality_m2.py::test_resident_ids_rejects_an_out_of_range_coverage
+tests/test_window_quality_m2.py::test_eviction_order_tail_is_total_and_coldest_first
+tests/test_window_quality_m2.py::test_eviction_order_random_is_seeded_and_policy_invalid_is_loud
+tests/test_window_quality_m2.py::test_the_query_sample_and_the_random_eviction_order_are_independent
+tests/test_window_quality_m2.py::test_classify_rows_states_every_class_once
+tests/test_window_quality_m2.py::test_classify_rows_found_deep_is_the_whole_read_not_a_slice
+tests/test_window_quality_m2.py::test_summarise_scopes_the_demoted_rates_to_the_demoted_subset
+tests/test_window_quality_m2.py::test_summarise_refuses_an_empty_query_set
+tests/test_window_quality_m2.py::test_query_span_rejects_structural_noise
+tests/test_window_quality_m2.py::test_query_span_picks_the_most_selective_window_when_postings_are_given
+tests/test_window_quality_m2.py::test_point_population_gives_every_query_exactly_one_canonical
+tests/test_window_quality_m2.py::test_point_population_drops_a_span_the_sanitiser_collapses
+tests/test_window_quality_m2.py::test_point_ids_carry_the_population_prefix
+tests/test_window_quality_m2.py::test_harvest_turn_texts_spreads_across_every_file
+tests/test_window_quality_m2.py::test_harvest_turn_texts_counts_what_it_could_not_parse
+tests/test_window_quality_m2.py::test_the_artifact_records_a_keyword_only_lexical_run
+tests/test_window_quality_m2.py::test_the_artifact_records_that_the_loss_carries_no_signal
+tests/test_window_quality_m2.py::test_the_silence_claims_are_bound_to_the_code_that_makes_them
+tests/test_window_quality_m2.py::test_no_arm_returns_a_demoted_node
+tests/test_window_quality_m2.py::test_every_arm_holds_really_holds_the_coverage_it_names
+tests/test_window_quality_m2.py::test_the_artifact_holds_both_populations_at_the_declared_sizes
+tests/test_window_quality_m2.py::test_the_artifact_binds_its_own_provenance
+tests/test_window_quality_m2.py::test_the_record_does_not_present_its_digest_as_provenance
+tests/test_window_quality_m2.py::test_the_point_build_pin_accepts_the_block_the_current_instrument_emits
+tests/test_window_quality_m2.py::test_the_artifact_records_the_point_population_drop_funnel
+tests/test_window_quality_m2.py::test_the_point_population_accounts_for_every_drop
+tests/test_window_quality_m2.py::test_the_object_window_is_exactly_lossy
+tests/test_window_quality_m2.py::test_the_object_identity_is_a_object_law_not_a_point_one
+tests/test_window_quality_m2.py::test_the_object_only_scope_is_stated_wherever_the_identity_is
+tests/test_window_quality_m2.py::test_s7_states_the_point_ceiling_it_quotes
+tests/test_window_quality_m2.py::test_the_tie_band_is_below_the_gap_the_verdict_rests_on
+tests/test_window_quality_m2.py::test_the_object_complete_recall_figures_match_the_record
+tests/test_window_quality_m2.py::test_the_half_coverage_row_matches_the_record
+tests/test_window_quality_m2.py::test_the_policy_choice_is_not_a_lever
+tests/test_window_quality_m2.py::test_a_demoted_claim_query_returns_another_claim_not_an_empty_answer
+tests/test_window_quality_m2.py::test_the_claim_population_ceiling_matches_the_record
+tests/test_window_quality_m2.py::test_every_result_table_cell_is_recomputed_from_the_artifact[object-| arm | resident | found@deep | recall@3 | recall@5-columns0]
+tests/test_window_quality_m2.py::test_every_result_table_cell_is_recomputed_from_the_artifact[point-| arm | resident | found@deep | recall@3 | recall@5 | recall@10 | recall@15-columns1]
+tests/test_window_quality_m2.py::test_no_doc_states_a_percentage_the_artifact_does_not_hold
+tests/test_window_quality_m2.py::test_the_stated_empty_range_is_the_artifact_range
+tests/test_window_quality_m2.py::test_s91_headline_series_is_pinned_per_position
+tests/test_window_quality_m2.py::test_s91_arrow_pairs_are_derived_per_metric
+tests/test_window_quality_m2.py::test_every_record_discloses_the_point_self_retrieval
+tests/test_window_quality_m2.py::test_no_record_counts_the_degenerate_complete_arm_as_an_observation
+tests/test_window_quality_m2.py::test_s91_records_that_the_s10_reopen_trigger_fired
+tests/test_window_quality_m2.py::test_the_tool_declares_the_invariants_it_actually_asserts
+tests/test_window_quality_m2.py::test_the_cleanup_note_says_the_graphs_are_populated
+tests/test_window_quality_m2.py::test_the_tool_refuses_without_a_live_graph
+tests/test_window_quality_m2.py::test_the_zero_scope_scan_recognises_every_spelling
+tests/test_window_quality_m2.py::test_the_policy_comparison_operands_are_bound_to_their_cells
+tests/test_window_quality_m2.py::test_the_record_quotes_the_current_wording_of_the_honesty_item
+tests/test_window_quality_m2.py::test_the_measured_findings_are_stated_and_cannot_be_inverted_green
+tests/test_window_quality_m2.py::test_every_decision_carrying_claim_is_bound_to_its_direction
+tests/test_window_quality_m2.py::test_the_claim_ledger_refuses_inversions_and_spares_correct_english
+tests/test_window_quality_m2.py::test_the_claim_ledger_matcher_is_pinned_on_synthetic_input
+tests/test_window_quality_m2.py::test_a_cue_must_govern_the_phrase_it_dismisses
+tests/test_window_quality_m2.py::test_the_inversion_scan_reads_every_anchor_occurrence
+tests/test_window_quality_m2.py::test_the_arming_decision_is_stated_and_cannot_be_inverted_green
+tests/test_window_quality_m2.py::test_every_quoted_figure_is_bound_to_its_own_arm
+tests/test_window_quality_m2.py::test_the_record_state_is_bound_to_whether_the_evictor_invalidates_the_snapshot
+tests/test_window_quality_m2.py::test_every_published_arrow_is_bound_to_the_cell_it_reports
+tests/test_window_quality_m2.py::test_the_claim_ceiling_pair_and_both_found_deep_series_are_bound
+tests/test_window_quality_m2.py::test_the_mirror_reads_the_exact_lever_flags_its_reference_leg_does
