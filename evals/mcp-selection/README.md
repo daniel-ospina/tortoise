@@ -132,31 +132,30 @@ What the table does **not** cover, stated because each is a limit of the reading
   `tortoise_approve_merge_candidate`, a name that is neither live nor retired — the model
   completed our verb-only name into a plausible noun. Recorded, not counted as a cluster miss.
 
-### The one finding that survived every cut
+### The one finding that survived every cut — and the per-cluster row sharpens it
 
-`tortoise_choices` — the 28th tool, #15540 — takes `write_question` intents. It appeared in
-every graded cut this eval has produced, including the concatenated one. Read it per cluster
-(the runner renders that row); do not read it off the deduped miss list, which cannot
-attribute a miss to a run.
+*A fourth graded run at the head these numbers ship from: easy 24/24 in all four
+conditions, confusable 35 / 36 / 33 / 36 (long, long+dist, short, short+dist). The
+aggregate reading is unchanged — not resolvable.*
 
-## The short variant is a projection, not the final wording
+The **per-cluster** row is where the signal is, and it is not an aggregate effect:
 
-`run.py`'s `shorten()` keeps the lead paragraph (what the tool is, its dispatch
-values, its sibling pointer) and drops the `⛔` how-to block and the declared response
-shape. It is deliberately blunt so that doors carrying no manual are unchanged; the
-whole 946-token saving comes from a handful of doors, 832 of it from
-`tortoise_search_knowledge` alone. **Lane E1 owns the authored short descriptions** —
-`--short-file` takes its output as `{tool: description}` and replaces the projection,
-so this experiment re-runs unchanged when E1 lands.
+| condition | write | find | relate | source |
+|---|---|---|---|---|
+| long | 9/12 | 10/10 | 10/10 | 6/6 |
+| long + distractors | 11/12 | 9/10 | 10/10 | 6/6 |
+| short | 8/12 | 9/10 | 10/10 | 6/6 |
+| short + distractors | 11/12 | 9/10 | 10/10 | 6/6 |
 
-## Adding a case
+**Six of the seven distinct misses are in the WRITE cluster, and `relate` and `source`
+never lose a wording.** `relate` is 10/10 and `source` is 6/6 in every condition; `find`
+drops the same single wording in three of four conditions (`what sources are in the graph`
+→ `graph_overview` — the three-doors-for-one-question case this table predicts); `write`
+loses 1–4 of 12 every time. Within `write`, **`tortoise_choices` takes 5 of the 7 distinct
+misses** — `write_question` on three wordings and `create_entity` on two — and the sixth is
+`write_question` → `graph_overview`. So the defect this eval found is not "the surface"
+and not even "counting": it is **one door, in one cluster, absorbing two neighbours.**
 
-Add an item to `EASY` or `CONFUSABLE` with **at least two wordings** — the first in
-plain terms, the second in the user's vocabulary rather than the tool's. One wording
-measures string matching. Where two answers are defensible, set `arguable: true` and
-state both: an arguable item is excluded from the counts rather than resolved in the
-eval author's favour. Every `why` names the sibling the item is designed to confuse
-with, so a mislabel is visible instead of authoritative.
+`tortoise_choices` is the 28th tool (#15540). Read the cluster row, not the deduped miss
+list — the list cannot attribute a miss to a run.
 
-⛔ This eval does **not** change the surface, add a tool, or add a resource. Its
-output is a defect list for descriptions — which is the AX artifact `#9675` asks for.
