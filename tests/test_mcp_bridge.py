@@ -1859,6 +1859,22 @@ def test_a_CONNECT_timeout_does_not_claim_a_request_that_never_left():
         detail = messages[0]["error"]["message"]
         assert "TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT" in detail, (
             f"the timeout names no knob to raise ({type(failure).__name__}): {detail}")
+        # ⛔ The bound that FIRED is the phase cap, not the leg's budget, and the knob
+        # cannot move it: an undelivered request must say which phase gave up. Naming
+        # `budget` here ("could not be delivered within 3580s" for a failure at 10 s)
+        # is #15535's own defect — a diagnosis that cannot resolve the failure — in
+        # the one arm this module advertises as the actionable one.
+        expected_phase = {httpx.ConnectTimeout: "connect",
+                          httpx.PoolTimeout: "pool",
+                          httpx.WriteTimeout: "write"}[type(failure)]
+        from tortoise.mcp_bridge import _MAX_PHASE_TIMEOUT_S
+
+        assert expected_phase in detail, (
+            f"an undelivered {type(failure).__name__} does not name the phase that "
+            f"fired: {detail}")
+        assert f"{_MAX_PHASE_TIMEOUT_S:g}s" in detail, (
+            f"the message does not name the {_MAX_PHASE_TIMEOUT_S:g}s phase cap that "
+            f"actually bound the request: {detail}")
         assert "may still be working" not in detail, (
             f"a {type(failure).__name__} — a request that was never fully written — "
             f"is reported as possibly executed, so a client cannot tell a safe "
