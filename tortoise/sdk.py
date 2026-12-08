@@ -24133,8 +24133,72 @@ class TortoiseSDK:
                 return {**_res, **_echo}
             return _res
 
+        # ── #15195: the decision SELECTION ──────────────────────────
+        # `selectedIn` is the selection counterpart of the `consideredIn` menu.
+        # Three things happen here that the generic edge write must not skip:
+        # the MENU edge is self-healed (a selected option was necessarily
+        # weighed), the decision is CONCLUDED (an unset `endedAt` is stamped, and
+        # the reply says so), and a call on a decision that was called off or
+        # replaced is refused. See `decide_wiring.participation_roles` for the
+        # derivation these three facts feed.
+        _selection_echo: dict = {}
+        if rel == "selectedIn":
+            _proj_sel = self._get_proj()
+            _found = _proj_sel.g.ro_query(
+                "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+                "RETURN d.eventKind, d.status, d.endedAt LIMIT 1",
+                params={"did": to_id},
+            ).result_set
+            if not _found:
+                raise ValueError(
+                    f"Refused: `selectedIn` points at an :Event, and {to_id!r} "
+                    "is not one. WHAT TO DO: link the selection to the decision "
+                    "Event (`eventKind: decision`) that chose it.")
+            _sel_kind, _sel_status, _sel_ended = _found[0]
+            if (_sel_kind or "") != "decision":
+                raise ValueError(
+                    f"Refused: {to_id!r} is an :Event of kind {_sel_kind!r}, and "
+                    "only a decision records a selection. WHAT TO DO: link to "
+                    "the `eventKind: decision` event, or record this as a plain "
+                    "`consideredIn` menu edge if it was only weighed.")
+            if _sel_status in ("deprecated", "superseded"):
+                raise ValueError(
+                    f"Refused: the decision {to_id!r} is {_sel_status!r} — it "
+                    "was called off or replaced, so it cannot select anything. "
+                    "WHAT TO DO: reopen it (a `live` decision with no `endedAt`), "
+                    "then record the selection.")
+            if not _sel_ended:
+                # A selection IS the act of concluding (ADR practice: the
+                # decision date is the moment it is recorded). The stamp is
+                # ECHOED — AX rule 1: supplying a meaning is never silent — and
+                # an explicit `endedAt` passed by the caller wins over it.
+                from datetime import UTC, datetime
+
+                _stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.update_knowledge(to_id, endedAt=_stamp, status="live")
+                _selection_echo["concluded"] = {
+                    "endedAt": _stamp,
+                    "basis": ("a selection concludes the decision; the decision "
+                              "date is the moment it was recorded"),
+                }
+            # MENU SELF-HEAL: selecting X entails weighing X, so a missing menu
+            # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
+            _in_menu = _proj_sel.g.ro_query(
+                "MATCH (s)-[:consideredIn]->(d:Event) "
+                "WHERE (s.id = $sid OR s.name = $sid) "
+                "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
+                params={"sid": from_id, "did": to_id},
+            ).result_set
+            if not _in_menu:
+                self._create_edge("consideredIn", from_id, to_id)
+                _selection_echo["added_to_menu"] = {
+                    "relation": "consideredIn",
+                    "basis": "a selected option was necessarily weighed",
+                }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        if _selection_echo and isinstance(_res, dict):
+            _res = {**_res, **_selection_echo}
         if _inferred and isinstance(_res, dict):
             # A verb the caller did not state was supplied from the declarations,
             # so it is ECHOED (AX Rule 1: supplying a meaning is never silent).
@@ -35182,9 +35246,10 @@ class TortoiseSDK:
                     continue
             if not _faults and names_a_decision(
                     _merged.get("eventKind") or _merged.get("event_kind")):
+                # #15195: the selection is `selectedIn` edges; this validator
+                # judges the lifecycle fields only.
                 _fault = decision_state_violation(
                     _merged.get("endedAt", _merged.get("ended_at")),
-                    _merged.get("outcome"),
                     _stored_word,
                 )
                 if _fault is not None:
@@ -57696,11 +57761,17 @@ class TortoiseSDK:
             # worth more than a merged query — this door and the two state-op
             # doors must judge the same fields, and it was this door's own copy
             # that omitted `status` and FALSELY refused a word-less delta below.
-            from .decision_lifecycle import stored_event_lifecycle
+            from .decision_lifecycle import (
+                selected_count as _selected_count,
+            )
+            from .decision_lifecycle import (
+                stored_event_lifecycle,
+            )
             _stored = stored_event_lifecycle(proj.g, id_val)
             if _stored is not None:
                 refuse_event_lifecycle_state(
-                    props, door="update_entity", stored=_stored)
+                    props, door="update_entity", stored=_stored,
+                    selected_count=_selected_count(proj.g, id_val))
             # (`stored` carries the WORD too: a delta declaring only
             # `outcome`/`endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four

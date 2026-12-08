@@ -442,10 +442,11 @@ def status_refusal_reason(value: object, *, kind: str = "") -> str | None:
 #: kind is the same intent.
 DECISION_EVENT_KIND: str = "decision"
 
-#: The literal ``outcome`` value meaning *concluded without choosing anything*.
-#: A VALUE, not an absence (note §1) — and it is what makes a ``none`` outcome
-#: distinguishable from a decision that has not concluded yet.
-DECISION_OUTCOME_NONE: str = "none"
+#: A decision that concludes WITHOUT choosing carries **no selection edges** —
+#: there is no sentinel value for it (#15195). Kept as a named ``None`` so a
+#: caller migrating from the removed ``outcome`` field has one obvious place to
+#: read why the literal went away.
+DECISION_OUTCOME_NONE: None = None
 
 #: The ``draft`` word, named here so the table reads as the design note does
 #: rather than through a positional index into the vocabulary tuple.
@@ -470,135 +471,102 @@ def names_a_decision(event_kind: object) -> bool:
     return token.rsplit(":", 1)[-1] == DECISION_EVENT_KIND
 
 
-def _outcome_present(outcome: object) -> bool:
-    """Is an outcome RECORDED? Absence is ``None``/missing, never ``""``.
-
-    ``""`` is refused by :func:`decision_state_violation` (the empty-value arm),
-    so "present or absent" never has to be decided for it here.
-    """
-    return outcome is not None
-
-
-def ended_fields_state(ended_at: object, outcome: object) -> str:
-    """The FIELD-ONLY state name — the note's reads, without the word.
+def ended_fields_state(ended_at: object) -> str:
+    """The FIELD-ONLY state name — the model's reads, without the word.
 
     * ``planned-or-open`` — ``endedAt`` absent;
-    * ``concluded`` — ``endedAt`` set AND an outcome recorded;
-    * ``ended-without-outcome`` — ``endedAt`` set with no outcome (called off,
-      or replaced before it concluded).
+    * ``ended`` — ``endedAt`` set (concluded, called off or replaced).
 
-    ⛔ These are the reads the model defines (note §1), and they exist so no
+    ⛔ Whether it CONCLUDED is not answerable from fields alone: a decision's
+    selection is its ``selectedIn`` edges (#15195), so "we decided something" is
+    :func:`is_decision_concluded` asked with a selection count. These exist so no
     reader has to test the WORD to know whether a decision finished — the word
     cannot tell a concluded decision from an open one (both are ``live``).
     """
-    if ended_at in (None, ""):
-        return "planned-or-open"
-    return "concluded" if _outcome_present(outcome) else "ended-without-outcome"
+    return "ended" if is_decision_finished(ended_at) else "planned-or-open"
 
 
 def is_decision_finished(ended_at: object) -> bool:
-    """Finished = ``endedAt`` is SET. The model's own definition (note §1).
+    """Finished = ``endedAt`` is SET. The model's own definition.
 
     Not the word: a ``live`` decision may be open OR concluded.
     """
     return ended_at not in (None, "")
 
 
-def is_decision_concluded(ended_at: object, outcome: object) -> bool:
-    """Concluded = finished AND an outcome recorded. "We decided something"."""
-    return is_decision_finished(ended_at) and _outcome_present(outcome)
+def is_decision_concluded(ended_at: object, selected_count: int = 0) -> bool:
+    """Concluded = finished AND it SELECTED something. "We decided something".
+
+    ``selected_count`` is the number of ``selectedIn`` edges the decision
+    carries (#15195). Zero is a real state — *concluded without choosing* —
+    which is why it is a count here and no longer a stored sentinel.
+    """
+    return is_decision_finished(ended_at) and bool(selected_count)
 
 
-def decision_state_violation(ended_at: object, outcome: object,
-                             word: object) -> str | None:
+def decision_state_violation(ended_at: object, word: object) -> str | None:
     """The table as a PREDICATE: ``None`` when legal, else the fault sentence.
 
     Pure and read-only, so the same rule answers a write door, a validator and
     a test — there is no second spelling of the table anywhere.
 
-    ## The six legal rows, plus one undecided shape
+    ## The table: the WORD decides which end states are legal
 
-    ``(word, endedAt, outcome)``:
+    ``(word, endedAt)``:
 
-      ``draft``       absent  absent   planned, not opened
-      ``live``        absent  absent   open
-      ``live``        set     present  concluded
-      ``superseded``  set     present  concluded, then replaced
-      ``deprecated``  set     absent   called off
-      ``superseded``  set     absent   replaced before concluding
+      ``draft``       absent   planned, not opened
+      ``live``        absent   open
+      ``live``        set      concluded
+      ``superseded``  set      replaced (before or after concluding)
+      ``deprecated``  set      called off
+
+    ⛔ **WHAT the selection was is not a property of this record.** A concluded
+    decision's selection is its ``selectedIn`` edges (#15195) — zero or more, so
+    a decision that chose several, and one that chose nothing, are both
+    expressible without a sentinel. This gate cannot see edges and does not try:
+    it judges the record's own lifecycle fields, and the ``selectedIn`` write
+    door owns what a selection may be.
 
     ⛔ **An UNDECLARED word is legal only when NOTHING is declared.** A legacy
-    decision Event carrying no ``status``, no ``endedAt`` and no outcome asserts
-    no lifecycle state and is accepted — the reversal GRANTS a lifecycle, it does
-    not impose one on records written before it. The moment either FIELD is
-    declared the word must be declared too and must match its row; otherwise a
-    record could be concluded with no word, and every reader that keys on the
-    word (the supersession readers above all) would serve it as current.
-    ``(None, absent, absent)`` is that one accepted shape.
+    decision Event carrying no ``status`` and no ``endedAt`` asserts no lifecycle
+    state and is accepted — the reversal GRANTS a lifecycle, it does not impose
+    one on records written before it. The moment ``endedAt`` is declared the word
+    must be declared too and must match its row. ``(None, absent)`` is that one
+    accepted shape.
 
-    A word OUTSIDE the four is not this function's to diagnose —
-    :func:`read_caller_status` owns that refusal, with the per-word repair — but
-    it is refused here too rather than silently accepted, so the table cannot be
-    defeated by a door that skipped the vocabulary read.
+    A word OUTSIDE the four is refused here too rather than silently accepted, so
+    the table cannot be defeated by a door that skipped the vocabulary read.
     """
     has_end = is_decision_finished(ended_at)
-    has_out = _outcome_present(outcome)
-    if isinstance(outcome, str) and outcome == "":
-        return (
-            "`outcome` is present but EMPTY, which is neither an option id nor "
-            f"the literal `{DECISION_OUTCOME_NONE}` — an empty value reads as "
-            "absent to one reader and as a value to another")
     if word is None:
-        if not has_end and not has_out:
+        if not has_end:
             return None
         return (
-            "the record declares `endedAt`/`outcome` but no lifecycle word, so "
-            "nothing says whether it concluded, was called off or was replaced "
-            "— declare the word its row names")
+            "the record declares `endedAt` but no lifecycle word, so nothing "
+            "says whether it concluded, was called off or was replaced — "
+            "declare the word its row names")
     if not isinstance(word, str) or word not in LIFECYCLE_STATUS_SET:
         return (
             f"`{_render(word)}` is not one of the four lifecycle words "
             f"({', '.join('`' + w + '`' for w in LIFECYCLE_STATUS_VALUES)})")
-    # ── the table, row by row ─────────────────────────────────────────────
     if word == DRAFT_STATUS_WORD:
-        if has_end or has_out:
+        if has_end:
             return (
                 "`draft` means planned and NOT OPENED, so it cannot carry an "
-                "`endedAt` or an `outcome` — a decision that ran is `live`")
+                "`endedAt` — a decision that ran is `live`")
         return None
     if word == "live":
-        if has_end and not has_out:
-            return (
-                "a FINISHED `live` decision must record an outcome — the "
-                "selected option's id, or the literal "
-                f"`{DECISION_OUTCOME_NONE}` if nothing was chosen. A decision "
-                "that ended without an outcome is `deprecated` (called off) or "
-                "`superseded` (replaced)")
-        if not has_end and has_out:
-            return (
-                "an outcome is recorded but `endedAt` is absent, so the record "
-                "claims to have concluded without saying when — set `endedAt`")
-        return None
-    # From here the word is one of the two ENDINGS.
+        return None      # open (no `endedAt`) or concluded (set) — both legal
     if not has_end:
         return (
             f"`{word}` is a FINAL word, so `endedAt` must be set — an ending "
             "without an end time reads as a live record with a dead word")
-    if word == "deprecated":
-        if has_out:
-            return (
-                "a `deprecated` decision is one that was called off, so it "
-                "NEVER carries an outcome — drop the outcome, or record the "
-                "decision as concluded (`live`) instead")
-        return None
-    # `superseded` — legal both ways: concluded-then-replaced (outcome present)
-    # and replaced-before-concluding (outcome absent). Both rows set `endedAt`.
     return None
 
 
-def read_decision_state(*, ended_at: object, outcome: object, word: object,
+def read_decision_state(*, ended_at: object, word: object,
                         door: str) -> None:
-    """Refuse an illegal ``(endedAt, outcome, word)`` triple — the write door.
+    """Refuse an illegal ``(endedAt, word)`` pair — the write door.
 
     Three parts, in this order (AX rule 2): that it refused, exactly what
     failed, and exactly what to do. The REPAIR is the table itself, because
@@ -609,24 +577,26 @@ def read_decision_state(*, ended_at: object, outcome: object, word: object,
     :func:`read_caller_status`), so a declared synonym is judged as the word it
     becomes — ``archived`` is ``deprecated`` and is held to that row.
 
+    ⛔ A concluded decision's SELECTION is its ``selectedIn`` edges, not a field:
+    this door judges the lifecycle only, so "concluded with nothing chosen"
+    needs no sentinel and "concluded with three chosen" is not a special case.
+
     ``door`` names the surface, per ``docs/ax/ax-principles.md`` (#10183).
     """
-    fault = decision_state_violation(ended_at, outcome, word)
+    fault = decision_state_violation(ended_at, word)
     if fault is None:
         return
     STATUS_WRITE_OUTCOMES["refused"] += 1
     message = (
         f"decision state refused at `{door}`: {fault}. The legal states are "
-        "exactly these five, decided by ALL THREE of `status`, `endedAt` and "
-        "`outcome`: (1) planned, not opened = no `endedAt`, no `outcome`, "
-        f"`status='{DRAFT_STATUS_WORD}'`; (2) open = no `endedAt`, no "
-        "`outcome`, `status='live'`; (3) concluded = `endedAt` set, an outcome "
-        f"(an option id or the literal `'{DECISION_OUTCOME_NONE}'`), "
-        "`status='live'`; (4) called off = `endedAt` set, NO outcome, "
-        "`status='deprecated'`; (5) replaced = `endedAt` set, `status="
-        "'superseded'` (with an outcome if it had concluded). Any other "
-        "combination has no row, so it is refused rather than classified. "
-        "(#15147 S3; docs/plans/2026-12-03-decision-process-and-options.md §1.)"
+        "exactly these four, decided by `status` and `endedAt`: (1) planned, "
+        f"not opened = no `endedAt`, `status='{DRAFT_STATUS_WORD}'`; (2) open = "
+        "no `endedAt`, `status='live'`; (3) concluded = `endedAt` set, "
+        "`status='live'`, and its selection is its `selectedIn` edges, zero or "
+        "more; (4) ended = `endedAt` set with `status='deprecated'` (called off) "
+        "or `status='superseded'` (replaced). Any other combination has no row, "
+        "so it is refused rather than classified. "
+        "(#15147 S3; #15195 replaced the `outcome` field with `selectedIn`.)"
     )
     _logger.warning("decision state refused at the write door: %s", message)
     raise ValueError(message)
