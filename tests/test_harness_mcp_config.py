@@ -2258,10 +2258,9 @@ _KEYLESS_BRANCH = "wizardKeyless ? ("
 _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
                    "Give it its first job")
 
-# Any harness ARM OPENER in the connect chain — the condition AND the `? (`, so a
-# card branching on its own leaf inside its body (`{leaf === 'x' && …}`) is not
-# mistaken for a sibling arm (code-review nit: `"leaf === '"` alone matched those,
-# which would false-red the first legitimate in-card conditional).
+# Any harness ARM OPENER in the connect chain — the condition AND the `? (`; see
+# `_arm_openers` for why the `? (` matters and why the position alternatives are
+# spelled `(?:\{|[)}]\s*:)`.
 # `_chatgpt_block` requires exactly ONE of these between the card's own selector and
 # the end of each block: a unique title
 # proves where a block STARTS, never that it belongs to this arm, so a sibling arm
@@ -2275,9 +2274,24 @@ _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
 # multi-select): the single `wizardConnectHarness` is the PAGE's choice, and each
 # selected leaf renders its own card from `renderHarnessGroup(leaf)`.
 _ARM_SELECTOR = re.compile(
-    r"(?:\{|\}\s*:|\}\s*\)|\}\s*:\s*|^\s*\)\s*:"      # the opener position
-    r"|\}\s*:\s*)leaf === '[A-Za-z]+' \? \(",                # …then the arm shape
-    re.MULTILINE)
+    r"(?:\{|[)}]\s*:)\s*leaf === '[A-Za-z][A-Za-z-]*' \? \(", re.MULTILINE)
+
+
+def _arm_openers(text: str) -> int:
+    """How many harness ARM OPENERS `text` holds.
+
+    An opener is the condition AND its `? (` — the first arm's `{leaf === 'x' ? (`
+    or a continuation's `) : leaf === 'x' ? (` / `} : leaf === 'x' ? (`. Requiring the
+    `? (` is what keeps a card's own internal branch (`{leaf === 'x' && …}`, and a
+    nested `{leaf === 'x' ? … : null}`) from reading as a sibling arm.
+
+    ⛔ The FIRST version of this was the bare `leaf === '`, which matched those
+    internal branches; the SECOND required a `}`/`)` immediately before `:`, which
+    missed the codebase's real spelling `) : leaf` — one space, so only one of the
+    two real arms matched and a hyphenated id (`claude-web`) matched none. This
+    third form is the verified one (code-review, seventh round).
+    """
+    return len(list(_ARM_SELECTOR.finditer(text)))
 
 # An arm-boundary CONTINUATION token, read BY POSITION and never by the shape of a
 # condition. Two shapes count:
@@ -2492,7 +2506,7 @@ def _chatgpt_block(main: str, index: int) -> str:
     # Exactly one harness selector — the card's own — may precede the end of this
     # block. Two means a SIBLING arm was inserted between the card's start and the
     # block's end, and the slice spans it.
-    arm_openers = len(list(_ARM_SELECTOR.finditer(main[arm_at:end_pos])))
+    arm_openers = _arm_openers(main[arm_at:end_pos])
     assert arm_openers == 1, (
         "another harness arm sits between the chatgpt card's start and the end of "
         f"block {index + 1} ({arm_openers} arm openers before that bound): this slice "
@@ -2750,7 +2764,7 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     last_at = main.index(_CHATGPT_BLOCKS[2])
     last_end = last_at + len(first_job)
     card = main[card_from:last_end]
-    assert not _ARM_SELECTOR.search(main[card_from:first_at]), (
+    assert _arm_openers(main[card_from:first_at]) == 0, (
         "another harness arm opener sits between the plan note and the chatgpt card's "
         "blocks — the note has moved into a sibling arm")
 

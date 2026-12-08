@@ -26,6 +26,10 @@ import { COPY_PROMPT_LABEL, DECIDE_PROMPT, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAP
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
 // removed with the consent gate (default-ON, ToS-covered).
 import { harnessConnectionEvidence } from './captureStatus.js'
+// #14907 wave 3: the harness page's BOUNDED poll contract — pure state, unit-tested on
+// a fake clock (wizardPoll.test.js), because "≤ N reads over time" cannot be pinned
+// as source text.
+import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 // #4915: the per-harness rows are their own module so the DOM lane
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
@@ -2462,6 +2466,14 @@ function claimIntentInFlight() {
   // #3428/#2937: the declared-before-use ordering #2621's TDZ fix required is
   // gone with connectedOnceRef — `effectivelyPaused` now reads the projection
   // only, so there is no ref to hoist.
+  // #14907 wave 3: a hung read is ABANDONED after this long, so it cannot hold the
+  // poll's in-flight slot (the step-4 poll uses the same bound). Declared here, above
+  // the effect, because the effect's DEP ARRAY is evaluated during render — a const
+  // declared below it would be in its TDZ (#2426/#3728).
+  const HARNESS_POLL_SETTLE_MS = 15000
+  // A stable selection key, so a new pick restarts the bounded window without the
+  // effect depending on the array identity.
+  const wizardHarnessesKey = wizardHarnesses.join(',')
   // #14907: the harness page's LIVE evidence. The value the page shows can arrive
   // WHILE the user is on this page (they just pasted the prompt into their agent),
   // and the reader is the PICKER itself: `harnessConnectionEvidence(onboarding, …)`
@@ -2485,36 +2497,42 @@ function claimIntentInFlight() {
   //     codex / codexDesktop can only be seen by a real capture receipt most users
   //     never produce — and it also silenced the picker's ticks for the whole visit
   //     in the page's INITIAL state, where nothing is picked yet.
-  // So the effect runs whenever the picker is on screen, with an in-flight guard, a
-  // growing backoff and a hard cap; after the cap the strip's own Re-check control
-  // is the manual path (it already exists, and it is the same read). A long stay is
-  // a bounded handful of requests, not ~720/hour.
-  const HARNESS_PAGE_POLL_MAX = 30
+  // So the effect runs whenever the picker is on screen, and its lifetime is BOUNDED
+  // by the contract in `wizardPoll.js`: at most `HARNESS_POLL.max` reads, a growing
+  // gap between them, one read in flight at a time, and a SETTLE BOUND so a `fetch`
+  // that never answers cannot freeze the guard (the step-4 poll learned the same
+  // lesson: "a rejection must clear the in-flight guard, not freeze the poll"). The
+  // schedule's behaviour — "≤ N reads, then silence, even when a read hangs" — is
+  // unit-tested on a fake clock in wizardPoll.test.js rather than asserted as source
+  // text, which is how the previous round's cap sat behind the in-flight guard with
+  // every pin green.
+  // A new PICK restarts the window (`wizardHarnessesKey` is a dep), so the strip a
+  // just-ticked harness mounts reads a projection at most one gap old instead of one
+  // up to the whole window old.
   React.useEffect(() => {
     if (!(welcomeMode && authed) || wizardStep !== 2 || isBuildFork || capNotice) return
+    const poller = makeBoundedPoller()
     let active = true
     let handle = null
-    let inflight = false
-    let ticks = 0
-    let nextAt = 0
-    let delay = 5000
+    let settleTimer = null
     const wizardHarnessPageTick = () => {
-      if (!active || document.hidden || inflight) return
-      if (ticks >= HARNESS_PAGE_POLL_MAX) { if (handle) clearInterval(handle); handle = null; return }
-      if (Date.now() < nextAt) return
-      inflight = true
-      ticks += 1
-      // The backoff grows on EVERY attempt (applied or not): the question is "has
-      // anything changed for us yet", and a failing read answered no as well.
-      delay = Math.min(Math.round(delay * 1.5), 30000)
-      nextAt = Date.now() + delay
-      Promise.resolve(refreshOnboarding()).catch(() => {}).finally(() => { inflight = false })
+      if (!active || document.hidden) return
+      if (poller.exhausted) { if (handle) { clearInterval(handle); handle = null } return }
+      if (!poller.tryStart(Date.now())) return
+      settleTimer = setTimeout(() => poller.settle(), HARNESS_POLL_SETTLE_MS)
+      Promise.resolve(refreshOnboarding())
+        .catch(() => {})
+        .finally(() => { if (settleTimer) { clearTimeout(settleTimer); settleTimer = null } poller.settle() })
     }
     wizardHarnessPageTick()
     handle = setInterval(wizardHarnessPageTick, 5000)
-    return () => { active = false; if (handle) clearInterval(handle) }
+    return () => {
+      active = false
+      if (handle) clearInterval(handle)
+      if (settleTimer) clearTimeout(settleTimer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardStep, welcomeMode, authed, isBuildFork, capNotice])
+  }, [wizardStep, welcomeMode, authed, isBuildFork, capNotice, wizardHarnessesKey])
 
   const [wizardStepAnnounce, setWizardStepAnnounce] = React.useState('')
 

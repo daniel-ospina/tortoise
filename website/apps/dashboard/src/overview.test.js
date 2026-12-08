@@ -444,11 +444,18 @@ test('#4646 (G): ONLY the step edge decides — no other served field can flip t
   }
 })
 
-test('#4646 (F): both effects that consume the derivation list it as a dependency', () => {
-  // Round 6, P2: the derivation and the render site are pinned, but the two
-  // effects that consume it were not — dropping `serverHarnessConnected` from
-  // either dep array ships a stale screen (the poll never stops; the step-3
+test('#4646 (F): the step announcement lists every label input it re-derives on', () => {
+  // Round 6, P2: the derivation and the render site are pinned, but the effect that
+  // consumes it was not — dropping `serverHarnessConnected` ships a stale screen (the
   // announcement keeps saying "no connection" under a heading that flipped).
+  //
+  // ⛔ The CONNECT poll is no longer in this pin (code-review P2, seventh round): it
+  // consumes no derivation input at all any more — it runs whenever the PICKER is
+  // mounted and is bounded inside its own effect. Its guard, interval, cleanup and
+  // the BEHAVIOUR of its bound are pinned by `wizardPoll.test.js` on a fake clock
+  // ("≤ N reads, then silence, even when a read hangs"); asserting its source text
+  // here certified the arrangement, not the property, which is how a cap behind an
+  // in-flight guard stayed green.
   //
   // #3728: the announcement half used to spell the WHOLE deps list as a regex,
   // and that frozen list WAS the buggy set — a MISSING dep cannot fail a
@@ -456,35 +463,6 @@ test('#4646 (F): both effects that consume the derivation list it as a dependenc
   // announced stage) stayed absent while this guard stayed green. Membership
   // now, so ADDING a dep stays green and dropping a required one does not.
   const code = stripComments(mainJsxSrc)
-  // ⛔ #14907 wave 3 (code-review P2): the CONNECT poll's stop condition moved
-  // from the Organization-wide edge to its surface's own fact — the strip it
-  // serves is per-harness, so `serverHarnessConnected` never started the poll for
-  // a SECOND ticked harness in an org that already carried the edge. The dep is
-  // `anyPendingEvidence` now; the property this pin exists for is unchanged (the
-  // poll must re-run when the fact it displays changes), so the pin follows it.
-  assert.match(code, /\[\s*wizardStep,\s*welcomeMode,\s*authed,\s*isBuildFork,\s*capNotice\s*\]/,
-    'the connect poll must re-run when the picker mounts or unmounts')
-  // …and the GUARD and lifetime, not just the dep list. Without these, the exact
-  // line whose bug this fixes (`… || serverHarnessConnected) return`) could come
-  // back with every suite green — the deps array is identical either way
-  // (code-review P2, fifth round).
-  assert.match(code,
-    /if \(!\(welcomeMode && authed\) \|\| wizardStep !== 2 \|\| isBuildFork \|\| capNotice\) return/,
-    'the harness-page poll must run while the picker is on screen — not on the '
-    + 'Organization-wide edge, which left a second ticked harness frozen')
-  assert.match(code, /wizardHarnessPageTick, 5000\)/, 'the pinned interval is 5 s')
-  assert.match(code, /active = false; if \(handle\) clearInterval\(handle\)/,
-    'the effect must clear its own interval')
-  // ⛔ the LIFETIME is the property that makes this safe to run on the picker: an
-  // in-flight guard, a growing backoff and a hard cap. Without the cap the page polls
-  // forever for a harness whose only possible evidence is a capture receipt most
-  // users never produce (`install_probe_*` exists for claude and pi only).
-  assert.match(code, /HARNESS_PAGE_POLL_MAX = 30/,
-    'the poll is capped — the strip\'s Re-check control is the manual path after it')
-  assert.match(code, /if \(!active \|\| document\.hidden \|\| inflight\) return/,
-    'the tick must not stack: one read in flight at a time')
-  assert.match(code, /delay = Math\.min\(Math\.round\(delay \* 1\.5\), 30000\)/,
-    'and it backs off instead of hammering the projection every 5 s')
   const call = code.indexOf('setWizardStepAnnounce(')
   assert.notEqual(call, -1, 'the step-announcement effect must exist')
   const depsStart = code.indexOf('}, [', call)

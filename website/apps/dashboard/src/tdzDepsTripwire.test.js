@@ -403,7 +403,7 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   // ⛔ #14907 wave 3 removed `doneHarnessHeadingName` from the announcement's dep
   // list with the label arm it fed (the last page no longer names a harness): a
   // dep nothing reads is the #3728 hazard in reverse.
-  "wizardStep, welcomeMode, authed, isBuildFork, capNotice",
+  "wizardStep, welcomeMode, authed, isBuildFork, capNotice, wizardHarnessesKey",
   "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
   "",
   "tab",
