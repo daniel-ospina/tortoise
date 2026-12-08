@@ -310,8 +310,11 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   shorter than the 50 ms poll interval"*, two causes that are **both false** when the probe is
   erroring, and buries the message carrying the failure count.
 - The elevation test reads `worst <= that arm's own idle` and blames *"the probe(s) that overlapped
-  the window finished before the block began"* — also **false** when the block's own sample was the
-  one discarded. The 5 000-node fulltext arm reaches exactly that shape if its block sample is lost:
+  the window did not span the block (they finished before it began, or began after it ended)"* —
+  also **false** when the block's own sample was the one discarded, and it names only one of the two
+  ways a **live** probe can miss a block (an overlapping sample that began *after* the block ended
+  is counted too, which at a 50 ms poll inside a 77 ms restore is the *more* likely of the two). The
+  5 000-node fulltext arm reaches exactly that shape if its block sample is lost:
   32.6 ms block against a 5.9 ms idle, and the survivors land at ~1.2–1.4 ms.
 
 Proved, both ways, against the disposable lane: with the query loop patched to raise on every
@@ -454,8 +457,14 @@ refuses rather than printing `—` or a non-elevated block.
   5 000 nodes (no log file holds it — §8's three logs are the committed set) with the *final* harness
   gave **0.494 s / 0.089 s** for vector / fulltext against the committed **0.468 s / 0.077 s** — a
   **5.6×** ratio against 6.1×, so the shape and direction reproduce while the absolute seconds move
-  **+5 % / +16 %**. Do not cite 0.494 / 0.089 as a measurement. The 20 000 and 90 000 arms were run
-  once each; repeat-run spread there is **not** known.
+  **+5 % / +16 %**. Do not cite 0.494 / 0.089 as a measurement. ⚠️ **The 20 000 fulltext arm was also
+  run twice by this lane, and that pair moves more:** §7's clean re-run (the one that proves the new
+  refusal is not permanently red — same build, same server, driven by a patch that touched only the
+  *baseline* bystander) gave **0.316 s / 254.7 ms** against the committed **0.346 s / 319.0 ms** —
+  **−9 % / −20 %**. So **319.0 ms carries at least that spread**, and a reader comparing it with
+  another day's figure should not read a sub-20 % difference as a signal; the *direction* and the
+  5.5×/5.9× pair survive a −20 % move. The 90 000 arms were run once each; repeat-run spread there is
+  **not** known.
 - **No production path was exercised.** This measures the *engine operation* the graph-key restore
   performs. `restore_graph_key_safe` is *read*, not edited, and **no production call site drives it
   today** (#12766 §10 records the same; `cache_eviction.py` decides eviction, it does not restore).

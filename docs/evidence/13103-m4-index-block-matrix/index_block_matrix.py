@@ -388,7 +388,7 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
     # construction, because the block is the MAX — the probe in flight across the rebuild is the one
     # a client gives up on first, so the lost sample is the most likely one to have been the long
     # one. Placement matters for the DIAGNOSIS, not just the verdict: the elevation test below reads
-    # `worst <= own idle` and blames "the probe(s) over the window finished before the block began",
+    # `worst <= own idle` and blames "the probe(s) that overlapped the window did not span the block",
     # which is FALSE when the block's own sample was the one discarded — the 5 000-node fulltext arm
     # (32.6 ms block, 5.9 ms idle) reaches exactly that shape if its block sample is lost, leaving
     # survivors at ~1.2-1.4 ms. So this branch runs first and names the lost samples. PING is
@@ -433,8 +433,9 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
             h._invalid_harness(
                 f"arm {arm!r} kept {sorted(kinds)} but its worst other-tenant query during the "
                 f"restore ({_fmt(_blocked)} ms) is NOT above its own idle baseline "
-                f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window finished "
-                f"before the block began, so this is a reading gap, not a 'no block' measurement"
+                f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window did not span "
+                f"the block (they finished before it began, or began after it ended), so this is a "
+                f"reading gap, not a 'no block' measurement"
             )
     if not bystander.ping_samples:
         # The PING column is opportunistic (module docstring: no row's verdict rests on it), so
