@@ -1,0 +1,94 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/hostedtoolcache/Python/3.12.16/x64/bin/python
+cachedir: .pytest_cache
+rootdir: /home/runner/work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: base-url-2.1.0, xdist-3.8.0, timeout-2.4.0, playwright-0.9.0, anyio-4.14.2, asyncio-1.4.0
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 61 items
+
+tests/test_7948_about_object_read_sites.py::test_the_edge_pattern_sees_the_whole_about_family PASSED [  1%]
+tests/test_7948_about_object_read_sites.py::test_every_literal_bracket_is_classified_not_just_the_first PASSED [  3%]
+tests/test_7948_about_object_read_sites.py::test_every_row_names_a_symbol_that_exists PASSED [  4%]
+tests/test_7948_about_object_read_sites.py::test_every_named_reader_still_reads_the_edge PASSED [  6%]
+tests/test_7948_about_object_read_sites.py::test_the_computed_name_readers_are_still_complete_reads PASSED [  8%]
+tests/test_7948_about_object_read_sites.py::test_every_computed_name_pin_owns_a_row PASSED [  9%]
+tests/test_7948_about_object_read_sites.py::test_no_read_site_lacks_a_row PASSED [ 11%]
+tests/test_7948_about_object_read_sites.py::test_a_docstring_is_prose_and_not_a_read_site PASSED [ 13%]
+tests/test_7948_about_object_read_sites.py::test_the_count_reader_sees_every_statement_not_just_the_first PASSED [ 14%]
+tests/test_7948_about_object_read_sites.py::test_the_prose_counts_match_the_table PASSED [ 16%]
+tests/test_7948_about_object_read_sites.py::test_the_door_attribution_refuses_a_door_that_reaches_another_reader PASSED [ 18%]
+tests/test_7948_about_object_read_sites.py::test_a_local_class_body_is_not_a_source_of_symbols PASSED [ 19%]
+tests/test_7948_about_object_read_sites.py::test_a_self_attribute_hop_resolves_only_inside_its_own_module PASSED [ 21%]
+tests/test_7948_about_object_read_sites.py::test_the_attribution_predicate_does_not_swallow_the_whole_table PASSED [ 22%]
+tests/test_7948_about_object_read_sites.py::test_every_customer_callable_row_reaches_a_declared_door PASSED [ 24%]
+tests/test_7948_about_object_read_sites.py::test_the_stated_door_count_matches_the_table PASSED [ 26%]
+tests/test_7948_about_object_read_sites.py::test_every_carrier_constant_a_row_reads_through_still_names_the_edge PASSED [ 27%]
+tests/test_7948_about_object_read_sites.py::test_the_extractor_document_agrees_on_the_count PASSED [ 29%]
+tests/test_7948_about_object_read_sites.py::test_the_prior_art_points_at_the_table_instead_of_restating_the_count PASSED [ 31%]
+tests/test_7948_about_object_read_sites.py::test_section_13_carries_no_line_citations PASSED [ 32%]
+tests/test_7948_about_object_read_sites.py::test_section_13_pins_every_count_to_a_ref PASSED [ 34%]
+tests/test_7948_about_object_read_sites.py::test_every_named_census_site_owns_a_row PASSED [ 36%]
+tests/test_7948_about_object_read_sites.py::test_the_call_time_shape_is_derived_and_declared PASSED [ 37%]
+tests/test_7948_about_object_read_sites.py::test_no_call_time_entry_outlives_its_site PASSED [ 39%]
+tests/test_7948_about_object_read_sites.py::test_the_empty_pattern_class_is_derived_and_declared PASSED [ 40%]
+tests/test_7948_about_object_read_sites.py::test_no_empty_pattern_entry_outlives_its_site PASSED [ 42%]
+tests/test_7948_about_object_read_sites.py::test_no_empty_pattern_entry_is_also_a_row PASSED [ 44%]
+tests/test_7948_about_object_read_sites.py::test_every_empty_pattern_entry_states_a_true_fact PASSED [ 45%]
+tests/test_7948_about_object_read_sites.py::test_a_stated_fact_cannot_be_satisfied_by_prose PASSED [ 47%]
+tests/test_7948_about_object_read_sites.py::test_a_stated_fact_is_bound_to_one_site_not_to_its_symbol PASSED [ 49%]
+tests/test_7948_about_object_read_sites.py::test_a_walk_inside_an_already_registered_statement_is_unbounded PASSED [ 50%]
+tests/test_7948_about_object_read_sites.py::test_the_walk_window_ends_at_a_union_and_at_a_comma PASSED [ 52%]
+tests/test_7948_about_object_read_sites.py::test_a_walk_is_bounded_only_by_a_fact_that_NAMES_IT PASSED [ 54%]
+tests/test_7948_about_object_read_sites.py::test_a_walk_rebinding_a_name_a_with_dropped_is_a_FRESH_walk PASSED [ 55%]
+tests/test_7948_about_object_read_sites.py::test_a_with_projection_that_carries_beside_another_item_stays_green PASSED [ 57%]
+tests/test_7948_about_object_read_sites.py::test_the_live_fact_corpus_is_the_stripped_source PASSED [ 59%]
+tests/test_7948_about_object_read_sites.py::test_a_stated_fact_no_site_carries_reds_the_entry PASSED [ 60%]
+tests/test_7948_about_object_read_sites.py::test_a_part_assembled_walk_is_derived PASSED [ 62%]
+tests/test_7948_about_object_read_sites.py::test_the_module_filter_is_a_strict_superset_of_the_anchored_form PASSED [ 63%]
+tests/test_7948_about_object_read_sites.py::test_the_module_filter_admits_a_split_traversal PASSED [ 65%]
+tests/test_7948_about_object_read_sites.py::test_the_empty_pattern_type_slot_rules PASSED [ 67%]
+tests/test_7948_about_object_read_sites.py::test_the_two_halves_of_the_register_are_measured PASSED [ 68%]
+tests/test_7948_about_object_read_sites.py::test_the_site_aliases_are_grounded PASSED [ 70%]
+tests/test_7948_about_object_read_sites.py::test_a_comprehension_only_walk_derives PASSED [ 72%]
+tests/test_7948_about_object_read_sites.py::test_the_bracket_less_spelling_is_inside_the_walk PASSED [ 73%]
+tests/test_7948_about_object_read_sites.py::test_a_chained_bracket_less_walk_binds_its_OWN_hop PASSED [ 75%]
+tests/test_7948_about_object_read_sites.py::test_the_derived_aliases_are_grounded PASSED [ 77%]
+tests/test_7948_about_object_read_sites.py::test_the_file_filter_un_sees_nothing PASSED [ 78%]
+tests/test_7948_about_object_read_sites.py::test_the_ungated_walk_reuses_the_gated_derivations PASSED [ 80%]
+tests/test_7948_about_object_read_sites.py::test_a_module_constant_is_attributed_to_its_consumer PASSED [ 81%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_magnitude_ratios_recompute_from_the_rows_they_name PASSED [ 83%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_comment_asserts_no_unmeasured_magnitude PASSED [ 85%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_comment_pins_no_wall_clock_figure PASSED [ 86%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_comment_arm_reds_on_the_text_it_replaced PASSED [ 88%]
+tests/test_7948_about_object_read_sites.py::test_the_narrow_gate_walk_rebuild_buys_nothing PASSED [ 90%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_capture_reads_every_position_a_duration_is_written PASSED [ 91%]
+tests/test_7948_about_object_read_sites.py::test_the_gate_walk_anchors_name_the_commit_that_carries_the_figure SKIPPED [ 93%]
+tests/test_7948_about_object_read_sites.py::test_the_census_universe_is_every_module_on_disk PASSED [ 95%]
+tests/test_7948_about_object_read_sites.py::test_the_universe_pin_reds_on_an_empty_disk_set PASSED [ 96%]
+tests/test_7948_about_object_read_sites.py::test_the_universe_pin_reds_when_a_module_is_dropped PASSED [ 98%]
+tests/test_7948_about_object_read_sites.py::test_the_universe_pin_reds_when_the_derivation_universe_is_dropped PASSED [100%]
+
+------------ generated xml file: /home/runner/work/_temp/junit.xml -------------
+============================= slowest 15 durations =============================
+24.70s call     tests/test_7948_about_object_read_sites.py::test_the_file_filter_un_sees_nothing
+22.56s call     tests/test_7948_about_object_read_sites.py::test_every_named_reader_still_reads_the_edge
+14.68s call     tests/test_7948_about_object_read_sites.py::test_the_narrow_gate_walk_rebuild_buys_nothing
+8.53s call     tests/test_7948_about_object_read_sites.py::test_the_door_attribution_refuses_a_door_that_reaches_another_reader
+6.14s call     tests/test_7948_about_object_read_sites.py::test_the_attribution_predicate_does_not_swallow_the_whole_table
+2.89s call     tests/test_7948_about_object_read_sites.py::test_every_empty_pattern_entry_states_a_true_fact
+2.62s setup    tests/test_7948_about_object_read_sites.py::test_the_edge_pattern_sees_the_whole_about_family
+2.23s call     tests/test_7948_about_object_read_sites.py::test_every_row_names_a_symbol_that_exists
+1.96s call     tests/test_7948_about_object_read_sites.py::test_every_carrier_constant_a_row_reads_through_still_names_the_edge
+1.24s call     tests/test_7948_about_object_read_sites.py::test_the_live_fact_corpus_is_the_stripped_source
+1.15s call     tests/test_7948_about_object_read_sites.py::test_no_read_site_lacks_a_row
+0.07s call     tests/test_7948_about_object_read_sites.py::test_the_gate_walk_magnitude_ratios_recompute_from_the_rows_they_name
+0.05s call     tests/test_7948_about_object_read_sites.py::test_the_extractor_document_agrees_on_the_count
+0.03s call     tests/test_7948_about_object_read_sites.py::test_a_self_attribute_hop_resolves_only_inside_its_own_module
+0.02s call     tests/test_7948_about_object_read_sites.py::test_the_ungated_walk_reuses_the_gated_derivations
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_7948_about_object_read_sites.py:8547: fa84a473d is not reachable in this checkout, so the commit anchor above is UNVERIFIED here (a shallow clone cannot reach it and is not rewritten to try) — the prose pin still ran
+=================== 60 passed, 1 skipped in 89.54s (0:01:29) ===================

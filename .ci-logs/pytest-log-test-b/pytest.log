@@ -1,0 +1,72 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.1.1, pluggy-1.6.0 -- /opt/gh-runner-x64/_work/_tool/Python/3.12.16/x64/bin/python
+cachedir: .pytest_cache
+rootdir: /opt/gh-runner-x64/_work/tortoise/tortoise
+configfile: pyproject.toml
+plugins: playwright-0.9.0, base-url-2.1.0, asyncio-1.4.0, xdist-3.8.0, timeout-2.4.0, anyio-4.14.2
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collecting ... collected 41 items
+
+tests/test_9397_about_edge_properties.py::test_the_absolute_property_free_sentences_do_not_reappear PASSED [  2%]
+tests/test_9397_about_edge_properties.py::test_the_pin_index_names_every_leg PASSED [  4%]
+tests/test_9397_about_edge_properties.py::test_the_shallow_gate_precedes_the_fetch PASSED [  7%]
+tests/test_9397_about_edge_properties.py::test_the_unmeasured_share_retraction_is_pinned PASSED [  9%]
+tests/test_9397_about_edge_properties.py::test_the_corrected_passages_name_the_property_bearing_class PASSED [ 12%]
+tests/test_9397_about_edge_properties.py::test_the_corrected_passages_carry_no_bare_edges_line_citation PASSED [ 14%]
+tests/test_9397_about_edge_properties.py::test_the_references_paragraph_scopes_property_freedom_to_source_version PASSED [ 17%]
+tests/test_9397_about_edge_properties.py::test_the_cheapness_rule_states_the_measured_set_and_records_the_tension PASSED [ 19%]
+tests/test_9397_about_edge_properties.py::test_the_cost_argument_states_the_open_set_not_a_closed_pair PASSED [ 21%]
+tests/test_9397_about_edge_properties.py::test_the_ledger_keep_row_names_both_recorded_properties PASSED [ 24%]
+tests/test_9397_about_edge_properties.py::test_the_code_still_agrees_with_the_corrected_evidence PASSED [ 26%]
+tests/test_9397_about_edge_properties.py::test_the_document_population_counts_match_the_census PASSED [ 29%]
+tests/test_9397_about_edge_properties.py::test_the_writer_classification_separates_the_causal_axis_from_the_write_form PASSED [ 31%]
+tests/test_9397_about_edge_properties.py::test_the_correction_changelog_qualifies_its_line_citations PASSED [ 34%]
+tests/test_9397_about_edge_properties.py::test_the_named_and_map_form_writer_populations_are_disjoint PASSED [ 36%]
+tests/test_9397_about_edge_properties.py::test_the_declared_false_positive_premises_hold_at_the_statement PASSED [ 39%]
+tests/test_9397_about_edge_properties.py::test_no_unrecorded_property_bearing_about_edge_writer PASSED [ 41%]
+tests/test_9397_about_edge_properties.py::test_the_census_reads_the_inline_pattern_map_form PASSED [ 43%]
+tests/test_9397_about_edge_properties.py::test_the_census_bound_is_pinned_as_a_gap_not_an_absence PASSED [ 46%]
+tests/test_9397_about_edge_properties.py::test_the_documents_state_the_bound_as_a_detector_not_a_proof PASSED [ 48%]
+tests/test_9397_about_edge_properties.py::test_the_census_reads_a_writer_that_never_says_about PASSED [ 51%]
+tests/test_9397_about_edge_properties.py::test_the_census_fails_closed_on_a_module_it_cannot_parse PASSED [ 53%]
+tests/test_9397_about_edge_properties.py::test_the_default_ingestion_path_reaches_the_binder PASSED [ 56%]
+tests/test_9397_about_edge_properties.py::test_every_retracted_literal_is_still_findable_where_it_is_allowed_to_live PASSED [ 58%]
+tests/test_9397_about_edge_properties.py::test_every_retracted_literal_declares_its_true_provenance PASSED [ 60%]
+tests/test_9397_about_edge_properties.py::test_the_storage_changelog_records_the_correction PASSED [ 63%]
+tests/test_9397_about_edge_properties.py::test_the_guard_states_its_own_execution_and_probe_coverage_honestly PASSED [ 65%]
+tests/test_9397_about_edge_properties.py::test_the_correction_ledger_numbers_each_round_once PASSED [ 68%]
+tests/test_9397_about_edge_properties.py::test_the_pin_index_entry_for_the_9_6_retraction_states_no_measured_distance PASSED [ 70%]
+tests/test_9397_about_edge_properties.py::test_the_retracted_references_absolute_is_gone_from_production_docstrings PASSED [ 73%]
+tests/test_9397_about_edge_properties.py::test_the_retracted_production_literals_are_measured_against_the_pre_fix_tree PASSED [ 75%]
+tests/test_9397_about_edge_properties.py::test_every_direct_edge_created_producer_is_safe_for_an_about_edge PASSED [ 78%]
+tests/test_9397_about_edge_properties.py::test_every_census_writer_carries_its_class_verdict_where_it_is_named PASSED [ 80%]
+tests/test_9397_about_edge_properties.py::test_no_corrected_passage_denies_a_verdict_the_census_counts PASSED [ 82%]
+tests/test_9397_about_edge_properties.py::test_the_population_numerals_are_derived_from_the_census_tables PASSED [ 85%]
+tests/test_9397_about_edge_properties.py::test_no_marker_is_written_in_a_spelling_the_flattener_cannot_produce PASSED [ 87%]
+tests/test_9397_about_edge_properties.py::test_the_producer_evidence_block_cites_the_emitters_by_symbol PASSED [ 90%]
+tests/test_9397_about_edge_properties.py::test_the_pin_index_states_the_9417_cycle_count_its_own_leg_does PASSED [ 92%]
+tests/test_9397_about_edge_properties.py::test_the_ledger_records_every_review_cycle_the_record_cites PASSED [ 95%]
+tests/test_9397_about_edge_properties.py::test_no_bare_line_citation_survives_in_this_files_record PASSED [ 97%]
+tests/test_9397_about_edge_properties.py::test_the_rebuild_half_carries_what_the_live_half_carries PASSED [100%]
+
+--------- generated xml file: /opt/gh-runner-x64/_work/_temp/junit.xml ---------
+============================= slowest 15 durations =============================
+5.71s call     tests/test_9397_about_edge_properties.py::test_the_code_still_agrees_with_the_corrected_evidence
+4.68s call     tests/test_9397_about_edge_properties.py::test_no_unrecorded_property_bearing_about_edge_writer
+4.06s setup    tests/test_9397_about_edge_properties.py::test_the_absolute_property_free_sentences_do_not_reappear
+2.95s call     tests/test_9397_about_edge_properties.py::test_the_retracted_references_absolute_is_gone_from_production_docstrings
+1.86s call     tests/test_9397_about_edge_properties.py::test_every_direct_edge_created_producer_is_safe_for_an_about_edge
+1.43s teardown tests/test_9397_about_edge_properties.py::test_the_rebuild_half_carries_what_the_live_half_carries
+0.91s call     tests/test_9397_about_edge_properties.py::test_the_producer_evidence_block_cites_the_emitters_by_symbol
+0.85s call     tests/test_9397_about_edge_properties.py::test_the_absolute_property_free_sentences_do_not_reappear
+0.78s call     tests/test_9397_about_edge_properties.py::test_the_default_ingestion_path_reaches_the_binder
+0.71s call     tests/test_9397_about_edge_properties.py::test_the_rebuild_half_carries_what_the_live_half_carries
+0.35s call     tests/test_9397_about_edge_properties.py::test_every_retracted_literal_is_still_findable_where_it_is_allowed_to_live
+0.24s call     tests/test_9397_about_edge_properties.py::test_the_retracted_production_literals_are_measured_against_the_pre_fix_tree
+0.16s call     tests/test_9397_about_edge_properties.py::test_the_document_population_counts_match_the_census
+0.12s call     tests/test_9397_about_edge_properties.py::test_the_pin_index_states_the_9417_cycle_count_its_own_leg_does
+0.10s call     tests/test_9397_about_edge_properties.py::test_the_declared_false_positive_premises_hold_at_the_statement
+============================= 41 passed in 26.09s ==============================

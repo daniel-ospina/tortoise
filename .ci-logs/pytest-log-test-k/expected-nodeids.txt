@@ -1,0 +1,739 @@
+# expected nodeids — epic #1647 Task 6 coverage manifest (from the run step's verbatim $FILES x `-m not track_b and not live and not integration` collect-only)
+# collection: completed 737
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_failed_ledger_search_does_not_red_a_green_sweep
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_every_title_is_still_attempted_after_one_fails
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_failed_resolve_warns_once_per_title
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_MIXED_resolve_warns_only_for_the_title_that_failed
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_AFTER_close_arms_name_what_is_actually_wrong
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_BEFORE_close_arm_splits_the_retry_promise
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_named_retryable_cause_is_the_SEARCH_and_no_other_word_ending_in_it
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_substrate_own_warning_stays_an_annotation
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_broken_log_stream_cannot_abort_the_green_arm
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_HEALTHY_ledger_search_warns_NOTHING
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_every_dash_an_editor_autoconverts_is_a_clause_boundary
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_the_normalisation_reaches_what_it_claims_to_close
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_CR_before_an_error_prefix_is_still_neutralised
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_substrate_line_with_no_trailing_newline_still_reaches_the_log
+tests/test_13192_consent_bookkeeping.py::TestAGreenReadingIsNeverReddenedByBookkeeping::test_a_legacy_bracket_error_prefix_is_neutralised
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[##[error]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[##[ERROR]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[##[error file=x;line=3]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[text before ##[error]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[::error::boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[::ERROR::boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[::error file=x::boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[::resume-commands:: ##[error] boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_accepts_this_and_a_green_run_would_be_annotated[::bogus-not-registered:: ##[error] boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[ error]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[\terror]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[error boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[error,file=x]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[erroring]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[errors]boom]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[::notice::see ##[error] usage]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[::warning::##[error] usage]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[##[bogus] then ##[error] x]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix[plain text, no command at all]
+tests/test_13192_consent_bookkeeping.py::TestTheAnnotationDetectorModelsTheRunnersGrammar::test_the_detector_is_case_insensitive_and_not_a_substring_match
+tests/test_13192_consent_bookkeeping.py::TestARedReadingStillFailsLoudly::test_a_red_reading_with_an_unreadable_ledger_is_still_red
+tests/test_13192_consent_bookkeeping.py::TestARedReadingStillFailsLoudly::test_no_ledger_resolve_is_reachable_from_a_red_reading
+tests/test_13192_consent_bookkeeping.py::TestARedReadingStillFailsLoudly::test_the_red_arm_scan_is_graded_on_crafted_inputs
+tests/test_13192_consent_bookkeeping.py::TestARedReadingStillFailsLoudly::test_a_helper_whose_NAME_is_built_from_a_binding_is_read_with_the_bindings
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[echo "$(af_resolve "$drift_title" "red")"]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x="$(af_close_issue 5)"]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash -ec 'af_resolve "$drift_title" "red"']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[env bash -c 'af_resolve "$drift_title" "red"']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[X=1 bash -c 'af_resolve "$drift_title" "red"']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[/bin/bash -c 'auto-file-issue.sh resolve --title t --why w']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[command eval 'af_resolve "$t" "$w"']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[exec bash -c 'af_resolve "$t" "$w"']
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[af_main resolve --title "$drift_title" --why "$why"]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[: "${verb_probe=resolve}"; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=; bash .github/scripts/auto-file-issue.sh "${verb_probe+resolve}" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=1; bash .github/scripts/auto-file-issue.sh "${verb_probe:+resolve}" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "${verb_probe:?boom}" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[chain_probe=resolve; link_probe="$chain_probe"; bash .github/scripts/auto-file-issue.sh "$link_probe" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=`echo resolve`; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" "$drift_title" x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=; bash .github/scripts/auto-file-issue.sh "${x_probe}resolve" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh 2>"$(mktemp)" resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh 2>$(mktemp) resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[errf=$(mktemp); bash .github/scripts/auto-file-issue.sh 2>"$errf" resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[a_probe=reso; b_probe="$a_probe"lve; bash .github/scripts/auto-file-issue.sh "$b_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[a_probe=reso; b_probe=$a_probe"lve"; bash .github/scripts/auto-file-issue.sh "$b_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" "$drift_title" x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t)]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo hi && bash .github/scripts/auto-file-issue.sh resolve --title t)]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo hi || bash .github/scripts/auto-file-issue.sh resolve --title t)]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo hi | bash .github/scripts/auto-file-issue.sh resolve --title t)]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | awk 1 >/dev/null; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | sed -n 1p >/dev/null; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(printf %s hi | grep -q .; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[v_probe=$(echo hi | cat >/dev/null; echo resolve); bash .github/scripts/auto-file-issue.sh "$v_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat /dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | true | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | grep -q . | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | head -1 >/dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat &>/dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | sort >/dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat 0</dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <&- | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <>/dev/null | cat; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null; echo resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee /dev/null)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | head -1)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | grep resolve)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(printf resolve | awk 1)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat --)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -u)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat /dev/stdin)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - /dev/null)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - | cat)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo resolve | cat -); bash .github/scripts/auto-file-issue.sh "$x_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[v_probe=$(echo resolve | head -1); bash .github/scripts/auto-file-issue.sh "$v_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat | cat)" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo hi; af_close_issue 5)]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(echo $(bash .github/scripts/auto-file-issue.sh resolve --title t))]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh 2>/dev/null resolve --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh </dev/null resolve --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh 2>>/tmp/l resolve --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=resolve; bash .github/scripts/auto-file-issue.sh 2>/dev/null "$verb_probe" --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[verb_probe=resolve; bash .github/scripts/auto-file-issue.sh $(echo "$verb_probe"; echo hi) --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh</dev/null resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh>/dev/null resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh>>/tmp/l resolve --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(printf 'res%s' olve) --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(printf '%s%s' re solve) --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(printf 're%s' solve) --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(printf 'resolve%s' '') --title x]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[v_probe=reso; v_probe="$v_probe"lve; bash .github/scripts/auto-file-issue.sh "$v_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[v_probe=reso; v_probe=$v_probe"lve"; bash .github/scripts/auto-file-issue.sh "$v_probe" --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_pin_refuses_it[bash .github/scripts/auto-file-issue.sh $(printf '%s%s' resolve) --title t]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_resolve_in_the_guards_OWN_else_branch_is_refused
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_reference_GLUED_to_literal_text_is_expanded_before_the_strip
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch0]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch1]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch2]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch3]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch4]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch5]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch6]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch7]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch8]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch9]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch10]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_spelling_of_the_guards_OWN_branch_is_refused[branch11]
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_nested_one_line_else_INSIDE_the_arm_is_not_the_guards
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_legal_arm_line_whose_argument_is_the_word_fi_still_spans
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_case_pattern_fi_is_not_a_closer_so_the_tail_half_is_graded
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_an_argument_if_does_not_inflate_the_arms_depth
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_closer_on_an_ordinary_line_is_counted
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_else_walk_reads_a_closer_on_an_ordinary_line_too
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_keyword_split_across_a_continuation_is_still_read
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_case_pattern_spelled_else_is_not_the_guards_branch
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_trailing_comment_continuation_hides_nothing
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_comment_is_a_comment_wherever_bash_starts_one
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_parameter_expansion_ends_where_bash_ends_it
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_bare_paren_in_an_expansion_does_not_widen_the_arm
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_case_argument_does_not_open_a_case_inside_a_substitution
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_pattern_group_inside_a_case_keeps_the_extent
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_reserved_word_that_opens_a_list_starts_a_command
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_comment_after_a_continuation_is_not_a_comment
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_carried_word_state_dies_at_the_end_of_a_logical_line
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_nested_expansion_inside_a_substitution_is_skipped_whole
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_process_substitution_and_an_array_assignment_continue_the_word
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_plain_newline_ends_the_word_a_continuation_does_not
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_case_inside_a_substitution_is_refused_not_guessed
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_hash_after_a_substitution_is_not_a_comment
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_hash_inside_a_parameter_expansion_is_not_a_comment
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_nested_substitution_inside_an_expansion_opens_a_level
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_an_ansi_c_quote_inside_a_comment_cut_survives
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_case_pattern_inside_a_substitution_keeps_the_extent
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_an_arithmetic_pattern_inside_a_case_keeps_the_extent
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_unmodelled_nested_case_in_a_pattern_substitution_refuses
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_esac_as_the_case_head_never_closes_the_case
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_esac_as_an_argument_never_closes_the_case
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_separator_still_puts_the_next_word_in_command_position
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_parameter_expansion_pattern_is_not_a_keyword
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_bare_word_eli_is_not_a_branch
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_balanced_one_liner_in_the_arm_does_not_hide_the_guards_branch
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_an_arm_line_ending_in_the_word_fi_does_not_hide_the_guards_branch
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_mid_line_fi_in_the_arm_does_not_hide_the_guards_branch
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_line_that_closes_the_guard_and_opens_a_block_ends_the_arm
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_every_legal_function_definition_spelling_is_read_the_same
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_nameref_is_dereferenced_not_bound_to_the_literal_target_name
+tests/test_13192_consent_bookkeeping.py::TestEveryRedArmSpellingTheReviewMeasuredIsRefused::test_a_hoisted_helper_that_resolves_THROUGH_A_BINDING_is_refused
+tests/test_9559_blocked_release_conditions.py::test_every_release_token_has_a_predicate_and_vice_versa
+tests/test_9559_blocked_release_conditions.py::test_the_residency_meter_is_the_gauge_and_never_the_addend
+tests/test_9559_blocked_release_conditions.py::test_the_reader_names_why_it_has_no_figure
+tests/test_9559_blocked_release_conditions.py::test_a_fresh_org_is_served_at_zero_instead_of_deadlocking
+tests/test_9559_blocked_release_conditions.py::test_a_never_scheduled_refresh_refuses_instead_of_reading_zero
+tests/test_9559_blocked_release_conditions.py::test_a_stale_snapshot_is_refused_rather_than_enforced
+tests/test_9559_blocked_release_conditions.py::test_the_residency_refusal_still_fires
+tests/test_9559_blocked_release_conditions.py::test_the_graph_block_names_BOTH_grounds_the_meter_is_blind_to
+tests/test_9559_blocked_release_conditions.py::test_a_blocked_dimension_still_waits_on_something[postgres_storage]
+tests/test_9559_blocked_release_conditions.py::test_the_included_amounts_predicate_needs_POSITIVE_evidence
+tests/test_9559_blocked_release_conditions.py::test_a_satisfied_condition_is_not_quoted_as_the_obstacle[postgres_storage]
+tests/test_9559_blocked_release_conditions.py::test_an_unsatisfied_condition_phrase_is_live_against_its_block[postgres_storage-per_org_postgres_attribution]
+tests/test_9559_blocked_release_conditions.py::test_an_unsatisfied_condition_phrase_is_live_against_its_block[postgres_storage-postgres_residency_gauge]
+tests/test_9559_blocked_release_conditions.py::test_an_unsatisfied_condition_phrase_is_live_against_its_block[postgres_storage-storage_included_amounts_confirmed]
+tests/test_9559_blocked_release_conditions.py::test_the_staleness_guard_has_at_least_one_live_token
+tests/test_9559_blocked_release_conditions.py::test_exactly_the_two_MEASUREMENT_conditions_are_satisfied_today
+tests/test_9559_blocked_release_conditions.py::test_the_falsified_premise_is_actually_recorded_as_released
+tests/test_9559_blocked_release_conditions.py::test_the_marker_exemption_covers_only_the_sentence_that_asks_for_it
+tests/test_9559_blocked_release_conditions.py::test_the_two_artifacts_that_named_the_missing_gauge_now_name_it
+tests/test_9559_blocked_release_conditions.py::test_no_other_surface_still_asserts_a_released_ground_as_current
+tests/test_9559_blocked_release_conditions.py::test_the_gate_import_check_rejects_all_three_shapes
+tests/test_9559_blocked_release_conditions.py::test_the_release_check_actually_RAN_at_import
+tests/test_9559_blocked_release_conditions.py::test_the_database_grain_reader_no_longer_denies_the_per_org_byte_figure
+tests/test_9559_blocked_release_conditions.py::test_the_record_restore_door_never_consults_an_allowance
+tests/test_9559_blocked_release_conditions.py::test_the_restore_verb_still_exists
+tests/test_9559_blocked_release_conditions.py::test_the_refresh_keeps_its_fail_closed_arm
+tests/test_9559_blocked_release_conditions.py::test_the_live_definition_is_the_LAST_BY_VERSION_and_only_applied_names_qualify
+tests/test_9559_blocked_release_conditions.py::test_the_body_scan_is_bounded_to_the_named_function
+tests/test_9559_blocked_release_conditions.py::test_the_body_scan_honours_a_named_dollar_tag
+tests/test_9559_blocked_release_conditions.py::test_the_body_window_is_the_LIVE_definition_not_the_first_one
+tests/test_9559_blocked_release_conditions.py::test_the_selector_is_closed_over_the_definition_spelling_space
+tests/test_9559_blocked_release_conditions.py::test_a_block_comment_cannot_supply_the_live_body
+tests/test_9559_blocked_release_conditions.py::test_a_string_literal_is_not_a_comment_and_cannot_hide_a_migration
+tests/test_9559_blocked_release_conditions.py::test_a_block_comment_inside_the_BODY_cannot_satisfy_the_assertion
+tests/test_9559_blocked_release_conditions.py::test_an_E_string_escape_cannot_blind_the_strip_to_end_of_file
+tests/test_9559_blocked_release_conditions.py::test_a_quoted_IDENTIFIER_is_not_a_literal_and_cannot_blind_the_strip
+tests/test_9559_blocked_release_conditions.py::test_a_bare_quote_inside_a_dollar_tag_region_blinds_the_strip
+tests/test_cli_serve.py::test_stdio_refusal_names_real_alternatives_not_health_server
+tests/test_cli_serve.py::test_auth_import_crash_message_guides_unset
+tests/test_cli_serve.py::test_serve_http_main_dispatch_static_nonloopback_bind
+tests/test_cli_serve.py::test_serve_http_main_dispatch_none_loopback
+tests/test_cli_serve.py::test_serve_http_main_dispatch_tenant
+tests/test_cli_serve.py::test_serve_http_namespace_note_all_modes_tilde_expansion[auth_args0-org_{id}]
+tests/test_cli_serve.py::test_serve_http_namespace_note_all_modes_tilde_expansion[auth_args1-org_selfhost]
+tests/test_cli_serve.py::test_serve_http_namespace_note_all_modes_tilde_expansion[auth_args2-org_selfhost]
+tests/test_cli_serve.py::test_serve_http_embedded_banner_stderr
+tests/test_cli_serve.py::test_serve_http_uri_branch_no_banner
+tests/test_cli_serve.py::test_key_create_embedded_warns
+tests/test_cli_serve.py::test_serve_http_allowed_hosts_flag
+tests/test_cli_serve.py::test_serve_http_allowed_hosts_normalizes_and_dedups[MyBox.LOCAL.,mybox.local, 10.0.0.7,]
+tests/test_cli_serve.py::test_serve_http_allowed_hosts_normalizes_and_dedups[ mybox.local ,mybox.local, 10.0.0.7 ]
+tests/test_cli_serve.py::test_serve_http_wildcard_bind_merges_allowed_hosts
+tests/test_cli_serve.py::test_serve_http_any_interface_bind_derives_machine_hosts[0.0.0.0]
+tests/test_cli_serve.py::test_serve_http_any_interface_bind_derives_machine_hosts[::]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[localhost]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[LOCALHOST]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[::1]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[127.0.0.1]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[127.0.0.2]
+tests/test_cli_serve.py::test_serve_http_loopback_aliases_no_network_warning[::ffff:127.0.0.1]
+tests/test_cli_serve.py::test_is_loopback_bind_ipv4_mapped_loopback_guarded
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[redis://:pass@db.example.com:6379/0-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[rediss://:pass@localhost:6379/0-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@localhost:6379/0-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@127.0.0.1:6379/0-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@127.0.0.2:6379/0-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@[::1]:6379/0-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@[::ffff:127.0.0.1]:6379/0-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@db.example.com:6379/0-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://user:pass@10.0.0.5:6379/tortoise-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@192.168.1.50:6379/0-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[docker://:pass@[::ffff:192.168.1.50]:6379/0-True]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[-False]
+tests/test_cli_serve.py::test_db_uri_remote_classifies_remote_docker_hosts[/tmp/tortoise.db-False]
+tests/test_cli_serve.py::test_serve_http_remote_db_target_warning_fires_for_remote_docker[docker://:pass@db.example.com:6379/0-True]
+tests/test_cli_serve.py::test_serve_http_remote_db_target_warning_fires_for_remote_docker[docker://user:pass@10.0.0.5:6379/tortoise-True]
+tests/test_cli_serve.py::test_serve_http_remote_db_target_warning_fires_for_remote_docker[docker://:pass@localhost:6379/0-False]
+tests/test_cli_serve.py::test_serve_http_remote_db_target_warning_fires_for_remote_docker[docker://:pass@127.0.0.1:6379/0-False]
+tests/test_cli_serve.py::test_serve_http_remote_db_target_warning_fires_for_remote_docker[redis://:pass@db.example.com:6379/0-True]
+tests/test_cli_serve.py::test_bind_allowed_hosts_ipv4_mapped_normalized
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_refused_without_override[0.0.0.0]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_refused_without_override[192.168.1.50]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_refused_without_override[::]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_refused_without_override[mybox.local]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_refused_without_override[::ffff:192.168.1.50]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_override_works[192.168.1.50]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_override_works[mybox.local]
+tests/test_cli_serve.py::test_serve_http_none_nonloopback_override_works[::ffff:192.168.1.50]
+tests/test_cli_serve.py::test_serve_http_static_hostname_bind_seeds_guard
+tests/test_cli_serve.py::test_serve_http_static_missing_key_error_path
+tests/test_cli_serve.py::test_serve_http_api_key_requires_static_auth
+tests/test_cli_serve.py::test_local_http_roundtrip_lands_in_team_graph
+tests/test_cli_serve.py::test_key_create_wildcard_bind_prints_lan_note[0.0.0.0-8000]
+tests/test_cli_serve.py::test_key_create_wildcard_bind_prints_lan_note[::-8000]
+tests/test_cli_serve.py::test_key_create_wildcard_bind_prints_lan_note[0.0.0.0-9000]
+tests/test_cli_serve.py::test_key_create_default_bind_still_prints_mirror_hint
+tests/test_cli_serve.py::test_bootstrap_key_persists_and_verifies
+tests/test_extractor_v4_failure_policy.py::test_the_failure_policy_section_exists_and_is_populated
+tests/test_extractor_v4_failure_policy.py::test_every_canonical_step_has_a_declared_failure_policy
+tests/test_extractor_v4_failure_policy.py::test_the_policy_rows_cover_exactly_the_canonical_set
+tests/test_extractor_v4_failure_policy.py::test_every_policy_row_states_a_direction
+tests/test_extractor_v4_failure_policy.py::test_the_three_invariants_are_declared
+tests/test_extractor_v4_failure_policy.py::test_the_renarrate_tiebreak_is_deterministic
+tests/test_extractor_v4_failure_policy.py::test_hold_is_not_a_new_vet_outcome_and_the_doc_says_so
+tests/test_extractor_v4_failure_policy.py::test_the_state_of_code_paragraph_tracks_what_runs
+tests/test_extractor_v4_failure_policy.py::test_the_state_of_code_citation_names_its_revision_pin
+tests/test_extractor_v4_failure_policy.py::test_the_pin_evidence_counts_exactly_the_files_it_names
+tests/test_extractor_v4_failure_policy.py::test_a_section_cited_for_failure_policy_is_the_one_that_declares_it
+tests/test_extractor_v4_failure_policy.py::test_the_relocation_rule_points_at_the_failure_policy_home
+tests/test_extractor_v4_failure_policy.py::test_the_relocation_rule_does_not_invent_a_second_step_count
+tests/test_extractor_v4_failure_policy.py::test_the_relocation_subsection_citations_name_their_revision_pin
+tests/test_extractor_v4_failure_policy.py::test_the_transition_map_cites_resolve_at_the_pins_revision
+tests/test_fly_secret_drift.py::test_clean_when_every_fly_secret_is_declared
+tests/test_fly_secret_drift.py::test_undeclared_fly_secret_fails_and_names_it
+tests/test_fly_secret_drift.py::test_unmanaged_is_a_failure_not_recorded_debt
+tests/test_fly_secret_drift.py::test_empty_secret_list_is_exit_2_not_clean
+tests/test_fly_secret_drift.py::test_gh_secret_referenced_only_in_a_gate_is_stale
+tests/test_fly_secret_drift.py::test_gh_secret_declaration_the_workflow_ignores_is_stale
+tests/test_fly_secret_drift.py::test_workflow_declaration_the_deploy_never_assigns_is_stale
+tests/test_fly_secret_drift.py::test_unmanaged_entry_the_workflow_propagates_is_stale
+tests/test_fly_secret_drift.py::test_fly_toml_declaration_must_exist_in_fly_toml
+tests/test_fly_secret_drift.py::test_fly_toml_comment_does_not_satisfy_a_declaration
+tests/test_fly_secret_drift.py::test_workflow_assigned_name_not_declared_is_undeclared
+tests/test_fly_secret_drift.py::test_multiline_if_guard_is_conditional
+tests/test_fly_secret_drift.py::test_gh_secret_never_referenced_is_stale_even_when_assigned
+tests/test_fly_secret_drift.py::test_assignment_outside_env_table_does_not_satisfy_fly_toml_env
+tests/test_fly_secret_drift.py::test_duplicate_declaration_is_exit_2
+tests/test_fly_secret_drift.py::test_assignment_outside_the_accumulator_is_still_seen
+tests/test_fly_secret_drift.py::test_comment_lines_are_not_propagation
+tests/test_fly_secret_drift.py::test_nested_guard_does_not_end_the_enclosing_guard
+tests/test_fly_secret_drift.py::test_fly_toml_env_shadowed_by_a_fly_secret_is_stale
+tests/test_fly_secret_drift.py::test_shell_spelling_of_the_payload_variable_is_accepted
+tests/test_fly_secret_drift.py::test_same_line_shell_variable_is_not_a_fly_secret
+tests/test_fly_secret_drift.py::test_alternate_guard_spellings_are_conditional
+tests/test_fly_secret_drift.py::test_gh_secret_declaration_must_feed_that_variable
+tests/test_fly_secret_drift.py::test_payload_with_no_assignment_is_exit_2
+tests/test_fly_secret_drift.py::test_step_level_if_is_exit_2_not_certified
+tests/test_fly_secret_drift.py::test_assignment_visible_only_in_the_run_sample_is_undeclared
+tests/test_fly_secret_drift.py::test_fly_toml_env_name_assigned_only_in_the_run_sample_is_stale
+tests/test_fly_secret_drift.py::test_fly_toml_env_boundary_is_the_env_table_only
+tests/test_fly_secret_drift.py::test_malformed_manifest_is_exit_2_not_clean
+tests/test_fly_secret_drift.py::test_bare_gh_secret_source_is_exit_2_not_exit_1
+tests/test_fly_secret_drift.py::test_gh_secret_argument_on_a_non_gh_source_is_exit_2
+tests/test_fly_secret_drift.py::test_echo_on_the_step_stdout_is_not_an_assignment
+tests/test_fly_secret_drift.py::test_secret_marker_does_not_collide_with_a_longer_secret_name
+tests/test_fly_secret_drift.py::test_partition_classification_is_the_symmetric_difference
+tests/test_fly_secret_drift.py::test_absent_only_assignment_must_be_declared
+tests/test_fly_secret_drift.py::test_fly_toml_env_name_assigned_only_without_the_secret_is_stale
+tests/test_fly_secret_drift.py::test_fly_toml_env_name_assigned_by_the_deploy_is_stale
+tests/test_fly_secret_drift.py::test_unknown_source_is_exit_2
+tests/test_fly_secret_drift.py::test_secret_list_of_wrong_shape_is_exit_2
+tests/test_fly_secret_drift.py::test_secret_entry_without_a_name_is_exit_2
+tests/test_fly_secret_drift.py::test_guarded_declaration_with_no_github_secret_is_unsourced
+tests/test_fly_secret_drift.py::test_guarded_declaration_with_the_github_secret_present_is_not_drift
+tests/test_fly_secret_drift.py::test_absent_github_secret_for_a_name_not_on_fly_is_not_drift
+tests/test_fly_secret_drift.py::test_unset_presence_probe_is_exit_2_not_clean
+tests/test_fly_secret_drift.py::test_second_payload_block_is_scanned_too
+tests/test_fly_secret_drift.py::test_hanging_payload_is_exit_2_not_a_crash
+tests/test_fly_secret_drift.py::test_assignment_gated_on_another_absent_secret_is_unsourced
+tests/test_fly_secret_drift.py::test_workflow_declaration_skipped_in_this_run_is_unsourced
+tests/test_fly_secret_drift.py::test_non_string_secret_name_is_exit_2_not_a_crash
+tests/test_fly_secret_drift.py::test_every_yaml_spelling_of_a_step_if_is_exit_2
+tests/test_fly_secret_drift.py::test_job_level_if_on_another_job_is_exit_2
+tests/test_fly_secret_drift.py::test_job_level_if_on_the_gates_own_job_is_not_rejected
+tests/test_fly_secret_drift.py::test_step_env_is_modelled_in_the_run_sample
+tests/test_fly_secret_drift.py::test_workflow_level_env_is_modelled_in_the_run_sample
+tests/test_fly_secret_drift.py::test_github_env_written_by_an_earlier_step_fails_closed
+tests/test_fly_secret_drift.py::test_fly_alias_is_scanned_as_a_payload
+tests/test_fly_secret_drift.py::test_payload_job_needs_dependency_in_another_job_is_exit_2
+tests/test_fly_secret_drift.py::test_payload_job_needs_in_the_gates_own_job_is_accepted
+tests/test_fly_secret_drift.py::test_secret_valued_step_env_is_modelled
+tests/test_fly_secret_drift.py::test_global_flags_before_the_subcommand_are_detected
+tests/test_fly_secret_drift.py::test_unmodelled_command_in_the_payload_fails_closed
+tests/test_fly_secret_drift.py::test_step_marker_on_its_own_line_does_not_false_positive
+tests/test_fly_secret_drift.py::test_shipped_manifest_matches_the_real_workflow_and_recorded_debt
+tests/test_fly_secret_drift.py::test_the_fly_only_payload_scan_covers_the_entrypoint_and_strips_comments
+tests/test_fly_secret_drift.py::test_every_fly_only_lever_is_scanned_not_only_the_ones_with_a_call_site
+tests/test_fly_secret_drift.py::test_the_cite_rules_tell_a_DECISION_from_a_MENTION
+tests/test_fly_secret_drift.py::test_the_arm_CONSULTS_every_cite_rule
+tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers
+tests/test_fly_secret_drift.py::test_the_allowlist_predicate_accepts_the_activation_fly_toml_documents
+tests/test_fly_secret_drift.py::test_the_allowlist_predicate_refuses_a_value_the_code_would_drop
+tests/test_fly_secret_drift.py::test_gh_secret_declarations_are_bound_from_their_own_github_secret
+tests/test_fly_secret_drift.py::test_probe_block_and_manifest_gh_secret_names_are_in_lockstep
+tests/test_fly_secret_drift.py::test_the_test_side_manifest_reader_keeps_a_fly_only_payload
+tests/test_fly_secret_drift.py::test_fly_only_declaration_is_accepted_for_a_live_unassigned_secret
+tests/test_fly_secret_drift.py::test_fly_only_accepts_a_qualified_owner_repo_ref
+tests/test_fly_secret_drift.py::test_fly_only_without_a_well_formed_issue_ref_is_exit_2
+tests/test_fly_secret_drift.py::test_fly_only_on_a_fly_toml_env_key_is_stale
+tests/test_fly_secret_drift.py::test_fly_only_on_a_name_the_deploy_assigns_is_stale
+tests/test_fly_secret_drift.py::test_fly_only_on_a_name_absent_from_fly_is_stale
+tests/test_fly_secret_drift.py::test_bare_unmanaged_still_fails_beside_a_valid_fly_only_entry
+tests/test_fly_secret_drift.py::test_fly_only_ref_hash_is_not_treated_as_a_comment
+tests/test_fly_secret_drift.py::test_secrets_matrix_github_column_agrees_with_the_manifest
+tests/test_fly_secret_drift.py::test_the_secrets_matrix_guard_rejects_every_no_home_spelling
+tests/test_fly_secret_drift.py::test_a_fly_only_name_is_not_shown_as_absent_from_the_app
+tests/test_fly_secret_drift.py::test_every_fly_only_member_is_documented_in_the_runbook
+tests/test_fly_secret_drift.py::test_the_reserved_member_paragraph_names_every_fly_only_member
+tests/test_fly_secret_drift.py::test_the_reserved_member_paragraph_keeps_the_recorded_ruling_precondition
+tests/test_fly_secret_drift.py::test_the_reviewer_entry_point_names_every_fly_only_member
+tests/test_fly_secret_drift.py::test_the_warmup_revert_guidance_names_both_red_states
+tests/test_fly_secret_drift.py::test_the_route_b_landing_precondition_lives_where_the_operator_reads_it
+tests/test_fly_secret_drift.py::test_the_warmup_entries_value_claim_is_a_measurement_not_a_standing_fact
+tests/test_fly_secret_drift.py::test_the_shadow_clause_arm_reds_on_the_sentence_it_names
+tests/test_fly_secret_drift.py::test_the_fly_column_guard_rejects_every_no_home_spelling
+tests/test_fly_secret_drift.py::test_no_gh_secret_name_is_given_a_value_generated_only_on_fly
+tests/test_fly_secret_drift.py::test_the_fly_minted_guard_rejects_every_equivalent_spelling
+tests/test_fly_secret_drift.py::test_workflow_names_with_a_github_override_are_not_called_secretless
+tests/test_fly_secret_drift.py::test_workflow_names_whose_staging_is_conditional_are_not_called_unconditional
+tests/test_fly_secret_drift.py::test_the_capture_in_flight_tunable_is_staged_UNCONDITIONALLY
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_is_suppressed_at_sync_time
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_every_entry_is_suppressed_not_only_the_last
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_same_payload_without_the_ledger_stages_the_name
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_DEFAULT_ledger_path_is_the_one_production_takes
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_workflow_binding_of_the_seam_is_what_the_payload_is_filtered_by
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_an_unreadable_ledger_fails_the_deploy_instead_of_staging_everything
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_DIRECTORY_at_the_ledger_path_fails_the_deploy_too
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_ledger_ENVIRONMENT_block_precedes_the_payload_composition
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_is_blanked_IN_THE_ENVIRONMENT_not_only_in_ARGS
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_does_not_suppress_a_SHORTER_name_it_extends
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ZERO_guarded_ledgered_name_is_caught_when_the_filter_is_removed
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_the_payload_still_stages_fails_the_deploy
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_live_on_fly_fails
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_expiry_is_inclusive_and_a_lapsed_entry_keeps_suppressing
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_reason_may_cite_an_issue
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_mandatory_secret_cannot_be_ledgered
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_an_undeclared_name_cannot_be_ledgered
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_non_gh_secret_source_cannot_be_ledgered
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_malformed_entry_is_unreadable_state[SENTRY_DSN expires=2026-11-20 reason=x\n-expected '<NAME> owner=]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_malformed_entry_is_unreadable_state[SENTRY_DSN owner=daniel reason=x\n-expected '<NAME> owner=]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_malformed_entry_is_unreadable_state[SENTRY_DSN owner=daniel expires=2026-11-20\n-expected '<NAME> owner=]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_malformed_entry_is_unreadable_state[SENTRY_DSN owner=daniel expires=20-11-2026 reason=x\n-YYYY-MM-DD]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_malformed_entry_is_unreadable_state[SENTRY_DSN owner=daniel expires=20261120 reason=x\n-YYYY-MM-DD]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_duplicate_entry_is_unreadable_state
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_missing_ledger_is_exit_2_not_no_mitigations
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_comment_only_ledger_suppresses_nothing
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_an_indented_entry_is_refused_not_passed_on_to_the_wrong_fault
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_cr_only_ledger_is_refused_not_blamed_on_the_sync_step
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_name_that_fly_toml_env_also_assigns_is_refused
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_only_an_EMPTY_fly_toml_env_value_lets_the_entry_through[""-True]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_only_an_EMPTY_fly_toml_env_value_lets_the_entry_through[''-True]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_only_an_EMPTY_fly_toml_env_value_lets_the_entry_through["0"-False]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_only_an_EMPTY_fly_toml_env_value_lets_the_entry_through["false"-False]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_only_an_EMPTY_fly_toml_env_value_lets_the_entry_through["   "-False]
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_EVERY_legal_TOML_spelling_of_an_env_assignment_is_read_the_same
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_an_UNPARSEABLE_fly_toml_fails_closed
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_an_env_HEADER_with_a_trailing_comment_still_parses
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_workflow_binding_of_PATH_cannot_break_the_classification
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_CONJUNCTION_MEMBER_does_not_report_the_derived_name_STALE
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_PERSISTED_derived_flag_the_ledger_empties_is_a_FALSE_RECORD
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_gate_runs_over_the_REAL_workflow_with_a_non_empty_ledger
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_suppression_is_the_REAL_filter_not_a_copy
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_belt_warns_only_about_names_the_ledger_could_record
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_shipped_workflow_honours_the_shipped_ledger
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_ledgered_CONJUNCTION_member_models_the_app_the_gate_asks_for
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_CONDITIONAL_workflow_name_is_not_explained_away_by_an_unrelated_entry
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_SHORT_ledgered_name_is_still_proven_suppressed
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_MIXED_guard_name_the_ledger_empties_is_explained_not_refused
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_belt_is_SILENT_on_a_run_it_blocks
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_the_shipped_ledger_exists_and_parses
+tests/test_fly_secret_drift.py::TestTheMitigationLedger::test_a_fixture_run_never_resolves_to_the_shipped_ledger
+tests/test_fly_secret_drift.py::test_vm_block_declares_the_four_core_shape
+tests/test_fly_secret_drift.py::test_a_cost_note_pricing_a_shape_the_vm_block_does_not_declare_says_so
+tests/test_fly_secret_drift.py::test_the_shape_pin_reds_when_cpus_reverts
+tests/test_fly_secret_drift.py::test_the_shape_pin_reds_when_memory_reverts
+tests/test_fly_secret_drift.py::test_the_shape_pin_reds_when_cpu_kind_changes
+tests/test_fly_secret_drift.py::test_the_shape_pin_reds_on_a_second_vm_block
+tests/test_fly_secret_drift.py::test_the_cost_note_pin_reds_when_the_historical_label_is_stripped
+tests/test_fly_secret_drift.py::test_the_cost_note_pin_reds_when_two_shapes_are_priced_unlabelled
+tests/test_fly_secret_drift.py::test_the_dense_leg_declaration_is_what_clears_the_provenance_gate
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_valid_key_200_saves
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_401_hard_fails_no_save
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_403_hard_fails_no_save
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_500_transient_retries_then_saves
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_500_then_200_retry_succeeds
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_429_transient_warns_saves
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_404_misconfigured_url_hard_fails
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_network_error_warns_saves
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_http_client_exception_warns_saves
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_non_json_200_not_saved
+tests/test_init_apikey_validation.py::TestInitApiKeyValidation::test_trailing_slash_normalized
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_valid_key
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_rejected_key
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_offline
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_transient
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_bad_url
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_harness_filter
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_write_mcp_config_creates_file
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_write_mcp_config_merges_existing
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_write_mcp_config_no_harness_errors
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_write_mcp_config_existing_tortoise_entry_warns
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_write_mcp_config_codex_prints_command
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_with_write_mcp_config_keeps_stdout_pure
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_json_output_with_write_mcp_config_codex_keeps_stdout_pure
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_already_connected_writes_mcp_config_json
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_already_connected_writes_mcp_config_human
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_already_connected_mcp_config_force_needed
+tests/test_init_apikey_validation.py::TestInitApiKeyEnhancements::test_already_connected_same_key
+tests/test_lint_tripwire.py::test_lint_tripwire_sweep_clean
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_churn_assignment_form
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_pinned_env_write_is_not_a_violation_shape
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_setattr_object_target
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_setattr_string_class_target
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_mock_patch_string_method_target_keyword_extras
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_patch_object_object_target
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_comments_and_docstrings_never_count
+tests/test_lint_tripwire.py::TestPatchSiteDetection::test_unrelated_patch_is_ignored
+tests/test_lint_tripwire.py::TestPinDetection::test_environ_update_dict
+tests/test_lint_tripwire.py::TestPinDetection::test_environ_update_kwargs
+tests/test_lint_tripwire.py::TestPinDetection::test_patch_dict_env
+tests/test_lint_tripwire.py::TestPinDetection::test_setitem_env
+tests/test_lint_tripwire.py::TestPinDetection::test_pop_restore_does_not_count_as_pin
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[it-referentiality.pronoun]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[They-referentiality.pronoun]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[those-referentiality.pronoun]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[something-referentiality.pronoun]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the former-referentiality.deictic]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the above-referentiality.deictic]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the same-referentiality.deictic]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the thing-referentiality.generic_head]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the whole thing-referentiality.generic_head]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the problem-referentiality.generic_head]
+tests/test_referentiality_11021.py::test_a_phrase_whose_referent_is_not_in_the_phrase_is_a_mention[the rest-referentiality.generic_head]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[config/ci-surfaces.yml]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the admin-merge rail]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the plan doc]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the parity harness]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the vocabulary-pinned test]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the staging-only constraint]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[the agent-infra workflow-lock issue]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[Alice]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[guard 2]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[PR #465]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[issue #3775]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[_TOOL_BY_NAME]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[tests/test_frontmatter_validator.py]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[daniel-ospina/agent-infra]
+tests/test_referentiality_11021.py::test_a_phrase_that_names_a_referent_is_not_held[feat/2779-slice1-display-name]
+tests/test_referentiality_11021.py::test_an_empty_or_tokenless_surface_is_never_held
+tests/test_referentiality_11021.py::test_T1_a_mention_is_recorded_on_its_claim_and_mints_no_object
+tests/test_referentiality_11021.py::test_T1_the_held_surface_is_stripped_from_about_entities
+tests/test_referentiality_11021.py::test_T1_a_generic_head_is_held_too
+tests/test_referentiality_11021.py::test_T1_every_claim_that_used_the_mention_carries_it
+tests/test_referentiality_11021.py::test_the_mention_channel_never_mints_even_for_a_referential_surface
+tests/test_referentiality_11021.py::test_a_mention_is_idempotent_under_two_passes
+tests/test_referentiality_11021.py::test_a_second_pass_keeps_the_record_s_span_provenance
+tests/test_referentiality_11021.py::test_a_span_never_addresses_bytes_the_record_does_not_store
+tests/test_referentiality_11021.py::test_a_model_supplied_span_source_must_VERIFY
+tests/test_referentiality_11021.py::test_a_carried_record_is_constructed_not_copied
+tests/test_referentiality_11021.py::test_the_predicate_is_off_at_the_default
+tests/test_referentiality_11021.py::test_the_flag_and_garbage_read_off_and_one_arms_it
+tests/test_referentiality_11021.py::test_the_unarmed_default_turns_the_selection_off
+tests/test_referentiality_11021.py::test_a_hold_also_strips_an_EVENT_about_list
+tests/test_referentiality_11021.py::test_a_second_sighting_of_a_held_surface_cannot_resurrect_it
+tests/test_referentiality_11021.py::test_an_operator_naming_a_held_surface_is_dropped
+tests/test_referentiality_11021.py::test_an_endpoint_only_pronoun_does_not_abort_the_selection
+tests/test_referentiality_11021.py::test_a_model_supplied_cue_rule_cannot_delete_a_referent
+tests/test_referentiality_11021.py::test_an_abandoned_hold_neither_strips_nor_prunes_nor_counts
+tests/test_referentiality_11021.py::test_a_long_claim_s_mention_still_lands
+tests/test_referentiality_11021.py::test_S4_cannot_overwrite_a_held_record_s_rule_and_span
+tests/test_referentiality_11021.py::test_a_hallucinated_mention_field_cannot_422_the_payload
+tests/test_referentiality_11021.py::test_a_span_is_a_whole_word_address_and_says_which_text
+tests/test_referentiality_11021.py::test_the_counters_do_not_conflate_opposite_outcomes
+tests/test_referentiality_11021.py::test_a_mention_whose_claim_a_duplicate_folded_away_is_REPORTED
+tests/test_referentiality_11021.py::test_route_mentions_never_mutates_the_callers_lists
+tests/test_referentiality_11021.py::test_the_contract_carries_the_channel
+tests/test_referentiality_11021.py::test_an_unarmed_prompt_does_not_ask_for_the_mention_channel
+tests/test_referentiality_11021.py::test_an_unarmed_run_reports_no_record_it_did_not_make
+tests/test_referentiality_11021.py::test_the_span_ceiling_mirrors_the_schema
+tests/test_referentiality_11021.py::test_an_over_cap_or_junk_span_cannot_422_the_payload
+tests/test_referentiality_11021.py::test_an_entity_and_a_channel_entry_for_one_surface_do_not_disagree_across_passes
+tests/test_referentiality_11021.py::test_the_domain_nouns_a_corpus_measurement_excluded_are_excluded
+tests/test_referentiality_11021.py::test_the_COMMITTED_capstone_corpus_is_not_touched
+tests/test_referentiality_11021.py::test_the_mention_arm_A_declared_sample_is_held
+tests/test_referentiality_11021.py::test_the_must_keep_arm_is_not_touched_by_the_cue
+tests/test_referentiality_11021.py::test_the_25_row_label_set_is_the_ARBITERS_class_not_this_cue_s
+tests/test_referentiality_11021.py::test_an_EVENT_only_hold_is_not_minted_by_the_union_pass
+tests/test_referentiality_11021.py::test_a_held_record_survives_the_union_pass_when_S4_re_emits_the_entity
+tests/test_referentiality_11021.py::test_a_held_record_is_BYTE_IDENTICAL_after_the_second_pass
+tests/test_referentiality_11021.py::test_a_bare_about_reference_S4_added_is_still_stripped
+tests/test_referentiality_11021.py::test_a_mention_on_a_CLAIM_over_the_cap_survives_the_union_pass
+tests/test_referentiality_11021.py::test_a_carried_hold_cannot_hold_a_referent
+tests/test_referentiality_11021.py::test_an_event_only_hold_names_the_record_it_cannot_write
+tests/test_referentiality_11021.py::test_a_MITIGATES_target_alias_cannot_mint_a_held_surface
+tests/test_referentiality_11021.py::test_a_model_rule_id_cannot_be_stored_as_a_hold_that_never_happened
+tests/test_referentiality_11021.py::test_a_boolean_offset_is_not_an_address
+tests/test_referentiality_11021.py::test_an_unarmed_run_publishes_no_held_record
+tests/test_referentiality_11021.py::test_a_reference_that_is_ONLY_a_SLOT_is_held_and_recorded_not_minted
+tests/test_referentiality_11021.py::test_a_held_surface_is_stripped_from_the_slots_that_reference_it
+tests/test_referentiality_11021.py::test_a_reference_that_is_ONLY_an_OBJECT_slot_is_held_too
+tests/test_referentiality_11021.py::test_an_EVENT_whose_only_carrier_is_a_slot_is_held_and_its_slot_stripped
+tests/test_referentiality_11021.py::test_a_slot_only_hold_survives_the_union_pass
+tests/test_referentiality_11021.py::test_a_mention_only_response_cannot_smuggle_a_rule_that_never_ran
+tests/test_referentiality_11021.py::test_a_mention_only_response_keeps_a_rule_the_cue_AGREES_with
+tests/test_referentiality_11021.py::test_the_mention_record_reaches_the_claim_point_and_says_so
+tests/test_referentiality_11021.py::test_a_mention_only_response_is_verified_by_the_last_builder
+tests/test_referentiality_11021.py::test_a_mention_only_response_is_deduped_like_any_other
+tests/test_referentiality_11021.py::test_a_response_that_omits_entities_cannot_resurrect_a_carried_hold
+tests/test_referentiality_11021.py::test_the_last_door_clamps_a_rule_when_the_selection_FAILED_OPEN
+tests/test_referentiality_11021.py::test_the_evidence_surface_does_not_carry_an_unverified_cue_rule
+tests/test_referentiality_11021.py::test_the_evidence_surface_does_not_carry_an_unverified_span
+tests/test_referentiality_11021.py::test_a_mention_only_response_is_HELD_at_the_predicate_and_stripped
+tests/test_referentiality_11021.py::test_a_narrative_address_is_not_demoted_when_no_haystack_was_supplied
+tests/test_referentiality_11021.py::test_the_narrative_amnesty_does_not_extend_to_an_absent_QUOTE
+tests/test_referentiality_11021.py::test_a_mention_only_response_is_held_at_the_CONTRACT_shape
+tests/test_referentiality_11021.py::test_the_contract_shape_still_cannot_hold_a_REFERENT
+tests/test_referentiality_11021.py::test_a_mention_only_response_is_REFUSED_without_a_carrier
+tests/test_referentiality_11021.py::test_a_mention_the_model_cannot_TIE_to_a_claim_is_still_held
+tests/test_referentiality_11021.py::test_the_clamp_never_publishes_half_an_address
+tests/test_referentiality_11021.py::test_a_whitespace_surface_is_not_a_surface
+tests/test_referentiality_11021.py::test_the_fail_open_path_dedupes_BOTH_publishing_surfaces
+tests/test_referentiality_11021.py::test_a_cue_held_mention_records_the_CUE_rule_not_the_model_silence
+tests/test_referentiality_11021.py::test_the_clamp_always_publishes_a_RULE_for_a_record
+tests/test_referentiality_11021.py::test_the_record_builder_agrees_with_the_clamp_on_an_ABSENT_narrative
+tests/test_referentiality_11021.py::test_the_fail_open_path_keys_a_record_to_the_claim_the_write_KEEPS
+tests/test_referentiality_11021.py::test_the_accounting_counts_what_the_run_PUBLISHED
+tests/test_referentiality_11021.py::test_a_deduped_pair_keeps_the_entry_that_carries_the_ADDRESS
+tests/test_referentiality_11021.py::test_an_over_cap_claim_is_not_reported_as_CLAIMLESS
+tests/test_referentiality_11021.py::test_a_deduped_pair_does_not_lend_its_address_to_a_DIFFERENT_SPELLING
+tests/test_referentiality_11021.py::test_a_deduped_address_must_INDEX_the_text_the_record_carries
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span0--quote]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span1--model]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem--span2--model]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span3--narrative]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span4-nothing about it here-model]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span5--quote]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-span6--quote]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[the problem-the problem is elsewhere-span7--narrative]
+tests/test_referentiality_11021.py::test_the_two_mention_builders_give_the_SAME_verdict_on_a_declared_span[it-it was there and it was here-span8--model]
+tests/test_referentiality_11021.py::test_both_builders_read_every_cap_from_ONE_source
+tests/test_s2_decision_record_5087.py::test_no_table_in_the_design_record_is_split_by_a_blank_line
+tests/test_s2_decision_record_5087.py::test_no_row_in_section_8_cites_a_sibling_by_ordinal
+tests/test_s2_decision_record_5087.py::test_no_line_citation_in_the_design_record_is_bare
+tests/test_s2_decision_record_5087.py::test_the_three_checkers_redden_on_the_pre_fix_record
+tests/test_s2_decision_record_5087.py::test_neither_artifact_claims_the_score_primitive_was_exercised_live
+tests/test_s2_decision_record_5087.py::test_no_artifact_understates_a_live_corroborated_shape
+tests/test_s2_decision_record_5087.py::test_section_7_cost_rows_are_a_measurement_of_this_head_s_payload
+tests/test_s2_decision_record_5087.py::test_the_pre_framing_baseline_is_a_measurement_and_a_superseded_row_is_marked
+tests/test_s2_decision_record_5087.py::test_section_7_s_reproduction_figures_re_derive_from_the_measured_pair
+tests/test_s2_decision_record_5087.py::test_the_framing_cites_a_vendor_page_that_exists_and_quotes_it_verbatim
+tests/test_s3_prior_ablation.py::test_arm_integrity_precedes_any_ratio
+tests/test_s3_prior_ablation.py::test_the_ratio_near_one_is_falsified
+tests/test_s3_prior_ablation.py::test_rule_5_freezes_the_ratio_into_the_verdict_text
+tests/test_s3_prior_ablation.py::test_primary_bar_met_with_guards_held_is_supported
+tests/test_s3_prior_ablation.py::test_guard_violation_falsifies_even_when_the_ratio_passes
+tests/test_s3_prior_ablation.py::test_operator_guard_alone_also_falsifies
+tests/test_s3_prior_ablation.py::test_floors_refuse_rather_than_score
+tests/test_s3_prior_ablation.py::test_concentration_is_undefined_when_nothing_fell
+tests/test_s3_prior_ablation.py::test_concentration_flags_one_session_carrying_the_result
+tests/test_s3_prior_ablation.py::test_an_increase_cannot_subsidise_another_sessions_share
+tests/test_s3_prior_ablation.py::test_outside_the_evidence_bundle_is_refused
+tests/test_s3_prior_ablation.py::test_only_non_production_paths_count_as_nothing_changed
+tests/test_s3_prior_ablation.py::test_bars_are_parsed_from_the_pins_block
+tests/test_s3_prior_ablation.py::test_every_frozen_threshold_is_named_so_none_can_be_dropped_silently
+tests/test_s3_prior_ablation.py::test_the_measured_log_agrees_with_the_thresholds_it_names
+tests/test_s3_prior_ablation.py::test_the_log_and_the_document_check_can_actually_fail
+tests/test_s3_prior_ablation.py::test_the_withdrawn_log_still_hashes_to_the_digest_its_note_publishes
+tests/test_s3_prior_ablation.py::test_the_symbol_citation_paragraph_carries_no_line_number
+tests/test_s3_prior_ablation.py::test_the_withdrawn_log_is_not_back_in_the_checked_directory
+tests/test_s3_prior_ablation.py::test_the_log_header_names_every_bar_and_floor
+tests/test_s3_prior_ablation.py::test_the_machine_record_restates_every_frozen_bar
+tests/test_s3_prior_ablation.py::test_ci_checks_this_bundle_not_only_the_capstone_one
+tests/test_s3_prior_ablation.py::test_a_missing_pins_block_refuses
+tests/test_s3_prior_ablation.py::test_the_census_is_reused_not_reimplemented
+tests/test_s3_prior_ablation.py::test_witness_must_be_this_sessions_and_count_REAL_calls
+tests/test_s3_prior_ablation.py::test_the_session_floor_refuses
+tests/test_s3_prior_ablation.py::test_unequal_arms_are_refused_rather_than_silently_truncated
+tests/test_s3_prior_ablation.py::test_a_non_majority_result_is_qualified_not_silently_omitted
+tests/test_s3_prior_ablation.py::test_the_guard_floor_comes_from_the_bars
+tests/test_s3_prior_ablation.py::test_the_off_stub_never_increments_the_real_call_counter
+tests/test_s3_prior_ablation.py::test_a_reused_graph_is_refused_before_any_session_is_captured
+tests/test_s3_prior_ablation.py::test_a_fresh_graph_prints_the_zero_baseline_it_ran_on
+tests/test_s3_prior_ablation.py::test_the_integrity_log_counts_the_sessions_the_arm_actually_ran
+tests/test_s3_prior_ablation.py::test_the_code_that_computes_the_numbers_is_pinned_too
+tests/test_s3_prior_ablation.py::test_a_changed_metric_artifact_refuses_the_run
+tests/test_s3_prior_ablation.py::test_an_aborted_run_leaves_the_sessions_it_already_measured
+tests/test_s3_prior_ablation.py::test_the_log_is_not_written_once_at_the_end
+tests/test_s3_prior_ablation.py::test_the_reproduce_section_states_the_head_its_pin_admits
+tests/test_s3_prior_ablation.py::test_the_admission_check_is_a_necessary_condition_not_the_whole_pin
+tests/test_s3_prior_ablation.py::test_the_reproduce_section_starts_the_lane_and_exports_its_seam
+tests/test_s3_prior_ablation.py::test_a_lane_command_with_no_pytest_target_exits_4
+tests/test_s3_prior_ablation.py::test_a_metric_artifact_move_is_invisible_to_the_documented_pathspec
+tests/test_s3_prior_ablation.py::test_a_later_head_that_moved_a_config_file_refuses_the_pin
+tests/test_s3_prior_ablation.py::test_the_architecture_doc_quotes_the_run_whose_ordering_provenance_is_whole
+tests/test_s3_prior_ablation.py::test_the_architecture_doc_no_longer_calls_the_question_unmeasured
+tests/test_s3_prior_ablation.py::test_an_uncommitted_edit_refuses_the_run
+tests/test_s3_prior_ablation.py::test_an_uncommitted_record_repoints_the_bars_and_is_refused
+tests/test_s3_prior_ablation.py::test_the_prereg_commit_must_belong_to_this_trees_history
+tests/test_s3_prior_ablation.py::test_the_bundle_discloses_the_identity_binding_it_now_enforces
+tests/test_s3_prior_ablation.py::test_the_log_names_the_probe_bytes_not_only_a_commit
+tests/test_s3_prior_ablation.py::test_overwrite_cannot_replace_a_measured_log
+tests/test_s3_prior_ablation.py::test_the_bundle_states_the_overwrite_rule_the_probe_enforces
+tests/test_s3_prior_ablation.py::test_the_bundle_says_the_measured_run_came_from_an_uncommitted_probe
+tests/test_s3_prior_ablation.py::test_the_bundle_does_not_claim_every_refusal_precedes_the_log
+tests/test_s3_prior_ablation.py::test_a_post_arm_refusal_REALLY_leaves_the_measured_sessions
+tests/test_s3_prior_ablation.py::test_the_bundle_withdraws_the_frozen_documents_unverifiable_first_commit_claim
+tests/test_s3_prior_ablation.py::test_the_frozen_pre_registration_is_still_the_document_its_record_pins
+tests/test_s3_prior_ablation.py::test_every_prereg_failure_is_exit_3_never_2
+tests/test_s3_prior_ablation.py::test_a_refused_run_leaves_no_log_file_behind
+tests/test_s3_prior_ablation.py::test_the_capture_lane_refusal_says_4282_and_leaves_no_log
+tests/test_s3_prior_ablation.py::test_a_missing_machine_record_refuses_instead_of_skipping_the_cross_check
+tests/test_s3_prior_ablation.py::test_a_record_that_cannot_pin_the_document_refuses[no-sha-field]
+tests/test_s3_prior_ablation.py::test_a_record_that_cannot_pin_the_document_refuses[null-sha-field]
+tests/test_s3_prior_ablation.py::test_a_record_that_cannot_pin_the_document_refuses[unparseable]
+tests/test_s3_prior_ablation.py::test_a_record_that_cannot_pin_the_document_refuses[not-an-object]
+tests/test_s3_prior_ablation.py::test_the_bundle_states_the_two_orderings_the_probe_now_enforces
+tests/test_s3_prior_ablation.py::test_the_hardening_list_is_contiguous_and_restates_no_count
+tests/test_s3_prior_ablation.py::test_the_bundle_discloses_the_fresh_graph_refusal_and_what_the_log_cannot_show
+tests/test_s3_prior_ablation.py::test_the_hardening_list_promises_no_completeness_and_carries_the_late_findings
+tests/test_sdk_ep.py::TestEvidence::test_set_returns_data
+tests/test_sdk_ep.py::TestEvidence::test_get_confidence_default
+tests/test_sdk_ep.py::TestRunEP::test_empty_graph_returns_zero
+tests/test_sdk_ep.py::TestRunEP::test_converges_on_simple_chain
+tests/test_sdk_ep.py::TestRunEP::test_confidences_in_01
+tests/test_sdk_ep.py::TestRunEP::test_evidence_affects_confidence
+tests/test_sdk_ep.py::TestRunEP::test_with_explicit_factors
+tests/test_sdk_ep.py::TestEvidenceLeak::test_run_evidence_does_not_leak_to_next_run
+tests/test_sdk_ep.py::TestEvidenceLeak::test_run_evidence_overrides_constructor_in_posterior
+tests/test_sdk_ep.py::TestEvidenceLeak::test_constructor_evidence_applies_every_run
+tests/test_sdk_ep.py::TestCacheFreshness::test_early_return_clears_stale_cache
+tests/test_sdk_ep.py::TestZeroTotalGuard::test_compute_confidence_zero_total_does_not_crash
+tests/test_sdk_ep.py::TestZeroTotalGuard::test_is_strong_zero_total_no_crash
+tests/test_sdk_ep.py::TestZeroTotalGuard::test_flush_cache_zero_total_no_crash
+tests/test_sdk_ep.py::TestZeroTotalGuard::test_zero_total_operator_chain_end_to_end
+tests/test_w4_why_enrichment.py::test_flag_off_emission_byte_identical
+tests/test_w4_why_enrichment.py::test_flag_on_emits_contract_on_search_surface
+tests/test_w4_why_enrichment.py::test_clean_points_carry_no_conflict_noise
+tests/test_w4_why_enrichment.py::test_deterministic_dig_deeper_labels
+tests/test_w4_why_enrichment.py::test_dig_deeper_cap_and_tradeoff_precedence
+tests/test_w4_why_enrichment.py::test_warnings_derived_from_ep_contested
+tests/test_w4_why_enrichment.py::test_budgets_enforced
+tests/test_w4_why_enrichment.py::test_flag_drift_all_three_live_surfaces
+tests/test_w4_why_enrichment.py::test_flag_off_mcp_surfaces_byte_identical
+tests/test_w4_why_enrichment.py::test_e2e1_conflict_surfacing_rate
+tests/test_w4_why_enrichment.py::test_e2e6_supersession_aware_recall
+tests/test_w4_why_enrichment.py::test_superseded_kind_pointer_only_when_supersession_data_exists
+tests/test_w4_why_enrichment.py::test_assembly_bounded_batch_reads
+tests/test_w4_why_enrichment.py::test_assembly_partial_dimension_fail_open
+tests/test_w4_why_enrichment.py::test_supersession_fetch_failure_degrades_honestly
+tests/test_w4_why_enrichment.py::test_assembly_fail_open_never_breaks_turn
+tests/test_w4_why_enrichment.py::test_assemble_why_blocks_canonical_shape
+tests/test_w4_why_enrichment.py::test_canonical_ep_real_for_no_nand_point
+tests/test_w4_why_enrichment.py::test_surface_glue_fail_open_ask
+tests/test_w4_why_enrichment.py::test_nand_snippet_prefers_counterargument_content
+tests/test_w4_why_enrichment.py::test_point_ids_in_raw_extraction
+tests/test_w4_why_enrichment.py::test_ontology_vocabulary_registered
+tests/test_w4_why_enrichment.py::test_bare_point_empty_conventions
+tests/test_w4_why_enrichment.py::test_mixed_edge_support_legs_merge
+tests/test_w4_why_enrichment.py::test_rogue_variance_coerces_and_projection_fail_open
+tests/test_w4_why_enrichment.py::test_single_alternative_decision_no_tradeoffs
+tests/test_w4_why_enrichment.py::test_tradeoffs_bounded_cap
+tests/test_w4_why_enrichment.py::test_ask_why_entry_canonical_posterior_mean
