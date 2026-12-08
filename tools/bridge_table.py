@@ -92,19 +92,18 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
-    # #15195 — the CHOICE-SET target. The owner ruling of 2026-12-07, recorded in
-    # `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07", grew the target
-    # 27 -> 28 and approved two things: a `section="choices"` value on the existing
-    # `graph_overview` door (adds no target, so it is not listed here), and the 28th
-    # door `tortoise_choices`. The door is a TARGET of its own rather than an arm of
-    # an existing one, because `tortoise_link_entities` now REFUSES `hasMember` (a
-    # bare membership edge carries no set record, so it prices nothing and never
-    # appears in `browse`) while `tortoise_write_question` keeps its IMPL-support
-    # meaning — so membership has exactly one writer, and that writer is this door.
+    # #15195 — the CHOICE-SET target (owner ruling 2026-12-07, recorded in
+    # `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07": "the target grows
+    # 27 -> 28", approval 1 of 2). It is a TARGET of its own rather than an arm of an
+    # existing one: `tortoise_link_entities` now REFUSES `hasMember` (a bare membership
+    # edge carries no set record, so it prices nothing and never appears in `browse`)
+    # and `tortoise_write_question` keeps its IMPL-support meaning, so membership has
+    # exactly one writer and that writer is this door.
     #
-    # The NAME is the door minus its `tortoise_` prefix, the convention every
-    # self-destination row below follows (`tortoise_graph_overview` ->
-    # `graph_overview`).
+    # The NAME is the door minus its `tortoise_` prefix, which is the convention every
+    # self-destination row below follows (`tortoise_graph_overview` -> `graph_overview`).
+    # Approval 2 of that ruling is a SECTION VALUE on an existing door
+    # (`graph_overview(section="choices")`) — it adds no target, so it is not listed.
     "choices",
 ]
 
@@ -299,10 +298,10 @@ DESTINATION = {
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
     # #15195 — the choice-set door is a TARGET, so its destination is its own name
-    # (the same contract the #4282 Phase 2 containers above follow). Not
-    # `link_entities`: that door refuses `hasMember` now, and this one is the
-    # replacement writer, not an arm of it. Not `write_question`: that records IMPL
-    # support, this records the pick-one belief.
+    # (same contract as the #4282 Phase 2 containers above). Not `link_entities`:
+    # that door refuses `hasMember` now, and this one is the replacement writer, not
+    # an arm of it. Not `write_question`: that records IMPL support, this records the
+    # pick-one belief.
     "tortoise_choices": "choices",
 }
 
@@ -319,11 +318,13 @@ NAMESPACES = ("tenancy:", "sdk:")
 MCP_BACKING = {
     "graph_set_recording": "update_memory_graph",
     # #15195: the choice-set door is served by the SDK's PRIVATE `_choice_set_write`
-    # seam on purpose. The owner approved the TOOL (target 27 -> 28), not a 40th
+    # seam on purpose — the owner approved the TOOL (target 27 -> 28), not a 40th
     # public method, and `docs/product/canonical-mcp-tools.md` §"Amended 2026-12-07"
-    # states exactly that. Without this row the target resolves by its own name,
-    # finds no public `choices` def, and is reported as an unimplemented C1 blocker
-    # — recording the truth here is the fix, not editing that finding away.
+    # states exactly that ("the door is served by the SDK's private `_choice_set_write`
+    # seam, so no 40th public method is minted"). Without this row the target resolves
+    # by its own name, finds no public `choices` def, and is reported as an
+    # unimplemented C1 blocker — editing that finding into the artifact instead of
+    # recording the truth here.
     "choices": "_choice_set_write",
 }
 

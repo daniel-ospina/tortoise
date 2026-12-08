@@ -109,12 +109,11 @@ leaves the response unchanged is **not** a gate failure, but must be recorded.
 > **30** live, 73 + 9 = **82** shims, still 112 served), and lane P12 ARCHIVED `tortoise_query` and
 > `tortoise_org_create` — names GONE rather than retired — 30 − 2 = **28** live with the 82 shims
 > untouched, and then #14919 ARCHIVED `tortoise_ingest` (28 − 1 = **27**, its REST destination
-> BUILT first), and then the 2026-12-07 amendment's 28th door `tortoise_choices` landed
+> BUILT first), and #15540 added the choice-set door the owner approved as the 28th target
 > (27 + 1 = **28**), so at this head it is **110 served = 28 live + 82 retired-forward shims**.
 > So the served arithmetic is 99 − 5 + 1 − 4 + 6 + 6 + 5 + 4 = **112**, and the live arithmetic is
 > 68 − 14 + 6 − 7 + 6 − 9 + 5 − 7 − 2 − 2 − 2 − 2 + 4 − 5 = **39** at lane P7; after lane P11's nine
-> forward retirements and lane P12's two archives it is **27** live / **82** shims = **109**, and
-> the 2026-12-07 amendment's 28th door brings it to **28** live / **82** shims = **110**.
+> forward retirements and lane P12's two archives it is **28** live / **82** shims = **110** — the target, reached (#14919, then #15540).
 
 **GENERATED — see `docs/product/bridge-table.md`**, produced by
 `uv run python tools/bridge_table.py`.
@@ -170,8 +169,8 @@ to 67 live + 30 retired shims (97 served at that wave): the SOURCES/MINE/SESSION
 approved names in and retired SEVEN advertised ones into them (#3883 keeps every retired
 name answering, which is why the served count RISES while the advertised count falls).
 Composed at this head with lane B (#4282's WRITE/MUTATE wave, which landed on `main` first), the
-same population reads **27 live + 82 retired shims = 109 served** — measured off the merged
-registry, not added by hand (`tools/bridge_table.py --check` reports 109 registry tools). The
+same population reads **28 live + 82 retired shims = 110 served** — measured off the merged
+registry, not added by hand (`tools/bridge_table.py --check` reports 110 registry tools). The
 door-retirement waves move the SPLIT only: seven advertised doors left the surface in #13052's
 wave, two more in #11609 lane P1 and two more again in #11609 P2's confidence-arms wave, and
 each kept answering on its retired name, so the served population is unchanged at 108 across those
@@ -201,10 +200,12 @@ advertised — a SPLIT move only, so the population holds at 112; then #11609 la
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
 112 -> 109:
-**27 live + 82 retired shims = 109 served** — the figures the table above records, the
-population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives.
-(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, so the
-advertised half is the owner's approved **27** — the target, reached.) Every
+**28 live + 82 retired shims = 110 served** — the figures the table above records, the
+population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
+(`tools: 28`).
+(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, and #15540 added
+the 28th door on top of that, so the advertised half is the owner's approved **28** — the target,
+reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in
@@ -275,8 +276,8 @@ honest form, and the per-name completeness check is deferred to Phase 0.3b.
 **40 rows**, of which the table's rows 1–2 are the `Tortoise(...)` constructor and
 `close()`.
 
-**The SDK count is 40 and the MCP count is 27** (26 at the 2026-09-21 ruling; 27 since #3540,
-2026-10-17). Start from the approved canonical MCP list of
+**The SDK count is 40 and the MCP count is 28** (26 at the 2026-09-21 ruling; 27 since #3540,
+2026-10-17; 28 since #15195, 2026-12-07). Start from the approved canonical MCP list of
 **23**. The owner's 2026-09-21 ruling added `graph_set_recording` — an unplaced tool — bringing the
 approved surface to **24**. The beta target then adds four, drops three and splits one:
 
@@ -288,7 +289,8 @@ approved surface to **24**. The beta target then adds four, drops three and spli
 | **renames** | `recall_beliefs`→`check_confidence` · `stabilize_beliefs`→`refresh_confidence` · `capture_knowledge`→`mine_knowledge_from_session` · `index_files`→`index_sources_from_directory` · `manage_source_trust` unchanged |
 
 `23 + 1 (owner ruling) + 4 − 3 + 1 = 26`, plus `tortoise_manage_sources` from #3540 (2026-10-17)
-= **27**. ✓
+and the choice-set door from #15195 (2026-12-07)
+= **28**. ✓
 
 **The one ruling this rests on** (owner, 2026-09-21 — `graph_set_recording` was an unplaced tool, so it is
 not one of the 23's rejects but a separate decision): **KEPT.** It is an agent's only in-MCP recovery
