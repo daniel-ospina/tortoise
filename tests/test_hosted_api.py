@@ -6505,6 +6505,23 @@ class TestBackupEndpoints:
         assert "dump.enc" not in ledger_detail, ledger_detail
         assert re.search(r"err_[0-9a-f]{12}", ledger_detail), ledger_detail
 
+        # The LIST arm, which is a separate `except StorageUnavailable` on a
+        # separate route (review round 7 P2 — the only leg with no pin): a
+        # prefix echo there would restore the leak on `GET /backups` while every
+        # other row stayed green.
+        def _list_fault(*_args, **_kwargs):
+            raise StorageUnavailable(
+                "R2 list failed for backups/team-001/: An error occurred "
+                "(AccessDenied): s3://acme-prod-backups")
+
+        monkeypatch.setattr(_ha, "list_backups", _list_fault)
+        r = pro_client.get("/backups")
+        assert r.status_code == 503, r.text
+        list_detail = r.json()["detail"]
+        for marker in ("backups/team-001", "s3://", "acme-prod-backups"):
+            assert marker not in list_detail, list_detail
+        assert re.search(r"err_[0-9a-f]{12}", list_detail), list_detail
+
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
         # pydantic v2 renders WITH the submitted value — on that route, the
@@ -6516,18 +6533,18 @@ class TestBackupEndpoints:
         assert r.status_code == 422, r.text
         for marker in ("hunter2", "not-an-email"):
             assert marker not in r.text, r.text
-        # Assert the FIELDS, not a word that also appears in the static tail of
-        # the message (review P2: `"password" in r.text` could not red — the
-        # tail always says "email must be … and password must be …").
+        # Assert the rejected FIELDS are named, and ONLY them — the outcome the
+        # caller needs — without pinning the sentence or their order: an
+        # exact-wording/ordering pin reddens on any legitimate rewording with no
+        # behaviour change (the re-pin treadmill the test doctrine names).
+        # ⛔ Not `"email" in message`: the static tail ALWAYS says "email must be
+        # … and password must be …", so that assertion cannot red (review round 7
+        # — it had exactly this flaw). Parse the field list out instead.
         reg_detail = r.json()["detail"]
         assert reg_detail["error_code"] == "INVALID_REGISTER_BODY", reg_detail
-        # Assert the rejected FIELDS are named, never the sentence or their
-        # order: naming the fields IS the outcome (the caller learns what to
-        # fix), while an exact-wording/ordering pin reddens on any legitimate
-        # rewording with no behaviour change — the re-pin treadmill the repo's
-        # test doctrine names.
-        assert "email" in reg_detail["message"], reg_detail
-        assert "password" in reg_detail["message"], reg_detail
+        named = re.search(r"not valid \(([^)]*)\)", reg_detail["message"])
+        assert named is not None, reg_detail
+        assert set(named.group(1).split(", ")) == {"email", "password"}, reg_detail
 
     def test_restore_requires_confirm(self, pro_client):
         """Destructive restore requires confirm=true."""

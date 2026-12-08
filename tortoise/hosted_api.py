@@ -40077,11 +40077,16 @@ async def import_org(org_id: str, request: Request,
                 # remedy: `RestoreCopyTimeoutError` says the server-side copy
                 # may still be running, names the intact temp graph and states
                 # the live graph was NOT restored; the swap arms carry the same
-                # safety statement. No arm on THIS path interpolates a foreign
-                # exception — the pack-apply arm below does, and is separately
-                # genericised. Genericising this one dropped the retry-safety
-                # statement on `/import` while `/backups/restore` kept it, so
-                # the two routes described the same failure differently.
+                # safety statement. Genericising this one dropped the
+                # retry-safety statement on `/import` while `/backups/restore`
+                # kept it, so the two routes described the same failure
+                # differently. The pack-apply arm below DOES interpolate a
+                # foreign exception and is separately genericised.
+                # ⚠️ RECORDED RESIDUAL, #15569: `org_graph_name` is called
+                # inside this same `try` (only `GraphLocatorRefused` is caught
+                # around it), so a Supabase/httpx blip can reach this body with
+                # our table names plus the transport text. PRE-EXISTING, a
+                # DIFFERENT sub-class.
                 raise HTTPException(
                     status_code=503,
                     detail=f"Import failed: {e}") from e
@@ -52126,20 +52131,16 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
             detail=(f"Backup storage unavailable ({ref}). Quote the reference "
                     "if you report this.")) from None
     except RuntimeError as e:
-        # #15356 review P1: a plain `RuntimeError` from this layer is CURATED by
-        # us — a missing `R2_*` / `TORTOISE_BACKUP_STORAGE` config, whose text
-        # names ENV VAR NAMES (never values) and is the operator's only remedy.
-        # Genericising it was the regression the `StorageUnavailable` split
-        # exists to prevent, so it is RELAYED here.
-        #
-        # ⚠️ RECORDED RESIDUAL — this population is NOT pure (review round 4,
-        # #15569): the control-plane graph-name resolution this handler also
-        # performs (`org_graph_name`) re-wraps a transport cause verbatim
-        # (`backup_sweep.py` `"team graph-name lookup failed for {org_id}:
-        # {e}"`), so a Supabase/httpx blip answers with our table/function
-        # names plus the transport text. That is a PRE-EXISTING echo of a
-        # DIFFERENT sub-class (no bucket, object key, credential or path) and
-        # is tracked in #15569, not claimed away here.
+        # #15356 review P1: on THIS handler a plain `RuntimeError` can only be
+        # `_backup_storage()`'s CURATED config text (a missing `R2_*` /
+        # `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES (never values) and
+        # is the operator's only remedy — so it is RELAYED. Genericising it was
+        # the regression the `StorageUnavailable` split exists to prevent.
+        # (Verified: the control-plane lookup is ABSORBED here —
+        # `_legacy_graph_overrides` catches and returns `{}`, and
+        # `_control_plane_source()` has its own guard — so no foreign text
+        # reaches this arm. `list_backups` is storage-only and raises
+        # `StorageUnavailable` for faults, caught above.)
         _logger.error("backup list unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
@@ -52526,19 +52527,17 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
             detail=(f"Backup failed ({ref}). Quote the reference if you "
                     "report this.")) from None
     except RuntimeError as e:
-        # #15356 review P1: NOT everything that reaches this arm is curated — the
-        # population spans `hosted_backup`'s own config text (a missing `R2_*` /
-        # bad `TORTOISE_BACKUP_STORAGE`), the restore STATE statements, and
-        # `RestoreCopyTimeoutError`. It is relayed because those name env var
-        # NAMES and graph names — never a bucket, an object key or a foreign
-        # fault's text. The ledger's coverage text (which DOES name object keys)
-        # is carved out above; a new `RuntimeError` subclass that describes our
-        # storage layout belongs in its own arm, not here.
-        # ⚠️ `never a foreign fault's text` holds for `hosted_backup` and the
-        # ledger, but NOT for the control-plane lookup this `try` also performs:
-        # `org_graph_name` re-wraps a transport cause verbatim, so a
-        # Supabase/httpx blip can reach this body with our table names plus the
-        # transport text. PRE-EXISTING, a DIFFERENT sub-class — #15569.
+        # #15356 review P1: this arm RELAYS, because its population is curated
+        # by our own layer — `hosted_backup`'s config text (a missing `R2_*` /
+        # bad `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES, never a
+        # bucket or object key. `create_backup` never reaches the restore/swap
+        # machinery, so none of that path's statements can arrive here (they
+        # are on `backups_restore`'s arm, where they are true). The ledger's
+        # coverage text DOES name object keys and is carved out above.
+        # ⚠️ RECORDED RESIDUAL, #15569: the control-plane graph-name lookup this
+        # `try` also performs (`org_graph_name`) re-wraps a transport cause
+        # verbatim, so a Supabase/httpx blip reaches this body with our table
+        # names plus the transport text. PRE-EXISTING, a DIFFERENT sub-class.
         _logger.error("backup unavailable (config): team=%s error=%s",
                       org_id, e, exc_info=True)
         raise HTTPException(
