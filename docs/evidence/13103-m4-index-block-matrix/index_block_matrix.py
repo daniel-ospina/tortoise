@@ -267,15 +267,24 @@ def idle_baseline() -> dict:
         time.sleep(IDLE_SECONDS)
     summary = bystander.summary()
     summary["baseline_seconds"] = IDLE_SECONDS
-    # ⛔ THE BASELINE IS A DENOMINATOR, so a PARTIALLY-lost baseline set is the one place where a
-    # lost probe makes a gate EASIER to pass instead of harder: `worst` is a MAX over the SURVIVORS,
-    # so a lost probe can only UNDERSTATE it, and an understated baseline is exactly what lets an arm
-    # that measured nothing clear `_blocked <= _idle_worst` and print a `RESTORE blk`. An arm-level
-    # partial loss gets the opposite refusal (the arm's own `query_failures` branch above) for the
-    # same MAX reason. So this refuses too —
-    # the whole reason `idle_baseline()` used to check nothing is that a `None` worst is handled
-    # downstream, and `None` is not the only degraded shape. PING is opportunistic here as
-    # everywhere else, so its partial loss is a stderr note.
+    # ⛔ THE BASELINE IS A DENOMINATOR, and it degrades in TWO shapes with DIFFERENT consequences
+    # for a run — so this refuses on both, in that order:
+    #   1. NO sample at all -> there is no denominator, not an understated one. Reachable whenever
+    #      every probe attempt raises. (`_idle_worst is None` downstream is then a guard against a
+    #      malformed argument rather than a live path.)
+    #   2. SOME samples lost -> the one place where a lost probe makes a gate EASIER to pass: `worst`
+    #      is a MAX over the SURVIVORS, so a lost probe can only UNDERSTATE it, and an understated
+    #      baseline is exactly what lets an arm that measured nothing clear `_blocked <= _idle_worst`
+    #      and print a `RESTORE blk`. An arm-level partial loss gets the opposite refusal (the arm's
+    #      own `query_failures` branch) for the same MAX reason. PING is opportunistic here as
+    #      everywhere else, so its partial loss is a stderr note.
+    if not bystander.query_samples:
+        h._invalid_harness(
+            f"the idle-baseline QUERY probe collected NO sample in {IDLE_SECONDS}s "
+            f"({bystander.query_failures} failed) — the baseline is the DENOMINATOR of every "
+            f"elevation test this run makes, so this run has no denominator at all, which is a "
+            f"missing baseline and not a disabled gate"
+        )
     if bystander.query_failures:
         h._invalid_harness(
             f"the idle-baseline QUERY probe lost {bystander.query_failures} sample(s) and kept "
@@ -456,14 +465,13 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
         # per-arm `idle_baseline()`, and a None/empty baseline REFUSES rather than disables the gate.
         _idle_worst = (baseline or {}).get("bystander_query_worst_ms")
         _blocked = result["during_restore"]["query_worst_ms"]
-        # ⛔ A MISSING BASELINE IS NOT A DISABLED GATE, and it is not "the probe missed the block"
-        # either: the comparison below would otherwise print "did not span the block" against
-        # "— ms", a cause that is simply FALSE because there is nothing to compare to. ⚠️ This is a
-        # DEFENCE, not the live path for a transient probe failure — `idle_baseline()` itself
-        # refuses a partially-lost query set, so what reaches here is a baseline payload that
-        # carries no reading at all (an absent or incompatible summary). It stays because the
-        # alternative is comparing against nothing, and it is never justified by a run that
-        # `idle_baseline()` would now have refused.
+        # ⛔ A MISSING BASELINE IS NOT A DISABLED GATE: the comparison below would otherwise print
+        # "did not span the block" against "— ms", a cause that is simply FALSE because there is
+        # nothing to compare to. ⚠️ This is a GUARD WITH NO LIVE PATH, and saying so is the point:
+        # `idle_baseline()` refuses BOTH degraded shapes (no sample, and a partial loss) before it
+        # returns, and `main` is its only caller — so a `None` here can only come from a malformed
+        # baseline argument. It stays because the alternative is comparing against nothing, and it
+        # is never justified by a shape `idle_baseline()` would have refused.
         if _idle_worst is None:
             h._invalid_harness(
                 f"arm {arm!r} has NO idle-baseline other-tenant query reading "
@@ -477,7 +485,8 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
                 f"restore ({_fmt(_blocked)} ms) is NOT above its own idle baseline "
                 f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window did not span "
                 f"the block (they finished before it began, began after it ended, or nothing "
-                f"was rebuilt — the post-restore population check runs next), so this is a "
+                f"was rebuilt — which the post-restore population check would catch rather than "
+                f"this gate), so this is a "
                 f"reading gap, not a 'no block' measurement"
             )
     if not bystander.ping_samples:
