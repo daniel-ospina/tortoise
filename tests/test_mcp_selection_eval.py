@@ -247,15 +247,26 @@ def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     """The non-vacuity arms are PINNED, not merely observed green (#15595 review P2).
 
     `check()` returning `[]` on today's tree proves the guard PASSES. It does not prove the
-    guard can FAIL, and the two new arms are both reachable only through `shorten()`'s
-    behaviour — so deleting an arm, or deriving the manual set from the SHORTENED text (which
-    makes the "left the manual in place" set permanently empty), would leave this whole file
-    green. That is the "an instrument that cannot report a miss is not a measurement" rule
-    this file already applies to `--batch` and `arg_hits`, so it is applied here too.
+    guard can FAIL, and every arm here is reachable only through `shorten()`'s behaviour — so
+    deleting an arm, or deriving the manual set from the SHORTENED text (which has no `⛔` left,
+    so the set is empty by construction), would leave this whole file green. That is the "an
+    instrument that cannot report a miss is not a measurement" rule this file already applies to
+    `--batch` and `arg_hits`, so it is applied here too.
 
     ⛔ Driven by mutating `run.shorten`, never the shipped descriptions: the point is the
     GUARD's reachability, and mutating product text to prove it would red the table itself.
     """
+    # 0. THE PRECONDITION FIRST. Every mutation below presumes a door carries a ⛔ manual; the
+    #    guard now asserts that itself, and this pins the assertion rather than assuming it —
+    #    a surface with zero manuals is the direction #15563 travels, and under a manual set
+    #    derived from the shortened text `check()` goes back to returning `[]` (measured,
+    #    #15595 review cycle 2). A list comprehension plus a message, not `next(...)`, so the
+    #    zero case FAILS rather than raising `StopIteration` with no explanation.
+    _moved, manuals, _ml, _ms = _module()._variant_reach()
+    assert manuals, (
+        "no door carries a ⛔ manual on the shipped surface — the 'left the manual in place' "
+        "arm is vacuously empty, so the mutations below cannot prove it is reachable")
+
     # 1. A projection that cuts NOTHING. Both arms must fire — and they are separate claims:
     #    "no door moved" and "a door carrying a ⛔ manual was not moved".
     ident = _module()
@@ -268,8 +279,10 @@ def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     #    doors still move. This is the case a corpus-level ratio cannot see — the other doors
     #    carry the number — so it has to be proven independently reachable.
     one_manual = _module()
-    manual_text = next(d for d in one_manual.live_descriptions().values()
-                       if one_manual._MANUAL.search(d))
+    manual_texts = [d for d in one_manual.live_descriptions().values()
+                    if one_manual._MANUAL.search(d)]
+    assert manual_texts, "no ⛔-bearing description to stop cutting"
+    manual_text = manual_texts[0]
     real = one_manual.shorten
     monkeypatch.setattr(
         one_manual, "shorten",

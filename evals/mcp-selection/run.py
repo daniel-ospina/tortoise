@@ -292,17 +292,27 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
     # `docs/ax/state-question-routing.md` — the very operation `shorten()` performs — so the
     # surface now carries 2 manuals where it carried many, while the treatment that remains is
     # unchanged and real: 834 chars over 6 doors, which is 4.7% of the corpus but 23% of the
-    # doors it actually touches. A corpus ratio therefore reds MONOTONICALLY as that rewrite
-    # reaches more doors, i.e. it forbids the intended direction of travel.
+    # CHARS on those six doors (834/3636 — not 23% of the doors themselves, which is 6/28). A
+    # corpus ratio therefore reds MONOTONICALLY as that rewrite reaches more doors, i.e. it
+    # forbids the intended direction of travel.
     # Two properties are what the A/B actually needs, and each fails a different way:
     #   * every door carrying a ⛔ manual IS moved — a manual `shorten()` silently stops cutting
     #     is the precise regression this projection exists to catch, and it leaves any ratio
     #     looking healthy because the other doors carry the number;
     #   * the doors it DOES move are moved materially (the same 95% bound, applied where the
     #     treatment exists) — otherwise the "short" arm is `long` under another name.
+    # ⛔ THE MANUAL SET IS ITS OWN PRECONDITION, and it is asserted rather than assumed: if
+    # `manuals` were ever derived from the SHORTENED text it would be empty by construction
+    # (that text has no `⛔` left), the `uncut` arm below could never fire again, and nothing
+    # else here notices — the other doors keep the materiality arm green. Measured: that one
+    # edit leaves `check()` returning `[]` (#15595 review cycle 2).
     # The corpus share is reported by `--check`, never gated: it falls as the surface gets
     # leaner, which is the direction the product chose.
     moved, manuals, moved_long, moved_short = _variant_reach()
+    if not manuals:
+        bad.append("no door on the shipped surface carries a ⛔ manual, so the 'left the manual "
+                   "in place' arm is vacuously empty — it cannot report a miss and therefore "
+                   "measures nothing")
     uncut = sorted(set(manuals) - {n for n, _, _ in moved})
     if uncut:
         bad.append(f"`shorten()` left the ⛔ manual in place on {uncut} — those doors would be "
@@ -523,12 +533,13 @@ def main() -> int:
         corpus = sum(len(d) for _, d in corpus_pairs)
         reach = (
             f"the built-in projection moves {len(moved)}/{len(corpus_pairs)} doors "
-            f"({moved_short}/{moved_long} chars where it moves, "
+            f"({moved_short}/{moved_long} chars where it moves, leaving "
             f"{round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)}% of the "
             f"{corpus}-char corpus), {len(manuals)} door(s) carrying a ⛔ manual"
             if args.short_file is None else
-            "`--short-file` replaces the projection, so this check reports no reach for it "
-            "(the projection's arms above are not the arm this run uses)")
+            "`--short-file` replaces the projection, so this line reports no reach for it; "
+            "the projection's own arms STILL GATE (they are this tool's integrity check, not "
+            "a claim about your file), and the reach of the authored arm is not measured here")
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
         return 0
