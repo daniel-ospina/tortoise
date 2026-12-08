@@ -243,7 +243,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
-| `choices` | owner ruling on #15195 (recorded 2026-12-07, landed #15540) — served by the SDK's private choice-set write seam, so it mints no public method |
+| `choices` | owner amendment 2026-12-07, recorded in `docs/product/canonical-mcp-tools.md` and relayed by PR #15519 — the 28th door of #15195, served by the SDK's PRIVATE choice-set write seam. No public method exists by design: the freeze counts TOOLS and PUBLIC methods, and the owner approved the tool, not a 40th public method. |
 
 ## Provisioning: primitives, and the credential carries the tenant
 

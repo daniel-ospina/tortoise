@@ -75,12 +75,6 @@ TARGET_MCP = [
     "manage_sources",
     "mine_knowledge_from_session", "mine_knowledge_from_directory",
     "manage_source_trust", "link_entities", "write_question", "record_decision",
-    # #15195 (owner ruling 2026-12-07, landed #15540): the 28th approved door, and the
-    # first NEW target since #3540 — the choice-set write path is its own primitive, so
-    # it is not absorbed into `link_entities` (which now REFUSES `hasMember`) or into
-    # `graph_overview` (whose `section="choices"` is the READ half only). Its backing
-    # method is the SDK's private seam; see MCP_BACKING below.
-    "choices",
     "update_knowledge", "supersede_knowledge", "delete_knowledge",
     "adjust_relationship", "refresh_confidence", "approve_merge",
     # Owner decision 2026-09-21: KEPT. Dropping it would leave an agent that hits
@@ -98,6 +92,12 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
+    # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
+    # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
+    # #4282 shape (one door per question), not an arm of `link_entities`: that
+    # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -129,6 +129,10 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
+    # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
+    # and its destination is its own target name.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
@@ -241,9 +245,6 @@ DESTINATION = {
     "tortoise_file_decision": "write_question",
     "tortoise_file_human_approval": "record_decision",
     "tortoise_approve_merge": "approve_merge",
-    # #15195 — the 28th door is a REGISTRY tool, so the map owes it a row; its
-    # destination is its own target name (the same rule the containers follow).
-    "tortoise_choices": "choices",
     # ── Journal — RECONCILED to the owner-approved canonical menu ────
     # Two owner-approved docs disagreed for the whole life of this table: the
     # canonical MCP menu ABSORBS all three (row 10 absorbs `diary_write`, row 13
@@ -307,11 +308,11 @@ NAMESPACES = ("tenancy:", "sdk:")
 # call, and that is what must exist for the target to be implementable.
 MCP_BACKING = {
     "graph_set_recording": "update_memory_graph",
-    # #15195: `tortoise_choices` is served by the SDK's PRIVATE `_choice_set_write`
-    # seam, so no 40th public method is minted — `docs/product/canonical-mcp-tools.md`
-    # records that fact and the manifest keeps `sdk_public_methods` at 39. Without this
-    # override the existence check would resolve the target by its own name and report
-    # `choices` as unimplemented forever, which is a FALSE finding on a served door.
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam ON PURPOSE — the freeze counts TOOLS and
+    # PUBLIC methods, and the owner approved the tool, not a 40th public method.
+    # Without this row C1 would report `choices` as "no `def` on TortoiseSDK", i.e.
+    # it would demand the very public method the approval withholds.
     "choices": "_choice_set_write",
 }
 
