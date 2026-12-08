@@ -36,8 +36,8 @@ The four arms, all KEPT across ``DUMP -> DEL -> RESTORE``:
     A  noindex          no index at all — the floor
     B  vector-kept      CREATE VECTOR INDEX (the index SEARCH-ARCHITECTURE §7 /
                         STORAGE-ARCHITECTURE §12.1c REMOVES)
-    C  fulltext-kept    CREATE FULLTEXT INDEX (the index SEARCH-ARCHITECTURE §7
-                        decision item 2 KEEPS)
+    C  fulltext-kept    CREATE FULLTEXT INDEX (the index SEARCH-ARCHITECTURE
+                        §6.2 decision item 2 KEEPS)
     D  both-kept        both — the arm nobody has measured
 
 ⛔ **The payload carries prose, search keys AND a 384-dim ``vecf32`` embedding in every
@@ -451,7 +451,8 @@ def kept_cycle(client, graph: str, arm: str, kinds, nodes: int, probe_vector, ba
                 f"arm {arm!r} kept {sorted(kinds)} but its worst other-tenant query during the "
                 f"restore ({_fmt(_blocked)} ms) is NOT above its own idle baseline "
                 f"({_fmt(_idle_worst)} ms) — the probe(s) that overlapped the window did not span "
-                f"the block (they finished before it began, or began after it ended), so this is a "
+                f"the block (they finished before it began, began after it ended, or nothing "
+                f"was rebuilt — the post-restore population check runs next), so this is a "
                 f"reading gap, not a 'no block' measurement"
             )
     if not bystander.ping_samples:

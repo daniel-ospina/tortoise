@@ -311,8 +311,8 @@ is always the process's first query probe:
 - **refusal run** — the patch armed only *after* the baseline returned, so the loss fell **inside the
   arm's own probe set** and the refusal fired (above).
 
-One lane, one patched driver, **two runs**, distinguished by the arming point. §9 records the
-measurement spread the clean-arm run implies for the committed `319.0 ms`.
+One lane, one patched driver, **two runs of that pair**, distinguished by the arming point. §9 records
+the measurement spread the clean-arm run implies for the committed `319.0 ms`.
 
 ⚠️ **Both QUERY-probe refusals are evaluated BEFORE the index-arm window and elevation refusals, and
 that order is nearly all of the diagnosis.** Two mechanisms force it:
@@ -322,9 +322,14 @@ that order is nearly all of the diagnosis.** Two mechanisms force it:
   shorter than the 50 ms poll interval"*, two causes that are **both false** when the probe is
   erroring, and buries the message carrying the failure count.
 - The elevation test reads `worst <= that arm's own idle` and blames *"the probe(s) that overlapped
-  the window did not span the block (they finished before it began, or began after it ended)"* —
-  also **false** when the block's own sample was the one discarded. ✅ The message names **both**
-  ways a live probe can miss a block, and the *likelier* one at these sizes is the second: at a
+  the window did not span the block (they finished before it began, began after it ended, or nothing
+  was rebuilt — the post-restore population check runs next)"* —
+  also **false** when the block's own sample was the one discarded. ✅ The message names **all three**,
+  and the third is the one this record exists to catch: an arm whose RESTORE loses the index data
+  comes back at roughly floor speed with no rebuild, so its overlapping query sits at the arm's idle
+  and the *probe* is correct — the diagnosis is a missing rebuild, which
+  `assert_indexes_populated(..., "after restore")` then names. Of the two **probe** misses, the
+  likelier at these sizes is the second: at a
   50 ms poll inside a 77 ms restore, an overlapping sample that began *after* the block ended is
   counted by the overlap filter and sits at idle. The
   5 000-node fulltext arm reaches exactly that shape if its block sample is lost:
@@ -378,11 +383,11 @@ is, and each is named so a later lane can tell what produced these logs:
   in the same commit as the rewrite above. ⚠️ Measurement-neutral, and worth naming precisely
   because this one is NOT bystander scenery: the built cypher is identical on both branches, and
   every committed arm reaches it through the same `prepare(..., with_embeddings=True)`;
-- the exit-2 refusals §7 lists (and §9's note on them) did not exist yet — ⚠️ **the list is not
-  counted here either, for §7's reason: a numeral kept against a list drifts.** The gates added
-  after these logs were produced are the zero-overlap one, the elevation one, the missing-baseline
-  one and the lost-QUERY-sample one; a reader who needs the current set should read §7/§9, not this
-  bullet.
+- the exit-2 refusals **added below** were not in the harness that produced these logs; the rest of
+  §7's list was. ⚠️ **The added set is named, not counted** — §7's reason applies here too, a numeral
+  kept against a list drifts. What was added: the index-arm zero-overlap refusal, the elevation
+  refusal, the missing-baseline refusal and the lost-QUERY-sample refusal. A reader who needs the
+  current set should read §7/§9, not this bullet.
 
 ⚠️ The JSON key `dump_mb` is **retained, not a leftover**: it is a MiB figure under a MiB-ish name,
 kept because renaming a key in a record another lane may already cite costs more than the name does.
