@@ -37443,8 +37443,22 @@ async def accept_invite(body: dict, request: Request,
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
         # Create the active membership (route through membership_create for the max_users gate)
+        # #15356 review round 9 P2: `ControlPlaneError` is OUR type and its messages
+        # are built from our own strings (`Team at max users (N)…` via
+        # `with_limit_contact`, `Team {id!r} not found`) — never a foreign
+        # exception's text. Relaying it keeps the capacity remedy (upgrade /
+        # contact support) that the generic arm below would swallow; that arm
+        # still covers the transient/registry faults, which CAN carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(invite["org_id"], user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", invite["org_id"], invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             # #1880: the accepted_at write above ran BEFORE membership_create, so a
             # membership_create failure (non-capacity: org deleted between the
@@ -37904,8 +37918,18 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arm above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, invite["id"])
             ref = _error_ref()
@@ -38443,8 +38467,18 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arms above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], role)
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, iid)
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, iid, e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, iid)
             ref = _error_ref()

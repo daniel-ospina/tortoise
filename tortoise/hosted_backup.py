@@ -1865,8 +1865,15 @@ class R2Storage:
 
     def upload(self, key: str, data: bytes, content_type: str | None = None) -> None:
         kwargs = {"ContentType": content_type} if content_type else {}
+        # #15356 review round 9 P2: the CLIENT is resolved OUTSIDE the guarded
+        # region. `_s3()`'s own failures are CURATED ("boto3 not installed —
+        # install with: pip install 'tortoise[backups]'"), and that sentence is
+        # a self-hoster's only remedy — wrapping it as `StorageUnavailable`
+        # would genericise it at the tenant-facing route. A genuine transport
+        # fault still lands in the `except` below and becomes the FOREIGN type.
+        s3 = self._s3()
         try:
-            self._s3().put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
+            s3.put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
         except Exception as e:
             raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
 
@@ -1880,8 +1887,9 @@ class R2Storage:
         Fallback (HEAD-check) applies if the store rejects conditional writes:
         the dedup authority must never silently degrade to unconditional puts.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().put_object(
+            s3.put_object(
                 Bucket=self._bucket, Key=key, Body=data, IfNoneMatch="*"
             )
             return True
@@ -1905,7 +1913,7 @@ class R2Storage:
             # existence. An ambiguous HEAD (object missing, read failed) must
             # RAISE — a blind-put would weaken the dedup linearization point.
             try:
-                self._s3().head_object(Bucket=self._bucket, Key=key)
+                s3.head_object(Bucket=self._bucket, Key=key)
                 return False  # exists → not created
             except Exception:
                 pass
@@ -1914,8 +1922,9 @@ class R2Storage:
             ) from e
 
     def download(self, key: str) -> bytes:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            resp = self._s3().get_object(Bucket=self._bucket, Key=key)
+            resp = s3.get_object(Bucket=self._bucket, Key=key)
             return resp["Body"].read()
         except Exception as e:
             # Normalize missing-object to KeyError so the pipeline's clean
@@ -1925,9 +1934,10 @@ class R2Storage:
             raise StorageUnavailable(f"R2 download failed for {key}: {e}") from e
 
     def list(self, prefix: str) -> list[str]:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
             keys: list[str] = []
-            paginator = self._s3().get_paginator("list_objects_v2")
+            paginator = s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
                 for obj in page.get("Contents", []):
                     keys.append(obj["Key"])
@@ -1949,15 +1959,17 @@ class R2Storage:
         a verdict: ``backup_watcher`` treats "returned" as the only positive
         evidence and files the unlistable tier on it.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().head_bucket(Bucket=self._bucket)
+            s3.head_bucket(Bucket=self._bucket)
         except Exception as e:
             raise StorageUnavailable(
                 f"R2 head_bucket failed for {self._bucket}: {e}") from e
 
     def delete(self, key: str) -> None:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().delete_object(Bucket=self._bucket, Key=key)
+            s3.delete_object(Bucket=self._bucket, Key=key)
         except Exception as e:
             raise StorageUnavailable(f"R2 delete failed for {key}: {e}") from e
 
