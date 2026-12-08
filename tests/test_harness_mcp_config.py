@@ -2232,7 +2232,13 @@ class TestCommittedRepoMcpJson:
 
 # The ChatGPT card's SELECTOR: without it the connect step has no ChatGPT branch
 # and a ChatGPT user gets no card at all, so it is pinned (the journey test below).
-_CHATGPT_SELECTOR = "wizardConnectHarness === 'chatgpt' ? ("
+#
+# #14907 was 3 (multi-select) SUPERSEDES the single-`wizardHarness` model: the
+# connect step renders one card PER SELECTED LEAF (`renderHarnessGroup(leaf)`),
+# so the arm opens on the per-group leaf rather than on the page's single
+# `wizardConnectHarness`. The PIN is the same fact as before — "a ChatGPT user
+# reaches a ChatGPT card" — only the selector the design spells it with moved.
+_CHATGPT_SELECTOR = "{leaf === 'chatgpt' ? ("
 
 # The card's END: the key-less Claude branch that terminates the same ternary chain.
 _KEYLESS_BRANCH = "wizardKeyless ? ("
@@ -2260,7 +2266,11 @@ _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
 # SECOND net, overlapping `_ARM_BOUNDARY` but not identical to it: it sees a sibling
 # arm written INLINE whose condition is a harness selector, and it sees one whose
 # branch is parenthesised (`) : (`, no `?`).
-_ARM_SELECTOR = "wizardConnectHarness ==="
+#
+# `leaf === '<name>'` is this model's spelling of a harness arm (#14907 wave 3,
+# multi-select): the single `wizardConnectHarness` is the PAGE's choice, and each
+# selected leaf renders its own card from `renderHarnessGroup(leaf)`.
+_ARM_SELECTOR = "leaf === '"
 
 # An arm-boundary CONTINUATION token, read BY POSITION and never by the shape of a
 # condition. Two shapes count:
@@ -2486,7 +2496,7 @@ def _chatgpt_block(main: str, index: int) -> str:
 def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     """The slices red on every way the card's own boundaries can move."""
     good = (
-        "{wizardConnectHarness === 'chatgpt' ? (\n"
+        "{leaf === 'chatgpt' ? (\n"
         "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
         "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
         "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
@@ -2508,7 +2518,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
         # titles and then restored them by source index, which cancelled out and
         # left the loop a no-op that tested nothing (found in review)
         shuffled = (
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             + "".join(
                 f'  <WizardBlock title="{_CHATGPT_BLOCKS[slot]}">{slot}</WizardBlock>\n'
                 for slot in order)
@@ -2522,11 +2532,11 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # satisfied by the wrong card.
     with pytest.raises(AssertionError, match="an arm boundary sits inside block 3"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
-            ") : wizardConnectHarness === 'codex' ? (\n  <p>sibling</p>\n"
+            ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
             ") : wizardKeyless ? (\n  <p>keyless</p>\n", 2)
 
     # …and the SAME is required of the earlier blocks, whose only bound is the next
@@ -2542,9 +2552,9 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
                 AssertionError,
                 match="an arm boundary sits inside block"):
             _chatgpt_block(
-                "{wizardConnectHarness === 'chatgpt' ? (\n"
+                "{leaf === 'chatgpt' ? (\n"
                 + titles[:split_at]
-                + ") : wizardConnectHarness === 'codex' ? (\n  <p>sibling</p>\n"
+                + ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
                 "  <p>sibling copy: wizardPromptText('chatgpt', 1)</p>\n"
                 + titles[split_at:]
                 + ") : wizardKeyless ? (\n  <p>keyless</p>\n", gap)
@@ -2560,7 +2570,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # quoted copy of it is refused rather than truncating the slice.
     with pytest.raises(AssertionError, match="no longer terminated"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n", 2)
@@ -2592,7 +2602,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # conditional copy remains this guard's blind spot rather than a false claim.
     with pytest.raises(AssertionError, match="an arm boundary sits inside block"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">{a ? (\n"
             "    <p>x</p>\n  ) : (\n    <p>y</p>\n  )}</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
@@ -2732,7 +2742,7 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     last_at = main.index(_CHATGPT_BLOCKS[2])
     last_end = last_at + len(first_job)
     card = main[card_from:last_end]
-    assert "wizardConnectHarness ===" not in main[card_from:first_at], (
+    assert _ARM_SELECTOR not in main[card_from:first_at], (
         "another harness selector sits between the plan note and the chatgpt card's "
         "blocks — the note has moved into a sibling arm")
 
@@ -2753,9 +2763,10 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     # 3. The connector block carries the four acts the live UI requires, in the
     #    order a user performs them: View details → Connect → the consent dialog's
     #    **Connect Tortoise** → Authorize. Anchored to the MARKUP a user reads, not
-    #    to bare words: `Connect` alone matches the identifier
-    #    `wizardConnectHarness` on the branch line itself, so it would survive the
-    #    deletion of the OAuth-grant step it protects (found in review, #9660).
+    #    to bare words: `Connect` alone also matches the surrounding identifiers
+    #    (`wizardConnect*` names the connect seam throughout the file), so a bare
+    #    word survives the deletion of the OAuth-grant step it protects (found in
+    #    review, #9660).
     #    An earlier card folded all three into "Connect, sign in … Authorize" and
     #    left a user staring at a dialog no step had told them to expect.
     for fact in ("chatgpt.com/plugins", "Add custom MCP server",
