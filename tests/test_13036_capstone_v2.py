@@ -499,6 +499,18 @@ def seeded(tmp_path, monkeypatch):
     monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db = str(tmp_path / "capstone.db")
     monkeypatch.setenv("TORTOISE_DB_PATH", db)
+    # ── the journal the `choices` write requires (#15571) ───────────────────
+    # `tortoise_choices` REFUSES to write a set on a journal-less store, by
+    # design: `choice_sets.set_write` returns "journal unavailable … so nothing
+    # could survive a rebuild" rather than mint a set whose membership cannot be
+    # replayed. The MCP door's org SDK resolves its journal from this variable
+    # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), so
+    # arming it here is what makes the door drivable for a PAYLOAD at all.
+    # MEASURED inert for the rest of this file: with it set and this PR's case
+    # absent, the module ran with only the ONE accounting red — no other case's
+    # ANSWER changes when a journal exists (only the `choices` reads fold it;
+    # `poll_events` reads `:GraphEvent` rows, not the journal).
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
 
     reg = TortoiseSDK(db_path=db, namespace="registry")
     team = reg._org_create("capstone-v2-team")
@@ -911,6 +923,11 @@ _DRIVEN_BY_TEST = (
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
     "tortoise_mine_knowledge_from_session",
+    # #15195's 28th door (#15540). Driven for a PAYLOAD, not a status:
+    # `TestWritesAreReadableBack::test_the_choices_door_writes_a_set_the_choices_read_lists_back`
+    # is driven on the journal the `seeded` fixture arms and reads the set back
+    # through `graph_overview(section='choices')` (#15571).
+    "tortoise_choices",
 )
 
 
@@ -1292,6 +1309,65 @@ class TestWritesAreReadableBack:
                                 {"id": new_id, "type": read_type})
         assert status == 200
         assert got.get("id") == new_id, got
+
+    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(self, seeded):
+        """#15195's 28th door: the receipt AND the browse read carry the set.
+
+        #15571 — the surface grew by this door (#15540, owner-approved) and the
+        V2 accounting row had no payload case for it, which is red on `main` and
+        therefore on every PR (`python-ci-gate` aggregates the matrix).
+
+        Two groups of assertions, because `ok: true` alone would be a status
+        assertion:
+          * the WRITE's receipt names the membership it created (2 members), the
+            WORD and the CHARGE the source bucket permits (hasPart -> impl), and
+            returns the set id;
+          * the READ (`graph_overview(section='choices', read='browse')`) lists a
+            ROW for that set id naming the source and the same member count —
+            i.e. the row is readable back through the door a caller actually uses.
+
+        ⛔ The journal the write requires is armed by the `seeded` fixture (#15571);
+        without it the door's correct answer is the `journal unavailable` refusal,
+        which asserts nothing about a payload.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices", {
+            "operation": "add",
+            "word": "hasPart",
+            "source": s["object"],
+            "members": [s["claim"], s["claim2"]],
+        })
+        assert status == 200, out
+        assert out.get("ok") is True, out
+        set_id = out.get("set_id")
+        assert set_id, out
+        receipt = out.get("receipt") or ""
+        # ⛔ ANCHORED, not a bare substring: the row count is the contract, the
+        # wording is not. `_receipt` renders the create clause as
+        # `{members} {_plural(members, 'member')}` (so `2 members` here), and the
+        # leading separator keeps a pluralisation rewording green while a
+        # MISCOUNT reds — a bare `2 member` also matched `12 members` (measured).
+        assert " · 2 member" in receipt, receipt
+        assert "hasPart" in receipt, receipt
+        assert "impl" in receipt, receipt
+
+        status, read = door.call("tortoise_graph_overview",
+                                 {"section": "choices", "read": "browse"})
+        assert status == 200, read
+        # ⛔ THE ROW, not the whole block: the read also appends a summary
+        # trailer (`1 set · 2 members across them`), so asserting the count on
+        # the joined text is satisfied by the trailer alone (measured).
+        row = next((ln for ln in (read.get("lines") or []) if set_id in ln), "")
+        assert row, (set_id, read)
+        assert "Widget" in row, row            # the SOURCE the set was minted from
+        assert "| 2 member" in row, row          # the row's own column separator
+        # ⛔ The WORD and CHARGE must be asserted from the ROW, not from the
+        # receipt: `_receipt` builds that clause from the CALL's locals, so a
+        # receipt-only assertion passes on a write whose stored record carries a
+        # different word (measured: emitting `competesWith` kept the receipt
+        # assertion green). The row is rendered from the fold, so it is the half
+        # that proves the permitted word/charge LANDED.
+        assert "| hasPart | impl |" in row, row
 
     def test_event_write_is_readable_back(self, seeded):
         door, _s, _ = seeded
@@ -1712,8 +1788,11 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "validate_domain": dict,
     "audit": dict,
     # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
-    # the same owner ruling approved and which is NOT served yet (27 served, 28
-    # approved — `docs/product/canonical-mcp-tools.md`); the browse arm below
+    # the same owner ruling approved and which #15540 has since LANDED — the
+    # frozen surface says so: `config/surface-manifest.yml` carries its
+    # `tortoise_choices` row with `served: http` and `high_water_counts.tools: 28`
+    # (`docs/product/canonical-mcp-tools.md`'s amendment records the state BEFORE
+    # that change, so it is not the pointer for this). The browse arm below
     # answers the landscape envelope through the org SDK.
     "choices": dict,
 }
@@ -1811,7 +1890,7 @@ class TestGraphOverviewSections:
 
         #15195 approved the section (#15519); the row above is a SHAPE gate, and this
         file's own bind says every member has a content test below it. No set is
-        seeded — the write path needs an armed event log this fixture does not have —
+        seeded — and the journal `seeded` now arms holds no `SetCreated` record —
         so the correct answer here is the EMPTY landscape plus the arm's own guidance,
         asserted by VALUE the same way `tags`' empty list is. A wrong dict door cannot
         produce either. The non-empty landscape is covered at the SDK level by
