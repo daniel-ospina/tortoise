@@ -237,7 +237,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
-| `choices` | owner ruling 2026-12-07 (relayed in PR #15519; the door itself landed in #15540) — a target with NO public SDK twin: it is served by the private `_choice_set_write` seam, so no 40th public method was minted |
+| `choices` | owner ruling 2026-12-07 (relayed in PR #15519; the door itself landed in #15540) — a target with NO public SDK twin: it is served by the private choice-set write seam, so no 40th public method was minted |
 
 ## Provisioning: primitives, and the credential carries the tenant
 

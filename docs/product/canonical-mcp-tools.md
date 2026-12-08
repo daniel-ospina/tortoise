@@ -244,8 +244,10 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28**, and then
 > **#14919 BUILT the destination the batch's THIRD door needed
 > (`POST /v1/graphs/{graph_id}/ingest`), moved its only caller onto it and ARCHIVED
-> `tortoise_ingest`, so it took it 28 → 27** — **which is the live advertised count at this
-> head, and the owner's approved target** (`uv run python tools/surface_manifest.py check` is
+> `tortoise_ingest`, so it took it 28 → 27**, and then **the 2026-12-07 amendment approved a
+> 28th door — the ONE write door for the #15195 choice-set primitive, `tortoise_choices` — and it
+> took it 27 → 28** — **which is the live advertised count at this head, and the owner's approved
+> target** (`uv run python tools/surface_manifest.py check` is
 > the live count). ⛔ That third door is the one case in this whole chain where the archive
 > could not be a deletion: the destination had to be BUILT first, because the approved SDK row
 > needs a DATABASE HANDLE the calling CLI does not hold — which is why the door existed at all.
@@ -288,7 +290,8 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 `RETIRED_USE_INSTEAD` (#3883), not deleted — a caller still resolves them and is handed the
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
-is not done here. The end state of the epic is still **27 advertised tools**, but that is reached by
+is not done here. The end state of the epic was **27 advertised tools** when that ruling was
+made (28 since the 2026-12-07 amendment approved the `choices` door), but that is reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.
@@ -477,7 +480,7 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **27 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -489,11 +492,12 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the choices
+  wave's +1 with no container row arriving = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **109** rows (27 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (109 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 109` — and `surface_manifest.py check` re-derives the 27/82 split.
+  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -513,7 +517,7 @@ name — so the composed surface is:
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 27**, not the served 109, so it cannot total a served population;
+  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
@@ -803,9 +807,9 @@ change that lands the door, with the reason recorded in the manifest, because a 
 that pin silently.
 
 **The MCP target count is 28** as of this amendment. The 27s earlier in this document are the
-HISTORICAL record of how the target got here (#14919 took it 28 → 27 by archiving
-`tortoise_ingest` after building its destination; this amendment puts an approved 28th door back),
-not a present-tense statement — and `tools/surface-target-check.py` reads the present tense only,
-which is why it parses the line above and not those.
+HISTORICAL record of how the target got here: #14919 archived `tortoise_ingest` after building its
+destination and reached 27, and this amendment puts an approved 28th door back.
+Those 27s are not present-tense statements — `tools/surface-target-check.py` reads the present tense
+only, which is why it parses the line above and not those.
 `approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
 records the amendment.

@@ -5816,7 +5816,7 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=29, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5868,7 +5868,7 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
 def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch, capsys
 ):
-    """The fixture is the migrated surface: 27 tools, 40 methods → exit 0.
+    """The fixture is the migrated surface: 28 tools, 40 methods → exit 0.
 
     `live_surface` is the seam, so the test does not have to delete 56 tools to prove
     the green path (which the task explicitly forbids anyway).
@@ -5877,7 +5877,7 @@ def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=27, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
