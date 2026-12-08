@@ -433,7 +433,8 @@ tortoise install hermes --api-key "$TORTOISE_API_KEY"
 # "primary directory and source of truth" for skills, docs
 # user-guide/features/skills):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
-# Capture alone (the MCP entry stays exactly as it is):
+# Capture on its own. It writes the MCP entry only when the config has none
+# of ours — an entry that is already ours is left exactly as it is:
 tortoise record on --harness hermes
 ```
 

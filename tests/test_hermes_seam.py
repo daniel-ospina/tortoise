@@ -496,6 +496,127 @@ def test_install_hermes_bearer_form_keeps_the_token_out_of_the_config(tmp_path):
     assert "auth: oauth" not in text
 
 
+def test_the_bearer_credential_file_is_private(tmp_path):
+    """The `.env` carries a live `tt_` token, so it must not be world-readable.
+
+    The module's whole purpose is "the token stays out of `config.yaml`" — and it
+    stayed out and landed `0644` in the sibling file instead, in a `0755`
+    `~/.hermes`, because `_write` defaulted a NEW file to `0o644`. The repo pins
+    key-carrying configs at `0o600` (the credential writer, the capture-install
+    backups); this is the same class.
+    """
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--api-key",
+              "tt_live_key_123"], _env())
+    assert r.returncode == 0, r.stderr
+    env_file = _hermes_home() / ".env"
+    assert "tt_live_key_123" in env_file.read_text()
+    assert env_file.stat().st_mode & 0o077 == 0, (
+        f"{env_file} is {env_file.stat().st_mode & 0o777:o} — a credential file "
+        "must not be group/world accessible")
+
+
+def test_uninstall_keeps_the_credential_when_there_is_no_entry_to_remove(
+        tmp_path):
+    """An uninstall that removed NOTHING must not delete the credential.
+
+    The entry can be absent while the `.env` line is present (it was removed by
+    hand, or it is the flow-style form this module refuses to invert). Deleting
+    `MCP_TORTOISE_API_KEY` then leaves a `Bearer ${MCP_TORTOISE_API_KEY}`
+    reference dangling in a config the run did not touch, and reports it as a
+    removal — an uninstall that breaks a working file and claims it changed
+    nothing.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    # The flow style our merge REFUSES to invert, carrying our header.
+    config.write_text(
+        "mcp_servers: {tortoise: {url: 'https://api.premiselabs.co/mcp', "
+        "headers: {Authorization: 'Bearer ${MCP_TORTOISE_API_KEY}'}}}\n")
+    (_hermes_home() / ".env").write_text("MCP_TORTOISE_API_KEY=tt_live_key_123\n")
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
+             _env())
+    assert r.returncode == 0, r.stderr
+    assert "nothing to remove" in r.stdout
+    assert (_hermes_home() / ".env").read_text() == (
+        "MCP_TORTOISE_API_KEY=tt_live_key_123\n"), (
+        "the credential was deleted from a run that removed no entry — the "
+        "config still references it")
+
+
+def test_uninstall_leaves_a_sibling_comment_in_place(tmp_path):
+    """A comment at OUR entry's indentation belongs to a SIBLING server.
+
+    `remove_config_text` promises to leave "every other server, every comment"
+    untouched, and `_block_extent` swallowed a sibling-indent comment into our
+    block and deleted it with it.
+    """
+    config = _hermes_home() / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "mcp_servers:\n"
+        "  # explains MY server below — must survive an uninstall\n"
+        "  filesystem:\n"
+        "    command: 'npx'\n")
+    _run(["install", "hermes", "--dir", str(tmp_path)], _env())
+    r = _run(["install", "hermes", "--dir", str(tmp_path), "--uninstall"],
+             _env())
+    assert r.returncode == 0, r.stderr
+    text = config.read_text()
+    assert "explains MY server below" in text, (
+        "a comment belonging to another server was deleted with our entry")
+    assert "filesystem:" in text
+    assert "tortoise:" not in text
+
+
+def test_install_hermes_uninstall_from_another_directory_still_removes_the_global_copy(
+        tmp_path):
+    """`--uninstall` must not read ONE directory and answer for the machine.
+
+    The installer writes a global copy and a project copy. Run from any other
+    directory (the default `--dir .`), the precondition inspected the project
+    target only, printed `nothing to remove` at rc 0, and left the GLOBAL plugin
+    and the MCP entry — i.e. it reported a clean uninstall over an armed seam.
+    """
+    project = tmp_path / "proj"
+    project.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert _run(["install", "hermes", "--dir", str(project)],
+                _env()).returncode == 0
+    assert (_hermes_home() / "plugins" / "tortoise-volunteer").is_dir()
+    # Run the uninstall from a directory that never held an install.
+    r = _run(["install", "hermes", "--uninstall"], _env(), cwd=str(elsewhere))
+    assert r.returncode == 0, r.stderr
+    assert "No hermes registration at" not in r.stdout, r.stdout
+    assert not (_hermes_home() / "plugins" / "tortoise-volunteer").exists(), (
+        "the global plugin copy survived an uninstall that reported success")
+    assert "tortoise:" not in _config_text(), (
+        "the MCP entry survived an uninstall that reported success")
+
+
+def test_install_hermes_refuses_a_global_symlink_into_a_checkout(tmp_path):
+    """A DIRECTORY-level symlink at the global plugin path must be refused.
+
+    The global target is not under `--dir`, so the install-side guard never saw
+    it: `mkdir` and every file write followed the link and rewrote a file inside
+    the linked checkout at rc 0. The sibling verb (`record on`) already refuses
+    this exact layout, and two verbs must not disagree about one path.
+    """
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    victim = checkout / "__init__.py"
+    victim.write_text("LOCAL_EDIT_MUST_SURVIVE = True\n")
+    plugins = _hermes_home() / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "tortoise-volunteer").symlink_to(checkout, target_is_directory=True)
+
+    r = _run(["install", "hermes", "--dir", str(tmp_path / "proj")], _env())
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert "Refusing" in r.stderr, r.stderr
+    assert victim.read_text() == "LOCAL_EDIT_MUST_SURVIVE = True\n", (
+        "the install wrote THROUGH a directory symlink into a user checkout")
+
+
 def test_install_hermes_uninstall_removes_the_mcp_entry_it_wrote(tmp_path):
     """`--uninstall` is the seam's off switch: it removes BOTH plugin copies and
     the entry this installer merged, and leaves a foreign entry alone."""
@@ -1539,6 +1660,27 @@ def test_capture_reads_the_installers_env_file(tmp_path, monkeypatch):
     assert posted[-1][1] == "tt_env_wins"
 
 
+def test_capture_turn_cap_matches_the_server_handler_cap(tmp_path, monkeypatch):
+    """The shipped plugin's ``MAX_CAPTURE_TURNS`` must equal the bound the
+    HANDLER enforces (``tortoise/quota.py::MAX_SESSION_TURNS``).
+
+    The plugin is a standalone directory Hermes imports by path — it cannot
+    import ``tortoise.*`` — so a literal is unavoidable and this parity guard is
+    what makes drift impossible: the Pi seam ships the identical guard
+    (``tests/test_pi_capture_hooks.py::test_extension_turn_cap_matches_the_
+    server_handler_cap``), because a cap the server lowers would otherwise turn
+    a long session into an HTTP 400 that reads as "capture FAILED", and a cap it
+    raises would silently file fewer turns than the server would have accepted.
+    """
+    from tortoise.quota import MAX_SESSION_TURNS
+
+    module = _capture_module(tmp_path, monkeypatch)
+    assert module.MAX_CAPTURE_TURNS == MAX_SESSION_TURNS, (
+        f"plugin MAX_CAPTURE_TURNS={module.MAX_CAPTURE_TURNS} != handler cap "
+        f"MAX_SESSION_TURNS={MAX_SESSION_TURNS} — a >cap session would 400 the "
+        "live capture")
+
+
 def test_capture_honours_the_organization_switch(tmp_path, monkeypatch):
     module = _capture_module(tmp_path, monkeypatch)
     _seed_store()
@@ -1550,10 +1692,34 @@ def test_capture_honours_the_organization_switch(tmp_path, monkeypatch):
 
     module._post_capture = refusing_post
     # A 409 is the Organization's Agent-sessions switch refusing the file: it
-    # must not raise into the host and must not be retried in-process.
+    # must not raise into the host, and the SAME content must never be re-posted
+    # (§ "never retried in-process"). ⛔ An earlier cut of this test asserted
+    # `_FILED == {}` — "a refused file is not remembered as filed" — which pinned
+    # the opposite: the PAIRED hook fires for one teardown, so the refusal was
+    # followed by a second identical POST, and every later hook added another
+    # (measured). The refusal is a decision about THIS content, so it is recorded
+    # against the content that drew it.
     assert module.on_session_end(session_id="sess-capture") is None
     assert calls == ["sess-capture"]
-    assert module._FILED == {}, "a refused file is not remembered as filed"
+    assert module._FILED, "a refused file must be recorded so it is not re-posted"
+    # The paired hook (`on_session_finalize` fires right after `on_session_end`
+    # for one CLI/gateway teardown) must NOT re-POST the same content.
+    assert module.on_session_finalize(session_id="sess-capture") is None
+    assert calls == ["sess-capture"], (
+        "the 409 was retried by the paired hook — 'never retried in-process' "
+        "is false")
+    # A LATER turn is new content and a new question: it is attempted again.
+    # (The fixture DDL does not use IF NOT EXISTS, so re-seed onto a clean path.)
+    db = _hermes_home() / "state.db"
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(db) + suffix).unlink(missing_ok=True)
+    _seed_store({"sess-capture": [
+        *(_CAPTURE_SESSIONS["sess-capture"]),
+        {"id": 3, "role": "user", "content": "and the rollback?"},
+        {"id": 4, "role": "assistant", "content": "Revert the merge."},
+    ]})
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert calls == ["sess-capture", "sess-capture"]
 
 
 def test_capture_is_fail_open_on_a_missing_store_or_session(

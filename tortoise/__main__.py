@@ -7459,9 +7459,22 @@ def _cmd_record(args) -> int:
     # false whenever another checkout still carried its own recorder — the same
     # absence-from-one-directory error the no-op branch below names. The three
     # HOME-scoped seams really are machine-wide, so they keep the phrase.
+    #
+    # ⛔ HERMES IS THE EXCEPTION (#15545 review, P1, measured): its own READ seam
+    # is HOME-scoped, but `tortoise install hermes --dir <project>` ALSO writes a
+    # project-local copy of the same plugin, and Hermes loads that one too (with
+    # `HERMES_ENABLE_PROJECT_PLUGINS=1`). This verb acts on the HOME root only, so
+    # "on this machine" was a claim about a machine that may still be armed —
+    # name the root that was handled, and the verb that removes every copy.
     if harness == "claude":
         scope_phrase = (f" in {Path(getattr(args, 'dir', '.')).resolve()}"
                         " (other checkouts keep their own recorder)")
+    elif harness == "hermes":
+        from tortoise.capture_install import hermes_plugin_dir
+        scope_phrase = (
+            f" in {hermes_plugin_dir(Path.home())} (a project-local copy "
+            "that `tortoise install hermes --dir …` wrote is separate; "
+            "`tortoise install hermes --uninstall` removes every copy)")
     else:
         scope_phrase = " on this machine"
 
@@ -8066,8 +8079,19 @@ def _install_read_hook_impl(args) -> int:
     # A LEGACY registration also counts as "something to remove" (#2124): it
     # is where an earlier release wrote, so a user who installed then has
     # exactly that file to clean up.
+    # ⛔ #15545: a seam with a SECOND target must be tested over EVERY target.
+    # Hermes writes a global copy (``$HERMES_HOME/plugins/``) and a project copy
+    # (``--dir``), and this precondition inspected the project one only — so
+    # `install hermes --uninstall` from any directory other than the one it was
+    # installed from printed `nothing to remove` at rc 0 while the GLOBAL plugin
+    # and the `mcp_servers.tortoise` entry it wrote both survived (measured).
+    extra_targets: tuple[Path, ...] = ()
+    if uninstall and harness == "hermes":
+        from tortoise import hermes_config as _hermes_extra
+        extra_targets = (_hermes_extra.plugin_root(),)
     if uninstall and not target.exists() and not (
-            legacy_target is not None and legacy_target.exists()):
+            legacy_target is not None and legacy_target.exists()) and not any(
+                extra.exists() for extra in extra_targets):
         print(f"No {harness} registration at {target} — nothing to remove.")
         return 0
 
@@ -8536,35 +8560,45 @@ def _install_read_hook_impl(args) -> int:
         # $HERMES_HOME, which may point anywhere, so it is guarded against ITS
         # OWN home — measuring it against `--dir` refused every global uninstall
         # on macOS, where `/tmp` is a symlink to `/private/tmp` (measured).
-        if uninstall:
-            def _escapes_home(candidate: Path) -> str | None:
-                home_base = _hermes_config.hermes_home()
-                try:
-                    resolved_base = home_base.resolve()
-                    resolved = candidate.resolve()
-                except (RuntimeError, OSError):
-                    return (f"Refusing: {candidate} cannot be resolved, so "
-                            "whether it stays inside the Hermes home "
-                            f"{home_base} cannot be established. Remove the "
-                            "symlink first.")
-                try:
-                    resolved.relative_to(resolved_base)
-                except ValueError:
-                    return (f"Refusing: {candidate} resolves to {resolved} — "
-                            f"outside the Hermes home {resolved_base}. "
-                            "Symlinked harness configs are not touched "
-                            "(unlink the symlink first).")
-                return None
+        #
+        # ⛔ AND IT RUNS ON INSTALL TOO (#15545 review, P1, measured). It used
+        # to sit behind `if uninstall:`, so the INSTALL side had no guard for the
+        # global target at all: with
+        # ``~/.hermes/plugins/tortoise-volunteer -> <a user checkout>``, the
+        # ``mkdir`` and every file write below followed the DIRECTORY link and
+        # rewrote ``__init__.py`` inside that checkout at rc 0. The sibling verb
+        # already refuses this exact layout (``capture_install``'s `record on`
+        # answers ``Refusing: … outside the Hermes state dir``), and two verbs
+        # must not disagree about the same path. Guarding here also keeps the
+        # dry-run prediction equal to the real run (#11588 cycle 12).
+        def _escapes_home(candidate: Path) -> str | None:
+            home_base = _hermes_config.hermes_home()
+            try:
+                resolved_base = home_base.resolve()
+                resolved = candidate.resolve()
+            except (RuntimeError, OSError):
+                return (f"Refusing: {candidate} cannot be resolved, so "
+                        "whether it stays inside the Hermes home "
+                        f"{home_base} cannot be established. Remove the "
+                        "symlink first.")
+            try:
+                resolved.relative_to(resolved_base)
+            except ValueError:
+                return (f"Refusing: {candidate} resolves to {resolved} — "
+                        f"outside the Hermes home {resolved_base}. "
+                        "Symlinked harness configs are not touched "
+                        "(unlink the symlink first).")
+            return None
 
-            for _label, _target in targets:
-                if _label == "project":
-                    if _escape_refusal([_target]):
-                        return 1
-                else:
-                    escape = _escapes_home(_target)
-                    if escape:
-                        print(escape, file=_sys.stderr)
-                        return 1
+        for _label, _target in targets:
+            if _label == "project":
+                if _escape_refusal([_target]):
+                    return 1
+            else:
+                escape = _escapes_home(_target)
+                if escape:
+                    print(escape, file=_sys.stderr)
+                    return 1
 
         if uninstall:
             # #15545: `--uninstall` is the seam's OFF switch, so it removes BOTH

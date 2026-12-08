@@ -782,6 +782,34 @@ def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
             f"{harness}: a no-op run did not remove the injection")
 
 
+def test_hermes_off_names_the_root_and_the_copy_it_cannot_see(cli):
+    """`record` acts on the HOME root; `install hermes --dir` writes a SECOND, and
+    the verb must not answer for the machine over it.
+
+    Hermes' read seam is HOME-scoped (`$HERMES_HOME/plugins/tortoise-volunteer`),
+    but the installer also writes a project-local copy the harness loads too, so
+    "on this machine" was a claim about a machine that may still be armed — the
+    absence-from-one-root error the Claude arm already answers, in the other
+    direction. The sentence must name the root it handled and the verb that
+    removes every copy.
+    """
+    run, _env = cli
+    assert run("record", "on", "--harness", "hermes").returncode == 0
+    off = run("record", "off", "--harness", "hermes")
+    assert off.returncode == 0, off.stderr
+    assert "no longer records Tortoise sessions in " in off.stdout, off.stdout
+    assert os.path.join(".hermes", "plugins", "tortoise-volunteer") in off.stdout
+    assert "no longer records Tortoise sessions on this machine" not in off.stdout, (
+        "the HOME root is not the whole machine: `install hermes --dir` writes "
+        "a second copy this verb does not touch")
+    assert "tortoise install hermes --uninstall` removes every copy" in off.stdout
+    # The same scope on the positive claim, for the same reason.
+    on = run("record", "on", "--harness", "hermes")
+    assert on.returncode == 0, on.stderr
+    assert "now records Tortoise sessions in " in on.stdout, on.stdout
+    assert "now records Tortoise sessions on this machine" not in on.stdout
+
+
 def test_pi_off_does_not_claim_a_stop_while_a_producer_still_loads(cli, home):
     """Mutation: print "no longer records" from `changed` alone, discarding the
     ⚠️ note `_remove_pi` raised — measured: one run said both. A dot-prefixed

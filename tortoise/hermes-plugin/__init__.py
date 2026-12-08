@@ -59,8 +59,9 @@ CONSENT. Installing this plugin IS the per-machine opt-in — it reads no
 ``TORTOISE_CAPTURE``, the same disposition as the Pi extension and the
 OpenClaw plugin (a shipped capture step must never silently do nothing). The
 Organization's Agent-sessions switch is the server-side stop and is HONOURED:
-a 409 means "recording is off for this graph", and this plugin does not retry
-it. A credential alone never turns the switch on.
+a 409 means "recording is off for this graph", and the content that drew the
+409 is never re-posted from this process. A credential alone never turns the
+switch on.
 
 NOTHING HERE WRITES TO THE GRAPH DIRECTLY: the capture half speaks the same
 hosted ``POST /v1/sessions`` contract every other seam does, and the server
@@ -605,7 +606,8 @@ def _capture_session(session_id: str, model: str, platform: str) -> None:
     session, a store that cannot be snapshotted, or any transport failure each
     end the attempt with nothing filed and nothing raised into the host. A 409
     is the Organization's Agent-sessions switch refusing the file — that is a
-    DECISION, not a transient error, so it is logged once and not retried.
+    DECISION, not a transient error, so it is recorded against the content that
+    produced it and that content is never re-posted from this process.
     """
     sid = str(session_id or "").strip()
     if not sid:
@@ -642,6 +644,18 @@ def _capture_session(session_id: str, model: str, platform: str) -> None:
         _FILED[sid] = marker
         return
     if status == 409:
+        # A 409 is the Organization's Agent-sessions switch refusing the file —
+        # a DECISION, not a transient error. Record the marker so the SAME
+        # content is not re-posted by the paired hook (`on_session_finalize`
+        # fires right after `on_session_end` for one teardown), and log once per
+        # decision. ⛔ Not recording it made "logged once, never retried" in
+        # this module's docstring and in the PR body FALSE: both hooks and every
+        # later hook re-POSTed, i.e. one refused request per turn, measured. A
+        # LATER turn carries a new marker and is attempted again — that is a new
+        # decision to ask for, not a retry.
+        if len(_FILED) >= _FILED_MAX:
+            _FILED.clear()
+        _FILED[sid] = marker
         logger.info(
             "tortoise-volunteer: %s capture refused by the Organization's "
             "Agent-sessions switch (409) — nothing was filed", platform or HARNESS)

@@ -320,9 +320,12 @@ def _has_children(lines: list[str], index: int) -> bool:
 def _block_extent(lines: list[str], start: int, indent: int) -> int:
     """The index one past the last line belonging to the block at ``start``.
 
-    A block owns every following line that is blank, more deeply indented, or a
-    comment at or below its own indentation — so the marker comment above the key
-    and a trailing comment inside the entry are both part of it.
+    A block owns every following line that is blank or MORE deeply indented, so
+    the marker comment above the key and a trailing comment INSIDE the entry are
+    both part of it. ⛔ A comment at the block's OWN indentation belongs to a
+    SIBLING, not to us: the old `>= indent` arm swallowed ``  # explains the
+    server below, do not delete`` into our block and then deleted it, which is
+    the one thing this function's caller promises never to do.
     """
     end = start + 1
     for i in range(start + 1, len(lines)):
@@ -332,8 +335,7 @@ def _block_extent(lines: list[str], start: int, indent: int) -> int:
             end = i + 1
             continue
         line_indent = len(line) - len(line.lstrip())
-        if line_indent > indent or (stripped.startswith("#")
-                                    and line_indent >= indent):
+        if line_indent > indent:
             end = i + 1
             continue
         break
@@ -720,7 +722,13 @@ def remove_mcp_entry(*, home: str | os.PathLike[str] | None = None,
     env_text, env_read_error = _read(env_file)
     env_changed = False
     env_actions: tuple[str, ...] = ()
-    if not env_read_error:
+    # ⛔ THE CREDENTIAL IS REMOVED ONLY WHEN WE REMOVED THE ENTRY THAT USES IT.
+    # `remove_config_text` reports `changed=False` when the entry is absent —
+    # including the flow-style form this module refuses to invert — and deleting
+    # `MCP_TORTOISE_API_KEY` on that path leaves a `Bearer ${…}` reference in a
+    # config we did not touch: an uninstall that breaks a working file and
+    # reports itself as removing nothing.
+    if result.changed and not env_read_error:
         new_env, env_result = remove_env_text(env_text, BEARER_ENV_VAR)
         if env_result.ok:
             env_changed = env_result.changed
