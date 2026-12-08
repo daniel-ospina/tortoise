@@ -201,12 +201,19 @@ not the deduped miss list — the list cannot attribute a miss to a run.
 
 `run.py`'s `shorten()` keeps the **identity sentence** (what the tool is) plus any sentence
 that carries a **dispatch value**, and drops the rest — including the `⛔` how-to block and the
-declared response shape. It is deliberately blunt: a door already reduced to one such sentence
-is unchanged, and the self-check REFUSES to build the table if the projection stops shrinking
-the corpus by 5%, because then `long` would be measured against itself. **Lane E1 owns the
-authored short descriptions** — `--short-file` takes its `{tool: description}` output and
-REPLACES the projection (refused with exit 2 if the file is unreadable or names a tool that is
-not live), so this experiment re-runs unchanged when E1 lands.
+declared response shape. ⛔ **A dispatch value is one of the three spellings the surface actually
+uses**, all probed by `--check`: a `name=value` pair (`operation=a|b`), a `|` alternative list
+(`section: taxonomy|structure|…`, `auto | agent_session | meeting | doc`), or a `name = what it
+does` enumeration of two or more values (`hybrid (default) = meaning-ranked …; full_text = exact
+…`). Recognising only the first spelling was a measured ruin (#15563 review, P2): it cut
+`tortoise_search_knowledge` to its identity sentence and dropped the whole `mode` enumeration,
+i.e. the one dispatch axis that decides whether to call that door at all. It is deliberately
+blunt elsewhere: a door already reduced to one such sentence is unchanged, and the self-check
+REFUSES to build the table if the projection stops shrinking the corpus by 5%, because then
+`long` would be measured against itself. **Lane E1 owns the authored short descriptions** —
+`--short-file` takes its `{tool: description}` output and REPLACES the projection (refused with
+exit 2 if the file is unreadable or names a tool that is not live), so this experiment re-runs
+unchanged when E1 lands.
 
 ⛔ The projection moved with the product (#15563). It used to be "keep the lead paragraph,
 drop the `⛔` block", which worked only while the shipped surface **carried** manuals: after the
@@ -214,7 +221,11 @@ trim 26 of 28 doors have none, so that split removed 4.7% of the corpus and the 
 stopped the table. The contrast is now everything after the identity sentence — the prose the
 trimmed surface still spends — so a `long`↔`short` delta below answers the question the trim
 actually left open. The numbers in this README were measured under the OLD projection; treat
-them as the record of that run, not as a baseline for a re-run.
+them as the record of that run, not as a baseline for a re-run. ⛔ The OLD projection also
+recognised only `name=value` as a dispatch value, so its `short` arm was missing the `mode`,
+`kind` and `section` enumerations of the three doors they belong to — the recorded `short`
+numbers are therefore a projection that cut selection material, which is a further reason not
+to reuse them as a baseline.
 
 ⛔ This eval does **not** change the surface, add a tool, or add a resource. Its output is a
 defect list for descriptions — the AX artifact `#9675` asks for.

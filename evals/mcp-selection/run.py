@@ -70,11 +70,57 @@ _MANUAL = re.compile(r"\n?\s*⛔")
 _RETURN_SHAPE = re.compile(r"\s*Returns \{[^}]*\}")
 #: A sentence boundary, minus the abbreviations this prose actually uses — a split
 #: after `e.g.` would leave a variant reading `… (e.g.` , which is a ruin.
-_SENTENCE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<=[.!?])\s+")
+#:
+#: ⛔ THE LOOKBEHIND MUST INCLUDE THE ABBREVIATION'S FINAL DOT (#15563 review, P2 —
+#: measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` —
+#: satisfied by that trailing `g.` — could NEVER fire: all three guards were dead code,
+#: and the shipped corpus really did serve `… runs the other way, i.e. Both are returned
+#: …` — the clause behind the abbreviation cut. The probes in `check()` now redden on a
+#: regex without the dots, which is the only way a lookbehind can be shown to work.
+_SENTENCE = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<!etc\.)(?<=[.!?])\s+")
 #: What must SURVIVE a projection: a named argument/value pair (`operation=a|b`,
 #: `kind=`, `mode=`, a property filter). A variant that cuts one is a ruin, not a
-#: short description — the self-check's third probe pins exactly this.
+#: short description — the self-check's probe pins exactly this.
+#:
+#: ⛔ `name=value` IS ONLY ONE OF THE THREE SPELLINGS THE SHIPPED SURFACE USES (#15563
+#: review, P2 — measured). Requiring it dropped `tortoise_search_knowledge` to its
+#: identity sentence, losing the whole `mode` enumeration — the one dispatch axis that
+#: decides whether to call that door at all — and cost `tortoise_list_knowledge` its
+#: `kind` arms and `tortoise_graph_overview` its 15 `section` values. The other two
+#: spellings are pinned below.
 _DISPATCH_VALUE = re.compile(r"\b[a-z_]+=[^\s,.;)]+")
+#: Spelling 2 — an ALTERNATIVE LIST: two or more `|`-separated names, e.g.
+#: `section: taxonomy|structure|…`, `type` `(point | entity | operator)`,
+#: `file_type`: `auto | agent_session | meeting | doc`.
+#:
+#: ⛔ NO `.` IN THE NAME CLASSES (#15583 review, P2 — measured): `.` is in the SENTENCE
+#: terminator set, so allowing it inside a name made the match swallow the sentence's
+#: own final period (`['add | retire | merge.']`), and it made the pattern quadratic on
+#: a text with no pipe at all (`'a.'*50_000` took 204 s, because every name start became
+#: a valid `\b` that backtracked the whole run). 7 ms on the longest shipped sentence,
+#: so it was a shape to fix rather than a live break — but a projection that runs on
+#: every door in the corpus must not degrade like that on one description edit. No live
+#: value set uses a dotted name, so nothing is lost.
+_ALTERNATIVES = re.compile(r"\b[\w`][\w`-]*(?:\s*\|\s*[\w`][\w`-]*)+")
+#: Spelling 3 — an ENUMERATION, `name [= (default)] = what it does` repeated per value:
+#: `hybrid (default) = meaning-ranked …; full_text = exact …`. TWO OR MORE such pairs in
+#: one sentence is an enumeration; a SINGLE pair is prose in this corpus — the one shipped
+#: instance is `… unique corpus_name (default = directory basename) …` in
+#: `tortoise_index_sources_from_directory`, which is a parenthetical, not a value set.
+_ENUMERATION = re.compile(r"\b[\w`][\w`.-]*(?:\s+\([^)]*\))?\s*=\s")
+
+
+def _carries_a_dispatch_value(sentence: str) -> bool:
+    """Does this sentence name a dispatch AXIS — an argument, or its value set?
+
+    ONE predicate for the three spellings above, so `shorten()` and its probes cannot
+    disagree about what "carries a dispatch value" means. A sentence that names an
+    argument's alternatives is selection material: cutting it removes the reason to
+    choose this door over its neighbour, which is the opposite of a short description.
+    """
+    return bool(_DISPATCH_VALUE.search(sentence)
+                or _ALTERNATIVES.search(sentence)
+                or len(_ENUMERATION.findall(sentence)) >= 2)
 
 
 def shorten(desc: str) -> str:
@@ -83,7 +129,7 @@ def shorten(desc: str) -> str:
     parts = [p for p in _SENTENCE.split(head) if p.strip()]
     if len(parts) < 2:
         return head
-    kept = [parts[0]] + [p for p in parts[1:] if _DISPATCH_VALUE.search(p)]
+    kept = [parts[0]] + [p for p in parts[1:] if _carries_a_dispatch_value(p)]
     return " ".join(k.strip() for k in kept)
 
 
@@ -290,6 +336,35 @@ def check(batch: int = DEFAULT_BATCH) -> list[str]:
         bad.append("shorten() kept the declared response shape — the variant measures nothing")
     if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
         bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
+    # ⛔ THE OTHER TWO SPELLINGS, EACH ITS OWN PROBE (#15563 review, P2 — measured on the
+    # shipped corpus). A rule that claims to keep "a sentence that carries a dispatch value"
+    # while only recognising `name=value` silently cut `mode selects: hybrid = …; full_text
+    # = …` and `section: taxonomy|structure|…` from the very doors the projection exists to
+    # compare. Each spelling gets a probe that FAILS when its branch is removed.
+    if "a | b | c" not in shorten("Lead. mode selects: a | b | c. Trailing prose with nothing to dispatch."):
+        bad.append("shorten() cut a `|` alternative list — the variant is a ruin")
+    # ⛔ THE ALTERNATIVE-LIST MATCH MUST STOP AT THE SENTENCE'S OWN PERIOD (#15583 review,
+    # P2 — measured). `.` is a SENTENCE terminator, and allowing it inside a name made the
+    # match swallow the full stop (`['add | retire | merge.']`) — and made the pattern
+    # quadratic on a text with no pipe at all (`'a.'*50_000` took 204 s). This probe
+    # reddens if `.` returns to either name class.
+    _alt = _ALTERNATIVES.search("Lead. kind: add | retire | merge. Trailing prose.")
+    if _alt is None or _alt.group(0).endswith("."):
+        bad.append(f"the alternative-list match swallowed the sentence's final period: "
+                   f"{None if _alt is None else _alt.group(0)!r} — `.` must not be a "
+                   f"name character")
+    if "full_text = exact" not in shorten("Lead. mode: hybrid = ranked; full_text = exact. Trailing prose."):
+        bad.append("shorten() cut a `name = what it does` enumeration — the variant is a ruin")
+    # ⛔ THE ABBREVIATION GUARD IS A LOOKBEHIND ON THE FINAL DOT (#15563 review, P2 —
+    # measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` was
+    # satisfied by that trailing `g.` and could never fire — the shipped corpus served
+    # `… runs the other way, i.e. Both are returned …`, the clause behind the abbreviation
+    # cut. The clause here carries no dispatch value, so ONLY the lookbehind can save it.
+    for _abbrev in ("e.g.", "i.e.", "etc."):
+        _cut = shorten(f"Lead. Pass operation=x, {_abbrev} a clause that must survive.")
+        if "must survive" not in _cut:
+            bad.append(f"shorten() split after {_abbrev!r} — the clause behind the "
+                       f"abbreviation was cut: {_cut!r}")
     long_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
     short_chars = sum(len(d) for _, d in build_catalogue("short", False, {}))
     if not 0 < short_chars < long_chars * 0.95:

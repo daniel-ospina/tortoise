@@ -2893,7 +2893,7 @@ def test_the_scope_refusals_are_the_sdks_own_and_fire_before_the_arm(monkeypatch
     import pytest
 
     from tortoise.sdk import TortoiseSDK
-    from tortoise.state_intent import SCOPE_ALL, SCOPE_CURRENT, SCOPE_HISTORY
+    from tortoise.state_intent import SCOPE_ALL, SCOPE_HISTORY
 
     reached: list[dict] = []
     sdk = TortoiseSDK.__new__(TortoiseSDK)
@@ -2908,8 +2908,11 @@ def test_the_scope_refusals_are_the_sdks_own_and_fire_before_the_arm(monkeypatch
         f"the refusal does not offer the enumeration as the other way out: "
         f"{history_refused.value}")
 
+    # `history` cannot carry a `query` (it is an enumeration), so the conflict is
+    # probed on the BARE call — that is the pair whose silent resolution the review
+    # measured, and it must be the CONFLICT refusal, not the query one.
     with pytest.raises(ValueError) as conflict_refused:
-        sdk.search_knowledge("launch", mode="hybrid", scope=SCOPE_CURRENT,
+        sdk.search_knowledge(None, mode="hybrid", scope=SCOPE_HISTORY,
                              include_retracted=True)
     assert "include_retracted" in str(conflict_refused.value), (
         f"the synonym conflict does not name the deprecated argument: "
@@ -3050,10 +3053,16 @@ def test_the_uncertainty_line_reaches_the_arm_that_routes(monkeypatch):
         f"the notice offers `history` without saying it cannot carry a query, so it "
         f"prescribes a call the door refuses: {note!r}")
 
-    for named in ("current", "history", "all"):
+    for named in ("history", "all"):
         assert _note_of(ms.tortoise_search_knowledge(
             query=history_question, scope=named)) is None, (
             f"the notice fired for an explicit scope={named!r}")
+    # ⛔ `current` IS THE THIRD SPELLING AND IT IS NOT SILENT (#15563 review, P1 —
+    # measured): it is the schema's advertised `default`, and naming it SUPPRESSES the
+    # router, so the client that materialises the advertised default holds a different
+    # read from an omission's. It gets its own line — asserted in
+    # `test_an_explicit_current_says_which_read_it_forced`, which is where the reason
+    # for the second sentence lives.
 
     assert _note_of(ms.tortoise_search_knowledge(query="launch event")) is None, (
         "an ordinary content query carried the history notice")
@@ -3095,6 +3104,13 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
             f"mode={mode!r} carried the history notice, but that arm does not apply "
             f"`scope` — nothing routed, and the notice's own prescription is refused "
             f"there")
+        # The same on the EXPLICIT spelling: the arm gate is about whether `scope` was
+        # applied, not about which word was omitted, so a materialised advertised
+        # default must not be told to act either (#15563 review, P1).
+        assert _note_of(ms.tortoise_search_knowledge(
+            query=history_question, mode=mode, scope="current")) is None, (
+            f"mode={mode!r} carried the explicit-`current` notice, whose prescription "
+            f"(`scope='all'`) that arm REFUSES")
         # ⛔ MEASURED ON THE REAL GUARD, not through the door's stub: the door
         # forwards `scope` and the ARM refuses it, so the stub (which never raises)
         # would read as "served" and silently retire this half.
@@ -3265,7 +3281,7 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     assert landed[0].get("include_terminal") is True, (
         "`include_retracted=True` no longer forwards as `include_terminal`")
 
-    for other in ("current", "history"):
+    for other in ("history",):
         # `history` cannot carry a query (it is an enumeration), so the conflict is
         # probed on the BARE call — that is the pair whose silent resolution the
         # review measured, and it must be the CONFLICT refusal, not the query one.
@@ -3273,6 +3289,25 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         assert "conflicting populations" in str(refused), (
             f"`include_retracted=True` beside `scope={other!r}` was silently resolved "
             f"to one population instead of refused: {refused!r}")
+
+    # ⛔ `current` IS NOT A CONFLICTING POPULATION (#15563 review, P1 — measured).
+    # It is the schema's advertised `default`, so a client that MATERIALISES that
+    # default sends this exact pair while naming nothing of its own — and `main`
+    # SERVED it, resolving to `all`. The reviewed cut refused it, breaking a call that
+    # worked (decision condition 2: the deprecated spelling keeps an existing call's
+    # read). Both doors are asserted, because both carried the guard.
+    before = len(calls)
+    served_pair = ms.tortoise_search_knowledge(include_retracted=True, scope="current")
+    assert "conflicting" not in str(served_pair), (
+        f"the advertised default (`scope='current'`) beside `include_retracted=True` "
+        f"was refused instead of served: {served_pair!r}")
+    assert len(calls) == before + 1 and calls[-1]["include_retracted"] is True, (
+        f"the served pair never reached the SDK: {calls[-1:]!r}")
+    sdk.search_knowledge("what ended", mode="hybrid", scope="current",
+                         include_retracted=True)
+    assert landed[-1].get("include_terminal") is True, (
+        f"`include_retracted=True` beside the advertised default did not resolve to "
+        f"the `all` read `main` gave it: {landed[-1]}")
 
     served = _with_search_scope_help(
         FunctionTool.from_function(tortoise_search_knowledge),
@@ -3286,3 +3321,234 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         "`include_retracted` is served with no deprecation label (decision cond. 2)")
     assert "all" in served["include_retracted"]["description"], (
         "the deprecation note does not say WHICH value it is a synonym of")
+
+
+def test_an_explicit_current_says_which_read_it_forced(monkeypatch):
+    """The advertised `default` is a CHOICE, so naming it must not be silent.
+
+    ⛔ `#15563` review, P1, measured end to end through the live door:
+
+        omitted          -> scope forwarded: None      | scopeNote: "`scope` was not given …"
+        explicit current -> scope forwarded: current   | scopeNote: None
+
+    `current` is the served schema's `default` (pinned in
+    `test_the_deprecated_synonym_still_works_and_is_labelled`), so a client that
+    MATERIALISES the advertised default sends the explicit word — and the explicit word
+    SUPPRESSES the state router while an omission keeps it. Two spellings of "the
+    default" are therefore two different reads, and the reviewed cut said nothing about
+    the difference on the reply: condition 1's silence ("omitting it must never be wrong
+    silently"), one spelling over.
+
+    ⛔ The line is NOT `SCOPE_OMITTED_LINE`: that one begins "`scope` was not given",
+    which is FALSE for this caller — a wrong cause is worse than no note, the rule that
+    keeps the notice from claiming the ended population was read.
+    """
+    from tortoise.state_intent import SCOPE_CURRENT_LINE, SCOPE_OMITTED_LINE
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    question = "has anything we relied on been withdrawn"
+
+    forced = ms.tortoise_search_knowledge(query=question, scope="current")
+    assert calls[0]["scope"] == "current", (
+        f"the door did not forward the explicit word: {calls[0]['scope']!r}")
+    note = _note_of(forced)
+    assert note, (
+        f"an explicit `scope='current'` on a history-shaped question carried no notice "
+        f"({forced!r}) — the caller who materialised the advertised default is never "
+        f"told the router did not run")
+    assert note != SCOPE_OMITTED_LINE, (
+        f"the explicit word reused the omission's line, which says `scope` was not "
+        f"given: {note!r}")
+    assert note == SCOPE_CURRENT_LINE, f"the notice is not the approved one line: {note!r}"
+    assert "not given" not in note, (
+        f"the notice claims `scope` was not given, which is false for this caller: {note!r}")
+    assert "\n" not in note, f"the notice is not ONE line: {note!r}"
+    assert "'all'" in note and "'history'" in note, (
+        f"the notice does not name the words that fix it: {note!r}")
+    assert "omit `query`" in note, (
+        f"the notice offers `history` without saying it cannot carry a query, so it "
+        f"prescribes a call the door refuses: {note!r}")
+
+    # The omitted spelling keeps its OWN line, so the two reads are named differently.
+    assert _note_of(ms.tortoise_search_knowledge(query=question)) == SCOPE_OMITTED_LINE, (
+        "the omission stopped carrying its own notice")
+    # …and an ordinary content query carries neither, on either spelling.
+    for spelling in (None, "current"):
+        assert _note_of(ms.tortoise_search_knowledge(
+            query="launch event", **({} if spelling is None else {"scope": spelling}))) is None, (
+            f"an ordinary content query carried the history notice (scope={spelling!r})")
+
+
+def test_a_non_string_mode_is_funnelled_not_raised(monkeypatch):
+    """A `mode` this door cannot NAME must not crash the tool body.
+
+    ⛔ `#15563` review, P2, measured: the arm lookup needs the SDK's own normalisation,
+    `(mode or "hybrid").strip().lower()` — which the SDK runs INSIDE `_safe`, where a
+    non-str `mode` becomes an error payload, and the door ran OUTSIDE it, so `mode=5`
+    raised `AttributeError` out of the tool body. Only an in-process caller can reach it
+    (the served schema types `mode` as a string), which is exactly why it must not be
+    the one shape that escapes `_safe`.
+
+    The stub reproduces the SDK's own first line, so the failure lands where the real
+    one would: inside `_safe`, funnelled into `_SafeError`.
+    """
+    from tortoise import mcp_server as ms_mod
+
+    calls: list[dict] = []
+
+    class _StubSdk:
+        def search_knowledge(self, query, mode, **kwargs):
+            calls.append({"query": query, "mode": mode, **kwargs})
+            (mode or "hybrid").strip().lower()   # the SDK's own expression
+            return []
+
+    class _HttpMode:
+        def get(self):
+            return "http"
+
+    monkeypatch.setattr(ms_mod, "_get_org_sdk", lambda: _StubSdk())
+    monkeypatch.setattr(ms_mod, "_transport_mode", _HttpMode())
+
+    payload = ms_mod.tortoise_search_knowledge(query="launch event", mode=5)
+    assert calls, (
+        "the door neither forwarded nor answered the call — it died in its own "
+        "normalisation, which is the crash this test pins")
+    assert isinstance(payload, ms_mod._SafeError) and payload.get("error"), (
+        f"a non-string `mode` was not answered with a funnelled error payload: {payload!r}")
+
+    # ⛔ No `scope` guard may fire on a mode this door cannot name: the arm's own
+    # sentence is the honest answer, and `_scope_applies` reads False here.
+    # ⛔ A FALSY NON-STR IS `hybrid` TO THE SDK (`(mode or "hybrid")`), so it ROUTES and
+    # must carry the notice — a plain `isinstance(mode, str)` guard dropped it, which is
+    # condition 1's silence for a spelling the SDK accepts (#15583 review, P2 — measured:
+    # `mode=0` came back with no note while the reviewed head carried one).
+    for falsy in (0, False, []):
+        calls.clear()
+        payload = ms_mod.tortoise_search_knowledge(
+            query="has anything we relied on been withdrawn", mode=falsy)
+        assert calls, f"mode={falsy!r} never reached the SDK"
+        assert _note_of(payload) is not None, (
+            f"mode={falsy!r} is read as `hybrid` by the SDK (it routes the ended rows) "
+            f"but carried no notice — the caller is never told the word exists")
+
+    sentinel = ms_mod.tortoise_search_knowledge(query="what ended", mode=5,
+                                               scope="history")
+    assert "ENUMERATION of the ended records" not in str(sentinel), (
+        f"the `scope` guard fired for a mode it could not name, so the caller is told "
+        f"about a population on an arm that may not exist: {sentinel!r}")
+
+
+def test_the_conflict_guard_does_not_pre_empt_the_arms_sentence(monkeypatch):
+    """A refusal must not send the caller to a call the SAME arm refuses.
+
+    ⛔ `#15563` review, P2, measured: `mode="sessions", include_retracted=True,
+    <a conflicting scope>` was answered with "Pass `scope='all'` for both" — and
+    `scope='all'` is REFUSED on `sessions`. Its sibling a few lines up (the
+    `history`+`query` refusal) was arm-gated for exactly this reason; this one was not.
+    The arm's own "cannot be applied on mode" sentence speaks instead, and it names the
+    mode.
+
+    ⛔ The conflict value is `history`, deliberately: `current` is the advertised default
+    and is no longer a conflict at all (#15563 review, P1 — see
+    `test_the_deprecated_synonym_still_works_and_is_labelled`), so probing with it would
+    make this test pass for the WRONG reason — it reddened no line when the arm gate was
+    removed (measured by mutation).
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_HISTORY
+
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    payload = ms.tortoise_search_knowledge(mode="sessions", include_retracted=True,
+                                           scope=SCOPE_HISTORY)
+    assert "conflicting populations" not in str(payload), (
+        f"the door pre-empted the arm's sentence with a remedy that arm refuses: "
+        f"{payload!r}")
+    assert calls, "the door neither refused nor forwarded the call"
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._search_sessions = lambda *a, **kw: pytest.fail(
+        "a call refused by the arm guard still ran its read")
+    with pytest.raises(ValueError) as refused:
+        sdk.search_knowledge(None, mode="sessions", include_retracted=True,
+                             scope=SCOPE_HISTORY)
+    assert "cannot be applied on mode" in str(refused.value), (
+        f"the SDK answered with something other than the arm's sentence: {refused.value}")
+    assert "mode='sessions'" in str(refused.value), (
+        f"the arm's sentence does not name the mode the caller passed: {refused.value}")
+    assert "conflicting populations" not in str(refused.value), (
+        f"the scope-level conflict sentence pre-empted the arm's: {refused.value}")
+
+
+def test_neither_note_fires_beside_the_deprecated_alias(monkeypatch):
+    """A note that describes the WRONG read is worse than no note.
+
+    ⛔ `#15583` review, P1, measured: `include_retracted=True` floors the read to `all`
+    (`sdk.py` rewrites `scope_word` to `SCOPE_ALL`), so on that path BOTH notes are
+    false — the omitted one tells a caller already holding both populations to pass
+    `scope='all'`, and the explicit one ("`scope='current'` names the LIVE graph") is a
+    lie about a read that carried the ended rows too. The note is therefore suppressed
+    on any call that carries the deprecated flag, and the read that makes the silence
+    correct is asserted here, so the suppression cannot outlive the reason.
+    """
+    ms, calls = _door_with_a_recording_sdk(monkeypatch)
+    question = "has anything we relied on been withdrawn"
+
+    for spelling in (None, "current"):
+        extra = {} if spelling is None else {"scope": spelling}
+        payload = ms.tortoise_search_knowledge(query=question, include_retracted=True,
+                                               **extra)
+        assert calls[-1]["include_retracted"] is True, (
+            f"the deprecated spelling did not reach the SDK (scope={spelling!r})")
+        assert _note_of(payload) is None, (
+            f"a history-shaped question carrying `include_retracted=True` "
+            f"(scope={spelling!r}) carried a note describing a read it does not have: "
+            f"{_note_of(payload)!r}")
+
+    # …and the reason: that pair is served as the `all` read, which already routes.
+    from tortoise.sdk import TortoiseSDK
+
+    landed: list[dict] = []
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
+    sdk.search_knowledge(question, mode="hybrid", include_retracted=True,
+                         scope="current")
+    assert landed[-1].get("include_terminal") is True, (
+        f"the pair no longer resolves to the `all` read, so the suppressed note is now "
+        f"hiding a real silence: {landed[-1]}")
+
+
+def test_a_materialised_default_is_served_on_the_arms_without_scope():
+    """`full_text`/`tag` apply `include_retracted` but NOT `scope`, and `main` served this.
+
+    ⛔ `#15583` review, P2, measured: `_scope_as_guard` was computed AFTER
+    `include_retracted` rewrote `scope_word` to `all`, so a materialised
+    `scope='current'` was reported as a dropped `scope` on those two arms and the call
+    was refused — where `main`'s tuple (`("scope", scope, "current")`) treats the
+    advertised default as absent. The arm guard must read the word the CALLER named.
+    `history` is still refused there, because serving it would answer as if it applied.
+    """
+    import pytest
+
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.state_intent import SCOPE_CURRENT, SCOPE_HISTORY
+
+    for mode, stub, extra in (("full_text", "list_knowledge", {}),
+                              ("tag", "_query_points_by_tag", {"tag": "launch"})):
+        landed: list[tuple] = []
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        setattr(sdk, stub,
+                lambda *a, _sink=landed, **kw: _sink.append((a, kw)) or [])
+        sdk.search_knowledge(None, mode=mode, include_retracted=True,
+                             scope=SCOPE_CURRENT, **extra)
+        assert landed, (
+            f"mode={mode!r} refused `include_retracted=True` beside the advertised "
+            f"default (`scope='current'`) — a call `main` served")
+
+        with pytest.raises(ValueError) as refused:
+            sdk.search_knowledge(None, mode=mode, include_retracted=True,
+                                 scope=SCOPE_HISTORY, **extra)
+        assert "cannot be applied on mode" in str(refused.value), (
+            f"mode={mode!r} served a NAMED population `include_retracted` cannot widen: "
+            f"{refused.value}")

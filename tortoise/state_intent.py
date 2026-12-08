@@ -173,6 +173,29 @@ SCOPE_OMITTED_LINE = (
     f"`scope='{SCOPE_ALL}'` searches both populations, and "
     f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` for it).")
 
+#: The one line a reply carries when a history-shaped question was answered with an
+#: EXPLICIT ``scope='current'`` — the same silence, closed for the other spelling.
+#:
+#: ⛔ IT EXISTS BECAUSE THE SERVED SCHEMA ADVERTISES `current` AS THE `default`
+#: (#15563 review, P1 — measured). `current` is the schema's `default: "current"`, so a
+#: client that MATERIALISES the advertised default sends the EXPLICIT word — and an
+#: explicit ``current`` suppresses the state router, while an omission keeps it. Two
+#: spellings of "the default" therefore get two different reads, and the first cut said
+#: nothing about the difference on the reply: measured through the live door,
+#: ``omitted -> scopeNote: "`scope` was not given …"`` against
+#: ``explicit current -> scopeNote: None``. That is condition 1's silence
+#: ("omitting it must never be wrong silently") reintroduced one spelling over.
+#:
+#: ⛔ NOT :data:`SCOPE_OMITTED_LINE`. That line BEGINS "`scope` was not given", which is
+#: FALSE for this caller — and a wrong cause is worse than no note, the same rule that
+#: keeps the notice from claiming the ended population was read. This line names the
+#: word the caller forced, so the reply says which read they are holding.
+SCOPE_CURRENT_LINE = (
+    f"`scope='{SCOPE_CURRENT}'` names the LIVE graph, so this history-shaped question "
+    f"was NOT routed to the ended records: "
+    f"`scope='{SCOPE_ALL}'` searches both populations, and "
+    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` for it).")
+
 #: `include_retracted` is this door's OLD spelling of ``scope='all'``. It stays
 #: served for a deprecation window so an existing call keeps its read, and the
 #: schema help says both things (that it works, and that it is the old spelling)
@@ -215,10 +238,17 @@ def include_retracted_conflict_refusal(value: object) -> str:
     """The three-part refusal for ``include_retracted=True`` beside a scope it contradicts.
 
     `include_retracted` is the deprecated spelling of ``scope='all'``, so naming a
-    DIFFERENT population beside it asks for two things at once. Picking one
-    silently is the wrong-answer class the arm guard refuses elsewhere (#15563
-    review, P2: only the `history` pair was refused, and `current` was silently
-    overridden to `all`).
+    DIFFERENT population beside it asks for two things at once. Picking one silently
+    is the wrong-answer class the arm guard refuses elsewhere (#15563 review, P2:
+    only the `history` pair was refused, and `current` was silently overridden to
+    `all`).
+
+    ⛔ IT DOES NOT FIRE FOR ``current`` (#15563 review, P1 — measured). ``current`` is
+    the schema's advertised ``default``, so a client that MATERIALISES that default
+    named nothing of its own — and `main` served the pair as ``all``. Refusing it broke
+    a call that worked, against owner decision condition 2, so the advertised default
+    is resolved as it always was and this sentence is reserved for a value no client
+    can restate by materialising a default.
     """
     return (
         f"conflicting populations: `include_retracted=True` is the deprecated "
@@ -1779,6 +1809,7 @@ __all__ = [
     "SCOPES",
     "SCOPE_ALL",
     "SCOPE_CURRENT",
+    "SCOPE_CURRENT_LINE",
     "SCOPE_HISTORY",
     "SCOPE_OMITTED_LINE",
     "StateQuestion",

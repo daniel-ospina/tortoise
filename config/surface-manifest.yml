@@ -1769,7 +1769,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:d67c2a577d49f48b
+  served_from: tortoise/mcp_server.py:359f5f2f68374728
   served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1

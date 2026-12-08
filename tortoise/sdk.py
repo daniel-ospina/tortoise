@@ -32296,6 +32296,10 @@ class TortoiseSDK:
         if _scope_given and not isinstance(scope, str):
             raise ValueError(unknown_scope_refusal(scope))
         scope_word = scope.strip().lower() if _scope_given else SCOPE_CURRENT
+        #: What the CALLER named, before `include_retracted` rewrites `scope_word` to
+        #: `all`. The arm guard reads THIS, so a materialised advertised default is not
+        #: reported as a dropped `scope` (#15583 review, P2 — measured).
+        _scope_named = scope_word
         if scope_word not in SCOPES:
             raise ValueError(unknown_scope_refusal(scope))
         # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review,
@@ -32324,10 +32328,26 @@ class TortoiseSDK:
         # honoured for the deprecation window, so an existing call keeps its read.
         # ⛔ A caller who ALSO named a DIFFERENT population has asked for two things at
         # once; picking one silently is the wrong-answer class this door refuses
-        # elsewhere. `current` used to be silently overridden to `all` (#15563 review,
-        # P2) — only `history` was refused — so both are refused now, through ONE
-        # sentence.
-        if include_retracted and _scope_given and scope_word != SCOPE_ALL:
+        # elsewhere. `history` is that case and is refused, through ONE sentence.
+        #
+        # ⛔ BUT `current` IS NOT A "DIFFERENT POPULATION" (#15563 review, P1 —
+        # measured). It is the schema's advertised `default`, so a client that
+        # MATERIALISES that default sends `current` beside `include_retracted=True`,
+        # having named nothing of its own — and `main` SERVED that call (resolving it to
+        # `all`). Refusing it made the advertised default error on a call that worked,
+        # which is condition 2 inverted: the deprecated spelling must keep an existing
+        # call's read. So the advertised default resolves to `all` exactly as it always
+        # did, and only a NAMED population `include_retracted` cannot widen (`history`)
+        # conflicts.
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED, for the same reason as the sibling guard
+        # above (#15563 review, P2 — measured): on an arm that refuses `scope`, this
+        # sentence's remedy (`scope='all'`) is refused too, while the arm's own "cannot
+        # be applied on mode" sentence is the one-hop repair. (`full_text`/`tag` DO apply
+        # `include_retracted` but not `scope`, so "the arm refuses both anyway" is NOT the
+        # reason — the arm guard names `scope=`'s own mode, which is the honest answer.)
+        if (include_retracted and _scope_given
+                and scope_word not in (SCOPE_ALL, SCOPE_CURRENT)
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
             raise ValueError(include_retracted_conflict_refusal(scope))
         if include_retracted:
             scope_word = SCOPE_ALL
@@ -32339,7 +32359,14 @@ class TortoiseSDK:
         # `scope="current"`) error, i.e. the ONE spelling every client that
         # materialises the advertised default sends. The other two values are still
         # refused there, because serving them would answer as if they had applied.
-        _scope_as_guard = None if scope_word == SCOPE_CURRENT else scope
+        #
+        # ⛔ READ FROM THE WORD THE CALLER NAMED, NOT FROM THE REWRITTEN ONE (#15583
+        # review, P2 — measured). `include_retracted` floors `scope_word` to `all` one
+        # line up, so computing this AFTER that rewrite reported a materialised
+        # `scope='current'` as a dropped `scope` on `full_text`/`tag` — arms that APPLY
+        # `include_retracted` but not `scope`, and that `main` SERVED for this exact
+        # call. Same class as the advertised-default fix above, one arm over.
+        _scope_as_guard = None if _scope_named == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
         # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
