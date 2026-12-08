@@ -1385,7 +1385,7 @@ const COPY_FAILED = '__copy_failed__'
 // whose payload was never attempted — and carried that onto the next harness.
 const copyFailedKey = (text) => `${COPY_FAILED}|${text}`
 
-function WizardPromptCard({ text, label, onCopied }) {
+function WizardPromptCard({ text, label, region, onCopied }) {
   const [copied, setCopied] = React.useState(false)
   const [copyFailed, setCopyFailed] = React.useState(false)
   // #2935 (review 4): the success flash timer must be CANCELLED, not merely
@@ -1411,7 +1411,19 @@ function WizardPromptCard({ text, label, onCopied }) {
   // #3218: the labels no longer carry their own numbering — the numbered
   // circles above them own the order, so the button/region names describe the
   // PROMPT instead ("Copy the connect prompt" → "the connect prompt").
-  const regionLabel = label ? label.replace(/^Copy\s+/i, '') : 'Setup prompt'
+  //
+  // ⛔ #14907 wave 3 (review cycle 2, P2): `label` alone is no longer unique.
+  // Multi-select renders `renderHarnessGroup(leaf)` once per ticked harness, and
+  // `WIZARD_CAPTIONS.connectLabel`/`verifyLabel` are leaf-INDEPENDENT
+  // (`wizardPrompts.js`), so two 2-block harnesses ticked put two
+  // `<pre role="region" aria-label="the connect prompt">` in the document — the
+  // exact `landmark-unique` failure #2912 derived this name to prevent, one
+  // surface over. `region` is the harness's display name, passed by the group
+  // renderer, which makes the name unique per CARD ("the connect prompt for
+  // Claude Code"). Cards outside a group pass no `region` and keep their own
+  // names unchanged.
+  const regionLabel = (label ? label.replace(/^Copy\s+/i, '') : 'Setup prompt')
+    + (region ? ` for ${region}` : '')
   const doCopy = React.useCallback(async () => {
     // #2935: `copied` drives both the 'Copied ✓' label and the live region, so
     // it is set only from a resolved write. On a refused write the prompt stays
@@ -9822,7 +9834,7 @@ function claimIntentInFlight() {
                         procedure = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.connect}</p>
-                            <WizardPromptCard text={wizardPromptText(leaf, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel}
+                            <WizardPromptCard text={wizardPromptText(leaf, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'both')} />
                           </>
                         )
@@ -9830,7 +9842,7 @@ function claimIntentInFlight() {
                         procedureTail = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
-                            <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel}
+                            <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'prompt')} />
                           </>
                         )
@@ -9843,7 +9855,7 @@ function claimIntentInFlight() {
                         procedure = (
                           <>
                             <p className="wizard-caption">{HARNESS_INTRO.codexDesktop}</p>
-                            <WizardPromptCard text={CODEX_DESKTOP_COMMAND(harnessKey)} label={HARNESS_COPY_LABEL.codexDesktop}
+                            <WizardPromptCard text={CODEX_DESKTOP_COMMAND(harnessKey)} label={HARNESS_COPY_LABEL.codexDesktop} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'config')} />
                           </>
                         )
@@ -9894,7 +9906,7 @@ function claimIntentInFlight() {
                             <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
                             {/* #2865: composed KEY-LESS — a connector surface
                                 never carries a key. */}
-                            <WizardPromptCard text={wizardWorkflowsText('', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
+                            <WizardPromptCard text={wizardWorkflowsText('', 'included')} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'prompt')} />
                           </>
                         )
@@ -9964,7 +9976,7 @@ function claimIntentInFlight() {
                               </WizardBlock>
                               <WizardBlock step={nextBlockStep()} title="Give it its first job">
                                 <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
-                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
+                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
                                   onCopied={() => wizardBeacon(leaf, 'prompt')} />
                               </WizardBlock>
                             </>
@@ -10252,9 +10264,18 @@ function claimIntentInFlight() {
   // Organization-wide key is a per-group BLOCK at all (the same question block 4
   // answers with `recordingBlockLeaf`), so it is recorded on #14907 (comment
   // 7503103804, with the measurement) rather than invented here. The mechanical
-  // half is independent: `React.useId()` would make the ids distinct and fix both
-  // `aria-controls`; it is deferred only because the literal id is load-bearing for
-  // three e2e locators.
+  // half is independent, and ⛔ #14907 wave 3 (review cycle 2, P2) CORRECTED what
+  // this comment used to claim about it: `React.useId()` at THIS scope does NOT
+  // fix it. `wizardPasteRow` is one `const` JSX element at component scope, so a
+  // single `useId()` returns ONE id per component instance and every reuse of the
+  // element carries the same value — the duplicate survives. Calling `useId()`
+  // inside `renderHarnessGroup` instead is a hook call from a `.map` body
+  // (variable call count) and breaks the rules of hooks. The real mechanical fix
+  // is a per-LEAF id threaded into `wizardPasteRow`, `wizardNoKeyAffordance` and
+  // `wizardExistingKeyAffordance` plus a `data-*` locator to replace the literal
+  // `#wizard-paste-row` that three e2e locators pin
+  // (`tests/e2e/test_dashboard_onboarding.py`). Materially larger than "call
+  // useId" — so do not land that as a fix; it would be a false one.
   const wizardPasteRow = (
     <>
       <div id="wizard-paste-row" style={{ marginTop: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>

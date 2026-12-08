@@ -463,7 +463,9 @@ test('#2711: every shown-once key row can break/shrink its token', () => {
 test('#2755: WizardPromptCard is a plain region with exactly one copy button', () => {
   // #4880: the end marker was `function wizardPromptText(` — that builder now
   // lives in wizardPrompts.js, so the slice ends at the next component instead.
-  const card = slice('function WizardPromptCard({ text, label, onCopied })',
+  // #14907 wave 3: the start marker carries `region` — the per-card
+  // discriminator that makes the region name unique under multi-select.
+  const card = slice('function WizardPromptCard({ text, label, region, onCopied })',
                      'function WizardBlock(', 'WizardPromptCard')
   assert.doesNotMatch(card, /role="button"/,
     'the container must NOT be an interactive role (nested-interactive WCAG 4.1.2)')
@@ -482,8 +484,17 @@ test('#2755: WizardPromptCard is a plain region with exactly one copy button', (
   // surfaces (Pi, Cursor) rendered two landmarks both named "Setup prompt",
   // which axe flags as `landmark-unique` and which makes the pair
   // indistinguishable when navigating by landmark.
-  assert.match(card, /const regionLabel = label \? label\.replace\(\/\^Copy\\s\+\/i, ''\) : 'Setup prompt'/,
+  //
+  // ⛔ #14907 wave 3 (review cycle 2, P2): `label` ALONE is not unique once
+  // multi-select renders one group per ticked harness — `connectLabel` and
+  // `verifyLabel` are leaf-independent, so two 2-block harnesses produced two
+  // landmarks with the SAME name. The fix is a per-card `region` discriminator
+  // (the group's display name); this asserts BOTH halves, so neither the
+  // derivation nor the discriminator can be dropped silently.
+  assert.match(card, /const regionLabel = \(label \? label\.replace\(\/\^Copy\\s\+\/i, ''\) : 'Setup prompt'\)/,
     'the region name is derived per card (never a hard-coded shared name)')
+  assert.match(card, /\+ \(region \? ` for \$\{region\}` : ''\)/,
+    'the region name carries the per-CARD discriminator that multi-select requires')
   assert.equal((card.match(/<button/g) || []).length, 1,
     'exactly ONE explicit copy control (the primary bottom button)')
   assert.match(card, /className="wizard-prompt-card"/,
@@ -1892,6 +1903,13 @@ test('#3218: the prompt-card labels describe the prompt, never a rival step numb
   // renders them and that they still describe the prompt they sit on.
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.connectLabel\}/, 'the block-2 card names the connect prompt')
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.verifyLabel\}/, 'the block-3 card names the verify prompt')
+  // #14907 wave 3 (review cycle 2, P2): multi-select renders this block once per
+  // ticked harness, so a leaf-INDEPENDENT label is not a unique landmark name.
+  // Every per-group card carries the harness display name as its discriminator.
+  assert.match(owner, /label=\{WIZARD_CAPTIONS\.connectLabel\} region=\{displayName\}/,
+    'the group renderer passes the harness display name into the connect card')
+  assert.match(owner, /label=\{WIZARD_CAPTIONS\.verifyLabel\} region=\{displayName\}/,
+    'the group renderer passes the harness display name into the verify card')
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.workflowsLabel\}/,
     'the Claude Web/Desktop block-3 card names the workflows prompt')
   assert.equal(WIZARD_CAPTIONS.connectLabel, 'Copy the connect prompt')
