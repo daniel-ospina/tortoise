@@ -62,8 +62,13 @@ def live_descriptions() -> dict[str, str]:
 # CARRIED manuals: after the trim, 26 of 28 doors have none, so the split removed
 # 4.7% of the corpus and the self-check below correctly refused the table as
 # `long` measured against itself. The contrast is now the one the trimmed surface
-# still supports — everything after the identity sentence — and the guard is
-# unchanged, so a projection that stops shrinking still refuses to measure.
+# still supports — everything after the identity sentence — and the guard is NOT
+# unchanged: #15595 (`9060ebe661`) replaced the whole-corpus ratio with non-vacuity
+# anchored on the doors the variant TREATS, which still refuses to measure a
+# projection that stops shrinking. Naming the replacement rather than calling the
+# guard unchanged is the #15583 review's P2: the two claims below CANNOT both be
+# true, and a comment that says the guard never moved sends the next reader looking
+# for the corpus ratio that is no longer there.
 #
 # ⛔ NOT the final wording: lane E1 owns the authored short descriptions, and
 # `--short-file` takes its `{tool: description}` output in place of this projection.
@@ -428,10 +433,17 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     #     is empty by construction (that text has no `⛔` left) and the `uncut` arm dies silently;
     #   * every door carrying one IS moved, PER DOOR — the exact regression this projection
     #     exists to catch, and it hides behind any aggregate because the other doors carry it;
-    #   * the doors it moves are moved materially — the same 95% bound, but AGGREGATE:
-    #     `tortoise_create_entity` keeps 95.5% and passes only on the manual doors' weight
-    #     (2802/3636 = 77.1%). The corpus share is REPORTED, never gated: it falls as the surface
-    #     gets leaner, which is the direction the product chose.
+    #   * the doors it moves are moved materially — the SAME 95% bound, applied to the
+    #     AGGREGATE over every door the projection can cut (`moved_short < moved_long * 0.95`,
+    #     just below). ⛔ NO FIGURE IS GATED HERE — the only bound is that live arithmetic, and
+    #     the reach line PRINTS the live keep-ratios, so this bullet must not become a second
+    #     source for them: an earlier cut claimed 95.5% per door and 2802/3636 = 77.1% aggregate
+    #     while `--check` printed 53.1%, a contradiction with its own output two dozen lines
+    #     apart (#15583 review, P2). It carries ONE DATED RECORD, clearly labelled as such and
+    #     never as current output — measured at `e92080bda9` when this bullet was corrected:
+    #     9077/17108 = 53.1% aggregate, `tortoise_create_entity` 570/868 = 65.7% per door. The
+    #     corpus share is REPORTED, never gated: it falls as the surface gets leaner, which is
+    #     the direction the product chose.
     #
     # ⛔ The arms measure the projection UNSCOPED — every door `shorten()` can cut — and are
     # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`

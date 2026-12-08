@@ -3554,8 +3554,8 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # `scope`, this reddens and the label must be re-argued instead of left claiming a
     # refusal that no longer happens.
     #
-    # ⛔ EVERY EXIT IS ATTRIBUTABLE (#15583 review round 2, P2 — measured). The first cut
-    # was `with pytest.raises(ValueError)` around a bare `__new__` instance, and deleting
+    # ⛔ EVERY EXIT IS ATTRIBUTABLE (#15583 review rounds 2 and 3, P2 — measured). The first
+    # cut was `with pytest.raises(ValueError)` around a bare `__new__` instance, and deleting
     # the drop-guard's `scope` entry reddened it as
     # `AttributeError: 'TortoiseSDK' object has no attribute '_proj'` — the call walked
     # into the arm body. The test DID redden, so it was not a false PASS, but it reddened
@@ -3563,6 +3563,10 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
     # mutation they describe. A catch that lands on the wrong row is not a proof (the
     # mutation-attribution contract's rule 2, as printed by
     # `brief-gate.sh --mutation-section`), so the exits are separated here.
+    # ⛔ AND THE CLASS IS CLOSED, NOT ENUMERATED (round 3, P2 — measured: re-spelling the
+    # guard's `ValueError` as `TypeError` reddened with a BARE traceback and no attribution,
+    # because only two exception types were named). A terminal `except Exception` makes every
+    # exit carry this test's own message; naming a third type would leave a fourth.
     # ⛔ `scope='current'` IS SERVED THERE (#15583 review round 3, P2 — measured). The
     # clause used to say "because those arms refuse `scope=`", which is FALSE for the
     # schema's advertised `default`: `_scope_as_guard` is cleared for exactly that word,
@@ -3591,6 +3595,14 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
                     f"mode={arm!r} walked into the arm body instead of refusing "
                     f"`scope={refused_word!r}` — the drop-guard no longer refuses it, "
                     f"so the label's stated REASON is false: {walked}") from walked
+            except Exception as other:
+                # The class is CLOSED here rather than enumerated: a refusal re-spelled as
+                # `TypeError` (a defensible spelling for a bad-argument combination) used to
+                # leave this block as a bare traceback — red, but naming no assertion.
+                raise AssertionError(
+                    f"mode={arm!r} raised {type(other).__name__} instead of the guard's "
+                    f"`ValueError` for `scope={refused_word!r}`, so nothing here can be "
+                    f"attributed to the label's stated reason: {other}") from other
             else:
                 raise AssertionError(
                     f"mode={arm!r} SERVED `scope={refused_word!r}` instead of refusing "
