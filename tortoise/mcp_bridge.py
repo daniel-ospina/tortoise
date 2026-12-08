@@ -833,21 +833,22 @@ def _partial_reply(
     return [*relayed, *_errors_for_ids(missing, code, message)]
 
 
-#: How many `data:` lines one SSE event may accumulate before a passed deadline is
-#: allowed to cut it. An SSE event is ONE JSON-RPC message and the multi-line form
-#: exists so a payload can carry newlines (`chunk = "".join(data)`), so a handful of
-#: lines is the whole legitimate range — the limit is set far above it because the
-#: only thing it must catch is a stream that is growing a single event without bound.
+#: How many `data:` lines ONE event may take in after the deadline before the clock
+#: cuts it. An SSE event is ONE JSON-RPC message and the multi-line form exists so a
+#: payload can carry newlines (`chunk = "".join(data)`), so a handful of lines is the
+#: whole legitimate range — the limit sits far above it because the only thing it must
+#: catch is a stream that keeps growing ONE unterminated event instead of ending it.
 #: ⛔ WHAT IT IS FOR: without it, a server that writes `data:` lines and never a blank
-#: line reaches NO deadline check (the three checks need a payload-less line, an empty
+#: line reaches NO deadline check (the checks need a payload-less line, an empty
 #: accumulator, or a completed event), so the loop ran past the budget by an unbounded
 #: amount and `data` grew with it — measured 2.18 s on a 0.3 s budget, 2000 lines
-#: (#15587). ⛔ WHAT IT MUST NOT DO: cut a reply that is already on its way. The FIRST
-#: data line past the deadline is always kept, and up to this many lines may arrive
-#: before the clock cuts the event — a reply spanning two or three lines is relayed
-#: (pinned by `test_a_reply_split_across_data_lines_is_still_relayed`), and only a
-#: runaway event is dropped into `_EVENTS_WITHOUT_A_REPLY`.
-_MAX_EVENT_LINES = 32
+#: (#15587). ⛔ WHAT IT MUST NOT DO: cut a reply that is already on its way. The counter
+#: starts when the deadline passes, so a single-line reply past the deadline is kept, a
+#: reply split over a few lines is kept, and an event that began inside the budget is
+#: kept however long it is — only an event still open after `_MAX_LATE_EVENT_LINES`
+#: lines PAST the deadline is dropped (into `_EVENTS_WITHOUT_A_REPLY`, so the sentence
+#: still says the stream was sending).
+_MAX_LATE_EVENT_LINES = 32
 
 
 def _response_messages(
@@ -876,9 +877,16 @@ def _response_messages(
     Two rules keep the clock from destroying work it should deliver: a `data:`
     line never triggers it ON ITS OWN — the event is parsed at its closing blank
     line, so a reply that arrived in hand is returned rather than replaced by a
-    timeout, and an event may still span `_MAX_EVENT_LINES` lines past the deadline
+    timeout, and an event may take in `_MAX_LATE_EVENT_LINES` lines past the deadline
     before the clock cuts it — and what was already collected travels out on
     `_BudgetExpired`, so a timeout answers only the ids the server did NOT answer.
+
+    ⛔ THE CLOCK IS CHECKED PER LINE, and that is a stated residual rather than a claim
+    of coverage: `iter_lines()` yields nothing until a newline arrives, so a stream that
+    sends bytes and never a `\n` never enters this loop, and its buffer grows while
+    every byte resets the per-READ bound. Bounding THAT needs the deadline evaluated
+    inside a byte loop, which is a change of its own (filed as #15593, not fixed here) —
+    the same shape as the non-SSE residual documented below.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -919,6 +927,11 @@ def _response_messages(
         # read timeout.
         return [], ""
     data: list[str] = []
+    #: How many `data:` lines the event currently open has taken in AFTER the deadline.
+    #: Reset when a new event starts, so the deferral is per EVENT: a long event that
+    #: began inside the budget is not cut for being long, and every line past the
+    #: deadline is a line the stream spent instead of terminating (#15587).
+    late_lines = 0
     #: How many `data:` PAYLOADS arrived — the one thing that decides which silence
     #: clause is printed. Counted at the line, not at the parse, so a malformed event
     #: still counts as "the stream sent something".
@@ -933,19 +946,24 @@ def _response_messages(
                     # event is parsed at its closing blank line, which is reached
                     # before any check below.
                     #
-                    # ⛔ THE ONE-LINE DEFERRAL HAS A LIMIT, and this is it. A stream
-                    # that never writes the closing blank line used to reach NO check at
-                    # all (this branch skipped them, the next needs a payload-less line,
-                    # the third a completed event), so the clock was inert AND `data`
-                    # grew without bound (measured: 2000 lines, 2.18 s on a 0.3 s
-                    # budget, answered as "no reply"). An event may still span lines —
-                    # a reply split across `data:` lines, or an event that started
-                    # inside the budget — so the cut waits until the open event has
-                    # outgrown `_MAX_EVENT_LINES` AND the deadline has passed (#15587).
-                    if (len(data) >= _MAX_EVENT_LINES and deadline is not None
-                            and time.monotonic() > deadline):
-                        raise _BudgetExpired(
-                            messages, _silence_detail(events)) from None
+                    # ⛔ THE DEFERRAL HAS A LIMIT, and this is it. A stream that never
+                    # writes the closing blank line used to reach NO check at all (this
+                    # branch skipped them, the next needs a payload-less line, the third
+                    # a completed event), so the clock was inert AND `data` grew without
+                    # bound (measured: 2000 lines, 2.18 s on a 0.3 s budget, answered as
+                    # "no reply"). The limit is on the lines this event takes in AFTER
+                    # the deadline, not on its length: an event that began inside the
+                    # budget and is merely long still completes, and a reply spanning a
+                    # few lines — the shape `"".join(data)` exists for — is never cut.
+                    # Only a stream that keeps feeding the SAME unterminated event past
+                    # the deadline runs out of lines (#15587).
+                    if not data:
+                        late_lines = 0
+                    if deadline is not None and time.monotonic() > deadline:
+                        late_lines += 1
+                        if late_lines > _MAX_LATE_EVENT_LINES:
+                            raise _BudgetExpired(
+                                messages, _silence_detail(events)) from None
                     data.append(line[len("data:"):].lstrip())
                     events += 1
                 elif deadline is not None and time.monotonic() > deadline:

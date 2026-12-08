@@ -2397,14 +2397,15 @@ def test_an_event_that_never_TERMINATES_still_hits_the_wall_clock():
     this branch skipped them, the next needs a payload-less line, and the third needs a
     completed event. So the clock was inert and `data` grew without bound (measured:
     2 000 data lines, returned after 2.18 s on a 0.3 s budget, reported as "no JSON-RPC
-    reply"). An open event that has outgrown `_MAX_EVENT_LINES` past the deadline is now
-    cut (#15587).
+    reply"). An event that keeps taking in `data:` lines past the deadline is now cut
+    once it has taken in `_MAX_LATE_EVENT_LINES` of them (#15587).
 
-    ⛔ THE COST OF THE CUT IS BOUNDED, not one line: up to `_MAX_EVENT_LINES` lines may
-    still arrive, so an event that spans a few lines — or one that started inside the
-    budget — still completes and is relayed (`test_a_reply_split_across_data_lines…`).
-    Only a runaway event is dropped, and it is dropped into
-    `_EVENTS_WITHOUT_A_REPLY`, so the sentence still says the stream was SENDING.
+    ⛔ THE COST OF THE CUT IS BOUNDED AND PER EVENT: the counter starts when the deadline
+    passes and resets when a new event starts, so a single-line reply past the deadline,
+    a reply split over a few lines, and an event that began inside the budget (however
+    long it is) all still complete and are relayed. Only an event still open after 32
+    further lines is dropped, and it is dropped into `_EVENTS_WITHOUT_A_REPLY`, so the
+    sentence still says the stream was SENDING.
     """
     from tortoise import mcp_bridge
 
@@ -2447,14 +2448,14 @@ def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
     """A reply on ONE `data:` line past the deadline must still be relayed.
 
     The clock check on the `data:` branch exists so a stream that never terminates an
-    event cannot run unbounded. It fires only once the OPEN event has outgrown
-    `_MAX_EVENT_LINES`: a single data line — the ordinary case — is always kept, so its
-    closing blank line arrives, the event is ingested and the reply travels out. A cut
-    that fired on the first data line past the deadline would REPLACE a reply the server
-    already sent with a timeout, the "fabricate an error for an id the server answered"
-    failure this module refuses elsewhere. Nothing else pins that: the unterminated-stream
-    case reds either way, because an early cut raises the same `_BudgetExpired` clause
-    (#15588 round 2). Verified by mutation (cut on the first/second data line -> FAILS).
+    event cannot run unbounded. It counts only the lines taken in AFTER the deadline: a
+    single data line — the ordinary case — is kept, so its closing blank line arrives,
+    the event is ingested and the reply travels out. A cut that fired on the first data
+    line past the deadline would REPLACE a reply the server already sent with a timeout,
+    the "fabricate an error for an id the server answered" failure this module refuses
+    elsewhere. Nothing else pins that: the unterminated-stream case reds either way,
+    because an early cut raises the same `_BudgetExpired` clause (#15588 round 2).
+    Verified by mutation (cut on the first/second data line -> FAILS).
     """
     import time
 
@@ -2502,11 +2503,11 @@ def test_a_reply_split_across_data_lines_is_still_relayed():
     `chunk = "".join(data)` exists because one SSE event can carry a payload with
     newlines, so an event is a LIST of `data:` lines. A cut that fired on the second
     data line past the deadline therefore threw away a reply the server had already
-    sent — measured at HEAD before the `_MAX_EVENT_LINES` bound: the same stub answered
-    `result` with the cut disabled and `MCP bridge timeout` with it enabled. That is
-    `_BudgetExpired`'s own stated refusal (never fabricate an error for an id the server
-    answered), one branch over. Verified by mutation (cut on the second data line
-    instead of on the accumulated length -> this case FAILS).
+    sent — measured at the round-3 head, before the per-event counter: the same stub
+    answered `result` with the cut disabled and `MCP bridge timeout` with it enabled.
+    That is `_BudgetExpired`'s own stated refusal (never fabricate an error for an id the
+    server answered), one branch over. Verified by mutation (cut on the second data line
+    past the deadline instead of after `_MAX_LATE_EVENT_LINES` -> this case FAILS).
     """
     import time
 
@@ -2544,7 +2545,64 @@ def test_a_reply_split_across_data_lines_is_still_relayed():
         f"the multi-line reply was replaced by a fabricated error: {frames}")
     assert "result" in frames[0] and "error" not in frames[0], (
         f"a reply whose payload spanned two `data:` lines was cut by the clock even "
-        f"though the event was well inside `_MAX_EVENT_LINES`: {frames}")
+        f"though the event was well inside `_MAX_LATE_EVENT_LINES`: {frames}")
+
+
+def test_a_LONG_event_that_started_inside_the_budget_is_still_relayed():
+    """The cut is per EVENT past the deadline, not per event LENGTH.
+
+    A pretty-printed JSON-RPC reply can legitimately run to dozens of `data:` lines. An
+    earlier form of the cut bounded the event's TOTAL length (`len(data) >= 32`), which
+    truncated exactly that: the event began well inside the budget and was cut for being
+    long, not for being late (measured by review round 5: a 38-line reply at 10 ms/line
+    was cut at 0.335 s on a 0.3 s budget and the `result` was lost). The counter now
+    starts when the deadline passes, so a long event that began inside the budget still
+    completes; only `_MAX_LATE_EVENT_LINES` further lines can make it runaway.
+
+    Verified by mutation (count the event's total length instead of the lines past the
+    deadline -> this case FAILS).
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    budget = 0.3
+
+    class _LongReply:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_lines(self):
+            # 38 lines, 10 ms apart: the deadline (0.3 s) passes around line 30, so a
+            # length-bounded cut truncates the reply and a per-event one does not.
+            yield 'data: {"jsonrpc": "2.0", "id": 13, "result": {"items": ['
+            for index in range(36):
+                time.sleep(0.01)
+                yield f'data: {index},'
+            time.sleep(0.01)
+            yield "data: 99]}}"
+            yield ""
+
+    class _Client:
+        def stream(self, *_args, **_kwargs):
+            return _LongReply()
+
+    frames = mcp_bridge.forward(_Client(), {}, [
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+
+    assert [frame.get("id") for frame in frames] == [13], (
+        f"a long reply that began inside the {budget:g}s budget was replaced by a "
+        f"fabricated error: {frames}")
+    assert frames[0].get("result", {}).get("items", [])[-1] == 99, (
+        f"a long reply that began inside the budget was truncated by the clock cut: "
+        f"{frames}")
 
 
 def test_a_BATCH_answered_in_part_never_denies_the_answer_it_relays():
