@@ -7968,17 +7968,26 @@ _OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
 
 #: Sections that REQUIRE an argument, so the no-`section` combined summary cannot
 #: call them. `topics` was the only one; #4282 added `validate_domain` (needs
-#: `domain`). `audit` and `dream_health` take no argument but are ALSO kept out of
-#: the default summary on purpose: the summary a caller gets with no `section` must
-#: stay byte-identical to what `tortoise_overview` returned before this
+#: `domain`). `audit`, `dream_health` and #15195's `choices` take no argument but are
+#: ALSO kept out of the default summary on purpose: the summary a caller gets with no
+#: `section` must stay byte-identical to what `tortoise_overview` returned before this
 #: consolidation, and adding keys to it is a behaviour change nobody asked for.
 #: Pass the section explicitly for any of them.
+#:
+#: ⛔ `choices` was approved as a SECTION (#15519, owner ruling 2026-12-07) — it is
+#: dispatchable and named by the refusal like every other value. It is NOT part of the
+#: default envelope: the approval covered the read, not a twelfth key on the summary
+#: that every no-argument `tortoise_graph_overview()` call returns. Adding it there
+#: would have changed what the door answers without anyone asking, which is the one
+#: thing this set exists to prevent — so it is listed here and the eleven-key envelope
+#: below is untouched.
 #:
 #: PINNED LITERALLY, not derived: `_OVERVIEW_DEFAULT_SUMMARY_KEYS` below is the
 #: assertable form of "the default envelope did not move", and a test compares it to
 #: the pinned tuple — a derivation from these two constants would agree with any
 #: edit to them and could never fail.
-_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health"})
+_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health",
+                                  "choices"})
 
 #: The exact keys (in dispatch order) the no-`section` summary returns. 11 before
 #: #4282 and 11 after it — that equality is the claim this constant makes testable.
@@ -8174,6 +8183,40 @@ def _overview_section(section: str, entity_id: str | None,
                   f"Valid sections: {', '.join(_OVERVIEW_SECTIONS)}"})
 
 
+def tortoise_choices(operation: str = "add",
+                     word: str | None = None,
+                     source: str | None = None,
+                     members: list[str] | None = None,
+                     retire: list[str] | None = None,
+                     set: str | None = None) -> Any:
+    """Record and edit a SET of things that are alternatives or collaborators.
+
+    #15195. One door, selected by `operation` (#4282's shape): a set has a SOURCE
+    and a WORD, and the word alone decides how much belief the set carries.
+
+    ⛔ `operation` DEFAULTS to `add` — the additive arm — so an omitted operation
+    cannot retire anything.
+
+    The reply is a receipt (§6.3) or a refusal (§7.6); a refusal is a VALUE,
+    not an exception, because the fifteen states each carry a third part saying
+    what to do next.
+    """
+    try:
+        # ⛔ The seam's parameter is `set` (the door's own spelling), NOT `set_id`:
+        # `read_choices` takes `set_id`, so the two differ on purpose and a
+        # copy-paste between them is a TypeError the caller sees as `{"error": ...}`
+        # instead of a receipt. Measured: it answered exactly that on the first
+        # served call.
+        return _get_org_sdk()._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+    except Exception as exc:
+        # A SCHEMA usage error is not one of the fifteen states (§7.1 pins those as
+        # emitting no refusal text), so it is surfaced verbatim rather than dressed
+        # as a receipt a caller could mistake for guidance.
+        return _SafeError({"error": str(exc)})
+
+
 def _row_section_envelope(result: Any) -> Any:
     """Give a LIST-returning arm the wire shape its retired alias ships.
 
@@ -8250,13 +8293,13 @@ def tortoise_overview(section: str | None = None,
     section selects one orient surface. The full set is `_OVERVIEW_SECTIONS`:
       taxonomy | structure | structure_check | pointkinds | tags | sources |
       namespaces | graphs | topics | health | status | stale | validate_domain |
-      audit | dream_health
+      audit | dream_health | choices
     Each section returns exactly what the legacy tool returned.
 
     Omit section → compact combined summary: {section: result} for every section NOT in
-    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id) and the three #4282 additions
-    are excluded, so the default envelope stays the eleven keys it has always had
-    (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
+    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id), the three #4282 additions
+    and #15195's `choices` are excluded, so the default envelope stays the eleven keys
+    it has always had (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
     whose size grows with the graph's ROWS rather than its shape (a fixed
     vocabulary) are reported as bounded counts, never as rows, so the summary
     stays compact as the graph grows (#3510). Each number in a section's

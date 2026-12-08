@@ -25,7 +25,7 @@ WHAT THIS IS THE GATE ON
      re-implemented: the narrow doors are still the readers.
   4. **The default summary did not move.** `tortoise_graph_overview()` with no `section`
      returns exactly the envelope `tortoise_overview()` returned before this change —
-     the FOUR sections in `_OVERVIEW_SUMMARY_SKIP` stay out of it. A container that grew
+     every section `_OVERVIEW_SUMMARY_SKIP` names stays out of it. A container that grew
      its default payload would be a behaviour change nobody asked for.
   5. **A section that needs an argument refuses by name** rather than calling its door
      with `None` and letting the failure surface as an unrelated error.
@@ -36,6 +36,7 @@ doors' own behaviour is covered by their own suites, which this change does not 
 from __future__ import annotations
 
 import re
+import types
 
 import pytest
 
@@ -129,6 +130,17 @@ def _dispatched_sections(monkeypatch, candidates) -> set[str]:
 
     for door in OVERVIEW_DOORS:
         monkeypatch.setattr(ms, f"tortoise_{door}", record(door))
+
+    # …and the ONE arm that does not go through a module door: #15195's `choices`
+    # calls `_safe(_get_org_sdk().graph_overview, …)` from the chain ITSELF. Its route
+    # is `_safe` -> the org SDK, so no `tortoise_*` substitution can see it, and
+    # leaving it unsubstituted read the auth gate inside `_safe` (which refuses before
+    # any door is called) as "reached no door" — a FALSE conclusion about a section
+    # the chain dispatches. Both halves are substituted, in the order the arm
+    # evaluates them: the resolver first, then the wrapper.
+    monkeypatch.setattr(ms, "_get_org_sdk",
+                        lambda *a, **k: types.SimpleNamespace(graph_overview=None))
+    monkeypatch.setattr(ms, "_safe", lambda fn, *a, **k: record("safe_route")(*a, **k))
 
     dispatched: set[str] = set()
     for section in candidates:
@@ -393,7 +405,13 @@ class TestEveryPointerResolvesInOneHop:
         container tells callers to use and then refuses.
         """
         advertised = list(ms._OVERVIEW_SECTIONS)
-        dispatched = _dispatched_sections(monkeypatch, advertised)
+        # The bogus name is FED IN, not merely looked for afterwards: the probe is only
+        # ever called with advertised sections, so an assertion about a name it never
+        # sees could not fire (measured: a probe that recorded every candidate
+        # unconditionally left this whole file green). With it in the candidate list, a
+        # probe that stops measuring reds here.
+        dispatched = _dispatched_sections(
+            monkeypatch, [*advertised, "definitely_not_a_section"])
         assert set(advertised) - dispatched == set(), (
             "advertised by `_OVERVIEW_SECTIONS` but no `if section ==` arm dispatches "
             f"them: {sorted(set(advertised) - dispatched)}")
@@ -473,11 +491,16 @@ class TestDefaultSummaryIsUnchanged:
 
         monkeypatch.setattr(ms, "_overview_section", _fake_section)
         ms.tortoise_graph_overview()
-        assert len(ms._OVERVIEW_SUMMARY_SKIP) == 4, (
-            "the skip set is FOUR sections; a fifth means one was added without this "
-            "pin moving, and the default envelope is not 11 keys any more")
-        for section in ("topics", "validate_domain", "audit", "dream_health"):
+        # Derived from the skip set, not from a remembered count: the count was a
+        # PROXY for "the envelope lost a key", and it is a false one — a section the
+        # eleven-key envelope never carried (like #15195's `choices`) can join the
+        # skip set with the envelope exactly as it was. The envelope has its own pin,
+        # literally, in `test_the_summary_still_carries_exactly_the_eleven_pre_existing_keys`.
+        for section in ms._OVERVIEW_SUMMARY_SKIP:
             assert section not in seen, f"{section} entered the default summary"
+        assert set(ms._OVERVIEW_SECTIONS) >= ms._OVERVIEW_SUMMARY_SKIP, (
+            "a skip-set member that is not an advertised section skips nothing: "
+            f"{sorted(ms._OVERVIEW_SUMMARY_SKIP - set(ms._OVERVIEW_SECTIONS))}")
 
     def test_the_summary_still_carries_exactly_the_eleven_pre_existing_keys(self, monkeypatch):
         """The pin is a LITERAL, not a derivation.

@@ -738,6 +738,7 @@ it was always the production one.
 **The sanctioned destination — use it instead:**
 
 ```bash
+export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"        # FIRST — one mint per BOX, not per checkout
 uv run python tools/scratch_tenant.py init            # once per BOX (see the budget below)
 uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
 uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
@@ -754,11 +755,29 @@ store copied from another checkout also works — the `minted_by` marker travels
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
 environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
-the key in the **project-local `./.tortoise`**, which is gitignored. `run` executes the child with
+the key in **whatever `_store_target()` resolves**: the project-local `./.tortoise` (gitignored) by
+default, or `$SCRATCH_TENANT_STORE` when that is exported — `expanduser`'d, and REFUSED unless it is
+an absolute path that is not a committable path inside a work tree, so the recipe above works because
+its shell has already expanded `$HOME`. With that recipe the key lands at `$HOME/.tortoise-scratch`,
+NOT at `./.tortoise`; look there before concluding the mint failed. `run` executes the child with
 `TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
 the *disposable* key in their place, because `resolve_connection` reads the environment first: one
 exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
-elsewhere. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+elsewhere. ⛔ **Every backend write destination is removed for the same reason** — `run` scrubs the
+**graph, record, control-plane and off-box object-store** names too (`AMBIENT_GRAPH_NAMES`,
+`AMBIENT_CONTROL_NAMES` and `AMBIENT_STORE_NAMES` in `tools/scratch_tenant.py`, which is the list to
+read rather than one to re-state here), because the credential names are not the only door to a real
+backend: an experiment that constructs a `TortoiseSDK()` directly would write whatever graph the
+ambient DSN named, an inherited Supabase **service-role** key mints and revokes API keys on the
+production org, and an inherited `R2_*` credential opens a bucket in which `prune_record_backups`
+**deletes** whole backup artifacts — the same *production-credential-ambient* failure, three more
+doors along. A lane that genuinely wants the local graph passes it explicitly
+(`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice rather than an inheritance.
+⚠️ **BACKENDS, not every directory:** the audit seam's FILE arm (`TORTOISE_AUDIT_FALLBACK_DIR`) is NOT
+scrubbed, and scrubbing it would not close the `~/.tortoise` default a `run` child writes under
+either — that is a residual of the seam, stated rather than claimed away, and the box's own path
+names (`TORTOISE_EVENT_LOG_BASE_DIR`, `TORTOISE_INDEX_LOCK_DIR`, …) are filesystem, not a production
+backend. `run` also refuses a store that is not a disposable target (same key or team as an ambient
 credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
 store `tortoise init --api-key` writes, which has no recovery token.
 

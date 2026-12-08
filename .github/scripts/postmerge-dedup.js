@@ -14,8 +14,8 @@
  * Dedup rule (the ONLY skip state): the python-ci push run for this exact
  * tree (event=push, head_sha = full pushed SHA) has status 'completed' AND
  * conclusion 'success'. Every other state — failure, cancelled, neutral,
- * skipped, queued, in_progress past the poll cap, run never appearing, API
- * error — falls open to the full run. Verified empirically 2026-08-19: the
+ * skipped, queued, in_progress, run never appearing, API error — falls open to
+ * the full run. Verified empirically 2026-08-19: the
  * runs endpoint's head_sha filter requires the FULL 40-char SHA (abbreviated
  * SHAs return 0 results).
  *

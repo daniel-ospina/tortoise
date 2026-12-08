@@ -32,6 +32,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tortoise.connection_dispatch import stated_opposition
 from tortoise.sdk import TortoiseSDK
 
 TEST_GRAPH = "tortoise_test_15144_filing"
@@ -136,8 +137,14 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
     word must not be one, and a stated opposition must still be one.
     """
     shared = uuid.uuid4().hex[:8]
+    # ⛔ THE SEED CARRIES THE MARKER ON PURPOSE. A "no NAND" assertion whose two
+    # sides contain NO marker word passes on the pre-fix tree as well — the deleted
+    # rule required exactly one side marked, so such a fixture discriminates nothing
+    # (measured: both halves of this test were green at `8af6e1845c` (the base) before the seed
+    # gained its `not`). With the marker on one side, the old substring XOR emits a
+    # NAND here and the assertion reds.
     sdk.create_entity(
-        "point", f"Durability note {shared} was written to the staging ledger.",
+        "point", f"Durability note {shared} was not written to the staging ledger.",
         pointKind="statement")
     probe = sdk.create_entity(
         "point", f"Record durability probe {shared}: this exact claim must appear "
@@ -159,6 +166,30 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
              for row in claim["connections"]["stored"]["contradicts"]]
     assert (twin["identity"]["id"], "NAND") in pairs, (
         f"a stated opposition must still be announced: {pairs}")
+
+    # ⛔ The decider itself, on the input that has no assertion in it at all: two
+    # statements that reduce to nothing but cues were `∅ == ∅` by the equality test
+    # and returned True, announcing a NAND between claims that say nothing. The
+    # seam's own callers cannot reach it; the write door and any SDK caller can.
+    assert stated_opposition("the battery is replaceable",
+                             "the battery is not replaceable")[0] is True
+    assert stated_opposition("not", "") == (False, frozenset())
+
+    # …and the per-call cache is keyed by the text the decision SEES, so two
+    # different non-string inputs cannot collapse onto one entry (the constant-key
+    # spelling reused the first text's tokens for the second and switched the
+    # decider off — measured).
+    class _Text:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        def __str__(self) -> str:
+            return self.value
+
+    cache: dict = {}
+    assert stated_opposition(_Text("the battery is replaceable"),
+                             _Text("the battery is not replaceable"),
+                             _seq_cache=cache)[0] is True
 
 
 def test_two_marked_claims_agree_rather_than_contradict(sdk):

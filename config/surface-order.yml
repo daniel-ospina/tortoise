@@ -319,9 +319,12 @@ family_rank:
 # own output rather than a hand-count: the nine retired rows simply do not derive them.
 # Recorded deliberately, per the rule above: the distribution moved WITH the registry, and a
 # re-cut that left this table alone would turn the AC13 check off instead of re-basing it.
+# #15195 (2026-12-07): `create` 4 -> 5 — `tortoise_choices` derives `create` (it
+# MINTS the set on first write and adds members thereafter). Every other family is
+# unmoved; that is the derivation's output, and the re-cut produced it.
 baseline_counts:
   fetch: 5
-  create: 4
+  create: 5
   list: 1
   check: 4
   operate: 1
