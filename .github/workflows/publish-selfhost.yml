@@ -141,6 +141,28 @@ jobs:
     # README quickstart could not pull. Measured 2026-12-02: the tag's platform
     # flipped with whichever runner won the label.
     runs-on: [self-hosted, self-hosted-x64]
+    # #15589: the BOUND, and it is set from a MEASUREMENT, not a guess. Wall clock
+    # of this job over the 17 SUCCESSFUL runs from 2026-12-06 → 2026-12-08 (the
+    # window the issue's two runs come from): min 13.6, p50 15.7, max 19.98 min.
+    # 40 = 2x the measured WORST case, the same headroom rule the consolidated
+    # harness jobs in `ci.yml` use. ⛔ Deliberately NOT 2x the single 13.6-min
+    # sample the issue quotes (27): that is only 1.35x this job's measured max, so
+    # a cache-cold rebuild — the slowest legitimate case, and the reason the max
+    # is 20 and not 14 — would be killed by its own bound. The constraint the
+    # issue sets is that a bound must never kill a legitimate build.
+    #
+    # What the bound buys: until this line the job inherited GitHub's 360-minute
+    # default, so a WEDGED publish held `build-and-publish` (an emitter in
+    # `docs/ci/required-contexts.json`) for six hours with no diagnosis; now a
+    # wedge reports as a job that hit a named number, which
+    # `docs/ops/ci-wall-clock.md` §5 tells the next reader how to read. What it
+    # does NOT do: it cannot attribute the measured kill, because a runner
+    # eviction is not a hang — and for that case there is no in-job reporter at
+    # all, since an evicted runner runs no further step and uploads no summary.
+    # The evidence there is the run's API record: the `runner_name` in the jobs
+    # payload, plus a step list that stops mid-step. The step below covers every
+    # kill that is not an eviction.
+    timeout-minutes: 40
     # Hard gate (intentional): a publish path never ships unverified — the
     # selfhost image smoke must pass before push. Unlike deploy-hosted (which
     # has skip-pack-smoke for incident-fix deploys), a publish flake is
@@ -194,6 +216,88 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # #15589: ATTRIBUTION — the second half of the fix, and the half that
+      # survives a cause nobody can recover afterwards. The measured failure was
+      # NOT a slow build: run 48098660982 died 86 s into a step that needs
+      # 13–20 min (run 48104217152 took 13m10s), and the `Build and publish`
+      # step was left `status=pending`, `conclusion=null` — which every
+      # downstream instrument reads as "did not complete", i.e. "still running"
+      # or "cancelled", indistinguishably. By the time anyone looked, the job's
+      # own logs were `BlobNotFound` (~2 h retention), so the runner that did it
+      # was gone from every readable surface except the API.
+      #
+      # So: name the runner and the outcome in the run summary, on EVERY terminal
+      # state, while the run is still live.
+      #
+      # `if: always()` as the WHOLE condition — never a conjunct, and never
+      # keyed on `failure()`/`success()`: an `if:` with no status function gets an
+      # implicit `success()` prepended, and both spellings skip exactly the runs
+      # this step exists for. Same shape as `main-lint`'s verdict step (#5120).
+      #
+      # ⛔ This step REPORTS and never GATES: it exits 0 on every path. The build
+      # step already owns the red, and a reporting step must never turn a
+      # published image into a red one. That is why it is `set -u` without `-e`,
+      # emits no `::error`, and deliberately does NOT carry `continue-on-error`:
+      # that key is the thing that would make it non-fatal, and a killed build
+      # must still fail (it must just say why) — the #15589 constraint.
+      #
+      # ⛔ WHAT THIS CANNOT SEE, said plainly rather than implied: if the RUNNER
+      # itself is evicted (one of the two candidates for the measured kill), no
+      # further step of this job runs and no summary is uploaded — nothing inside
+      # the job can report it, and the runner name is then only recoverable from
+      # the run's API record. This step covers every kill that is NOT a runner
+      # eviction; the `timeout-minutes` above covers the wedge. Neither is claimed
+      # to cover the eviction case — which is why the summary it emits says so in
+      # its own first line (a reader who has a summary is reading the case that
+      # did NOT get evicted, and must not conclude the null case is still
+      # unattributed by accident).
+      - name: Attribute the build — runner, outcome, and what a null step means (#15589)
+        if: always()
+        env:
+          # `job.status` is read through `env:` rather than interpolated into
+          # `run:` so the value cannot be parsed as shell.
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -u
+          status="${JOB_STATUS:-unknown}"
+          runner="${RUNNER_NAME:-unknown}"
+          env_name="${RUNNER_ENVIRONMENT:-unknown}"
+          os_arch="${RUNNER_OS:-unknown}/${RUNNER_ARCH:-unknown}"
+          sha="${GITHUB_SHA:-unknown}"
+          ref="${GITHUB_REF:-unknown}"
+          run_id="${GITHUB_RUN_ID:-unknown}"
+          attempt="${GITHUB_RUN_ATTEMPT:-unknown}"
+          # `$GITHUB_STEP_SUMMARY` is always set for a `run:` step. If that ever
+          # stops being true, printing to the log instead of dying is what keeps
+          # this reporting step from redding a publish it did not build — the one
+          # thing it must never do (see the header above).
+          summary="${GITHUB_STEP_SUMMARY:-}"
+          if [ -z "$summary" ]; then
+            summary=/dev/stdout
+            printf '::warning title=no step summary::GITHUB_STEP_SUMMARY was empty; build attribution printed to the log instead.\n' >&2
+          fi
+          {
+            printf '### Self-host publish — build attribution (#15589)\n\n'
+            printf '⛔ READ THIS FIRST — the case this block CANNOT describe. If you are reading it, the build step REACHED a terminal state, so this is not a null-conclusion kill. The #15589 signature is a `Build and publish` step reading `conclusion: null` (status `pending`), and it leaves NO block like this one: the runner was gone before any later step could run. For that case the evidence is the REST jobs payload of the run — `GET /repos/%s/actions/runs/%s/jobs` — specifically its `runner_name` field and a step list that stops mid-step.\n\n' "${GITHUB_REPOSITORY:-unknown}" "$run_id"
+            printf '| fact | value |\n'
+            printf '|---|---|\n'
+            printf '| job status (job.status) | `%s` |\n' "$status"
+            printf '| runner | `%s` (%s, %s) |\n' "$runner" "$env_name" "$os_arch"
+            printf '| commit | `%s` |\n' "$sha"
+            printf '| ref | `%s` |\n' "$ref"
+            printf '| run | `%s` attempt `%s` |\n\n' "$run_id" "$attempt"
+            printf 'Measured norm for this job: 13.6–20.0 min (17 successful runs, 2026-12-06 → 2026-12-08, p50 15.7; the bound on this job is 2x that worst case).\n\n'
+            printf 'How to read this row when the job is red:\n\n'
+            printf -- '- **the build step reads `conclusion: null` (never "completed")** — that is the #15589 signature. It means the step was CUT OFF, not slow: a kill ~86 s in, against a 13–20 min norm. Suspect a runner eviction or an OOM of the buildx step on the runner named above, and read the log of THAT runner — the job log will not say, and after ~2 h it no longer exists.\n'
+            printf -- '- **the job reads `timed out`, or the log carries `The action has timed out`** — this job reached its declared `timeout-minutes`. That is a bound kill and not by itself a diagnosis (`docs/ops/ci-wall-clock.md` §5: one instance is a runner hiccup, two at the same step is a wedge — and the bound may be too small for the runner class). Re-run once; if it repeats, take a FRESH measurement before moving the number.\n'
+            printf -- '- **job status `cancelled`** — superseded, or cancelled out of band. This workflow is `cancel-in-progress: false`, so it was not this workflow fighting itself.\n'
+            printf '\nCollected while the run is still live on purpose: the logs of this job are `BlobNotFound` within ~2 h (#15589).\n'
+          } >> "$summary" || true
+          # ⛔ `|| true` is load-bearing, not decoration: an unopenable or full
+          # "$summary" (a missing dir, ENOSPC) gives this block a NON-ZERO exit
+          # status, and as the last command of the step that would red
+          # `build-and-publish` — a publish, on nothing but a write failure. The
+          # step reports and never gates, so it must exit 0 even then.
   smoke:
     needs: build-and-publish
     # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job
