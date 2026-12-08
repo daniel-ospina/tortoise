@@ -78,7 +78,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count is 27** (it was 26), because the two retired
+moves the other way: the **MCP target count was 27** (it had been 26), because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -244,7 +244,8 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28**, and then
 > **#14919 BUILT the destination the batch's THIRD door needed
 > (`POST /v1/graphs/{graph_id}/ingest`), moved its only caller onto it and ARCHIVED
-> `tortoise_ingest`, so it took it 28 → 27** — **which is the live advertised count at this
+> `tortoise_ingest`, so it took it 28 → 27**, and then **#15195 approved ONE new door,
+> `tortoise_choices`, which took the live surface 27 → 28** — **which is the live advertised count at this
 > head, and the owner's approved target** (`uv run python tools/surface_manifest.py check` is
 > the live count). ⛔ That third door is the one case in this whole chain where the archive
 > could not be a deletion: the destination had to be BUILT first, because the approved SDK row
@@ -477,7 +478,7 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **27 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -489,11 +490,12 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the choices-door
+  wave's +1 = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **109** rows (27 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (109 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 109` — and `surface_manifest.py check` re-derives the 27/82 split.
+  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -513,7 +515,7 @@ name — so the composed surface is:
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 27**, not the served 109, so it cannot total a served population;
+  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
@@ -800,6 +802,8 @@ support edges) and is named in the new door's description so the two are not con
 door is served by the SDK's private `_choice_set_write` seam, so no 40th public method is minted);
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
 change that lands the door, with the reason recorded in the manifest, because a re-cut cannot raise
-that pin silently.
+that pin silently. The **MCP target count is 28** — the door is the target's own 28th entry, served
+by the private `_choice_set_write` seam, not an arm of an existing target (`tortoise_link_entities`
+refuses `hasMember` and `graph_overview(section="choices")` is the READ half only).
 `approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
 records the amendment.

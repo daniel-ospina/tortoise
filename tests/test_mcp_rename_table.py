@@ -620,8 +620,11 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    assert n_targets == 27, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 27"
+    # ⛔ #15195 (2026-12-07, PR #15540): the owner approved ONE new door
+    # (`tortoise_choices`), which is the target's own 28th entry — a second target
+    # ADDITION, so 27 -> 28.
+    assert n_targets == 28, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 

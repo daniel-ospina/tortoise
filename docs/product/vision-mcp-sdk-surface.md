@@ -16,7 +16,7 @@ aboutObjects: [tortoise-mcp, tortoise-sdk]
 ## The vision, in one paragraph
 
 **A developer should be able to read our entire surface in a sitting and know what to call.**
-Today they cannot: the MCP server serves **109 tools** (27 of them advertised, 82 retired shims — the `graph_overview`
+Today they cannot: the MCP server serves **110 tools** (28 of them advertised, 82 retired shims — the `graph_overview`
 container retired five names into one, #4282 Phase 3.2 deleted five `run_onboarding` tools, the
 batch-1 archives of #11609 removed four no-destination tools, #11609 Phase 2's READ/QUERY
 containers retired nine more, its WRITE/MUTATE containers retired fourteen more into six, its
@@ -77,9 +77,9 @@ The freeze is on **tools and endpoints** — nothing is added, removed, renamed 
 either surface without explicit human approval. A **response field** that is off by default and
 leaves the response unchanged is **not** a gate failure, but must be recorded.
 
-## The reconciliation — MCP 91 → 27
+## The reconciliation — MCP 91 → 28
 
-> Every figure below is the MERGED surface (**27 live + 82 retired shims = 109 served**), not either
+> Every figure below is the MERGED surface (**28 live + 82 retired shims = 110 served**), not either
 > wave's own measurement: the vision started at **99**, the five `run_onboarding` deletions removed
 > five (#4282 Phase 3.2, 81 → 76 advertised), the `graph_overview` container added one served name
 > while retiring five (#4282, 76 → 72 advertised), #11609 batch 1 archived four no-destination
@@ -109,10 +109,12 @@ leaves the response unchanged is **not** a gate failure, but must be recorded.
 > **30** live, 73 + 9 = **82** shims, still 112 served), and lane P12 ARCHIVED `tortoise_query` and
 > `tortoise_org_create` — names GONE rather than retired — 30 − 2 = **28** live with the 82 shims
 > untouched, and then #14919 ARCHIVED `tortoise_ingest` (28 − 1 = **27**, its REST destination
-> BUILT first), so at this head it is **109 served = 27 live + 82 retired-forward shims**.
+> BUILT first), and then #15195 approved ONE new door (#15540), 27 + 1 = **28** live, so at this
+> head it is **110 served = 28 live + 82 retired-forward shims**.
 > So the served arithmetic is 99 − 5 + 1 − 4 + 6 + 6 + 5 + 4 = **112**, and the live arithmetic is
 > 68 − 14 + 6 − 7 + 6 − 9 + 5 − 7 − 2 − 2 − 2 − 2 + 4 − 5 = **39** at lane P7; after lane P11's nine
-> forward retirements and lane P12's two archives it is **27** live / **82** shims = **109** — the target, reached (#14919).
+> forward retirements and lane P12's two archives it was **27** live / **82** shims = **109** (#14919),
+> and the approved 28th door (#15195) lands it on **28** — the target, reached.
 
 **GENERATED — see `docs/product/bridge-table.md`**, produced by
 `uv run python tools/bridge_table.py`.
@@ -127,15 +129,15 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 
 | | |
 |---|---|
-| Registry tools | **109** |
-| Absorbed into the 27 MCP targets | **109** |
+| Registry tools | **110** |
+| Absorbed into the 28 MCP targets | **110** |
 | Absorbed into a builder-only SDK method (not on the MCP) | **0** |
 | Tenancy (SDK/REST only) | **0** |
 | Retired | **0** |
-| MCP target tools | **27** |
+| MCP target tools | **28** |
 
-**The four bucket rows sum to 109.** (The last row is the target *surface*, not a bucket —
-27 targets received those 109 absorbed tools many-to-one, so it is not part of the sum.)
+**The four bucket rows sum to 110.** (The last row is the target *surface*, not a bucket —
+28 targets received those 110 absorbed tools many-to-one, so it is not part of the sum.)
 
 > ✅ **These bucket rows are the GENERATED split, not a hand cut.** They are read out of
 > `docs/product/bridge-table.md`'s headline by
@@ -144,8 +146,8 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 > rather than a silent drift. The note that used to sit here — that the split had **no generator**
 > and so could not be re-derived without re-bucketing by hand — is false: the generator emits
 > exactly this split.
-> What the counts are OVER: the **served** registry, i.e. the **27** live tools plus the **82**
-> retired-forward names that still answer through the #3883 shim (27 + 82 = the 109 above). Those
+> What the counts are OVER: the **served** registry, i.e. the **28** live tools plus the **82**
+> retired-forward names that still answer through the #3883 shim (28 + 82 = the 110 above). Those
 > two halves are what #11609's door-retirement waves and its confidence-arms wave moved (55 live /
 > 53 retired shims before any of them), so read them from
 > this tree, not from an earlier wave's arithmetic. `Retired: 0` is the no-destination sense
@@ -168,8 +170,8 @@ to 67 live + 30 retired shims (97 served at that wave): the SOURCES/MINE/SESSION
 approved names in and retired SEVEN advertised ones into them (#3883 keeps every retired
 name answering, which is why the served count RISES while the advertised count falls).
 Composed at this head with lane B (#4282's WRITE/MUTATE wave, which landed on `main` first), the
-same population reads **27 live + 82 retired shims = 109 served** — measured off the merged
-registry, not added by hand (`tools/bridge_table.py --check` reports 109 registry tools). The
+same population reads **28 live + 82 retired shims = 110 served** — measured off the merged
+registry, not added by hand (`tools/bridge_table.py --check` reports 110 registry tools). The
 door-retirement waves move the SPLIT only: seven advertised doors left the surface in #13052's
 wave, two more in #11609 lane P1 and two more again in #11609 P2's confidence-arms wave, and
 each kept answering on its retired name, so the served population is unchanged at 108 across those
@@ -199,10 +201,10 @@ advertised — a SPLIT move only, so the population holds at 112; then #11609 la
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
 112 -> 109:
-**27 live + 82 retired shims = 109 served** — the figures the table above records, the
+**28 live + 82 retired shims = 110 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives.
 (#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, so the
-advertised half is the owner's approved **27** — the target, reached.) Every
+advertised half is the owner's approved **28** — the target, reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in
@@ -221,7 +223,8 @@ reason.
 
 † **`run_onboarding` is in the approved 23-tool list — it is tool #23, absorbing the seven
 `onboarding_*` tools — and the beta target drops it in favour of `check_connection`.** That is not a
-contradiction with the bridge table, which describes the **27-tool target** (26 before #3540): `run_onboarding` was
+contradiction with the bridge table, which describes the **28-tool target** (26 before #3540, 27
+until #15195): `run_onboarding` was
 a proposed merge of seven registry tools, the target drops it, so those seven have no destination and
 are correctly `REMOVED`. **They are one of the genuine retirements** — `check_connection` replaces
 the proposed entry point and absorbs none of them. Two of the seven were **tenant-visible reads**
@@ -231,7 +234,7 @@ loses both reads.
 
 **`98 − 26 = 72 retired` is wrong** (the pre-#3540 numbers) and circulated in earlier drafts: 9 retire, 2 are tenancy-only,
 1 is absorbed into a builder-only SDK method that is not on the MCP, and 88 are
-absorbed into the 27 targets. Many current tools map onto one target, so the two numbers are
+absorbed into the 28 targets. Many current tools map onto one target, so the two numbers are
 not complements.
 
 ## The reconciliation — SDK 150 → 40
@@ -273,8 +276,8 @@ honest form, and the per-name completeness check is deferred to Phase 0.3b.
 **40 rows**, of which the table's rows 1–2 are the `Tortoise(...)` constructor and
 `close()`.
 
-**The SDK count is 40 and the MCP count is 27** (26 at the 2026-09-21 ruling; 27 since #3540,
-2026-10-17). Start from the approved canonical MCP list of
+**The SDK count is 40 and the MCP count is 28** (26 at the 2026-09-21 ruling; 27 since #3540,
+2026-10-17; 28 since #15195, 2026-12-07). Start from the approved canonical MCP list of
 **23**. The owner's 2026-09-21 ruling added `graph_set_recording` — an unplaced tool — bringing the
 approved surface to **24**. The beta target then adds four, drops three and splits one:
 
@@ -286,7 +289,7 @@ approved surface to **24**. The beta target then adds four, drops three and spli
 | **renames** | `recall_beliefs`→`check_confidence` · `stabilize_beliefs`→`refresh_confidence` · `capture_knowledge`→`mine_knowledge_from_session` · `index_files`→`index_sources_from_directory` · `manage_source_trust` unchanged |
 
 `23 + 1 (owner ruling) + 4 − 3 + 1 = 26`, plus `tortoise_manage_sources` from #3540 (2026-10-17)
-= **27**. ✓
+= **27**, plus the approved 28th door `choices` from #15195 (2026-12-07) = **28**. ✓
 
 **The one ruling this rests on** (owner, 2026-09-21 — `graph_set_recording` was an unplaced tool, so it is
 not one of the 23's rejects but a separate decision): **KEPT.** It is an agent's only in-MCP recovery
@@ -311,7 +314,7 @@ an exemption into the read/write guarantee.
 
 | Owner-open item (in the approved doc) | What the beta target does | Status |
 |---|---|---|
-| `graph_set_recording` — *keep it as a 24th tool, or accept the loss?* Dropping it leaves an agent that hits a 409 with **no recovery path inside MCP** (REST is unreachable from an MCP client). | **RESOLVED by owner ruling 2026-09-21: KEPT.** Then the 26th MCP tool (27 now, #3540); the SDK's own per-field `graph_set_recording` stays discarded and the override folds into `update_memory_graph`, consistent with the ruling that deleted `set_memory_graph_name`/`set_memory_graph_backend`. | **✅ resolved — the count was 26 at that ruling (27 since #3540)** |
+| `graph_set_recording` — *keep it as a 24th tool, or accept the loss?* Dropping it leaves an agent that hits a 409 with **no recovery path inside MCP** (REST is unreachable from an MCP client). | **RESOLVED by owner ruling 2026-09-21: KEPT.** Then the 26th MCP tool (28 now, #15195); the SDK's own per-field `graph_set_recording` stays discarded and the override folds into `update_memory_graph`, consistent with the ruling that deleted `set_memory_graph_name`/`set_memory_graph_backend`. | **✅ resolved — the count was 26 at that ruling (27 since #3540)** |
 | `manage_deployment` — *placement OPEN* (`org_create`, `packs_list`, `pack_install`). | **RESOLVED 2026-09-22: OFF the MCP.** `org_create` is account tenancy (SDK/REST/console); the two pack members are SDK/REST. Putting account tenancy on the MCP would contradict the recorded tenancy ruling, so no MCP tool carries it. | **✅ resolved — not on the MCP** |
 | `packs_list` — *does a tenant need to list its own packs?* Folding it into an operator-only tool **removes a tenant-visible read**. | **RESOLVED 2026-09-22: SDK/REST only, POST-BETA.** The tenant read is preserved on the SDK/REST pack surface; no competitor exposes pack installation on its agent API, so the MCP does not carry it. Per-graph curation is tracked by **#4663**. | **✅ resolved — SDK/REST post-beta (#4663)** |
 | `pack_install` — same question for a **write** (`hosted_only`, `http_policy=True`). | **RESOLVED 2026-09-22: SDK/REST only, POST-BETA** — the tenant-visible write is preserved there, never lost to an operator-only tool. Per-graph curation is tracked by **#4663**. | **✅ resolved — SDK/REST post-beta (#4663)** |
@@ -330,7 +333,7 @@ handler twice.
 
 | | Deliverable | Why |
 |---|---|---|
-| **0.1** | **The bridge table.** Every MCP `type=` / `mode=` / `section=` discriminator → the exact SDK method and argument it resolves to. | The merged tools dispatch internally. Until that mapping is written down, nobody knows whether the 27 names can be implemented on the frozen SDK — or whether a `type=` value has no SDK method to call. **This is the check that prevents a rewrite.** |
+| **0.1** | **The bridge table.** Every MCP `type=` / `mode=` / `section=` discriminator → the exact SDK method and argument it resolves to. | The merged tools dispatch internally. Until that mapping is written down, nobody knows whether the 28 names can be implemented on the frozen SDK — or whether a `type=` value has no SDK method to call. **This is the check that prevents a rewrite.** |
 | **0.2** | **Name the target.** A short note in both canonical docs stating that **every name is a target, not a description of today.** | The review found the MCP column reads as present tense. A developer following it today calls tools that do not exist. |
 | **0.3** | **The MCP rename table.** old name → new name, per tool. | **Only 5 of the 27 is live at all** — every registered MCP tool carries a `tortoise_` prefix, so no target name matches a served name verbatim; exactly 5 (create_entity, get_entity, approve_merge, graph_set_recording, manage_sources) have a `tortoise_`-prefixed equivalent, and the other 22 have neither. Without this, implementation silently renames the whole MCP surface with no migration note. |
 | **0.3b** | **The SDK rename table.** old name → new name, per method — the SDK pair to 0.3. This exists because 0.3 is the *MCP* table; the SDK half would otherwise have had no owner. `beta-sdk-surface.md` and the SDK reconciliation above both delegate their per-name check here. | 0.1 |

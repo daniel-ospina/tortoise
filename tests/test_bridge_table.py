@@ -320,10 +320,14 @@ def test_c1_blockers_are_exactly_the_targets_without_a_method() -> None:
     # suite stayed green. The independent oracle is the two docs that state the
     # same design fact.
     from tools.bridge_table import MCP_BACKING as _backing
-    assert _backing == {"graph_set_recording": "update_memory_graph"}, (
+    assert _backing == {
+        "graph_set_recording": "update_memory_graph",
+        "choices": "_choice_set_write",
+    }, (
         f"MCP_BACKING is {_backing!r}; docs/product/beta-sdk-surface.md row 30 and "
-        "docs/product/canonical-mcp-tools.md:137 both state the override folds into "
-        "`update_memory_graph`"
+        "docs/product/canonical-mcp-tools.md (the #15195 amendment) both state the "
+        "overrides fold into `update_memory_graph` and the private `_choice_set_write` "
+        "seam respectively"
     )
 
     expected = {t for t in targets if t not in defs}
