@@ -8174,6 +8174,40 @@ def _overview_section(section: str, entity_id: str | None,
                   f"Valid sections: {', '.join(_OVERVIEW_SECTIONS)}"})
 
 
+def tortoise_choices(operation: str = "add",
+                     word: str | None = None,
+                     source: str | None = None,
+                     members: list[str] | None = None,
+                     retire: list[str] | None = None,
+                     set: str | None = None) -> Any:
+    """Record and edit a SET of things that are alternatives or collaborators.
+
+    #15195. One door, selected by `operation` (#4282's shape): a set has a SOURCE
+    and a WORD, and the word alone decides how much belief the set carries.
+
+    ⛔ `operation` DEFAULTS to `add` — the additive arm — so an omitted operation
+    cannot retire anything.
+
+    The reply is a receipt (§6.3) or a refusal (§7.6); a refusal is a VALUE,
+    not an exception, because the fifteen states each carry a third part saying
+    what to do next.
+    """
+    try:
+        # ⛔ The seam's parameter is `set` (the door's own spelling), NOT `set_id`:
+        # `read_choices` takes `set_id`, so the two differ on purpose and a
+        # copy-paste between them is a TypeError the caller sees as `{"error": ...}`
+        # instead of a receipt. Measured: it answered exactly that on the first
+        # served call.
+        return _get_org_sdk()._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+    except Exception as exc:
+        # A SCHEMA usage error is not one of the fifteen states (§7.1 pins those as
+        # emitting no refusal text), so it is surfaced verbatim rather than dressed
+        # as a receipt a caller could mistake for guidance.
+        return _SafeError({"error": str(exc)})
+
+
 def _row_section_envelope(result: Any) -> Any:
     """Give a LIST-returning arm the wire shape its retired alias ships.
 

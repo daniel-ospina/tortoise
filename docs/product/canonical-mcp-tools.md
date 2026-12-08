@@ -768,26 +768,38 @@ folded into the list above; two were filed as issues: **#4113** (surface guards 
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
 
-**Amended 2026-12-07** (owner ruling, granted in session; relayed here by **PR #15496**) —
-**`graph_overview(section="choices")` is approved**, adding one section value and four addressing
-parameters (`read`, `source`, `set`, `decision`) to an existing approved door. `read` **defaults to
-`browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers it
-instead of failing the call.
+**Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
+**the target grows 27 → 28.** Two approvals:
 
-**The same ruling approved a 28th door, `tortoise_choices`** (`operation` defaulting to the additive
-`add`, `word` six-closed, `members`, `retire`, optional `set`) for the choice-set write path of
-**#15195** — but it is **NOT yet in the baseline**: the served path's eval line is not green, and a
-28th tool may not arrive unmeasured (`evals/mcp-surface/cases.py`). It therefore lands in its own
-change, which re-cuts with `high_water_counts.tools` raised 27 -> 28 and this paragraph extended.
-⛔ Recording the approval is not the same as executing it: the target stays **27 served** until that
-change lands, and the `tortoise_choices` row is absent from the baseline on purpose.
+1. **`tortoise_choices`** — the ONE write door for the choice-set primitive of **#15195**:
+   `operation` (`add`/`retire`/`merge`, **defaulting to the additive `add`**), `word` (six, closed),
+   `members`, `retire`, optional `set`. A 28th tool may not arrive unmeasured
+   (`evals/mcp-surface/cases.py`), so its served path is measured in the change that lands it.
+2. **`graph_overview(section="choices")`** — one section value plus four addressing parameters
+   (`read`, `source`, `set`, `decision`) on an existing approved door. `read` **defaults to
+   `browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers
+   it rather than failing the call.
 
-**Why a door rather than an arm of an existing one** (the alternative was evaluated and rejected):
-`hasMember` sits in the structural write vocabulary, so `tortoise_link_entities` could already mint a
-membership edge — with **no journal record**, producing a set that has edges, prices nothing and
-never appears in `browse`. That door now **refuses** `hasMember` with AX rule 2's three parts and
-names the choice-set door, so membership has exactly one writer. Overloading `tortoise_link_entities`
-was rejected on the recorded #4282 shape (one door per question) and because that tool is recorded in
+**The approved surface landed in PR #15519; the 28th door lands in its own change**, and that change
+is what raises `high_water_counts.tools` 27 → 28. ⛔ Recording the approval is not the same as
+executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
+absent from the baseline on purpose until it.
+
+**Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
+the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —
+with **no journal record**. The fold cannot see it, so the result was a set that has edges, prices
+nothing and never appears in `browse`. That door now **refuses** `hasMember` with AX rule 2's three
+parts and names this one, so membership has exactly ONE writer. Overloading `tortoise_link_entities`
+was rejected on the recorded #4282 shape (one door per question) and because it is recorded in
 `docs/product/mcp-sdk-surface.md` as **never called** by agents — the least-discoverable door is the
 wrong home for a primitive that needs teaching. `tortoise_write_question` keeps its own meaning (IMPL
-support edges) and is named in the new door's description so the two are not confused.
+support edges) and is named in the new door's description so the two are not confused: it records
+*support*, this records *pick-one belief*.
+
+**Counts after this amendment**: MCP tools **27 → 28**; SDK public methods unchanged at **39** (the
+door is served by the SDK's private `_choice_set_write` seam, so no 40th public method is minted);
+retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
+change that lands the door, with the reason recorded in the manifest, because a re-cut cannot raise
+that pin silently.
+`approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
+records the amendment.
