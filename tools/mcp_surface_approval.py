@@ -47,7 +47,7 @@ WHY NOT `tools/surface-target-check.py`
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 27 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
@@ -117,6 +117,17 @@ _ROW = re.compile(r"\|\s*(\d+)\s*\|")
 
 #: The #3540 amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*.
 _AMENDMENT_TOOL = re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I)
+
+#: The beta doc's table for a target that has **no SDK twin** — the ONLY place such a
+#: target's name is declared, because the 40-row method table has no `MCP twin` cell to
+#: read. The header is matched literally so prose about the table is not mistaken for it;
+#: `tests/test_bridge_table.py` reads the same table, so the two readers cannot drift.
+#:
+#: Without this source the reader refuses a document set that states 28 and yields 27:
+#: #15195's `choices` is the first no-SDK-twin target since #3540, and it appears ONLY
+#: here (`docs/product/beta-sdk-surface.md`, "MCP-only addition (no SDK twin)").
+_MCP_ONLY_HEADER = re.compile(r"^\|\s*MCP-only addition \(no SDK twin\)\s*\|", re.I)
+_MCP_ONLY_ROW = re.compile(r"^\|\s*`([a-z0-9_]+)`\s*\|")
 
 #: A cell that carries no MCP twin (an em dash, an en dash or a hyphen).
 _NO_TWIN = {"", "—", "–", "-"}
@@ -242,6 +253,31 @@ def _amendment_tools(canonical: Path) -> list[str]:
     return sorted({m.group(1) for m in _AMENDMENT_TOOL.finditer(_read(canonical))})
 
 
+def _mcp_only_additions(beta: Path) -> list[str]:
+    """Names declared in the beta doc's "MCP-only addition (no SDK twin)" table.
+
+    A target with no SDK twin has no `MCP twin` cell for `_beta_twins` to read, so the
+    40-row table can never name it — and a reader that cannot see it refuses a set of
+    documents that state one more target than it can name. `manage_sources` appears here
+    too, but the #3540 amendment already names it; the caller unions the sources in order
+    and drops repeats, so this source never mint a duplicate.
+    """
+    names: list[str] = []
+    in_table = False
+    for line in _read(beta).splitlines():
+        if _MCP_ONLY_HEADER.match(line):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line.lstrip().startswith("|"):
+            break
+        found = _MCP_ONLY_ROW.match(line)
+        if found:
+            names.append(found.group(1))
+    return names
+
+
 def mcp_target_count(beta: Path | None = None, canonical: Path | None = None) -> int:
     """The MCP target count, READ from both docs — which must state the same number."""
     beta = Path(beta or BETA_DOC)
@@ -285,7 +321,13 @@ def load_approved_tools(
     _frontmatter(beta, "beta surface")
 
     names = _beta_twins(beta)
-    names.extend(_amendment_tools(canonical))
+    # Every source is unioned in APPROVAL-DOCUMENT order, and a name a later source
+    # repeats is dropped: `manage_sources` is legitimately named by both the #3540
+    # amendment sentence and the no-SDK-twin table, and that is not the duplicate this
+    # function refuses — a genuine duplicate (the same target twice in ONE source) is
+    # still caught by the check below.
+    for extra in (_amendment_tools(canonical), _mcp_only_additions(beta)):
+        names.extend(name for name in extra if name not in names)
 
     if len(names) != len(set(names)):
         duplicated = sorted({n for n in names if names.count(n) > 1})

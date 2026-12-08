@@ -5809,15 +5809,18 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
 
     ⛔ This test exists BECAUSE of the flip above. Until #14919 the real surface was one tool
     over the target, so `test_the_compliance_check_is_*` graded the label for free; reaching
-    27 removed that case, and a verdict label with no case behind it is a line nobody has
-    executed. The stub is the seam (`live_surface`), so the arm is graded without touching
+    the target removed that case, and a verdict label with no case behind it is a line nobody
+    has executed. The stub is the seam (`live_surface`), so the arm is graded without touching
     the registry.
+
+    The stub sits ONE OVER the approved target (28 since #15195 moved it from 27) — that is
+    the only number this arm is about.
     """
     tc = _load_target_check()
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=29, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5869,16 +5872,18 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
 def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch, capsys
 ):
-    """The fixture is the migrated surface: 27 tools, 40 methods → exit 0.
+    """The fixture is the migrated surface: 28 tools, 40 methods → exit 0.
 
     `live_surface` is the seam, so the test does not have to delete 56 tools to prove
-    the green path (which the task explicitly forbids anyway).
+    the green path (which the task explicitly forbids anyway). 28 is the number the
+    approved target became when #15195 added the choice-set door; the stub has to sit ON
+    it, or the assertion grades the UNDER arm instead of the green one.
     """
     tc = _load_target_check()
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=27, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out

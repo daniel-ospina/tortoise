@@ -1989,35 +1989,38 @@ def test_a_nonsense_budget_resolves_to_its_documented_default(monkeypatch):
 
 
 def test_the_read_bound_reserves_the_diagnosis_margin():
-    """A keepalive near the deadline cannot buy a fresh FULL budget of silence.
+    """The SHORT leg's read bound is the margin; the CALL leg's is its own budget.
 
-    httpx's read bound is per-READ, restarting from the LAST BYTE, so a bound equal
-    to the whole remaining budget lets a stream that pings until just before the
-    deadline answer at ~2x the budget — on the 40 s handshake leg that is ~79.9 s,
-    past the client's 60 s, which is the unreachable-diagnosis defect #15535 exists
-    to remove (measured, #15544 review F1). The guarantee is that `read` is capped
-    by `_DIAGNOSIS_MARGIN`, the margin the short leg's default already reserves —
-    asserted here on the bound actually handed to httpx, because proving it through
-    a real stream would cost a 20 s+ budget per case.
+    httpx's read bound is per-READ, restarting from the LAST BYTE, so a bound equal to
+    the whole remaining budget lets a stream that pings until just before the deadline
+    answer at ~2x the budget — on the 40 s handshake leg that is ~79.9 s, past the
+    client's 60 s, which is the unreachable-diagnosis defect #15535 exists to remove
+    (measured). Capping BOTH legs was then measured-worse: a 3 600 s `tools/call` was
+    answered at 20 s of silence and told it had "exceeded the bridge's 3600s budget",
+    re-creating the truncation the same issue calls its more serious half. Asserted here
+    on the bound actually handed to httpx, because proving it through a real stream would
+    cost a 20 s+ budget per case.
     """
     from tortoise import mcp_bridge
 
-    # The shipped defaults: read is the margin, so the worst case is
-    # budget + margin, which is exactly the client's own budget.
-    handshake = mcp_bridge._phase_timeout(mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT)
+    # SHORT leg: capped at the margin the default already reserves, so a keepalive
+    # arriving just before the deadline cannot buy a fresh full budget of silence.
+    handshake = mcp_bridge._phase_timeout(
+        mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT, mcp_bridge._DIAGNOSIS_MARGIN)
     assert handshake.read == mcp_bridge._DIAGNOSIS_MARGIN
     assert (mcp_bridge._DEFAULT_HANDSHAKE_TIMEOUT + handshake.read
             == mcp_bridge._CLIENT_REQUEST_BUDGET)
 
+    # CALL leg: NOT capped. The client waits an hour, so cutting a legitimately quiet
+    # call at the margin would re-create the truncation #15535 exists to remove — and
+    # the timeout message would then name a knob that cannot raise the bound that fired.
     call = mcp_bridge._phase_timeout(mcp_bridge._DEFAULT_TIMEOUT)
-    assert call.read == mcp_bridge._DIAGNOSIS_MARGIN
-    assert (mcp_bridge._DEFAULT_TIMEOUT + call.read
-            == mcp_bridge._CLIENT_CALL_BUDGET)
+    assert call.read == mcp_bridge._DEFAULT_TIMEOUT
 
-    # A budget smaller than the margin must never hand httpx a read bound LARGER
-    # than what is left: one silence window may not outlast the budget itself.
+    # A cap never exceeds what remains, so one silence window cannot outlast the budget
+    # on its own.
     small = mcp_bridge._MAX_PHASE_TIMEOUT_S
-    assert mcp_bridge._phase_timeout(small).read == small
+    assert mcp_bridge._phase_timeout(small, mcp_bridge._DIAGNOSIS_MARGIN).read == small
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────

@@ -2690,8 +2690,12 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
     assert "yield" in str(exc.value), exc.value
 
     # (b) the two documents disagree about the count
+    #
+    # ⛔ The beta doc states 28 since #15195 (2026-12-07), so the move is to 29, not 28:
+    # replacing 27 with 28 here was a NO-OP once the document itself said 28, which made
+    # this arm pass without ever reaching the disagreement it exists to prove.
     b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 27 tools**", "**MCP: 28 tools**"))
+                 beta=beta_text.replace("**MCP: 28 tools**", "**MCP: 29 tools**"))
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value

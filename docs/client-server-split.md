@@ -348,7 +348,10 @@ the same class reached by a variable-name mismatch).
    when bytes arrive, so detection is the next keepalive after the deadline —
    40 s + 15 s = 55 s while the pings keep coming, and 40 s + 20 s = 60 s, the
    client's own budget, if the stream also goes silent, since the read bound is
-   capped at that same 20 s margin. Both resolved
+   capped at that same 20 s margin. That cap is a SILENCE bound on the handshake
+   leg only — a gap longer than the margin with no bytes is reported as a timeout
+   even inside the budget, which is deliberate, while the `tools/call` leg is left
+   uncapped so a legitimately quiet hour-long call is never truncated. Both resolved
    values are printed at startup beside the credential line, and a malformed value
    falls back to its default.
 

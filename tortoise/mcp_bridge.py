@@ -232,11 +232,20 @@ _DIAGNOSIS_MARGIN = _KEEPALIVE_CADENCE + _WRITE_AND_READ_MARGIN
 #: the hard ceiling is 40 + 20 = 60 s, the client's own budget; that is the one
 #: shape where the margin is fully spent, and it is why the cap is the margin and
 #: not the whole remaining budget (a read bound of `remaining` restarted from the
-#: last byte and answered a 40 s budget at ~80 s). It must also stay
-#: ABOVE a legitimate slow handshake — the one measured cold start in the fleet's
-#: own harness source (`agent-infra/extensions/mcp-client/index.ts`, the file the
-#: 60 s numbers come from) is **15.55 s** after ~45 s idle, with a **35.4 s** stall
-#: observed after ~100 s idle. Raise it with
+#: last byte and answered a 40 s budget at ~80 s).
+#:
+#: ⛔ THAT CAP IS A SILENCE BOUND, AND IT IS THE SHORT LEG'S ALONE. A gap longer
+#: than ~20 s with no bytes at all is reported as a timeout here even inside the
+#: 40 s budget, because a keepalive every 15 s is this endpoint's stated behaviour
+#: and a gap past it IS the stall the named error exists to report. It therefore
+#: does NOT cover a handshake that legitimately stalls silently for longer than
+#: that: the longest such datum in the fleet's own harness source
+#: (`agent-infra/extensions/mcp-client/index.ts`, the file the 60 s numbers come
+#: from) is a **35.4 s** stall after ~100 s idle, and that shape is now cut at the
+#: margin rather than at 40 s. The trade is deliberate — 35.4 s of silence already
+#: exceeds what the client's 60 s can accommodate with a diagnosis that arrives in
+#: time — and it is stated here rather than implied. A **15.55 s** cold start is
+#: comfortably inside the margin. Raise it with
 #: `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` — never to `_CLIENT_REQUEST_BUDGET` or
 #: above, or the diagnosis becomes unreachable again.
 _DEFAULT_HANDSHAKE_TIMEOUT = _CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN
@@ -318,27 +327,35 @@ _MIN_TIMEOUT_S = 0.001
 _MAX_PHASE_TIMEOUT_S = 10.0
 
 
-def _phase_timeout(remaining: float) -> httpx.Timeout:
+def _phase_timeout(remaining: float, silence_cap: float | None = None) -> httpx.Timeout:
     """The per-request httpx bounds for `remaining` seconds of wall clock left.
 
     A helper rather than an inline literal because the `read` value carries a
     MEASURED guarantee that nothing else in the module can express, and it needs to
     be assertable without spending a real 40 s budget on a test.
 
-    `read` is capped by `_DIAGNOSIS_MARGIN`, NOT left at `remaining`. httpx's read
-    bound is per-READ — it restarts from the LAST BYTE, not from the deadline — so
-    leaving it at the remainder let a keepalive arriving just before the deadline
-    buy a fresh FULL budget of silence: a stream that pinged until 39.9 s and then
-    went quiet was answered at ~79.9 s on a 40 s budget, past the client's own 60 s
-    (Direction 1 again, measured). The short leg's default already reserves this
-    margin (`_CLIENT_REQUEST_BUDGET - _DIAGNOSIS_MARGIN`), so the cap is what makes
-    that arithmetic TRUE instead of nominal. It caps SILENCE, never total time: the
-    `tools/call` leg's 3580 s is unchanged and a live stream resets the bound on
-    every keepalive.
+    ⛔ `silence_cap` IS LEG-AWARE, and that is load-bearing rather than a knob. httpx's
+    read bound is per-READ — it restarts from the LAST BYTE, not from the deadline — so
+    leaving it at `remaining` lets a keepalive arriving just before the deadline buy a
+    FRESH full budget of silence (a 40 s budget answered at ~80 s, past the client's
+    60 s: Direction 1 again, measured). But capping it for BOTH legs was measured-worse:
+    the `tools/call` leg then answered a 3 600 s call at 20 s of silence and reported
+    "exceeded the bridge's 3600s budget", which re-creates Direction 2 — the half of
+    #15535 about truncating `mine_knowledge`/dream/search — and prescribes a knob that
+    could not raise the bound that fired.
+
+    So the two legs want opposite things and get them:
+
+    * SHORT leg — capped at `_DIAGNOSIS_MARGIN`, because there the client's 60 s is the
+      binding constraint and a silent gap longer than one keepalive interval is exactly
+      the stall the named error exists to report.
+    * CALL leg — `remaining`, because the client waits an hour and cutting a legitimately
+      quiet call is the regression this issue exists to remove.
     """
+    read = remaining if silence_cap is None else min(remaining, silence_cap)
     return httpx.Timeout(
         connect=min(remaining, _MAX_PHASE_TIMEOUT_S),
-        read=min(remaining, _DIAGNOSIS_MARGIN),
+        read=read,
         write=min(remaining, _MAX_PHASE_TIMEOUT_S),
         pool=min(remaining, _MAX_PHASE_TIMEOUT_S),
     )
@@ -451,13 +468,38 @@ def _timeout_message(
             f"budget ({detail}). This is the BRIDGE's cap, not the endpoint's "
             f"verdict — the server may still be working on the request."
         )
+        remedy = f"Raise {_KNOBS[kind]} to wait longer."
+        if kind != "call":
+            # The short leg ALSO carries a silence bound that this knob cannot widen:
+            # `_phase_timeout` caps `read` at `_DIAGNOSIS_MARGIN` so a keepalive near
+            # the deadline cannot buy a fresh full budget (which put the diagnosis
+            # past the client's 60 s). Saying only "raise the budget" there would be
+            # true of the deadline and false of the bound that just fired.
+            remedy += (
+                f" Note that a handshake stream SILENT for more than "
+                f"{_DIAGNOSIS_MARGIN:g}s is reported regardless of that budget — "
+                f"its keepalive period is {_KEEPALIVE_CADENCE:g}s, so a longer gap is "
+                f"treated as a stalled stream and the knob does not widen it."
+            )
     else:
         cause = (
-            f"this {kind} request to {url} could not be DELIVERED within "
-            f"{budget:g}s ({detail}) — no complete request reached the endpoint, so "
-            f"the server has no work in flight for it."
+            f"this {kind} request to {url} could not be DELIVERED ({detail}) — no "
+            f"complete request reached the endpoint, so the server has no work in "
+            f"flight for it."
         )
-    return f"MCP bridge timeout: {cause} Raise {_KNOBS[kind]} to wait longer."
+        # ⛔ NO "raise <knob>" HERE. This arm is ConnectTimeout/PoolTimeout/
+        # WriteTimeout, and all three are bounded by `_MAX_PHASE_TIMEOUT_S`, a
+        # hard-coded phase cap that `_KNOBS[kind]` cannot raise. Prescribing the
+        # knob would send an operator to a dial that does not move this bound —
+        # measured: a connect that hit the 10 s cap reported "exceeded the
+        # bridge's 40s budget … Raise TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT".
+        remedy = (
+            f"The connect/write/pool phase bound is fixed at "
+            f"{_MAX_PHASE_TIMEOUT_S:g}s and {_KNOBS[kind]} does not raise it: this is "
+            f"the endpoint being unreachable or too slow to accept a request, not the "
+            f"{kind} budget being too small."
+        )
+    return f"MCP bridge timeout: {cause} {remedy}"
 
 
 def _log(message: str) -> None:
@@ -1028,7 +1070,10 @@ def forward(
             # 3580 s budget is unchanged, and a live stream resets the bound on every
             # keepalive (the endpoint pings unconditionally every 15 s).
             remaining = max(deadline - time.monotonic(), _MIN_TIMEOUT_S)
-            phase_timeout = _phase_timeout(remaining)
+            phase_timeout = _phase_timeout(
+                remaining,
+                silence_cap=None if kind == "call" else _DIAGNOSIS_MARGIN,
+            )
             with client.stream(
                 "POST", url, content=body, timeout=phase_timeout,
                 headers=_headers(connection, state, payload),
