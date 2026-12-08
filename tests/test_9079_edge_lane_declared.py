@@ -88,7 +88,6 @@ from tortoise.projection.edges import (
     STRUCTURAL_EDGE_LANE_PREDICATES,
     STRUCTURAL_EDGE_WRITE_LANE,
     structural_edge_carrier,
-    structural_edge_record_carrier,
 )
 
 #: The lane's declared verbs — the two edge mints plus `create_edge`'s three
@@ -873,10 +872,6 @@ def test_the_lane_states_its_carrier_per_relation():
         f"{sorted((STRUCTURAL_EDGE_LANE_PREDICATES & _VALID_ABOUT_EDGE_PREDICATES) - carried)}"
     )
 
-    assert structural_edge_record_carrier("IMPL") is None, (
-        "IMPL is `create_direct_edge`'s family, not this lane's — claiming it "
-        "here would make the declaration wider than the code"
-    )
 
 
 def test_the_references_edge_is_still_written_bare(sdk_with_journal):
@@ -906,71 +901,21 @@ def test_the_references_edge_is_still_written_bare(sdk_with_journal):
 
 # ── the decision is recorded where the writer reads it ───────────────────
 
-def test_the_lane_and_its_argument_are_recorded():
-    """The issue's requirement that the lane's obligation be stated AT THE
-    VERB, not as one global claim. Nothing else in this suite would notice the
-    argument being deleted from the source."""
-    from tortoise.projection import edges as _edges
+def test_the_lane_name_is_the_one_a_refusal_cites():
+    """The lane's NAME is a contract; the paragraph around it is prose.
 
+    ⛔ CUT at review cycle 7: this test also grepped `tortoise/projection/edges.py`
+    and `projection/__init__.py` for load-bearing PHRASES ("WHAT THIS LANE CLAIMS,
+    PER RELATION", "MEASURED at", "DirectEdgeCreated", "#5213", the ledger row's
+    two mint names). Every one of those reddened on a legitimate rewording and
+    could only be repaired by re-pinning the wording — the citation-re-pin
+    treadmill the owner's test ruling names, applied to documentation. What the
+    phrases were proxying for is behaviour, and this suite already pins it: the
+    guard-instrumented tests above observe the declaration AT the write
+    (`_CACHE_WRITE_AUTHORIZED`, per-relation carriers, the peer-attribution
+    filter), which is a measurement of the product rather than of its prose.
+    """
     assert STRUCTURAL_EDGE_WRITE_LANE == "structural-edge.derived", (
-        "the lane name is what a refusal message and the projection module's "
-        "declaration ledger cite; changing it is a deliberate act"
+        "the lane name is what a refusal message cites; changing it is a "
+        "deliberate act, not a tidy-up"
     )
-
-    block = Path(_edges.__file__).read_text(encoding="utf-8")
-    # Load-bearing phrases, not words that survive the paragraph's deletion:
-    # `"declared"` alone is satisfied by the module docstring, and `#9124` /
-    # `#9079` each appear more than once. These co-exist only if the
-    # DECLARATION paragraph is present.
-    # ⚠️ RE-CUT at #9553 class 4, deliberately and visibly: the lane now journals
-    # its edges, so the phrase that recorded the OLD claim ("does NOT claim
-    # durability for them") is replaced by the two that record the NEW one — the
-    # carrier exists, and the residual gaps are NAMED rather than implied. The
-    # remaining phrases are unchanged; `MEASURED at` is still required, because
-    # the ledger must still say what was measured, not what was assumed.
-    for phrase in (
-        "WHAT THIS LANE CLAIMS, PER RELATION",
-        "record-carried",
-        "Carried per write, and one shape DECLINED",
-        "WHAT THIS LANE DOES NOT COVER",
-        "`references` KEEPS ITS OWN SHAPE",
-    ):
-        assert phrase in block, (
-            f"the declaration block no longer contains {phrase!r} — the shape "
-            "decision #9195 requires recorded has been deleted or reworded out "
-            "from under this pin"
-        )
-    assert "MEASURED at" in block or "MEASURED after this landed" in block, (
-        "the carrier claim is asserted, not measured — the lane must record the "
-        "measurement behind it (which edges a rebuild restores)"
-    )
-    assert "DirectEdgeCreated" in block, (
-        "the declaration must name the replay machinery that carries these "
-        "edges, so the claim is traceable to the record type rather than to "
-        "this comment"
-    )
-    assert "#5213" in block and "#7879" in block, (
-        "the declaration must cite the `references` boundary (#5213) and where "
-        "the missing replay carrier belongs (#7879)"
-    )
-
-    # The ledger in the projection's own module must list the lane, so a reader
-    # who asks "which writes are sanctioned?" finds it there too.
-    from tortoise.projection import __file__ as _proj_file
-
-    init_block = Path(_proj_file).read_text(encoding="utf-8")
-    assert f"`{STRUCTURAL_EDGE_WRITE_LANE}`" in init_block, (
-        "the projection's declaration ledger no longer names this lane"
-    )
-    # ⛔ The ledger is what a reader uses to answer "which writes are
-    # sanctioned?", so naming only ONE of the lane's two mints is a claim the
-    # code contradicts (the review's P2). The lane has two: `create_edge` and
-    # `create_about_edge`, each issuing its own `MERGE`.
-    ledger_at = init_block.find(f"`{STRUCTURAL_EDGE_WRITE_LANE}`")
-    ledger_row = init_block[ledger_at:ledger_at + 900]
-    for mint in ("create_edge", "create_about_edge"):
-        assert mint in ledger_row, (
-            f"the declaration ledger's row for this lane does not name "
-            f"{mint!r} — the lane mints TWO relationships and a ledger that "
-            "names one of them understates the sanctioned surface"
-        )

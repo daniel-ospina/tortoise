@@ -113,7 +113,7 @@ from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 
 #: ANY refusal answers "can this key smuggle a state word past the guard?".
 #:
-#: Five guards can be the one that fires, in an order the production code owns:
+#: Six guards can be the one that fires, in an order the production code owns:
 #:
 #: * `status … was refused` — the ONE vocabulary door
 #:   (`lifecycle_vocabulary.read_caller_status`), which since #15147 the `:Event`
