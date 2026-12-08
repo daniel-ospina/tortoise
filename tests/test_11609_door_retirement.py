@@ -769,7 +769,7 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 27, (
+        assert len(TOOL_REGISTRY) == 28, (
             f"live surface is {len(TOOL_REGISTRY)}, not 27 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
@@ -785,7 +785,13 @@ class TestEveryPointerResolvesInOneHop:
             "ARCHIVE of `tortoise_query`, after the role its pointers named moved to "
             "`tortoise_search_knowledge`'s mode arms) = 28, then 28 − 1 (#14919's "
             "ARCHIVE of `tortoise_ingest`, after the REST ingest route it needed was "
-            "built and its only caller moved onto it) = 27 — the owner's target, reached")
+            "built and its only caller moved onto it) = 27 — the owner's target, reached "
+            "until #15540 registered `tortoise_choices`, the choice-set write door, which the "
+            "owner's 2026-12-07 amendment approved (`canonical-mcp-tools.md` → \"Amended "
+            "2026-12-07\": \"**the target grows 27 → 28**\"). That is a target ADDITION — "
+            "+1 with no retirement, and no SDK movement: the door is served by the SDK's "
+            "private `_choice_set_write` seam, so the public count stays 39. 27 + 1 = 28, the "
+            "owner's target")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
