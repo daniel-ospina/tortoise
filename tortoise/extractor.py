@@ -385,6 +385,11 @@ _OBJECT_KIND_VOCAB = frozenset({
     # HERE too — leaving it out would silently widen the documented gap and red
     # `test_legacy_extractor_vocab_is_a_documented_subset`.
     "indicator",
+    # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind and part
+    # of this narrower subset, on exactly the rule the `indicator` row above
+    # states — the gap this frozen literal documents is the FOUR commitment-state
+    # kinds, so a newly-declared core kind that is left out silently widens it.
+    "outcome",
 })
 
 

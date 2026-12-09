@@ -17,26 +17,26 @@ arm `cold` · 50 documents · median document 5,211.0 tokens · calls/doc 3.98 (
 | `pack_namespaces` | 0 | 0 | 0 | 0 |
 | `search_results` | 0 | 0 | 0 | 113 |
 | `story` | 0 | 0 | 0 | 0 |
-| `template_prose` | 0 | 629 | 2,762 | 1,903 |
+| `template_prose` | 0 | 800 | 2,762 | 1,903 |
 
 ### Per document — what the constant is made of
 
 | region | tokens/doc | share |
 |---|---|---|
-| **S2's embed list, re-sent to S4** | 14,149 | 33.3% |
-| kind vocabulary (`master_list`) | 7,401 | 17.4% |
-| stage instructions (template prose) | 6,430 | 15.1% |
+| **S2's embed list, re-sent to S4** | 14,149 | 33.1% |
+| kind vocabulary (`master_list`) | 7,401 | 17.3% |
+| stage instructions (template prose) | 6,717 | 15.7% |
 | **S1's story, re-sent to S2 and S4** | 4,994 | 11.7% |
-| mapping rules (`anti_routine`) | 4,467 | 10.5% |
+| mapping rules (`anti_routine`) | 4,467 | 10.4% |
 | output schema (`output_contract`) | 2,187 | 5.1% |
 | memory granularity (S1 only) | 1,551 | 3.6% |
 | date anchor | 653 | 1.5% |
 | chains | 547 | 1.3% |
 | graph search results (S4) | 129 | 0.3% |
 | pack namespace list (`pack_namespaces`, S2 only) | 0 | 0.0% |
-| **composition total** | **42,509** | 100.0% |
+| **composition total** | **42,796** | 100.0% |
 | *fitted constant (this arm's own intercept)* | 45,503 | — |
-| *unattributed (fit intercept − composition)* | 2,994 | — |
+| *unattributed (fit intercept − composition)* | 2,707 | — |
 
 The document itself is NOT in that table: it is the fit's slope, 8,754 tokens/doc (1.68 × 5,211.0) against the fitted 11,250. S1 sends the WHOLE document once per call, and a majority of documents take a second S1 call, so the document is paid for ~2x — 34 of 50 documents here.
 
@@ -91,4 +91,4 @@ Measured on **7 real sessions / 14 emissions / 580 items** from `tests/eval/writ
 | lever | size (tokens/doc) | quality-neutral? |
 |---|---|---|
 | compact master render (2,366 vs 3,218 tokens/call) | −1,960 | NO — compact mode story-filters the pack kinds, so a document that misses every trigger word drops to the all-packs fallback and a document that hits one drops the others — not quality-neutral |
-| S1 truncation double-send (34 documents, 68.0% of the corpus take 2 S1 calls) | −4,652 | NO — a longer narrative is more content, not less — but it also enlarges the story both later stages re-read, so the net is a measurement, not arithmetic; the story's own growth is NOT sizeable offline |
+| S1 truncation double-send (34 documents, 68.0% of the corpus take 2 S1 calls) | −4,768 | NO — a longer narrative is more content, not less — but it also enlarges the story both later stages re-read, so the net is a measurement, not arithmetic; the story's own growth is NOT sizeable offline |

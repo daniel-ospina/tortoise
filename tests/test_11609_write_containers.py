@@ -163,9 +163,18 @@ def test_adjust_relationship_fields_arms_delegate_to_their_member(monkeypatch):
     ) is _Member.SENTINEL
     assert annotate.calls == [(("op1", 0.1, 0.2, 0.3, 0.4), {})]
 
+    # #14936: the mitigate arm takes the CLOSED choices, not a free number, and
+    # the delegate receives them by keyword (the numeric spelling is answered
+    # only by the retired shim and the SDK).
     assert mcp_server.tortoise_adjust_relationship(
-        "op1", reason="weak", strength=0.3) is _Member.SENTINEL
-    assert mitigate.calls == [(("op1", "weak", 0.3, None), {})]
+        "op1", reason="weak", magnitude="strong") is _Member.SENTINEL
+    assert mitigate.calls == [(("op1", "weak"), {"magnitude": "strong",
+                                                 "credibility": None})], mitigate.calls
+    assert mcp_server.tortoise_adjust_relationship(
+        "op1", reason="weak") is _Member.SENTINEL
+    assert mitigate.calls[1] == (("op1", "weak"), {"credibility": None}), (
+        "an undeclared magnitude must fall through to the DOOR's default "
+        "(decrease × moderate), never to an implicit numeric")
 
 
 def test_adjust_relationship_action_spellings_delegate_to_operator_action(monkeypatch):
@@ -312,13 +321,22 @@ def test_action_mitigate_CARRIES_credibility(monkeypatch):
         "op1", reason="weak", credibility="high", action="mitigate")
 
     assert got is _Member.SENTINEL
-    assert mitigate.calls == [(("op1", "weak", 0.5, "high"), {})], mitigate.calls
+    # #14936: an undeclared magnitude resolves to the documented default at the
+    # SHIM (decrease × moderate). The old `0.5` positional would now read as
+    # `strong` (×0.50), a different effect from the one the doors advertise.
+    assert mitigate.calls == [
+        (("op1", "weak"),
+         {"charge": "decrease", "magnitude": "moderate", "credibility": "high"})
+    ], mitigate.calls
 
 
 def test_action_annotate_REFUSES_the_mitigate_keywords(monkeypatch):
     """The same rule, other direction: `strength`/`reason`/`credibility` are
     not fields of the annotation arm, so they are refused rather than dropped."""
-    for keyword in ({"strength": 0.3}, {"reason": "weak"}, {"credibility": "high"}):
+    # `strength` is no longer a parameter of this door at all (#14936), so the
+    # refused-keyword set is the modulate arm's own vocabulary.
+    for keyword in ({"magnitude": "strong"}, {"charge": "increase"},
+                    {"reason": "weak"}, {"credibility": "high"}):
         got = mcp_server.tortoise_adjust_relationship(
             "op1", bias=0.1, precision=0.2, consistency=0.3, directness=0.4,
             action="annotate", **keyword)
@@ -362,6 +380,44 @@ def test_the_RETIRED_door_itself_refuses_dimensions_on_its_mitigate_arm():
     assert "cannot record bias" in message, got
     assert "ONE arm per call" in message, got
     assert mitigate.calls == [], f"nothing may be written on a refusal: {mitigate.calls}"
+
+
+def test_the_RETIRED_door_refuses_the_two_MITIGATE_spellings_together():
+    """#14936: `strength` and `magnitude`/`charge` are ONE declaration.
+
+    A caller that sends both has no way to tell which the graph recorded, so the
+    spelling that loses is silent — the same defect class as a dropped keyword.
+    Refused, and the writer is not reached (the stub has that method ONLY, so a
+    fall-through would be recorded here).
+    """
+    mitigate = _Member()
+    stub = _stub_sdk(_mitigate_operator=mitigate)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp_server, "_get_org_sdk", lambda: stub)
+        got = mcp_server.tortoise_operator_action(
+            "mitigate", id="op1", reason="weak", strength=0.3, magnitude="strong")
+    message = str(got.get("error", ""))
+    assert "two spellings" in message, got
+    assert mitigate.calls == [], f"nothing may be written on a refusal: {mitigate.calls}"
+
+
+def test_the_RETIRED_door_defaults_to_the_DOCUMENTED_modulator():
+    """#14936: an undeclared magnitude means `decrease × moderate`, NOT 0.50.
+
+    The old implicit default was the numeric 0.5, which the ladder reads as
+    `strong` — a DIFFERENT effect from the one every door advertises. Pinned on
+    the retired shim because it is what the `action=` spelling routes through.
+    """
+    mitigate = _Member()
+    stub = _stub_sdk(_mitigate_operator=mitigate)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp_server, "_get_org_sdk", lambda: stub)
+        assert mcp_server.tortoise_operator_action(
+            "mitigate", id="op1", reason="weak") is _Member.SENTINEL
+    assert mitigate.calls == [
+        (("op1", "weak"), {"charge": "decrease", "magnitude": "moderate",
+                           "credibility": None})
+    ], mitigate.calls
 
 
 # ── 2b. `dry_run` is honoured or REFUSED on EVERY arm — never ignored ──
