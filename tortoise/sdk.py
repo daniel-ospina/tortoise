@@ -12054,8 +12054,11 @@ _NON_COUNT_GATE_KEYS = frozenset({"stats", "batch", "decisions"})
 #: refused by one gate"* serialised IDENTICALLY. ``near_miss`` is
 #: ``{"overlap": float, "refused": <closed-set code>, "priors": int}`` — two
 #: numbers and a code from ``extractor_v2._NEAR_MISS_CODES``, no text of either
-#: side. It is forwarded through the same shape-checking path as the flat keys
-#: (see `_capture_consolidation_witness`), never passed through untrusted.
+#: side. ⚠️ It is also the ONE member that is shape-checked: the flat keys above
+#: are forwarded VERBATIM by the allow-list (a key filter only — their values get
+#: no type or closed-set check), while `near_miss` is projected by
+#: `_capture_near_miss`, member by member. Do not read the allow-list as a bound
+#: on the flat values; it bounds WHICH keys ride, never their shape.
 _CONSOLIDATION_ROW_KEYS = ("surface", "decision", "reason", "overlap",
                            "prior_id", "near_miss")
 
