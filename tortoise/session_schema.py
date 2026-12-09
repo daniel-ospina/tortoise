@@ -679,6 +679,16 @@ SESSION_CLIENTS: tuple[SessionClient, ...] = (
              "session_start install-probe).",
     ),
     SessionClient(
+        path="tortoise/hermes-plugin/__init__.py",
+        transport="http",
+        lane="hook",
+        marker='f"{api_url}/v1/sessions"',
+        note="The Hermes recorder (#15545): `on_session_end` + "
+             "`on_session_finalize` file the session through its own "
+             "`urllib.request` POST, so it is a second transport rather than "
+             "a caller of `tortoise/__main__.py`. `capture_lane='hook'`.",
+    ),
+    SessionClient(
         path="tortoise/cursor-hooks/session-end.sh",
         transport="cli",
         lane="hook",
