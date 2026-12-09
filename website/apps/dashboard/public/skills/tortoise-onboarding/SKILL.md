@@ -876,8 +876,8 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 
 ## 4. Verify, then checkpoint harness-connected
 
-1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 7 harnesses
-   once connected). It must report the graph reachable — `status: "ok"` with a
+1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 8 harnesses
+   in the §2 table, once connected). It must report the graph reachable — `status: "ok"` with a
    `graph_size`. ⛔ It does **not** name the organization (the payload has no org
    key at all), so "it must report your org" is a criterion this call can never
    satisfy. The org is named by `tortoise_graph_overview(section="graphs")` on
@@ -1183,7 +1183,8 @@ connect** — turning issues off never disconnects GitHub for documents (the
   step's turn.
 - **Decide** — when the user makes a real decision, run the generic
   MCP-tool decide protocol below. It requires NO local skill file (works on
-  all 7 harnesses); the local `tortoise-decide` skill is a convenience, not
+  all 8 harnesses in the §2 table); the local `tortoise-decide` skill is a
+  convenience, not
   a prerequisite.
 - **Capture disclosure** — see the copy contract in section 8 (fired at the
   user's first capture, not during install).
