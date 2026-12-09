@@ -214,17 +214,21 @@ def _pair(content: str, date: str = "2026-12-09"):
 def test_the_six_pair_shapes_decide_and_record_why():
     """The issue's own target 4, at the coarsest grain that is functional.
 
-    Four pair shapes against ONE prior: the two the ladder relates (a numeric
-    change, a re-assertion with more detail) and the two it refuses (a negation,
-    a noun substitution) — plus the two states a receipt must never confuse,
-    a near-miss and a genuine absence. One assertion per SHAPE, not per gate:
-    what is pinned is the outcome and the code that explains it, never how the
-    ladder is built.
+    Five pair shapes against ONE prior: the two the ladder RELATES (a numeric
+    change → UPDATE; a shorter re-assertion of the same value → NOOP) and the
+    two it refuses (a negation, a noun substitution) — plus the state a receipt
+    must never confuse with a refusal, a genuine absence. One assertion per
+    SHAPE, not per gate: what is pinned is the outcome and the code that
+    explains it, never how the ladder is built.
     """
     update = _pair("Fenwicklow retention window is 90 days.")
     assert update.decision == "UPDATE", update.decision
     assert update.prior_id == "pt_prior"
     assert update.near_miss is None, "a decision that matched needs no near-miss"
+
+    fold = _pair("Fenwicklow retention window is 30 days.")
+    assert fold.decision == "NOOP", fold.decision
+    assert fold.near_miss is None, "a fold matched too"
 
     negation = _pair("Fenwicklow retention window is not 30 days.")
     substitution = _pair("Fenwicklow retention window is 30 weeks.")
@@ -247,6 +251,11 @@ def test_the_six_pair_shapes_decide_and_record_why():
     for row in (negation, substitution, far):
         assert row.near_miss["refused"] in _NEAR_MISS_CODES, row.near_miss
         assert row.near_miss["priors"] == 1, row.near_miss
+    # ⛔ Both refused pairs are the #5080 identity boundary — the mechanism
+    # #14198 owns. Naming it here is the point of the record; an implementation
+    # that stopped naming it would leave the next investigation guessing again.
+    assert negation.near_miss["refused"] == "identity", negation.near_miss
+    assert substitution.near_miss["refused"] == "identity", substitution.near_miss
 
 
 def test_an_empty_prior_set_does_not_read_as_a_refusal():
@@ -265,6 +274,14 @@ def test_an_empty_prior_set_does_not_read_as_a_refusal():
     assert refused.near_miss["refused"] == "not_later", refused.near_miss
     assert "no prior match" not in refused.evidence, (
         "the evidence string may not claim an absence when a prior was refused")
+
+    # ⛔ The 0.0 branch: an ADD that DID compare priors may not claim "no prior
+    # match" just because the best one scored zero — that is the same
+    # absence/measurement confusion this whole record exists to remove.
+    far = _pair("Zorblat ships the newsletter on Tuesdays.")
+    assert far.near_miss is not None and far.near_miss["priors"] == 1
+    assert "no prior match" not in far.evidence, far.evidence
+    assert "overlap 0.00" in far.evidence, far.evidence
 
 
 def test_the_near_miss_rides_the_receipt_without_carrying_text():
@@ -304,3 +321,17 @@ def test_the_near_miss_rides_the_receipt_without_carrying_text():
     row = foreign["consolidation"]["candidates"][0]
     assert "near_miss" not in row, row
     assert "Fenwicklow" not in json.dumps(foreign)
+
+    # ⛔ MEMBERSHIP, NOT LENGTH: a short string that is not a code from the
+    # producer's closed set is dropped too — a length cap alone would forward
+    # any 40-character prose under a name a reader treats as a refusal code.
+    not_a_code = _capture_stats_with_step_witness({
+        "stats": {}, "search": {}, "payload": None,
+        "consolidation": {"priors": {"points": 1}, "candidates": [{
+            "surface": "point", "decision": "ADD",
+            "near_miss": {"overlap": 0.5, "refused": "a fabricated reason",
+                          "priors": 1},
+        }]},
+    }, committed=0)["step_witness"]
+    assert "refused" not in not_a_code["consolidation"]["candidates"][0][
+        "near_miss"], not_a_code

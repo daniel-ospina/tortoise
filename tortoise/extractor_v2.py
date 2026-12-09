@@ -10176,33 +10176,44 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
 _NEAR_MISS_CODES = frozenset({
     "no_entity",        # `_entity_gate` — the prior does not mention the entity
     "no_attribute",     # `_attribute_gate` — search_keys do not intersect
-    "identity",         # `_boundary` — a distinguishing difference (#5080)
+    "identity",         # `_boundary` — an identity difference blocks UPDATE (#5080)
     "not_later",        # `_date_is_later_or_undated` — the candidate is older
-    "value_same",       # the value did not differ, so there is nothing to revise
+    "value_same",       # the value did not differ, so UPDATE is not available
     "band",             # below REVISES_MIN_OVERLAP with no fact-value contradiction
+    "value_difference",  # `_boundary`'s non-identity difference blocks the fold
     "attachments",      # `_attachments_preserved` — a fold would drop entities
-    "below_noop_band",  # below NOOP_MIN_OVERLAP, so it is neither a fold nor a revision
+    "below_noop_band",  # neither fold arm admits it; below NOOP_MIN_OVERLAP
     "declined",         # every rung passed and it still was not chosen (defensive)
 })
 
 
 def _near_miss_code(*, point: dict, prior: dict, content: str,
                     mentions: list[str], overlap: float, entity_ok: bool,
-                    attribute_ok: bool, identity: Any, later: bool,
-                    value_differs: bool, current_date: str | None) -> str:
+                    attribute_ok: bool, tier_a: bool, gate: bool,
+                    identity: Any, difference: Any, later: bool,
+                    value_differs: bool, sig_equal: bool,
+                    current_date: str | None) -> str:
     """Which rung of the ladder refused this prior — a code from
     ``_NEAR_MISS_CODES``, never a decision.
 
-    The order MIRRORS `classify_consolidation`'s own priority, so the code names
-    the FIRST gate that would have stopped the pair: the entity/attribute gates,
+    The order MIRRORS `classify_consolidation`'s own control flow, so the code
+    names the FIRST thing that stopped the pair, not the first thing a reader
+    might think of. The UPDATE rung is guarded by the entity/attribute gates,
     then the #5080 identity boundary, then the later-date guard, then the value
-    test, then the two overlap bands, then the #5006 attachment guard. Every
-    value it reads was already computed by the caller; the ONE thing it may
-    compute is `_fact_value_contradiction`, and only for the single
+    test, then the revision band; the NOOP rung — reached only because UPDATE
+    did not fire — is guarded, IN THIS ORDER, by `_boundary`'s non-identity
+    `difference`, then by the #5006 attachment guard, and only then by the two
+    fold arms. ⚠️ The attachment check comes BEFORE the value/band arms in
+    ``classify_consolidation``; stating it in the other order is what made an
+    earlier version of this helper call a #5006 refusal `value_same`.
+
+    Every value it reads was already computed by the caller; the ONE thing it
+    may compute is `_fact_value_contradiction`, and only for the single
     best-overlapping prior of a candidate — the ladder itself has already paid
     for that call on every row it reaches the UPDATE rung with, so this adds at
     most one bounded call per candidate.
     """
+    # ── the UPDATE rung's guards, in the ladder's own order ──
     if not entity_ok:
         return "no_entity"
     if not attribute_ok:
@@ -10216,9 +10227,13 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     if overlap < REVISES_MIN_OVERLAP and not _fact_value_contradiction(
             content, mentions, prior, when=current_date):
         return "band"
+    # ── UPDATE did not fire; the NOOP rung is what refused it now ──
+    if difference is not None:
+        return "value_difference"
     if not _attachments_preserved(prior, point):
         return "attachments"
-    if overlap < NOOP_MIN_OVERLAP:
+    if not (sig_equal and (tier_a or bool(mentions)) and gate) \
+            and overlap < NOOP_MIN_OVERLAP:
         return "below_noop_band"
     return "declined"
 
@@ -10382,7 +10397,9 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             near_code = _near_miss_code(
                 point=point, prior=p, content=content, mentions=mentions,
                 overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
-                identity=identity, later=later, value_differs=value_differs,
+                tier_a=tier_a, gate=gate, identity=identity,
+                difference=difference, later=later,
+                value_differs=value_differs, sig_equal=sig_equal,
                 current_date=current_date)
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
@@ -10450,10 +10467,15 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     return DecisionRecord(
         "ADD",
         # #15628: "no prior match" was a FALSE claim whenever a prior matched
-        # strongly and a gate declined it. The string now says which of the two
-        # happened, so a reader of `link_before_create` / the result-level
-        # records cannot read a near-miss as an absence.
-        evidence=("no prior match" if not near_ov
+        # strongly and a gate declined it. It is now reserved for the ONE case
+        # it is true of — no prior was compared at all — and every other ADD
+        # names the closest prior it did compare. ⚠️ This string is the RECORD's
+        # own evidence: it rides `noops`/`merges`/`deletions` and any direct
+        # caller of this classifier. It does NOT reach a capture's
+        # `link_before_create` (that is built from `failure_policy`, which takes
+        # no evidence) — the diagnostic a capture actually carries is
+        # `near_miss`, on the consolidation row.
+        evidence=("no prior match" if near_ov is None
                   else f"closest prior refused ({near_code or 'declined'}) "
                        f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
         near_miss=(({"overlap": round(near_ov, 3),

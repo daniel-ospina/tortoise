@@ -12058,11 +12058,7 @@ def _capture_consolidation_witness(block) -> dict:
             "candidates": candidates}
 
 
-#: Longest ``refused`` code ``_capture_near_miss`` will forward. The extractor's
-#: set is a handful of short tokens (``extractor_v2._NEAR_MISS_CODES``); the bound
-#: is what keeps a FOREIGN ``near_miss`` — a stub extractor, a replayed block, an
-#: older producer — from turning this allow-listed member into a text channel on a
-#: receipt that is serialized on the hosted lane.
+#: Longest ``refused`` code ``_capture_near_miss`` will forward.
 _NEAR_MISS_CODE_CAP = 40
 
 
@@ -12078,10 +12074,15 @@ def _capture_near_miss(value) -> dict:
 
     Types are checked HERE, per member, rather than trusting the allow-list: the
     ``_CONSOLIDATION_ROW_KEYS`` list bounds WHICH keys ride, and this bounds what
-    each may hold — a number, a number, and a short code. Nothing else survives,
-    and a value that is not a dict (or whose members are all unusable) becomes
-    ``{}``, which the caller drops entirely: a foreign shape must not appear as a
-    near-miss that was never measured.
+    each may hold — a number, a number, and a code that must be a MEMBER of the
+    producer's closed set (`extractor_v2._NEAR_MISS_CODES`), not merely a short
+    string. Membership is the bound that matters: a length cap alone would let a
+    stub extractor forward any 40-character prose of its choosing under a name a
+    reader treats as a refusal code. An UNIMPORTABLE producer therefore drops the
+    member instead of falling back to the cap — fail-closed on a diagnostic is
+    always the safe direction. A value that is not a dict (or whose members are
+    all unusable) becomes ``{}``, which the caller drops entirely, so a foreign
+    shape never appears as a near-miss that was never measured.
     """
     if not isinstance(value, dict):
         return {}
@@ -12093,8 +12094,13 @@ def _capture_near_miss(value) -> dict:
     if isinstance(priors, int) and not isinstance(priors, bool) and priors >= 0:
         out["priors"] = priors
     refused = value.get("refused")
-    if isinstance(refused, str) and 0 < len(refused) <= _NEAR_MISS_CODE_CAP:
-        out["refused"] = refused
+    if isinstance(refused, str) and refused:
+        try:
+            from tortoise.extractor_v2 import _NEAR_MISS_CODES  # lazy: see below
+        except Exception:
+            _NEAR_MISS_CODES = frozenset()
+        if refused in _NEAR_MISS_CODES and len(refused) <= _NEAR_MISS_CODE_CAP:
+            out["refused"] = refused
     return out
 
 
