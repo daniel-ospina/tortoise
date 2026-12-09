@@ -464,6 +464,190 @@ NON_REFUTING_COLLOCATIONS: dict[str, frozenset[str]] = {
     "not": frozenset({"only"}),
 }
 
+# ── attribution: what a claim is ABOUT (#15646) ───────────────────────────
+#: ⛔ **A REPORT IS NOT A CLAIM.** *"Alice said the office is in Lisbon"* is a
+#: statement about what Alice said; the office being in Porto does not make it false,
+#: and the two cannot disagree — one of them is about Alice's utterance. So the
+#: question a pair of statements raises is not *"do these words conflict?"* but
+#: **"what is each one ABOUT?"**, and the typing below answers that question
+#: (subject of the claim = a SOURCE, predicate = REPORTED CONTENT) instead of matching
+#: a phrase. A word list is what the issue forbids: *"the guard is not 'ignore anything
+#: with said or says'"* — `alice` is the claim's SUBJECT, it is carried as the source's
+#: IDENTITY, and the verdict is then decided between two typed claims.
+#: :func:`attribution_decision` is the verdict rule; the two declared sets below are
+#: the two VOCABULARIES that typing needs (which verbs report, which nouns name a
+#: record), and neither of them decides anything on its own.
+
+#: The REPORTING PREDICATES: verbs (and the one prepositional frame) whose SUBJECT is
+#: a source and whose complement is REPORTED CONTENT. Membership is about argument
+#: structure — the verb takes a source as its subject and a proposition as its
+#: complement — not about a word being suspicious.
+#: ⛔ The bare forms that are also ordinary NOUNS (``report``, ``record``, ``claim``,
+#: ``note``, ``statement``) are deliberately ABSENT: *"the report says …"* is framed by
+#: ``says``, and admitting ``report`` would make the noun itself the predicate and
+#: leave the source phrase as the article before it. Inflections that are unambiguous
+#: verbs (``reports``, ``reported``, ``claims``, ``claimed``, ``notes``, ``noted``) are
+#: in, with the plural-noun homonym accepted as the price of a closed set.
+REPORT_PREDICATES: frozenset[str] = frozenset({
+    "said", "say", "says", "saying", "told", "tells", "stated", "states",
+    "reported", "claimed", "wrote", "writes", "mentioned", "confirmed",
+    # ⛔ THE OTHER FORMS OF `confirm` (#15652 review 14): `confirmed` was in and
+    # `confirm`/`confirms` were NOT, so the auxiliary arm's own comment — *"the manager can
+    # confirm …"* is a report of a named source — was false. The predicate set is read on
+    # the token after the source, so a statement that fell through here was typed as NO
+    # report at all and reached the rung, which an armed decider can answer
+    # ``contradiction`` and write: the write direction, in the arm whose comment says it is
+    # closed. (`confirming` is the same tense family and unambiguous.)
+    "confirm", "confirms", "confirming",
+    "indicated", "indicates", "recorded", "declared", "declares", "asserted",
+    "asserts", "testified", "testifies", "estimated", "argued",
+    "argues", "warned", "warns", "specified", "specifies", "believed", "believes",
+})
+#: ⛔ THE PLURAL NOUN HOMONYMS ARE OUT TOO, and this one reddened a shipped test
+#: (measured): ``reports`` / ``notes`` / ``claims`` / ``records`` / ``estimates`` are
+#: attributive nouns far more often than third-person verbs — *"the epic has a reports
+#: module"* was typed as a REPORT of *"the epic"*, and the pair then recorded nothing where
+#: a decision was due. The -s forms that remain (``says``, ``states``, ``declares``,
+#: ``indicates``, ``warns``) are verbs in practice; the cost of the removal is a MISS
+#: (a report spelled ``X notes that …`` is not typed, and the rung still decides).
+#: ⛔ ``added`` / ``adds`` were in the first cut and are OUT (review, measured): they are
+#: ordinary verbs — *"the committee added a condition"* added a condition, it reported
+#: nothing — and admitting them typed a plain assertion as a report of the committee.
+
+#: ⛔ THE FRAME MUST NOT SIT IN A TRAILING CLAUSE, and the declared signal is the CLAUSE
+#: SEPARATOR: a comma/semicolon/colon/dash immediately before the reporting predicate means
+#: the predicate opens (or resumes) a different clause than the statement's main one, so it
+#: attributes ANOTHER statement's content rather than framing this one. Measured (review,
+#: this reddened a shipped test): *"The target is now 8 hours, as the earlier note said
+#: before the update"* was typed as a REPORT of *"the earlier note"* and the state change it
+#: carries was then refused.
+#: ⛔ An earlier cut used "a copula or auxiliary earlier in the sentence ⇒ subordinate", and
+#: that was WRONG in the unsafe direction (review, measured): it suppressed EVERY passive,
+#: perfect, future and modal frame — *"Alice has said …"*, *"it was reported that …"*,
+#: *"the office is said to be …"*, *"the manager can confirm …"* — so the rung could write
+#: the NAND the issue exists to stop. A report must be TYPED where it is one.
+_CLAUSE_SEPARATORS: frozenset[str] = frozenset({",", ";", ":", "\u2014", "\u2013", "(", ")"})
+
+#: The single-token members of :data:`CHANGE_MARKERS` (a multi-word marker is matched as a
+#: phrase by the state leg, and cannot end a source phrase as one token anyway). A CHANGE
+#: MARKER is not part of a source's IDENTITY: *"the lease now says …"* names `the lease`,
+#: and reading the marker into the source made one lease's own update look like a
+#: disagreement between two documents (review, measured: `'lease'` vs `'lease now'`).
+_CHANGE_MARKER_WORDS: frozenset[str] = frozenset({
+    "now", "currently", "moved", "moves", "relocated", "changed", "changes",
+    "switched", "switch", "actually", "updated", "replaced", "revised",
+    "corrected", "cancelled", "canceled", "still",
+})
+
+#: The frames in which the source FOLLOWS the frame instead of preceding a verb
+#: (``according to the 2024 lease, …``). Matched as consecutive tokens; the source
+#: phrase is the run after the frame's own end (``to``).
+REPORT_SOURCE_FRAMES: tuple[tuple[str, ...], ...] = (("according", "to"),)
+
+#: The words that END a source phrase in EITHER direction — conjunctions, pronouns,
+#: auxiliaries/copulas, negation, and the change markers above. A source is a NOUN PHRASE,
+#: so the scan runs until one of these and the phrase it collects is the identity carried on
+#: the typed claim (``the 2024 lease`` / ``alice from acme``).
+#: ⛔ PREPOSITIONS AND DETERMINERS ARE **NOT** STOPS (review, measured): stopping at ``from``
+#: dropped the SPEAKER of *"Alice from Acme said …"*, so the identity became ``acme`` for
+#: Alice and for Bob alike — one source where there were two, and a fabricated self-
+#: contradiction between two voices. They are part of the phrase; only the words above end
+#: it.
+_SOURCE_STOP: frozenset[str] = frozenset({
+    "and", "or", "but", "that", "which", "who", "whom", "whose", "if", "when",
+    "while", "because", "so", "as", "than", "it", "he", "she", "they", "we", "you",
+    "i", "this", "these", "those", "there", "here", "not", "no", "also", "then",
+    "is", "are", "was", "were", "am", "be", "been", "being", "has", "have", "had",
+    "do", "does", "did", "will", "would", "shall", "can", "could", "may", "might",
+    "must", "should",
+}) | _CHANGE_MARKER_WORDS
+
+#: ⛔ THE PREPOSITIONS THAT LIVE INSIDE A NOUN PHRASE, AND THE ONE ARM THEY MAY NOT STOP
+#: (#15652 review 18, measured). This is the ``from`` lesson (:data:`_SOURCE_STOP`'s own
+#: comment) applied to the rest of the list: these words were stops too, so a BACKWARD scan
+#: cut the source at the preposition and kept only its OBJECT — *"Alice's report about the
+#: lease"* reduced to ``the lease``, a RECORD, with the owner — the thing that made it a
+#: VOICE — discarded. Alice's and Bob's accounts then normalised to the SAME identity and the
+#: same-source arm wrote a NAND between two witnesses, through the production path with NO
+#: rung armed. Measured shapes that wrote: ``about`` , ``after`` , ``before`` , ``via`` ,
+#: ``per`` , ``with`` , ``into`` , ``over`` , ``under``. They stay in the FORWARD set below,
+#: where a determiner already ends the phrase.
+_SOURCE_INTERNAL_PREPOSITIONS: frozenset[str] = frozenset({
+    "with", "after", "before", "via", "about", "per", "into", "over", "under",
+})
+
+#: …plus, for a FORWARD scan only, the determiners a content noun phrase begins with
+#: (``according to **the** 2024 lease, the office …``): the source ends where the reported
+#: content's own article begins.
+_DETERMINERS: frozenset[str] = frozenset({
+    "the", "a", "an", "its", "their", "our", "his", "her", "this", "those", "these",
+})
+#: ⛔ A POSSESSIVE PRONOUN IS ITSELF AN ATTRIBUTION, NOT AN ARTICLE TO SKIP (#15652 review
+#: 19, measured): the forward frame skipped it, so *"According to his lawyer, the rent is
+#: 1000."* / *"… her lawyer … 1200."* both typed the source `lawyer` — ONE identity for two
+#: different people — and the same-source arm wrote a NAND between two witnesses. Keeping the
+#: possessor in the phrase separates them (`his lawyer` / `her lawyer`), which is the identity
+#: the sentence actually states.
+_POSSESSIVE_DETERMINERS: frozenset[str] = frozenset({
+    "its", "their", "our", "his", "her", "my", "your",
+})
+_SOURCE_FORWARD_STOP: frozenset[str] = (
+    _SOURCE_STOP | _SOURCE_INTERNAL_PREPOSITIONS
+    | (_DETERMINERS - _POSSESSIVE_DETERMINERS))
+
+#: The source nouns that name an authoritative RECORD — a document that speaks for the
+#: fact it records — as opposed to a VOICE (a person, an utterance). ⛔ This is the one
+#: distinction the owner ruling needs (two records disagreeing about one fact is a
+#: CONFLICT, never a replacement; two voices disagreeing is the sources' disagreement and
+#: nothing is recorded), and it is a TYPE, not a suspicion: membership says what KIND of
+#: thing the source is, and the graph's own declared kind (``legal:contract`` and friends,
+#: :data:`RECORD_KIND_BASES`) is read FIRST — this list is the fallback for a batch that
+#: declares no kind for its source.
+RECORD_NOUNS: frozenset[str] = frozenset({
+    "lease", "contract", "agreement", "policy", "report", "filing", "invoice",
+    "receipt", "deed", "minutes", "memo", "memorandum", "spec",
+    "specification", "record", "certificate", "survey", "audit", "ledger",
+    "statement", "schedule", "regulation", "rule",
+    "handbook", "manifest", "registry", "dataset", "spreadsheet",
+    "proposal", "statute", "dossier",
+    "transcript", "tariff", "catalogue", "catalog",
+})
+#: ⛔ MEMBERS THAT ARE ALSO ORDINARY NAMES OR WORDS ARE OUT, and the reason is measured
+#: (review): ``bill`` / ``log`` / ``act`` / ``order`` / ``notice`` / ``quote`` /
+#: ``return`` made *"Bill said the office is in Lisbon"* an AUTHORITATIVE RECORD, which is
+#: enough for the two-records arm to write a NAND on a person's utterance. The exclusion
+#: is the safe direction — an unrecognised record is typed as a VOICE, and a voice pair
+#: records nothing — so the list stays short rather than clever.
+
+#: The KIND names (last ``:`` segment of a declared kind) that make a source a record.
+RECORD_KIND_BASES: frozenset[str] = frozenset({
+    "document", "contract", "agreement", "policy", "record", "report", "filing",
+    "invoice", "receipt", "lease", "spec", "specification", "regulation",
+    "statute", "transcript",
+})
+
+#: HEDGES — a statement that does not ASSERT, so it cannot be contradicted. The
+#: adjacent class on the issue: *"we think vendor A is the better fit" / "vendor B is
+#: the better fit"* is not a contradiction because one side asserts nothing.
+#: ⛔ ``may`` is deliberately ABSENT: it is also the month, and a tokeniser cannot tell
+#: *"the vendor may be cheaper"* from *"the May release"* without a POS tagger. The
+#: cost of that gap is a MISS (the pair keeps whatever the rung says), never a write.
+HEDGE_CUES: frozenset[str] = frozenset({
+    "think", "thinks", "believe", "believes", "probably", "probable",
+    "possibly", "possible", "perhaps", "maybe", "might", "could", "likely",
+    "unlikely", "roughly", "approximately",
+    "tentatively", "arguably", "presumably", "supposedly", "allegedly",
+})
+#: ⛔ ``thought`` / ``guess`` / ``suspect`` were in the first cut and are OUT (review,
+#: measured): each is also a NOUN, so *"a thought experiment shows the limit is 5"* and
+#: *"the number of candidates thought to be qualified"* were read as hedges and silenced a
+#: real 5-vs-9 contradiction. The cost of the removal is the reverse miss (a hedge spelled
+#: only that way is not caught), which writes nothing either way.
+#: ⚠️ Named residuals of this being a LEXICAL test: the cue is matched anywhere in the
+#: statement, so *"the report says the vendor could not deliver"* is read as hedged and
+#: loses its denial; and a hedge sentence against a report is `neutral` even where the
+#: report pair would otherwise be a demonstrated self-contradiction.
+
 #: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
 #: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
 #: among them by a declared rule, never by a score: what the argument ATTACKS is
@@ -2052,6 +2236,7 @@ def triage_pairs(
     """
     stats: dict = {"pairs": 0, "scope": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
+                   "attribution": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
                    "pairs_truncated": 0, "cost_usd": 0.0}
     verdicts: list[dict] = []
@@ -2365,10 +2550,43 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ⛔ SO THE REFUSAL STAYS DECISIVE — it is the fail-closed side of an asymmetric pair: a
     refusal costs a missed conflict (recall, in the direction this module says it may lose),
     while a release can fabricate a constraint between two claims that agree. What the fix
-    delivers instead is that the RECORD tells the truth: the evidence names the numeral, so a
-    NAND-audit reader is not told the pair agreed. Reconciling the two values needs a VALUE
-    comparison this module does not have (word numerals, digit grouping, attribute
-    alignment); it is filed as its own issue rather than approximated here.
+    delivers instead is that the RECORD tells the truth WHERE IT CAN: the evidence names the
+    numeral when the earlier statement's tokens do not already carry it AND the pair shares
+    answer vocabulary to scope the cue to — so a NAND-audit reader is not told the pair agreed.
+
+    ⛔ AND THAT IS NOT UNCONDITIONAL — the sentence this docstring used to state without a
+    qualifier was over-broad, and the evidence falls back to *"about this pair, so nothing was
+    replaced"* (review of 01f6557924, P2, MEASURED). TWO of the reasons are (i) and (ii)
+    below; a third is that no numeral SURVIVES this read — the sharp edge stated at the END of
+    this docstring is one instance (a ONE-DIGIT value is not a token at all), and
+    :func:`_states_a_value` is the other (*"…unchanged at 24 hours in 2000 markets."*): there the
+    token DOES arrive and is rejected as a year, which that function already accepts as a recall
+    loss above.
+
+    (i) the competing numeral ``a`` states ELSEWHERE in the earlier statement. ``earlier`` is
+    the WHOLE earlier statement's content tokens (``a_tokens``, what :func:`_triage_one`
+    passes), not the earlier VALUE for the same attribute, so a numeral any clause of ``a``
+    carries is not named — the agreement reading this function exists to avoid, over two
+    statements that disagree:
+
+        a="Support is 24 hours; we serve 48 markets."  b="Support is unchanged at 48 hours."
+        a="Support is 24 hours, priced at 48 EUR."     b="Support is unchanged at 48 hours."
+            -> "about this pair, so nothing was replaced" (the 24-vs-48 hours conflict)
+
+    That one is #15672's ATTRIBUTE-ALIGNMENT item ("the reference set is the whole earlier
+    STATEMENT"), not repaired here because doing so is the value comparison named below, not
+    a token test.
+
+    (ii) the numeral sits in a clause of ``b`` that the CUE did not match in — ``claims`` is
+    :func:`_continuity_cues_in`'s per-clause map, so ``a="Support is 24 hours."`` /
+    ``b="Support is unchanged. The limit is 48 hours."`` also falls back even though no
+    clause of ``a`` carries ``48``. That one is the deliberate PER-CLAUSE read the paragraph
+    above defends (a value anywhere else in the statement is a different clause's business),
+    not a residual: the refusal is decisive there for the same reason it is everywhere.
+
+    Reconciling the two values needs a VALUE comparison this module does not have (word
+    numerals, digit grouping, attribute alignment); it is filed as its own issue rather than
+    approximated here.
 
     ⚠️ AND THE READ HAS A SHARP EDGE THAT IS STATED RATHER THAN HIDDEN: :data:`_TOKEN_RE`
     wants TWO characters, so a ONE-DIGIT value is not a token at all (`_tokenise("3") == []`,
@@ -2858,6 +3076,917 @@ def stated_opposition(text_a: object, text_b: object, *,
     return fired, cues
 
 
+# ── attribution: the TYPE a claim carries, and the verdict rule (#15646) ───
+
+
+@dataclass(frozen=True)
+class ClaimType:
+    """What ONE statement is ABOUT — the typing the verdict rule reads (#15646).
+
+    ``source`` is the identity the claim is about when the statement REPORTS a source's
+    content (``alice``, ``the 2024 lease``), and ``None`` when the statement asserts
+    directly. A report's ``core`` is therefore the reported content, not the statement,
+    which is what makes it comparable only with another claim about THAT source.
+
+    ``raw_core`` / ``raw_prev`` are the SAME content tokens in their original spelling,
+    plus the raw token IN FRONT of each one. They exist for one question only: is a
+    substituted token a typed VALUE (:func:`_value_kind` — a quantity, a proper noun, a
+    resolved identity), and is it a LOCATIVE complement (:func:`_slot_swap`)? Both need
+    the spelling and the preposition, and ``core`` drops both by construction.
+    """
+
+    hedged: bool
+    source: str | None
+    source_class: str
+    core: tuple[str, ...]
+    raw_core: tuple[str, ...] = ()
+    raw_prev: tuple[str, ...] = ()
+    #: An ANONYMOUS report — one that reports reported content without identifying a source,
+    #: so it cannot be contradicted by the world, and with no identity it cannot be compared
+    #: with another report either. FOUR causes set it: a PASSIVE with no stated source
+    #: (*"the office is said to be in Lisbon"*), a source phrase LONGER than
+    #: :data:`_SOURCE_MAX_TOKENS`, which is not typed at all rather than compared from a
+    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, whose own
+    #: account the leg cannot name (#15652 review 19) — and a candidate identity that SPANS
+    #: a reporting predicate on the FORWARD frame (#15652 review 19/21).
+    anonymous: bool = False
+    #: Which arm produced :attr:`anonymous` — :data:`_CAUSE_PASSIVE`, :data:`_CAUSE_TOO_LONG`,
+    #: :data:`_CAUSE_UNSTATED` or :data:`_CAUSE_SPANS_VERB` — so the verdict's evidence can
+    #: name it (#15652 review 16). Empty on a typed source.
+    anonymous_cause: str = ""
+
+    def as_record(self) -> dict:
+        return {"hedged": self.hedged, "source": self.source,
+                "source_class": self.source_class, "anonymous": self.anonymous,
+                "anonymous_cause": self.anonymous_cause,
+                "core": list(self.core)}
+
+
+#: The word pattern attribution reads, CASE-PRESERVING. It is :data:`_TOKEN_RE` one
+#: letter-class wider, so a word index means the same position in both views — which is what
+#: lets :func:`_value_kind` ask about the spelling of the very token ``core`` holds the fold
+#: of. ⚠️ The two do NOT tokenise identically on a non-ASCII ligature (``notiﬁcation`` is one
+#: token to :data:`_TOKEN_RE` after casefolding and two here); no index crosses between
+#: them — :func:`claim_type` derives BOTH views from this one match list.
+_RAW_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+
+#: ⛔ THE TYPOGRAPHIC APOSTROPHE IS FOLDED AT THE BOUNDARY, NOT ENUMERATED (#15652 review 11,
+#: measured): :data:`_RAW_WORD_RE` admits only the ASCII mark, so ``Alice’s report`` (U+2019,
+#: what every word processor, CMS and chat model emits) tokenised as ``alice`` plus a dropped
+#: ``s`` — the possessor VANISHED, two WITNESSES were typed as two RECORDS, and the leg minted
+#: the exact NAND it exists to stop. The fold is one character-for-character mapping, so the
+#: ``breaks`` indices :func:`_raw_words` derives stay aligned by construction. The same fold
+#: already governs state questions (``tortoise.state_intent``'s ``_TYPOGRAPHIC_FOLD``) and
+#: negation (``tortoise.constraint_incompatibility``): typography is one boundary's problem,
+#: and this is that boundary for attribution. ⛔ ALL SIX SPELLINGS `state_intent` folds (#15652
+#: review 12, measured): U+201A/U+201B/U+FF07 kept writing the same NAND while this table held
+#: only three of them. The DASH members of that table are deliberately NOT taken — a dash is a
+#: clause separator here (:data:`_CLAUSE_SEPARATORS`), not an apostrophe.
+_APOSTROPHE_FOLD = str.maketrans({c: "'" for c in "\u2018\u2019\u201a\u201b\u02bc\uff07"})
+
+
+def _raw_words(text: object) -> tuple[list[str], list[bool]]:
+    """``(words, clause_break_before_each)`` — the one tokenisation attribution reads.
+
+    ``clause_break_before_each[i]`` is true when a clause separator
+    (:data:`_CLAUSE_SEPARATORS`) sits in the gap before word ``i``, which is the signal
+    :func:`_attribution_frame` uses to refuse a predicate that belongs to a trailing
+    clause.
+    """
+    text = str(text or "").translate(_APOSTROPHE_FOLD)
+    matches = list(_RAW_WORD_RE.finditer(text))
+    words = [match.group(0) for match in matches]
+    breaks: list[bool] = []
+    previous_end = 0
+    for match in matches:
+        gap = text[previous_end:match.start()]
+        breaks.append(any(char in gap for char in _CLAUSE_SEPARATORS))
+        previous_end = match.end()
+    return words, breaks
+
+
+def _source_before(words: Sequence[str], end: int,
+                   breaks: Sequence[bool] = ()) -> str | None:
+    """The source PHRASE ending just before ``end`` — bounded, never the whole clause.
+
+    ⛔ The bound is a bounded WINDOW (:data:`_SOURCE_MAX_TOKENS`), not a length cap, so the
+    work per statement cannot depend on the statement's length. Prepositions and determiners
+    are part of the phrase (see :data:`_SOURCE_STOP`), which is what keeps *"Alice from
+    Acme"* distinct from *"Bob from Acme"*; CHANGE MARKERS are skipped and EXCLUDED, because
+    *"the 2026 lease now says"* names `the 2026 lease` (review, measured: the marker was
+    absorbed into the identity, so one lease's own update read as a second document).
+    """
+    start = end
+    while start > 0 and (end - start) < _SOURCE_MAX_TOKENS:
+        token = words[start - 1]
+        if token in _SOURCE_STOP and token not in _CHANGE_MARKER_WORDS:
+            break
+        start -= 1
+    # ⛔ A TRUNCATED IDENTITY IS NOT AN IDENTITY (#15652 review 11, measured): the window is
+    # bounded, so a source LONGER than it keeps only its TAIL — and the tail is the part two
+    # owners share, the head (the owner) being exactly what was cut. *"Alice's extremely
+    # detailed quarterly internal finance report"* and Bob's both normalised to *"extremely
+    # detailed quarterly internal finance report"*, so two people's accounts were typed as the
+    # SAME source contradicting itself: a NAND whose own evidence sentence said "the SAME
+    # source".
+    #
+    # ⛔ "WINDOW FILLED" IS NOT "PHRASE CUT" (#15652 review 12, measured): a source exactly the
+    # window's width that merely FOLLOWS a clause boundary is complete, and refusing it lost a
+    # correct contradiction between two different records (*"Yesterday, the detailed quarterly
+    # internal finance report says …"*). The signal is already computed — :func:`_raw_words`
+    # marks a clause separator in the gap before a word — so the phrase is cut only when no
+    # boundary precedes the window's own start.
+    #
+    # ⛔ AND THE BOUNDARY MUST BEGIN A NOUN PHRASE (#15652 review 13, measured): a separator can
+    # also sit INSIDE a multi-part document name — *"The north tower, annual detailed quarterly
+    # internal finance report"* — and then the window's start is the MIDDLE of the name, not the
+    # start of a phrase. Trusting the boundary there re-created review 11's false NAND: north
+    # and south tower truncated to the same tail and the leg wrote a NAND asserting the SAME
+    # source contradicted itself. A determiner at the window's start is what tells the two
+    # apart, because a determiner opens a phrase and a name's continuation rarely does.
+    boundary = breaks[start] if start < len(breaks) else False
+    begins_phrase = boundary and words[start] in _DETERMINERS
+    if start > 0 and not begins_phrase \
+            and (words[start - 1] not in _SOURCE_STOP
+                 or words[start - 1] in _CHANGE_MARKER_WORDS):
+        return None
+    return " ".join(word for word in words[start:end]
+                    if word not in _CHANGE_MARKER_WORDS)
+
+
+#: The auxiliaries that may sit BETWEEN a source and its reporting predicate. The modal /
+#: HAVE / DO forms keep the source (*"Alice has said"*, *"the manager can confirm"*); the
+#: BE forms before a non-progressive predicate are the PASSIVE, whose statement names no
+#: source at all (see :attr:`ClaimType.anonymous`).
+_AUXILIARIES: frozenset[str] = frozenset({
+    "has", "have", "had", "do", "does", "did", "will", "would", "shall",
+    "can", "could", "may", "might", "must", "should",
+}) | frozenset({"is", "are", "was", "were", "am", "been", "being"})
+_BE_FORMS: frozenset[str] = frozenset({"is", "are", "was", "were", "am", "been", "being"})
+
+#: How many tokens a source phrase may span, backwards or forwards. Bounded on purpose: the
+#: source scan runs inside the capture path, and an unbounded forward run made ``claim_type``
+#: super-cubic on a long statement via :func:`_source_class` (review, measured: 13.8 s for a
+#: 3.6 KB content field). Nothing real needs a longer identity than this.
+_SOURCE_MAX_TOKENS = 6
+
+#: WHICH arm produced the ANONYMOUS report — carried so the neutral's evidence names the cause
+#: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
+#: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
+#: is deliberately not typed rather than compared from a truncation), a statement whose subject
+#: is UNSTATED (a pronoun), and a FORWARD identity that spans a reporting predicate.
+_CAUSE_PASSIVE = "passive"
+_CAUSE_TOO_LONG = "source-too-long"
+_CAUSE_UNSTATED = "source-unstated"
+_CAUSE_SPANS_VERB = "source-spans-verb"
+
+
+def _names_a_predicate(tokens: Sequence[str]) -> bool:
+    """Does this candidate identity contain a REPORTING PREDICATE?
+
+    ⛔ AN IDENTITY THAT SPANS A VERB IS NOT AN IDENTITY (#15652 review 19, measured):
+    *"According to Alice said the lease, the rent is 1000."* typed its source as ``alice
+    said`` — the reporting verb carried into the identity — and *"… Bob said the lease …"*
+    produced ``bob said``. Two witnesses whose names matched would then compare as ONE
+    source and the leg would assert a self-contradiction it invented. A source phrase is a
+    NOUN PHRASE, so a predicate inside it means the window ran past the phrase, and the
+    report is then an UNIDENTIFIED source rather than a typed one.
+    """
+    # ⛔ AND A MODIFIER THAT *IS* A PREDICATE HOMONYM IS NOT A SPANNED VERB (#15652 review
+    # 21, measured): applying this to the whole candidate refused ``the recorded deed`` and
+    # ``the stated terms`` too, turning a genuine two-record conflict into a miss AND vetoing
+    # the extraction arm's own NAND on it. A predicate is only a SPANNED VERB when a
+    # non-determiner token PRECEDES it inside the candidate — ``alice said the lease`` (the
+    # window ran past the phrase) versus ``the recorded deed`` (the participle is the
+    # modifier). ⚠️ Residual, stated: a modifier placed BEFORE the participle
+    # (``the recently recorded deed``) still abstains — a miss, never a write.
+    for index, token in enumerate(tokens):
+        if token in REPORT_PREDICATES and any(
+                earlier not in _DETERMINERS for earlier in tokens[:index]):
+            return True
+    return False
+
+
+def _attribution_frame(words: Sequence[str],
+                       breaks: Sequence[bool]) -> tuple[str, int, str] | None:
+    """``(source identity, index the reported content starts at, cause)`` — or ``None``.
+
+    ⛔ THE CAUSE IS RETURNED SO THE EVIDENCE CAN NAME THE ARM THAT FIRED (#15652 review 16,
+    measured): two different arms produce the ANONYMOUS report — a PASSIVE with no stated
+    source, and a source phrase LONGER than the window — and a single message that named both
+    left an auditor unable to tell which one answered (and a test that grepped for `PASSIVE`
+    passed on letter case alone). ``cause`` is `""` when a source WAS typed.
+
+    Two frames are read, because English has two: the verb frame (*"the 2024 lease says
+    …"*, source PRECEDING the reporting predicate) and the prepositional frame (*"according
+    to the 2024 lease, …"*, source following it). A predicate with NO source before it is
+    not a frame — *"Says a lot about us."* reports nothing — and the scan continues rather
+    than typing the sentence on a verb it could not attribute.
+    """
+    for i, word in enumerate(words):
+        for frame in REPORT_SOURCE_FRAMES:
+            width = len(frame)
+            if tuple(words[i:i + width]) != frame:
+                continue
+            start = i + width
+            while start < len(words) and words[start] in _DETERMINERS \
+                    and words[start] not in _POSSESSIVE_DETERMINERS:
+                start += 1
+            stop = start
+            while stop < len(words) and stop - start < _SOURCE_MAX_TOKENS \
+                    and words[stop] not in _SOURCE_FORWARD_STOP:
+                stop += 1
+            # ⛔ THE FORWARD SCAN IS BOUNDED TOO, AND A CUT IDENTITY IS NOT AN IDENTITY
+            # (#15652 review 14, measured): this branch truncated SILENTLY, so
+            # *"according to the detailed quarterly internal finance report for January"*
+            # typed the source as `… internal finance report for` and compared it. The
+            # backward branch's rule applies here unchanged — refuse to the ANONYMOUS frame —
+            # so the leg never compares an identity it invented. A clause separator before
+            # the token the window stopped on means the phrase was complete.
+            if stop - start >= _SOURCE_MAX_TOKENS and stop < len(words) \
+                    and words[stop] not in _SOURCE_FORWARD_STOP \
+                    and not (breaks[stop] if stop < len(breaks) else False):
+                return "", stop, _CAUSE_TOO_LONG
+            # ⛔ A SPANNED VERB IS NOT AN IDENTITY — kept on the FORWARD frame only. It is
+            # measured there (`according to Alice said the lease` typed the source
+            # `alice said`), and it is NOT applied backward: a BACKWARD candidate longer
+            # than a bare determiner pair carries the post-modification that IS the source
+            # (*"the report, recorded in March says …"*, measured: refusing it turned a
+            # record's contradiction into a neutral), while the backward crossing this arm
+            # was added for cannot be reached at all — the empty-phrase arm below consumes
+            # the statement at the FIRST predicate, so no later one ever scans across it.
+            if _names_a_predicate(words[start:stop]):
+                return "", stop, _CAUSE_SPANS_VERB
+            phrase = " ".join(words[start:stop])
+            if phrase:
+                return phrase, stop, ""
+        if word in REPORT_PREDICATES:
+            if breaks[i] if i < len(breaks) else False:
+                # A clause separator immediately before the predicate ⇒ it opens another
+                # clause ⇒ NOT this statement's frame (see `_CLAUSE_SEPARATORS`).
+                continue
+            # ⛔ AN AUXILIARY BETWEEN THE SUBJECT AND ITS PREDICATE IS NOT A SOURCE STOP
+            # (review, measured): *"Alice has said …"*, *"Alice had said …"*, *"Alice will
+            # say …"*, *"the manager can confirm …"* are every one of them reports of a
+            # named source, and refusing them let the rung write the NAND this leg exists to
+            # stop. A BE-form before a NON-progressive predicate is the PASSIVE — the
+            # statement then has no stated source at all, which is `anonymous`.
+            subject_end = i
+            anonymous = False
+            while subject_end > 0 and words[subject_end - 1] in _AUXILIARIES:
+                auxiliary = words[subject_end - 1]
+                subject_end -= 1
+                if auxiliary in _BE_FORMS and not word.endswith("ing"):
+                    anonymous = True
+                    break
+            if anonymous:
+                return "", i + 1, _CAUSE_PASSIVE
+            phrase = _source_before(words, subject_end, breaks)
+            if phrase is None:
+                # ⛔ A SOURCE LONGER THAN THE WINDOW IS THE ANONYMOUS FRAME (#15652 review 12,
+                # measured): refusing it outright left the pair to the RUNG, and an armed
+                # decider then NAND-ed the very two witnesses this leg had declined to type.
+                # The anonymous shape is the TESTED one — a report whose source cannot be
+                # identified is never contradicted by another claim — so it is reused here
+                # rather than leaving a hole behind the rung.
+                return "", i + 1, _CAUSE_TOO_LONG
+            if not phrase:
+                # ⛔ AN UNSTATED SUBJECT IS AN UNIDENTIFIED SOURCE (#15652 review 19, measured):
+                # *"He said the lease says the rent is 1000."* / *"She said … 1200."* — the
+                # pronoun is in `_SOURCE_STOP`, so the phrase came out EMPTY, the old
+                # `if phrase:` guard DROPPED the frame, the scan continued to the SECOND
+                # predicate and harvested *"said the lease"* — the earlier verb included —
+                # typed it a RECORD and wrote a NAND between two witnesses whose own evidence
+                # said "the SAME source". The empty phrase is the ANONYMOUS report (the answer
+                # the cut and over-long arms give), so the pair is never handed to a rung that
+                # an armed decider can answer with a write.
+                # ⛔ ONLY WHEN THE PREDICATE HAS A PRECEDING TOKEN: a SENTENCE-INITIAL
+                # participle is ATTRIBUTIVE, not a frame — *"Recorded minutes say …"* IS a
+                # record's statement, and consuming its `recorded` as an unattributable frame
+                # turned a RECORD-vs-RECORD contradiction into a neutral (measured). There the
+                # scan continues, which is the pre-existing arm that reads the real predicate.
+                if not i:
+                    continue
+                return "", i + 1, _CAUSE_UNSTATED
+            return phrase, i + 1, ""
+    return None
+
+
+def _named_by_owner(words: Sequence[str]) -> bool:
+    """Does this source phrase name an OWNER's account rather than a document class?
+
+    ⛔ THREE SPELLINGS THE FIRST CUT MISSED, each measured to WRITE a NAND between two
+    people's accounts on the shipped path (#15652 review 10):
+
+    * ``Alice' report`` — the clitic lost its ``s`` and kept the apostrophe;
+    * ``the tenants report`` / ``Alices report`` / ``Alices very detailed quarterly report``
+      — the apostrophe is gone entirely, which is what ASR and hurried generation produce; a
+      plural-looking word in front of a record noun is that noun's owner often enough that
+      reading it as a RECORD wrote that NAND;
+    * a mark on the LAST word of its own run governs nothing — ``‘The 2024 minutes’ say …``
+      is a QUOTED plural record noun, not a possessive — unless the mark is the ``'s`` itself.
+
+    ⚠️ One-way, like the marker it extends: every arm only LOWERS ``record`` to ``voice``,
+    i.e. towards a MISS, which is the side this leg prefers over a false NAND. A plural word
+    INSIDE a phrase is a modifier, not an owner (*"the north tower facilities management
+    report"* is ONE record), so the apostrophe-less arm reads the run's FIRST word, the word
+    after a leading determiner, or the word immediately before a record noun — never any
+    plural word anywhere.
+
+    ⚠️ RESIDUAL, stated rather than discovered later: an apostrophe-less owner whose name does
+    NOT end in ``s`` and that a modifier separates from the record noun (*"Alice report says
+    …"*) is still read as a record. The apostrophe-less arm keys on the plural ``s`` because
+    that is the ASR shape (``Alices``, ``tenants``); dropping it would read a compound noun
+    (*"the audit report"*) as an owner — a miss on every capture — so the residual is named
+    here instead (#15652 review 14).
+    """
+    if not words:
+        return False
+    # ⛔ THE ARTICLE IS PART OF THE PHRASE, THE OWNER IS NOT ITS LAST WORD (#15652 review 14,
+    # measured): reading only the token IMMEDIATELY before a record noun missed the owner that
+    # a modifier separates from it, and that shape WRITES — *"The tenants 2024 report"* /
+    # *"The landlords 2024 report"* were two authoritative records and minted the NAND. With
+    # the determiner's position allowed as well, the same pair is two witnesses.
+    # ⚠️ The pair the guard below is OBSERVABLE on is the plural RECORD NOUN: *"The minutes
+    # 2024 report"* / *"… 2025 …"* is `contradiction` with this predicate and `neutral` without
+    # it (#15652 review 16 corrected an earlier note that quoted `the minutes for the board`,
+    # which is a voice for the HEAD reason in `_source_class`, not for this arm).
+    lead = 1 if words[0] in _DETERMINERS else 0
+    for index, word in enumerate(words):
+        if word.endswith(("'s", "s'", "'")):
+            if index + 1 < len(words) or word.endswith("'s"):
+                return True
+            continue
+        bare = word.rstrip("'")
+        if not (bare.endswith("s") and bare.isalpha()) or index + 1 >= len(words):
+            continue
+        following = words[index + 1].rstrip("'")
+        # ⛔ AND A PLURAL WORD THAT *IS* A RECORD NOUN IS THE DOCUMENT, NOT ITS OWNER (#15652
+        # review 15, measured): `the minutes for the board` / `… the committee` were demoted to
+        # two voices and a genuine two-records contradiction was LOST — the arm's own rationale
+        # is `Alice`'s spelling, not `minutes`'. The determiner's position is allowed only for a
+        # word that is not itself a record noun.
+        if following in RECORD_NOUNS or (index in (0, lead) and bare not in RECORD_NOUNS):
+            return True
+    return False
+
+
+def _source_class(source: str | None,
+                  kinds_by_name: Mapping[str, str] | None = None) -> str:
+    """``record`` (authoritative) / ``voice`` / ``none`` — what KIND of source it is.
+
+    ⛔ The graph's OWN declared kind is read first (:data:`RECORD_KIND_BASES`), because a
+    pack that types ``2024 lease`` as a ``legal:contract`` has stated the answer and a noun
+    list can only guess it. :data:`RECORD_NOUNS` is the fallback for the batch that declares
+    no kind — which is the shape every capture batch has today.
+    """
+    if not source:
+        return "none"
+    words = source.split()[:_SOURCE_MAX_TOKENS]
+    # ⛔ A POSSESSIVE NAMES ITS OWNER, not a document class (review, measured): *"Alice's
+    # statement says …"* / *"Bob's statement says …"* are two WITNESSES, and typing them as
+    # "two authoritative records" minted a NAND on exactly the voice pair this leg exists to
+    # leave alone. Read ONCE, above the declared-kind block, because the guard there asks it
+    # and the arm below answers with it.
+    owner = _named_by_owner(words)
+    # ⛔ AND SO IS THE SAME RELATION SPELLED WITH A PREPOSITION (review, measured): *"the
+    # statement BY Alice"*, *"the report FROM Alice"*, *"the memo OF Alice"* were typed as
+    # authoritative RECORDS, so two witnesses became "two records disagreeing" and a NAND was
+    # written on the voice pair this leg exists to leave alone.
+    # ⚠️ The cost is the reverse miss: *"the minutes of the meeting"* is typed as a voice.
+    # ⚠️ SCOPE OF THE PROPERTY, stated rather than implied: an owner is read in THREE
+    # spellings — a possessive (`Alice's`), a preposition (`by`/`from`/`of`), or a relative
+    # clause (the head-noun test below). A BARE PRE-MODIFIER owner is NOT read: *"the tenant
+    # audit"* / *"the landlord audit"* are still typed ``record`` and still WRITE a NAND
+    # (measured). That is pre-existing for this spelling and it is the WRITE direction — it
+    # is named as a residual in `evals/claim-relations/README.md`, and closing it needs a
+    # possessive/agent read on a pre-modifier, not a wider noun list.
+    # ⚠️ AND THIS ARM IS NOW SUBSUMED FOR MOST PHRASES, said out loud because a mutation
+    # sweep (review 14) found that disabling it alone reds NO assertion: the HEAD test below
+    # already types ``the statement by Alice`` a voice. It stays for the cases the head test
+    # cannot see — a phrase TRUNCATED at ``_SOURCE_MAX_TOKENS`` that ends on the preposition,
+    # and a record noun whose head the qualifier separates — and because deleting an arm whose
+    # own docstring records a measured NAND is a bigger claim than a redundancy.
+    if any(word in ("by", "from", "of") for word in words):
+        return "voice"
+    if kinds_by_name:
+        # Longest phrase first: the entity may be named by the whole phrase or by its head
+        # noun (``2024 lease`` / ``lease``), and the longer match is the more specific
+        # evidence. The window is capped, so this is bounded work per source.
+        #
+        # ⛔ READ BEFORE THE POSSESSIVE, because the paragraph above says so and the code did
+        # not (#15652 review 11): the possessive arm ran first, so a pack that DECLARED
+        # ``the shareholders agreement`` a ``legal:contract`` — a document, stated — had it
+        # demoted to ``voice`` by a suffix test, and the contradiction between two declared
+        # records was lost (measured, direction: a miss). A declaration outranks a heuristic.
+        # ⛔ A DECLARATION ON THE WHOLE PHRASE OUTRANKS THE OWNER HEURISTIC; one that matches
+        # only PART of an owner-named phrase does NOT (#15652 review 12, measured): a pack
+        # declaring `report` a record kind raised two OWNERS' reports to two RECORDS through
+        # the head noun, and the false NAND came back. A whole-phrase declaration still wins —
+        # with OR without the leading determiner (``the tenants agreement`` / ``tenants
+        # agreement``), because :func:`_source_before` keeps the determiner in the phrase and a
+        # pack's canonical name is often article-less (#15652 review 13, measured: the
+        # article-less key was silently skipped while its non-owner analogue ``2024 lease``
+        # matched).
+        lead = 1 if words[0] in _DETERMINERS else 0
+        for width in range(len(words), 0, -1):
+            for start in range(len(words) - width + 1):
+                if owner and not ((start in (0, lead)) and width == len(words) - start):
+                    continue
+                kind = str(kinds_by_name.get(" ".join(words[start:start + width])) or "")
+                if kind and kind.rsplit(":", 1)[-1] in RECORD_KIND_BASES:
+                    return "record"
+    # ⛔ A POSSESSIVE NAMES ITS OWNER, not a document class (review, measured): *"Alice's
+    # statement says …"* / *"Bob's statement says …"* are two WITNESSES, and typing them as
+    # "two authoritative records" minted a NAND on exactly the voice pair this leg exists to
+    # leave alone.
+    if owner:
+        return "voice"
+    # ⛔ THE RECORD NOUN MUST BE THE PHRASE'S HEAD, not merely present in it (review,
+    # measured): *"The report Alice saw says the rent is 1000"* / *"… Bob saw …"* carries
+    # ``report`` inside the phrase, so the any-word membership test typed two WITNESSES as
+    # two authoritative records and wrote the NAND this leg exists to stop. ``alice saw``
+    # is a relative clause about who holds the report, so the phrase's head is the
+    # embedded clause's verb — not a document class — and the source is a VOICE. The
+    # direction is the safe one: a record spelled with a trailing noun this list does not
+    # carry (*"the lease terms"*) abstains rather than writing.
+    # ⛔ THE MARK IS STRIPPED BY :func:`_head_token` (#15652 review 11, measured): the fold
+    # keeps a quoted or possessive record noun's trailing ``'``, and ``minutes'`` ∉
+    # :data:`RECORD_NOUNS` made ``'The 2024 minutes' say …`` a VOICE while the typographic
+    # spelling of the same sentence was a RECORD — one fact, two answers.
+    head = _head_token(words)
+    if head in RECORD_NOUNS or head.rstrip("'") in RECORD_NOUNS:
+        return "record"
+    return "voice"
+
+
+def _head_token(words: Sequence[str]) -> str:
+    """The phrase's HEAD — its last token, with a trailing possessive marker removed.
+
+    ⛔ A PLURAL NOUN'S TRAILING QUOTE IS NOT ITS `s` (measured against the pinned
+    ``'The 2024 minutes' say …`` case): ``'s`` is the possessive marker and is dropped whole,
+    but for ``minutes'`` — a plural noun followed by a quote, possessive or closing — only
+    the QUOTE goes, or the head would be ``minute`` and a RECORD would be typed a voice.
+    """
+    for word in reversed(words):
+        stripped = word
+        if stripped.endswith("'s"):
+            stripped = stripped[:-2]
+        elif stripped.endswith("'"):
+            stripped = stripped[:-1]
+        if stripped:
+            return stripped
+    return ""
+
+
+def claim_type(text: object, *,
+               kinds_by_name: Mapping[str, str] | None = None) -> ClaimType:
+    """The claim's TYPE: a hedge, a report of a source's content, or a direct assertion.
+
+    ⛔ This is typing, not matching. Nothing here decides a verdict: it answers *what is
+    the statement about?* (a source's content, or the world) and *does it assert?*, and
+    :func:`attribution_decision` decides between two typed claims. A statement with no
+    attribution frame is an ASSERTION carrying its own content as its core, which is why
+    the biggest possible vocabulary here can never gate a pair that no source frames.
+    """
+    raw, breaks = _raw_words(text)
+    words = [word.casefold() for word in raw]
+    hedged = any(word in HEDGE_CUES for word in words)
+    kept = [(index, word) for index, word in enumerate(words)
+            if word not in _STOPWORDS]
+    core = tuple(word for _index, word in kept)
+    raw_core = tuple(raw[index] for index, _word in kept)
+    raw_prev = tuple(words[index - 1] if index else "" for index, _word in kept)
+    frame = _attribution_frame(words, breaks)
+    if frame is None:
+        return ClaimType(hedged=hedged, source=None, source_class="none",
+                         core=core, raw_core=raw_core, raw_prev=raw_prev)
+    source, content_start, anonymous_cause = frame
+    anonymous = not source
+    # ⛔ A FRAME WITH NOTHING BEHIND IT REPORTS NOTHING (review, measured): *"the battery is
+    # replaceable, the engineer said"* has `said` at the end, so the "reported content" was the
+    # statement BEFORE it and the identity came out as `replaceable the engineer` — a report of
+    # nobody, which then silenced a real same-record contradiction. A postposed attribution
+    # names no reported clause in this frame, so the statement is an ASSERTION.
+    if not any(word not in _STOPWORDS for word in words[content_start:]):
+        return ClaimType(hedged=hedged, source=None, source_class="none",
+                         core=core, raw_core=raw_core, raw_prev=raw_prev)
+    reported = [(index, word) for index, word in enumerate(words)
+                if index >= content_start and word not in _STOPWORDS]
+    # ⛔ The reported content, and an EMPTY report is not a claim about anything: an
+    # attribution frame with no content behind it (``according to the lease.``) is typed
+    # as an assertion of its own frame rather than as a report of nothing.
+    return ClaimType(
+        hedged=hedged,
+        # ⛔ An anonymous report carries NO identity — two of them cannot be compared, so the
+        # rule below refuses rather than treating a missing identity as a matching one.
+        source=None if anonymous else _fold(source),
+        source_class="voice" if anonymous else _source_class(_fold(source), kinds_by_name),
+        core=tuple(word for _index, word in reported) or core,
+        raw_core=tuple(raw[index] for index, _word in reported) or raw_core,
+        raw_prev=(tuple(words[index - 1] if index else "" for index, _word in reported)
+                  or raw_prev),
+        anonymous=anonymous,
+        anonymous_cause=anonymous_cause if anonymous else "")
+
+
+#: The prepositions a LOCATIVE value is introduced by. ⛔ A NAME is a slot value only in an
+#: explicit locative frame: *"the office is **in** Lisbon"* / *"**in** Porto"* is one slot
+#: with two values, while *"the landlord pays Alice"* / *"… pays Bob"*, *"the victim was
+#: Alice"* / *"… was Bob"* and *"the board thanked Alice"* / *"… Bob"* are an object or an
+#: identity that can hold TWICE — measured in review, and each of those wrote a NAND with no
+#: model before this frame test existed.
+#: ⛔ THE values a pair of which does NOT compete: a differing TIME is not a differing value
+#: of one slot — `period-001` in this eval's own corpus says *"different periods do not
+#: compete"*, and *"the meeting is in Lisbon on Monday"* / *"… on Tuesday"* is the same shape
+#: as *"the office is in Lisbon"* / *"… in Porto"* structurally, which is why the locative
+#: frame alone could not refuse it (review, measured). A bare number is NOT a time value:
+#: *"the limit is 20"* / *"… is 25"* is a real disagreement.
+_TIME_WORDS: frozenset[str] = frozenset({
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "today", "tomorrow", "yesterday",
+    "morning", "afternoon", "evening", "night", "week", "fortnight", "month",
+    "quarter", "year", "spring", "summer", "autumn", "winter",
+})
+_TIME_VALUE_RE = re.compile(r"^(?:q[1-4]|h[1-2]|(?:19|20)\d{2})$")
+
+
+def _is_time_value(folded: str) -> bool:
+    """Whether a token names a TIME — a period, a day, a month, a year."""
+    return folded in _TIME_WORDS or bool(_TIME_VALUE_RE.match(folded))
+
+
+#: ⛔ THE NAME ARM'S SLOT MUST BE **EXCLUSIVE**, and that is a SMALLER set (#15646 review 19,
+#: measured). The frames above are locative — they say where a value sits — but a RECIPIENT, an
+#: ORIGIN or a DIRECTION is not a one-value slot: *"the notice goes to Alice"* / *"… to Bob"*,
+#: *"the fee is due from Alice"* / *"… from Bob"* can BOTH be true, and reading them as one
+#: slot's two values wrote a NAND between two compatible statements (measured through the
+#: production path, and the guard-off counterfactual shows the write is new to this PR).
+#: ``in`` / ``at`` / ``on`` are the frames that name the one place something SITS IN.
+_EXCLUSIVE_NAME_FRAMES: frozenset[str] = frozenset({"in", "at", "on"})
+
+
+def _value_kind(raw: str, folded: str, known: frozenset[str]) -> str | None:
+    """The KIND of value a substituted token can carry — or ``None``, which refuses.
+
+    ⛔ **A token being DIFFERENT does not make it a slot's VALUE**, and treating it as one
+    is how a NAND between two compatible statements gets fabricated (measured in review:
+    *"the report says the drug is effective"* / *"… is safe"*, *"the lease says the rent is
+    1000"* / *"… the parking is 1000"*). Two routes make a token a typed value, and only
+    two:
+
+    * a **quantity** (it carries a digit) — ``1000``, ``5%``, ``20``;
+    * an **identity the graph already resolved** (a name the pair's rows are about).
+
+    ⛔ CAPITALISATION IS NOT ONE OF THEM (review, measured): a capital letter says "proper
+    noun", not "value of a functional slot", so it admitted every compatible pair —
+    *"the office is in Lisbon"* / *"… is in Portugal"* (containment: both can be true),
+    *"… in Lisbon"* / *"… in Lisboa"* (one identity, two spellings) — and wrote a NAND
+    for each. Whether two names COMPETE is a question about identities, and the only
+    evidence of distinct identity this leg can hold is the graph's own resolution
+    (:data:`known`), so an unresolved name abstains. A corpus that means two distinct
+    identities declares them (``values``), which is the same evidence a capture batch's
+    ``about_entities`` supplies.
+
+    An ordinary lower-case word is NOT typed: ``effective`` / ``safe`` are two attributes
+    that can both hold. ⚠️ The consequence is stated rather than discovered: the same two
+    values in an all-lower-case transcript (ASR output is lower-cased) are NOT typed, so
+    that pair abstains — a MISS, which is the direction this rule prefers over a false NAND.
+    """
+    if any(char.isdigit() for char in folded):
+        return "quantity"
+    if folded in known:
+        return "name"
+    return None
+
+
+def _slot_swap(a: ClaimType, b: ClaimType,
+               known: frozenset[str] | None = None) -> tuple[str, str] | None:
+    """``(value_a, value_b)`` when the two reports are ONE clause with a VALUE swapped.
+
+    ⛔ Not a threshold, not a similarity, and — corrected twice after review — not "one
+    token differs" either, and not "one token differs with a typed value". Three conditions
+    together are the slot shape:
+
+    1. **exactly one** content position differs, and everything before and after it is
+       IDENTICAL on both sides — so the shared part is the clause, not a coincidence of
+       length (this is what refuses a swapped ATTRIBUTE mid-clause: *"the rent is 1000"* /
+       *"the parking is 1000"*);
+    2. both differing tokens are TYPED values of the SAME kind (:func:`_value_kind`) — a
+       quantity for a quantity, a name for a name (this is what refuses *"the report says
+       the drug is effective"* / *"… is safe"*: both are untyped lower-case words);
+    3. a NAME must be introduced by an EXCLUSIVE locative preposition
+       (:data:`_EXCLUSIVE_NAME_FRAMES` — ``in`` / ``at`` / ``on``) — *"in Lisbon"* /
+       *"in Porto"* is one slot, while *"pays Alice"* / *"pays Bob"*
+       (a missing frame) and *"goes to Alice"* / *"goes to Bob"* (a RECIPIENT, not an
+       exclusive slot) are an object or a destination that can hold twice. A QUANTITY
+       needs no frame: it is a value wherever it sits — as long as it is the clause's TAIL
+       (``"the rent is 1000"`` / ``"… is 1200"``); a quantity followed by a shared unit
+       (``"covers 20 seats"`` / ``"… 25 seats"``) is NOT recognised and abstains, which is
+       condition 1's tail rule, stated again where the unit case is met.
+
+    ⚠️ Residuals, in the SAFE direction: a MULTI-token value (``third floor`` / ``second
+    floor``) shifts the clause and abstains; a lower-case value is not typed; a value that is
+    a common noun (``the office is a rental``) abstains. A false NAND moves EP; a missing
+    one is the state this issue improves on rather than a new harm.
+    """
+    known = known or frozenset()
+    if not a.core or len(a.core) != len(b.core) or not a.raw_core or not b.raw_core:
+        return None
+    if len(a.raw_core) != len(a.core) or len(b.raw_core) != len(b.core):
+        return None
+    # ⛔ THE VALUE MUST BE THE LAST CONTENT TOKEN (review, measured, twice). Asking only for
+    # "exactly one differing position, everything else identical" also describes a differing
+    # PERIOD, YEAR or IDENTIFIER inside the reported content — *"the report says Q1 revenue
+    # was 100"* / *"… Q2 revenue was 100"*, *"the 2024 rent is 1000"* / *"the 2025 rent is
+    # 1000"*, *"ticket 12 is closed"* / *"ticket 13 is closed"* — each of which minted a NAND
+    # between two statements that can both be true, and the first contradicts
+    # `period-001`'s own label (*different periods do not compete*).
+    # A TAIL value is the shape a slot substitution actually has: *"the office is in
+    # Lisbon"* / *"… in Porto"*, *"the rent is 1000"* / *"… is 1200"*. ⚠️ The cost is stated
+    # rather than discovered: a value followed by a shared unit (*"covers 20 seats"* /
+    # *"… 25 seats"*) is NOT recognised and that pair abstains — a MISS, the direction this
+    # rule prefers over a false NAND.
+    if a.core[:-1] != b.core[:-1] or a.core[-1] == b.core[-1]:
+        return None
+    at = len(a.core) - 1
+    if _is_time_value(a.core[at]) or _is_time_value(b.core[at]):
+        # ⛔ different TIMES do not compete (`period-001`'s own rule).
+        return None
+    kind_a = _value_kind(a.raw_core[at], a.core[at], known)
+    kind_b = _value_kind(b.raw_core[at], b.core[at], known)
+    if kind_a is None or kind_a != kind_b:
+        return None
+    if kind_a == "name":
+        if at >= len(a.raw_prev) or at >= len(b.raw_prev):
+            return None
+        if (a.raw_prev[at] not in _EXCLUSIVE_NAME_FRAMES
+                or b.raw_prev[at] not in _EXCLUSIVE_NAME_FRAMES):
+            return None
+    return a.core[at], b.core[at]
+
+
+#: The change markers a STATE CHANGE is argued by, as the REVERSING side states them — the
+#: same declared set the state leg reads (:data:`CHANGE_MARKERS`), matched whole-word.
+def _identities_distinct(source_a: str, source_b: str) -> bool:
+    """Whether two source identities are DEMONSTRABLY different — the deferral's test.
+
+    ⛔ NOT string equality (review, measured): the same document is named many ways — *"the
+    lease"* / *"our lease"*, *"the lease"* / *"the lease agreement"*, and the two declared
+    frames disagree by construction (*"according to the lease"* is `lease`, *"the lease
+    says"* is `the lease`). Treating each spelling as a different source turned an ordinary
+    same-document UPDATE into a NAND between "two authoritative records" AND lost the
+    supersession — the exact harm the deferral exists to prevent.
+
+    So two identities are distinct only when they share NO token (``alice`` / ``bob``), or
+    when what separates them is a NUMBER (``the 2024 lease`` / ``the 2026 lease`` — a
+    different document, an updated edition, a different ticket). Everything else is read as
+    one source spelled two ways, which DEFERS to the state leg and writes nothing this leg
+    decides. The error direction is the safe one: two genuinely different documents that SHARE
+    a token and carry no number are treated as one (``the master lease`` / ``the sub lease``
+    — measured, and it DEFERS), so their disagreement goes to the state leg / rung rather than
+    being announced here. ⚠️ An earlier note quoted ``the lease`` / ``the deed``: those share
+    NO token, so they are already distinct and their disagreement IS announced (#15652 review
+    16 corrected the example).
+    """
+    words_a = {w for w in source_a.split() if w not in _STOPWORDS}
+    words_b = {w for w in source_b.split() if w not in _STOPWORDS}
+    if not words_a & words_b:
+        return True
+    return any(char.isdigit() for token in words_a.symmetric_difference(words_b)
+               for char in token)
+
+
+def _attribution_change_markers(text: object) -> frozenset[str]:
+    """The :data:`CHANGE_MARKERS` present in ``text``, for the ATTRIBUTION leg only.
+
+    ⛔ RENAMED AT THE #15645 MERGE: that change added its own ``_change_markers_in(text, *,
+    anchor)`` — which returns ``(markers, claims)`` and is the STATE LEG's read — and this
+    leg's simpler statement-wide read was defined under the same name on the other branch.
+    Two same-named definitions in one module means the later one wins and the earlier one's
+    callers break at RUN time (the merge was textually clean and failed on
+    ``unexpected keyword argument 'anchor'``); the name is unique per leg now.
+    """
+    lowered = str(text or "").lower()
+    return frozenset(marker for marker in CHANGE_MARKERS
+                     if re.search(r"\b" + re.escape(marker) + r"\b", lowered))
+
+
+def attribution_decision(text_a: object, text_b: object, *,
+                         kinds_by_name: Mapping[str, str] | None = None,
+                         known_names: frozenset[str] | None = None,
+                         ) -> dict | None:
+    """The verdict ATTRIBUTION decides, or ``None`` when it has no opinion (#15646).
+
+    The property, in the order it is decided (the issue's own table):
+
+    0. **a statement that ARGUES A CHANGE is the state leg's**, not this leg's — *"the limit
+       is now 4 hours"*, *"the lease now says 1200"*, *"Alice now says Porto"* — unless it
+       reports a DIFFERENT source from the other side, because two sources never replace each
+       other. This is the ``#14924`` ruling's own division (*logic contradicts, state
+       supersedes*) and it is why this leg does not turn a same-source update into a NAND;
+    1. **a hedge asserts nothing**, so a pair with a hedged side cannot be contradicted by
+       the other — ``neutral``;
+    2. **a report and a direct claim** are about different things — one is about a source's
+       content, the other about the world — so ``neutral``. *"Alice said the office is in
+       Lisbon"* / *"the office is in Porto"* is the measured failure this rule exists to stop
+       the rung writing;
+    3. **two reports of the SAME source** that cannot both be true — a one-sided refutation
+       inside the reported content, or one value swapped for another — is a
+       ``contradiction``: the source contradicts itself;
+    4. **two reports of DIFFERENT sources** are ``neutral`` on their own (both can be true —
+       they are reports), *except* that two authoritative RECORDS reporting different values
+       of one slot, or one denying the other's content, is a ``contradiction``: the owner
+       ruling on #14924 is that two sources disagreeing is a conflict, never a replacement.
+
+    ⛔ **THE SOURCE IDENTITIES DECIDE FIRST, and that is why this rule is not spelled "if a
+    denial is present, write"** (corrected after review): a denial between two DIFFERENT
+    voices is still two voices — *"Alice said the office is not in Lisbon"* / *"Bob said the
+    office is in Lisbon"* is exactly the pair (4) says records nothing, and reading the
+    denial before the identities wrote a NAND for it while printing a sentence that claimed
+    both sides named *one* source.
+
+    ⛔ ``None`` — no opinion — for a pair where NEITHER side is a report and no side is
+    hedged and no side argues a change: an ordinary assertion pair reaches the bands and the
+    rung exactly as it did before, so the largest possible vocabulary in
+    :data:`REPORT_PREDICATES` cannot gate a pair no source frames.
+    """
+    typed_a = claim_type(text_a, kinds_by_name=kinds_by_name)
+    typed_b = claim_type(text_b, kinds_by_name=kinds_by_name)
+    typed = {"a": typed_a.as_record(), "b": typed_b.as_record()}
+
+    def decided(verdict: str, evidence: str) -> dict:
+        return {"verdict": verdict, "evidence": evidence, "typed": typed}
+
+    # 0. a CHANGE ARGUMENT belongs to the state leg (see the docstring). ⛔ BOTH SIDES are
+    # read, not only `b` (review, measured): the arguments arrive in document order, so a
+    # marker on the EARLIER side made the same-source update a NAND in one order and a
+    # replacement in the other. ⛔ AND THE DEFERRAL IS BARRED BY A REFUTATION CUE, which is
+    # the state leg's own admission test: where that leg is refused by the negation bar
+    # (`"no longer"` carries one), deferring would hand a report/hedge pair to the rung —
+    # the thing this leg exists to stop — so the leg answers instead.
+    markers_a = _attribution_change_markers(text_a)
+    markers_b = _attribution_change_markers(text_b)
+    cues_a = _refutation_cues_in(typed_a.core)
+    cues_b = _refutation_cues_in(typed_b.core)
+    if markers_a or markers_b:
+        different_sources = bool(
+            typed_a.source and typed_b.source
+            and _identities_distinct(typed_a.source, typed_b.source))
+        if not different_sources and (cues_a or cues_b):
+            if not (typed_a.source or typed_b.source
+                    or typed_a.anonymous or typed_b.anonymous):
+                # ⛔ NEITHER SIDE REPORTS ANYTHING (#15652 merge with #15645, measured): an
+                # ordinary ASSERTION pair that argues a change is the state leg's, and this
+                # leg must not answer it just because the reported content of neither side
+                # carries a refutation cue. Handing it `neutral` here swallowed the
+                # replacement of `continuity-011` (*"Support is 24 hours for all tiers."* /
+                # *"Support is no longer 24 hours … it is now 8 hours."*) — measured: 9/10
+                # replacements with this arm unconditionally, 10/10 with the deferral.
+                return None
+            # ⛔ A BARRED CHANGE IS NOT A CONTRADICTION (#15652 review 17, measured). The
+            # refutation cue is what refuses this pair to the state leg (that leg's own
+            # negation bar), and the first revision let it fall through to the same-source
+            # DENIAL arm — which WROTE a NAND between two values that hold at DIFFERENT
+            # TIMES: *"The contract says the fee is not capped."* / *"The contract now says
+            # the fee is capped."* Both statements can be true, and a NAND moves EP, so the
+            # leg answers `NEUTRAL` rather than falling into a write. The residue is a MISS
+            # (the change relation is not recorded), which is the safe direction.
+            return decided(
+                NLI_NEUTRAL,
+                "one side argues a CHANGE and the reported content carries a refutation "
+                "cue, so the state leg's own negation bar refuses the pair — two values at "
+                "different times can both be true, so nothing is written and no rung is asked")
+        if not different_sources:
+            if markers_b:
+                # the state leg's own shape (`b` is the REPLACING side) — defer to it.
+                return None
+            # ⛔ THE CHANGE ARGUMENT ON THE EARLIER SIDE IS NOT A CONTRADICTION EITHER
+            # (review, measured: deferring here handed the pair to the rung, which answered
+            # `contradiction` and wrote a NAND for the very same two statements `report-013`
+            # supersedes in the other order). The state leg is DIRECTIONAL by design and
+            # cannot order this pair, so the leg records NOTHING rather than letting a rung
+            # call a temporal update a conflict.
+            return decided(
+                NLI_NEUTRAL,
+                "the CHANGE argument sits on the EARLIER side of the pair, so this is a "
+                "temporal update the state leg cannot order (it expects the replacing side "
+                "second) — nothing is written, and no rung is asked")
+    if typed_a.anonymous or typed_b.anonymous:
+        # ⛔ SAY WHICH ARM ANSWERED (#15652 review 16, measured): naming both left an auditor
+        # unable to tell a passive from an identity the leg declined to type, and a test that
+        # grepped for `PASSIVE` passed on letter case alone.
+        causes = {side.anonymous_cause for side in (typed_a, typed_b) if side.anonymous}
+        if causes == {_CAUSE_PASSIVE}:
+            detail = ('one side is a PASSIVE report with no stated source ("the office is said '
+                      'to be in Lisbon")')
+        elif causes == {_CAUSE_TOO_LONG}:
+            detail = ('one side names its source in a phrase LONGER than the identity window, '
+                      'so that identity is not typed at all rather than compared from a '
+                      'truncation')
+        elif causes == {_CAUSE_SPANS_VERB}:
+            detail = ('one side\'s source phrase runs past a reporting predicate ('
+                      '"according to Alice said the lease …"), so the noun phrase was cut in '
+                      'the wrong place and no identity is typed from it')
+        elif causes == {_CAUSE_UNSTATED}:
+            detail = ('one side\'s subject is UNSTATED (a pronoun: "he said …"), so the '
+                      'report names no source identity at all')
+        else:
+            detail = ('one side reports an UNIDENTIFIED source — a passive, a phrase longer '
+                      'than the identity window, an unstated subject, or a forward identity '
+                      'that spans a reporting predicate')
+        return decided(
+            NLI_NEUTRAL,
+            detail + ": it reports reported content, so the world cannot contradict it, "
+                     "and with no source identity there is nothing to compare it with — "
+                     "nothing is written")
+    hedged = [side for side, typed_side in (("A", typed_a), ("B", typed_b))
+              if typed_side.hedged]
+    if hedged:
+        return decided(
+            NLI_NEUTRAL,
+            f"side {'/'.join(hedged)} carries a HEDGE cue (a belief, a possibility or a "
+            "qualifier), so it asserts nothing — a hedge cannot be contradicted by the "
+            "other side, and nothing is written")
+    if typed_a.source is None and typed_b.source is None:
+        return None
+    if typed_a.source is None or typed_b.source is None:
+        if typed_a.source:
+            side, reporter = "A", typed_a
+        else:
+            side, reporter = "B", typed_b
+        return decided(
+            NLI_NEUTRAL,
+            f"side {side} is a REPORT of what {reporter.source!r} says and the other "
+            "side asserts directly: a report is a claim about that source's CONTENT, "
+            "so the world cannot contradict it — nothing is written")
+    source_a, source_b = str(typed_a.source), str(typed_b.source)
+    denied, cue_tokens = _localised_refutation(
+        frozenset(typed_a.core), frozenset(typed_b.core), cues_a, cues_b)
+    swapped = _slot_swap(typed_a, typed_b, known_names)
+    same = source_a == source_b
+    records = {typed_a.source_class, typed_b.source_class} == {"record"}
+    if same and (denied or swapped):
+        what = (f"is ONE answer with a one-sided refutation ({sorted(cue_tokens)})"
+                if denied else
+                f"gives the same slot two different values "
+                f"({swapped[0]!r} / {swapped[1]!r})")
+        return decided(
+            NLI_CONTRADICTION,
+            f"both sides report the SAME source ({source_a!r}) and the reported "
+            f"content {what} — the source contradicts itself")
+    if not same and records and (denied or swapped):
+        what = (f"one DENIES what the other reports ({sorted(cue_tokens)})"
+                if denied else
+                f"they give the same slot two different values "
+                f"({swapped[0]!r} / {swapped[1]!r})")
+        return decided(
+            NLI_CONTRADICTION,
+            f"two authoritative RECORDS ({source_a!r} / {source_b!r}) disagree: {what} "
+            "— the disagreement belongs to the sources and is a conflict, never a "
+            "replacement")
+    if same:
+        return decided(
+            NLI_NEUTRAL,
+            f"both sides report the same source ({source_a!r}) without a demonstrated "
+            "disagreement — nothing is written")
+    return decided(
+        NLI_NEUTRAL,
+        f"two DIFFERENT sources report on the same question ({source_a!r} / "
+        f"{source_b!r}); both reports can be true, so the disagreement belongs to the "
+        "sources and nothing is written")
+
+
+def _attribution_decides(record: dict, a: Mapping, b: Mapping,
+                         scope: Mapping, stats: dict) -> bool:
+    """Fill ``record`` with the attribution verdict — ``True`` when it answered.
+
+    ⛔ ONE line in :func:`_triage_one`'s decision, and this is why: the typing, the
+    verdict rule and the record they write must be separable from the rung they replace
+    (a peer lane is editing this function's cue layer on #15645), and the decision itself
+    reads as a single guard. ``record`` is filled the same way every other band fills it
+    (``record |= {...}``), so a reader of the record cannot tell which arm wrote it —
+    except that ``rung`` and ``band`` say ``attribution``, which is the point.
+    """
+    decision = attribution_decision(
+        a.get("content"), b.get("content"),
+        kinds_by_name=scope.get("_entity_kinds"),
+        # ⛔ the pair's OWN resolved names: an identity the graph already holds is a typed
+        # value in either spelling, which is the route that does not depend on case.
+        known_names=frozenset(a.get("names") or ()) | frozenset(b.get("names") or ()))
+    if decision is None:
+        return False
+    record |= {
+        "verdict": decision["verdict"], "label": decision["verdict"],
+        "band": "attribution", "rung": "attribution",
+        "attribution": decision["typed"],
+        "evidence": decision["evidence"],
+    }
+    stats["attribution"] = stats.get("attribution", 0) + 1
+    return True
+
+
 def _triage_one(
     scope: Mapping, a: Mapping, b: Mapping, *,
     decider: Callable[..., Any] | None,
@@ -3138,7 +4267,10 @@ def _triage_one(
     # helper docstring lists every shape that broke it. A refusal costs a missed conflict; a
     # release fabricates one, and this module's own record calls the fabricated one strictly
     # worse. What the fix does instead is make the RECORD name the competing value — see the
-    # `another_value_in_b` sentence in the evidence below.
+    # `another_value_in_b` sentence in the evidence below. ⚠️ AND NOT UNCONDITIONALLY: the
+    # sentence is chosen only when the numeral is novel against `a_tokens` AND the pair shares
+    # answer vocabulary AND the numeral is in the clause the CUE matched; the helper docstring
+    # states the fallback shapes. `another_value_in_b` never decides — it only picks a wording.
     continuity_is_evidence = bool(continuity) and not denial_in_b and same_source
     same_answer = answer_a == answer_b
     if same_answer:
@@ -3158,6 +4290,25 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
+    elif _attribution_decides(record, a, b, scope, stats):
+        # ── the ATTRIBUTION leg (#15646): what is each claim ABOUT? ─────────────
+        # ⛔ ONE guard, and the reason it is here rather than in the rung: the measured
+        # failure was the rung writing a CONTRADICTION for *"Alice said the office is in
+        # Lisbon"* / *"the office is in Porto"*, so the property must gate the decision
+        # and not only a deterministic band. `_attribution_decides` fills `record`
+        # (verdict/band/rung/evidence) and answers False when neither side is a report and
+        # no side is hedged — so an ordinary assertion pair still reaches the bands and the
+        # rung untouched, and no verdict a band had already decided is overruled.
+        # ⛔ AND IT SITS BEFORE THE STATE LEG, not after it (corrected after review). The
+        # state leg is an INFERENCE from a change marker on one side; attribution knows the
+        # two SOURCES, and two different sources never replace each other (#14924's owner
+        # ruling). After the state leg, a pair it decided was out of attribution's reach, so
+        # `"the 2024 lease says the office is in Lisbon"` / `"the 2026 lease NOW says the
+        # office is in Porto"` was recorded as a REPLACEMENT — the one thing the ruling
+        # forbids. ⚠️ Where the reporting side is a DIFFERENT source the leg answers; where
+        # the other side is a change argument about ONE source the leg DEFERS
+        # (`_identities_distinct`), because *logic contradicts, state supersedes*.
+        pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)
         # ⛔ AFTER the stated-denial band, and NOT gated on the absence of negation cues any
