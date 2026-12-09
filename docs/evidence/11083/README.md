@@ -58,16 +58,16 @@ RULE only, because only a computed cell may carry a count.
 
 | | before #11083 | after #11083 | at this stamp |
 |---|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **40** |
-| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them binding no mechanism and no kind pair) |
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **41** (`#15684` added `product-strategy:realises` — the only writable change; the 2026-12-08 collapse had already been measured at the base) |
+| `declaration-only` | 0 | **1** (`pm:onBoard`) | **2** (`pm:onBoard`, `product-strategy:mutuallyExclusive`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without kind endpoints, and `competesWith` became declaration-only) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48, and `#15684` added `realises`) |
 
 ⚠️ **The three verdict rows count the 43 `relations[]` rows only**, while `declared
 population` counts **49** rows over BOTH surfaces: the census's `verdicts` filters
 `surface == "relations"` (`tools/pack_relation_census.py`). Over all 49 rows it is
-**46 `writable` / 3 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
-they never appear in the verdict rows at all. Do not read `40 + 3 = 43` against the `49`
+**47 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `41 + 2 = 43` against the `49`
 two rows below it as a gap.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
@@ -78,11 +78,11 @@ the row's own write path invoked, the graph read back):
 | shape | rows | what it means |
 |---|---|---|
 | `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 37 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
-| `none` | 3 | `pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options` — `declaration-only`, reason printed in the row |
+| `mediated` | 38 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
+| `none` | 2 | `pm:onBoard`, `product-strategy:mutuallyExclusive` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 46/49 and hide that the
-direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 37 rows are operator bridges.**
+⚠️ **A census that asked only "written?" would report 47/49 and hide that the
+direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 38 rows are operator bridges.**
 That is the whole argument for the three-way column.
 
 **Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written

@@ -174,6 +174,14 @@ class TestCapabilityIsNotAFeature:
         synonyms = ps.kind_defs["feature"].get("synonyms") or []
         assert "capability" not in synonyms
         assert "function" not in synonyms
+        # ...and the feature is not DEFINED as one either — a description that
+        # OPENS "A capability of the product" restates the synonym in the field
+        # the classifier reads most. Narrow on purpose: a later description that
+        # legitimately CONTRASTS the two kinds ("… a feature realises part of a
+        # capability") is not the synonym defect, so only the leading
+        # definitional phrase is banned here.
+        description = ps.kind_defs["feature"]["description"].strip().lower()
+        assert not description.startswith("a capability"), description[:80]
 
     def test_a_capability_can_exist_with_no_feature_attached(self, registry):
         """The decisive case: ZERO features is a legal count for a capability.
@@ -216,13 +224,39 @@ class TestCapabilityIsNotAFeature:
         # that consumes this row, and it has to be `->` (feature realises the
         # capability — never the capability realising the feature).
         assert effective_direction(row) == "->"
-        assert declared_directions(label="realises", registry=registry) == [
-            ("->", "the pack relation 'realises' (product-strategy)")
-        ]
+        # The SENSE is what a writer consumes; the provenance prose beside it
+        # is not and must not be pinned — a rewording, or a second pack
+        # declaring `realises` with the same `->` (declared_directions walks
+        # EVERY pack and keys its source by pack name), would false-red here
+        # with the invariant intact. Hence a SET of directions: duplicates
+        # collapse, an opposed direction still reds.
+        resolved = declared_directions(label="realises", registry=registry)
+        assert resolved, "the 'realises' row declares no resolvable direction"
+        assert {d for d, _ in resolved} == {"->"}
 
-    def test_capability_subclasses_other_without_reclaiming_a_core_name(self, registry):
+    def test_feature_and_capability_near_misses_are_mutual(self, registry):
+        """`nearMisses` is DIRECTIONAL (`kind_index.near_misses()` returns
+        declared refs only), and `_near_miss_rerank` demotes a member only when
+        the other does NOT name it back — so a one-way `capability -> feature`
+        entry would flip every feature/capability near-tie to `capability` on
+        declaration alone. Mutual entries make the rerank abstain.
+        """
         ps = registry.get_pack("product-strategy")
-        assert ps.kind_subclasses["capability"] == "other"
+        assert "capability" in ps.kind_defs["feature"]["nearMisses"]
+        assert "feature" in ps.kind_defs["capability"]["nearMisses"]
+
+    def test_capability_declares_a_parent_without_reclaiming_a_core_name(self, registry):
+        ps = registry.get_pack("product-strategy")
+        # The concrete parent is pinned ONCE, in `test_new_kinds_declared`'s
+        # dict: the manifest declares it REVERSIBLE ("re-point it when a
+        # better parent is named"), so a second exact-value pin here would red
+        # two tests for acting on that invitation. This half keeps what
+        # discriminates — that a parent IS declared — and the #2786 free-name
+        # check below.
+        assert ps.kind_subclasses.get("capability"), (
+            "capability must declare a parent kind, got "
+            f"{ps.kind_subclasses.get('capability')!r}"
+        )
         # #2786: a manifest that re-declares a name CORE already owns is refused
         # and THE WHOLE PACK IS DROPPED, so the name must stay free. The pack
         # still loading (the fixture asserts zero errors) is the end-to-end half

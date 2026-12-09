@@ -63,10 +63,18 @@ ontology:
       - product
       - requirement
       - customerProblem
+      - capability
+      # #15684: MUTUAL with `capability`'s list. `nearMisses` is directional
+      # (`kind_index.near_misses()`), and `_near_miss_rerank` only prefers a
+      # side when the other does NOT name it back — so a one-way entry would
+      # silently flip every feature/capability near-tie to `capability`
+      # instead of letting kNN order stand.
     capability:
       description: A standing ability the organisation needs to serve a customer
         segment, distinct from the features that realise it — a capability may
         have NO feature at all, and one feature may realise part of several
+      # Declared in BOTH directions (see `feature` above): a mutual pair makes
+      # the nearMiss rerank abstain, so neither kind is demoted by declaration.
       nearMisses:
       - feature
     customer:
