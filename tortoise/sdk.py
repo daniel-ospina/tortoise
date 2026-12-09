@@ -11948,8 +11948,18 @@ _NON_COUNT_GATE_KEYS = frozenset({"stats", "batch", "decisions"})
 #: grow keys later, and a pass-through would put whatever they grow onto a receipt
 #: that is serialized on the hosted lane. Everything here is a decision, a reason
 #: code, a similarity, or an id — never the candidate's or the prior's text.
+#:
+#: ``near_miss`` (#15628) is the one NESTED value, and it is admitted because it
+#: obeys the same bound while closing the gap that made #15628's own diagnosis
+#: unreadable: on ``ADD`` the row's ``overlap``/``prior_id``/``reason`` are the
+#: record's defaults, so *"no prior came close"* and *"the closest prior was
+#: refused by one gate"* serialised IDENTICALLY. ``near_miss`` is
+#: ``{"overlap": float, "refused": <closed-set code>, "priors": int}`` — two
+#: numbers and a code from ``extractor_v2._NEAR_MISS_CODES``, no text of either
+#: side. It is forwarded through the same shape-checking path as the flat keys
+#: (see `_capture_consolidation_witness`), never passed through untrusted.
 _CONSOLIDATION_ROW_KEYS = ("surface", "decision", "reason", "overlap",
-                           "prior_id")
+                           "prior_id", "near_miss")
 
 
 def _capture_query_coverage(coverage) -> dict:
@@ -12015,7 +12025,9 @@ def _capture_consolidation_witness(block) -> dict:
 
     Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the decision,
     its reason code, the overlap and the matched id. A row that is not a dict is
-    dropped rather than guessed at.
+    dropped rather than guessed at. The one nested member, ``near_miss``
+    (#15628), goes through `_capture_near_miss` — a projection of its own, so an
+    allow-listed key is never a pass-through.
     """
     empty = {"priors": {}, "decisions": {}, "candidates": []}
     if not isinstance(block, dict):
@@ -12029,7 +12041,11 @@ def _capture_consolidation_witness(block) -> dict:
     for row in block.get("candidates") or []:
         if not isinstance(row, dict):
             continue
-        kept = {key: row[key] for key in _CONSOLIDATION_ROW_KEYS if key in row}
+        kept = {key: row[key] for key in _CONSOLIDATION_ROW_KEYS
+                if key in row and key != "near_miss"}
+        near = _capture_near_miss(row.get("near_miss"))
+        if near:
+            kept["near_miss"] = near
         if not kept:
             continue
         candidates.append(kept)
@@ -12040,6 +12056,46 @@ def _capture_consolidation_witness(block) -> dict:
         return empty
     return {"priors": priors, "decisions": decisions,
             "candidates": candidates}
+
+
+#: Longest ``refused`` code ``_capture_near_miss`` will forward. The extractor's
+#: set is a handful of short tokens (``extractor_v2._NEAR_MISS_CODES``); the bound
+#: is what keeps a FOREIGN ``near_miss`` — a stub extractor, a replayed block, an
+#: older producer — from turning this allow-listed member into a text channel on a
+#: receipt that is serialized on the hosted lane.
+_NEAR_MISS_CODE_CAP = 40
+
+
+def _capture_near_miss(value) -> dict:
+    """The ADD path's near-miss (#15628), projected onto three bounded members.
+
+    ``near_miss`` answers the question the flat row CANNOT on ``ADD``: *did the
+    prior set contain a claim that came close, and which gate refused it?* —
+    because ``overlap``/``prior_id``/``reason`` are the record's defaults there,
+    so "no prior came close" and "the closest prior scored 0.90 and was refused"
+    used to serialise IDENTICALLY (#15628's own diagnosis read the first when the
+    measurement could not tell them apart).
+
+    Types are checked HERE, per member, rather than trusting the allow-list: the
+    ``_CONSOLIDATION_ROW_KEYS`` list bounds WHICH keys ride, and this bounds what
+    each may hold — a number, a number, and a short code. Nothing else survives,
+    and a value that is not a dict (or whose members are all unusable) becomes
+    ``{}``, which the caller drops entirely: a foreign shape must not appear as a
+    near-miss that was never measured.
+    """
+    if not isinstance(value, dict):
+        return {}
+    out: dict = {}
+    overlap = value.get("overlap")
+    if isinstance(overlap, (int, float)) and not isinstance(overlap, bool):
+        out["overlap"] = round(float(overlap), 3)
+    priors = value.get("priors")
+    if isinstance(priors, int) and not isinstance(priors, bool) and priors >= 0:
+        out["priors"] = priors
+    refused = value.get("refused")
+    if isinstance(refused, str) and 0 < len(refused) <= _NEAR_MISS_CODE_CAP:
+        out["refused"] = refused
+    return out
 
 
 def _capture_step_witness(out: dict, *, committed: int) -> dict:

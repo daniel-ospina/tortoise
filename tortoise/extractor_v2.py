@@ -8066,21 +8066,37 @@ class DecisionRecord:
     survivor instead of dropping one side's. ``union_entities`` is that union
     — the whole set the survivor must carry after the fusion, empty on every
     other decision.
+
+    ``near_miss`` (#15628) is the ADD path's own evidence, and it is NOT a
+    decision. On ``ADD``, ``overlap``/``prior_id``/``reason`` are the record's
+    DEFAULTS (``0.0`` / ``""`` / ``""``), so before this slot an ``ADD``
+    receipt could not tell *"no prior was anywhere near this claim"* from
+    *"the closest prior scored 0.90 and one gate declined it"* — both read
+    ``overlap=0.0, prior_id="", reason=""``. That is the same
+    retrieval-vs-decision ambiguity #15428 closed one level up, and it is the
+    measurement #15628's own diagnosis rests on. ``near_miss`` is
+    ``{"overlap": float, "refused": <code>, "priors": int}`` — the
+    length-guarded overlap of the BEST prior the set offered, the closed-set
+    code naming the first gate that refused it, and how many priors were
+    compared — or ``None`` when no prior was compared at all. It carries no
+    candidate or prior text (the #15428 receipt bound).
     """
 
-    __slots__ = ("decision", "evidence", "overlap", "prior_id", "reason",
-                 "union_entities")
+    __slots__ = ("decision", "evidence", "near_miss", "overlap", "prior_id",
+                 "reason", "union_entities")
 
     def __init__(self, decision: str, prior_id: str = "",
                  overlap: float = 0.0, reason: str = "",
                  evidence: str = "",
-                 union_entities: tuple[str, ...] = ()) -> None:
+                 union_entities: tuple[str, ...] = (),
+                 near_miss: dict | None = None) -> None:
         self.decision = decision
         self.prior_id = prior_id
         self.overlap = overlap
         self.reason = reason
         self.evidence = evidence
         self.union_entities = tuple(union_entities)
+        self.near_miss = near_miss
 
 
 _NUMBER_WORDS = {
@@ -10150,6 +10166,63 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
     return cand_ids <= prior_ids
 
 
+#: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
+#: first rung of `classify_consolidation`'s ladder that refused the candidate's
+#: best-overlapping prior — i.e. WHY a claim that came close is `ADD` instead of
+#: `UPDATE`/`NOOP`. It is a diagnostic, never a decision: no branch of the
+#: classifier reads it, and it exists so a silent contradiction pair is
+#: answerable from the receipt (#15628's own measurement could not tell "the
+#: comparison saw 190 rows it declined" from "the comparison saw nothing").
+_NEAR_MISS_CODES = frozenset({
+    "no_entity",        # `_entity_gate` — the prior does not mention the entity
+    "no_attribute",     # `_attribute_gate` — search_keys do not intersect
+    "identity",         # `_boundary` — a distinguishing difference (#5080)
+    "not_later",        # `_date_is_later_or_undated` — the candidate is older
+    "value_same",       # the value did not differ, so there is nothing to revise
+    "band",             # below REVISES_MIN_OVERLAP with no fact-value contradiction
+    "attachments",      # `_attachments_preserved` — a fold would drop entities
+    "below_noop_band",  # below NOOP_MIN_OVERLAP, so it is neither a fold nor a revision
+    "declined",         # every rung passed and it still was not chosen (defensive)
+})
+
+
+def _near_miss_code(*, point: dict, prior: dict, content: str,
+                    mentions: list[str], overlap: float, entity_ok: bool,
+                    attribute_ok: bool, identity: Any, later: bool,
+                    value_differs: bool, current_date: str | None) -> str:
+    """Which rung of the ladder refused this prior — a code from
+    ``_NEAR_MISS_CODES``, never a decision.
+
+    The order MIRRORS `classify_consolidation`'s own priority, so the code names
+    the FIRST gate that would have stopped the pair: the entity/attribute gates,
+    then the #5080 identity boundary, then the later-date guard, then the value
+    test, then the two overlap bands, then the #5006 attachment guard. Every
+    value it reads was already computed by the caller; the ONE thing it may
+    compute is `_fact_value_contradiction`, and only for the single
+    best-overlapping prior of a candidate — the ladder itself has already paid
+    for that call on every row it reaches the UPDATE rung with, so this adds at
+    most one bounded call per candidate.
+    """
+    if not entity_ok:
+        return "no_entity"
+    if not attribute_ok:
+        return "no_attribute"
+    if identity:
+        return "identity"
+    if not later:
+        return "not_later"
+    if not value_differs:
+        return "value_same"
+    if overlap < REVISES_MIN_OVERLAP and not _fact_value_contradiction(
+            content, mentions, prior, when=current_date):
+        return "band"
+    if not _attachments_preserved(prior, point):
+        return "attachments"
+    if overlap < NOOP_MIN_OVERLAP:
+        return "below_noop_band"
+    return "declined"
+
+
 def classify_consolidation(point: dict, priors: list[dict], *,
                            entity_mentions: list[str] | None = None,
                            current_date: str | None = None,
@@ -10195,7 +10268,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                               is exactly what makes the fold lossless. A
                               `MERGE` carries `union_entities` — the whole
                               set the survivor must carry afterwards;
-      5. ADD                — no prior match.
+      5. ADD                — no prior match. ⛔ "No prior MATCH" is not "no
+                              prior came close", and the two may not read
+                              alike (#15628): ``evidence`` says which one it
+                              is, and ``near_miss`` carries the closest prior's
+                              overlap plus the code of the gate that refused it.
+                              The code is RECORDED, never decided — no outcome
+                              in this ladder moves because of it.
 
     ``merge_flagged`` is the S2.2b VET verdict for THIS candidate (D12: the
     arbiter answers *"are these the same claim?"*, the mechanical guard only
@@ -10255,12 +10334,25 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     best_update: tuple[float, dict] | None = None
     best_noop: tuple[float, dict, str] | None = None   # (overlap, prior, mode)
     best_merge: tuple[float, dict, Any] | None = None  # (overlap, prior, plan)
+    # #15628: the ADD path's own evidence (see `DecisionRecord.near_miss`).
+    # ``None`` until at least one id-bearing prior is compared, so an empty
+    # prior set stays distinguishable from a set that was scanned and missed.
+    near_ov: float | None = None
+    near_code = ""
+    priors_scanned = 0
     for p in priors:
         if not str(p.get("id") or ""):
             continue
         old_content = str(p.get("content") or "")
         ov = _token_overlap(old_content, content)
-        gate = _entity_gate(p, mentions) and _attribute_gate(point, p)
+        # #15628: the two gates are evaluated separately so a near-miss can NAME
+        # which one refused it. Both are pure (`_entity_gate`/`_attribute_gate`
+        # read only their arguments), so evaluating the attribute gate on a row
+        # the entity gate already refused changes no decision — it only makes
+        # the refusal reportable. `gate` is the same AND it always was.
+        entity_ok = _entity_gate(p, mentions)
+        attribute_ok = _attribute_gate(point, p)
+        gate = entity_ok and attribute_ok
         sig_new = _value_signature(content)
         sig_old = _value_signature(old_content)
         both_sigs = bool(sig_new and sig_old)
@@ -10276,6 +10368,23 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # of identity differences, so a value difference elsewhere in the
         # claim cannot mask one of them.
         difference, identity = _boundary(old_content, content)
+        # ── #15628: the NEAR-MISS trail — recorded, never decided ──
+        # `classify_consolidation` scans the WHOLE prior set per candidate and
+        # keeps only the winner, so on ADD every comparison it made was thrown
+        # away — and `ADD` reports `overlap=0.0, prior_id="", reason=""` by
+        # construction. A caller therefore could not answer the ONE question
+        # #15628 turns on: was the conflicting prior ABSENT from the set
+        # (retrieval — the S3 leg's problem) or PRESENT and refused (decision —
+        # this ladder's)? Keep the best-overlapping prior's number and the code
+        # of the gate that refused it. Nothing below reads these values.
+        if near_ov is None or ov > near_ov:
+            near_ov = ov
+            near_code = _near_miss_code(
+                point=point, prior=p, content=content, mentions=mentions,
+                overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
+                identity=identity, later=later, value_differs=value_differs,
+                current_date=current_date)
+        priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if gate and later and value_differs and not identity:
             band_ok = ov >= REVISES_MIN_OVERLAP
@@ -10338,7 +10447,20 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             "MERGE", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="near_dup_merge", evidence=plan.evidence,
             union_entities=plan.union_entities)
-    return DecisionRecord("ADD", evidence="no prior match")
+    return DecisionRecord(
+        "ADD",
+        # #15628: "no prior match" was a FALSE claim whenever a prior matched
+        # strongly and a gate declined it. The string now says which of the two
+        # happened, so a reader of `link_before_create` / the result-level
+        # records cannot read a near-miss as an absence.
+        evidence=("no prior match" if not near_ov
+                  else f"closest prior refused ({near_code or 'declined'}) "
+                       f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
+        near_miss=(({"overlap": round(near_ov, 3),
+                     "refused": near_code,
+                     "priors": priors_scanned})
+                   if near_ov is not None else None),
+    )
 
 
 def _prior_row_content(priors: list[dict], prior_id: str, fallback: str) -> str:
@@ -12582,6 +12704,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": decision.reason,
             "overlap": round(float(decision.overlap or 0.0), 3),
             "prior_id": decision.prior_id or "",
+            # #15628: the ADD path's near-miss, present ONLY when the ladder
+            # compared at least one prior and still said ADD. On every other
+            # decision the fields above already say what was matched, so the
+            # key is omitted rather than nulled — an absent key reads "nothing
+            # to report", a null one reads "reported as nothing".
+            **({"near_miss": decision.near_miss} if decision.near_miss else {}),
         })
         pid = _content_id("pt", content)
         if decision.decision == "NOOP":
@@ -13032,6 +13160,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": _decision.reason,
             "overlap": round(float(_decision.overlap or 0.0), 3),
             "prior_id": _decision.prior_id or "",
+            **({"near_miss": _decision.near_miss} if _decision.near_miss else {}),
         })
         if _decision.decision == "NOOP":
             pid = _decision.prior_id or _content_id("pt", content)

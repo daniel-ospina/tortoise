@@ -175,3 +175,132 @@ def test_the_per_leg_query_split_is_written_not_inferred():
     assert witness["search"]["query_results"] == {"ran": 1, "failed": 1}
     assert "Zorblat" not in json.dumps(witness), (
         "query keys carry the extraction's own text — counts only")
+
+
+# ── #15628: the six-pair harness, and the near-miss that makes it readable ──
+#
+# #15628 was filed on one instrument reading: *"192 candidate statements were
+# returned … the comparison step then looked at only 2 of those 192 … both of
+# those two were scored as unrelated (zero overlap)"*. Two things in the code
+# say that reading could not be taken at face value:
+#
+#  1. `classify_consolidation` scans the WHOLE prior set per candidate — there is
+#     no cap on `priors` (only the RENDER of the prompt is capped, and the
+#     classifier never reads the render). So "looked at 2 of 192" cannot be the
+#     prior set: it is the count of ADJUDICATED CANDIDATES (`candidates` rows,
+#     `#15428`), which is the number of statements the capture extracted.
+#  2. On `ADD` the row's `overlap` is the RECORD DEFAULT (0.0), not a
+#     measurement — so "both scored as unrelated (zero overlap)" is what every
+#     ADD row says, including an ADD whose closest prior overlapped 0.86.
+#
+# What the receipt could NOT say is the one thing the issue turns on: was the
+# conflicting prior ABSENT from the set (retrieval) or PRESENT and refused
+# (decision)? These tests pin the answer for the four pair shapes the repo
+# already measures (#14198), so the next investigation reads a code, not a guess.
+
+
+_NEAR_PRIOR = {"id": "pt_prior", "content": "Fenwicklow retention window is 30 days.",
+               "when": "2026-12-01", "about_entities": ["Fenwicklow"]}
+
+
+def _pair(content: str, date: str = "2026-12-09"):
+    from tortoise import extractor_v2 as v2
+
+    return v2.classify_consolidation({"content": content}, [_NEAR_PRIOR],
+                                     entity_mentions=["Fenwicklow"],
+                                     current_date=date)
+
+
+def test_the_six_pair_shapes_decide_and_record_why():
+    """The issue's own target 4, at the coarsest grain that is functional.
+
+    Four pair shapes against ONE prior: the two the ladder relates (a numeric
+    change, a re-assertion with more detail) and the two it refuses (a negation,
+    a noun substitution) — plus the two states a receipt must never confuse,
+    a near-miss and a genuine absence. One assertion per SHAPE, not per gate:
+    what is pinned is the outcome and the code that explains it, never how the
+    ladder is built.
+    """
+    update = _pair("Fenwicklow retention window is 90 days.")
+    assert update.decision == "UPDATE", update.decision
+    assert update.prior_id == "pt_prior"
+    assert update.near_miss is None, "a decision that matched needs no near-miss"
+
+    negation = _pair("Fenwicklow retention window is not 30 days.")
+    substitution = _pair("Fenwicklow retention window is 30 weeks.")
+    far = _pair("Zorblat ships the newsletter on Tuesdays.")
+    for row in (negation, substitution, far):
+        assert row.decision == "ADD", row.decision
+        assert row.near_miss is not None, "an ADD over a prior set must say why"
+
+    # The near-miss is a MEASUREMENT: the refused pairs were close, the absent
+    # one was not. Before #15628 all four printed `overlap=0.0`.
+    assert negation.near_miss["overlap"] >= 0.6, negation.near_miss
+    assert substitution.near_miss["overlap"] >= 0.6, substitution.near_miss
+    assert far.near_miss["overlap"] == 0.0, far.near_miss
+    assert negation.near_miss != far.near_miss, (
+        "an absence and a refusal must not serialise identically")
+
+    # …and it names the rung that refused, from the extractor's closed set.
+    from tortoise.extractor_v2 import _NEAR_MISS_CODES
+
+    for row in (negation, substitution, far):
+        assert row.near_miss["refused"] in _NEAR_MISS_CODES, row.near_miss
+        assert row.near_miss["priors"] == 1, row.near_miss
+
+
+def test_an_empty_prior_set_does_not_read_as_a_refusal():
+    """`priors=0` (nothing to compare) and `priors=1, refused=…` (compared and
+    declined) are different diagnoses — retrieval vs decision, the distinction
+    #15428 exists for. `near_miss is None` is the first; a dict is the second."""
+    from tortoise import extractor_v2 as v2
+
+    empty = v2.classify_consolidation({"content": "Fenwicklow folds."}, [])
+    assert empty.decision == "ADD"
+    assert empty.near_miss is None, "no prior was compared — not a refusal"
+    assert empty.evidence == "no prior match"
+
+    refused = _pair("Fenwicklow retention window is 60 days.", date="2026-11-01")
+    assert refused.decision == "ADD"
+    assert refused.near_miss["refused"] == "not_later", refused.near_miss
+    assert "no prior match" not in refused.evidence, (
+        "the evidence string may not claim an absence when a prior was refused")
+
+
+def test_the_near_miss_rides_the_receipt_without_carrying_text():
+    """The #15428 bound still holds: the row carries numbers, codes and ids —
+    never the candidate's or the prior's text, and a FOREIGN `near_miss` (a stub
+    extractor, a replayed block, an older producer) is projected, not passed
+    through."""
+    from tortoise.sdk import _capture_stats_with_step_witness
+
+    witness = _capture_stats_with_step_witness({
+        "stats": {}, "search": {}, "payload": None,
+        "consolidation": {"priors": {"points": 192}, "candidates": [{
+            "surface": "point", "decision": "ADD", "reason": "",
+            "overlap": 0.0, "prior_id": "",
+            "near_miss": {"overlap": 0.857, "refused": "identity",
+                          "priors": 192},
+        }]},
+    }, committed=0)["step_witness"]
+
+    row = witness["consolidation"]["candidates"][0]
+    assert row["near_miss"] == {"overlap": 0.857, "refused": "identity",
+                                "priors": 192}, row
+    assert "Fenwicklow" not in json.dumps(witness)
+
+    # A foreign shape is projected member by member, and one whose members are
+    # all unusable is DROPPED — a near-miss that was never measured must not
+    # appear as one.
+    foreign = _capture_stats_with_step_witness({
+        "stats": {}, "search": {}, "payload": None,
+        "consolidation": {"priors": {"points": 1}, "candidates": [{
+            "surface": "point", "decision": "ADD", "near_miss": {
+                "overlap": "high", "refused": "x" * 500,
+                "priors": -3,
+                "text": "Fenwicklow retention window is 30 days."},
+        }]},
+    }, committed=0)["step_witness"]
+    row = foreign["consolidation"]["candidates"][0]
+    assert "near_miss" not in row, row
+    assert "Fenwicklow" not in json.dumps(foreign)
