@@ -598,7 +598,8 @@ def test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound_cut(lane
     whole, and `bounded` must stay False. Reporting the bound there names the
     wrong one of the issue's three reasons and invites a retry that cannot help —
     the same rule the live-part branch applies, one level down through the ended
-    spine instead of assumed from `_has_parts`.
+    spine instead of assumed from a "has parts" check (the `_has_parts` guard
+    deleted in this PR — the row and `bounded` are gated on the descent itself).
 
     The sibling arms keep the disclosure where it is owed: a live orphan under the
     ended part with nothing live above it still reports the bound and sets
