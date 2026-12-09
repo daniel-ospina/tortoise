@@ -154,125 +154,73 @@ def _build(model_id_override: str | None = None):
     return build_reader_model(model_id_override or model_id())
 
 
+def _normalise(text: object) -> str:
+    """A reply or a label folded to the form the CONTRACT compares in.
+
+    Case, surrounding whitespace, and the sentence punctuation a model adds around a
+    one-word answer are not part of the answer, so they are not part of the match.
+    """
+    folded = re.sub(r"\s+", " ", str(text or "").strip()).lower()
+    return folded.strip(" \t\"'`*.!,;:()[]{}")
+
+
+#: ⛔ **The prompt's contract, ENFORCED at the boundary instead of inferred from free
+#: text.** ``_SYSTEM_PAIR``/``_SYSTEM_CHOICE`` both say *"answer with EXACTLY ONE label
+#: from that set — the label alone, with no punctuation and no explanation"*, and this
+#: function is where that promise is kept or broken.
+#:
+#: Four cuts tried to INTERPRET the reply instead (a token scan, then a `-n't` shape,
+#: then a deny-list, then a shape-plus-list) and every one of them failed the same way:
+#: a negation phrasing nobody had enumerated — *"no contradiction here"*, later
+#: *"contradiction is unfounded"*, *"contradiction has been refuted"*, *"non–contradiction"*
+#: with an en dash — matched the label and was returned as the ANSWER. Measured through
+#: the production path with a model that refuses, that writes the NAND edge the model
+#: had just denied (``writes_nand`` → an operator row), which is the single failure this
+#: module exists to prevent.
+#:
+#: An open-ended deny-list cannot close an open-ended language. Requiring the reply to
+#: BE one of the offered labels closes it by construction: a denial is not a label, so
+#: it is not an answer, and there is no phrasing left to miss. The cost is that a chatty
+#: reply ("I would say contradiction") is treated as no answer and the pair stays
+#: ``held`` — fail-closed, writes nothing, and exactly what the prompt asked for. The
+#: measured runs confirm the provider answers bare labels (47 completion tokens over 29
+#: escalate calls).
+_NONE_PHRASES = frozenset({"none of these", "none of the above", "none at all"})
+
+
 def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
-    """The ONE offered label the reply names, or ``None``.
+    """The ONE offered label the reply IS, or ``None``.
 
-    Whole-label matching, case-insensitive, on word boundaries; several genuinely
-    DIFFERENT, NON-NESTED labels in one reply is an AMBIGUOUS answer and returns
-    ``None`` rather than the first match — the rung's contract is "the model
-    decides", and picking a winner out of two stated labels would be this module
-    deciding. (A label contained in another matched label is NOT that case: it is
-    the same answer, and the longer label wins — see the containment rule below.)
+    The contract, enforced rather than interpreted:
 
-    ⛔ **The match is a bounded SUBSTRING, not a token-set membership test, and the
-    difference is a live defect this fixes:** the previous shape tokenised the reply
-    with ``[a-z_]+`` and asked whether the label was one of those tokens, so ANY
-    label containing a space, a digit or a hyphen could never match —
-    ``_offered_in("memory re-injection", ["memory re-injection", …])`` returned
-    ``None``, and so did ``"20"`` and ``"delivery-date"``. ``connection_dispatch``
-    offers raw ENTITY NAMES for the ``part_of`` family, which are exactly the
-    multi-word shape, so the armed rung was inert for that whole family while the
-    receipt said it was armed. Fail-closed (the pair stays ``held``), so not a false
-    PASS — but silently unanswered all the same.
+    * the reply must equal an offered label after :func:`_normalise` folds case,
+      surrounding whitespace and sentence punctuation — the exact instruction the
+      system prompt gives the model;
+    * the ladder's escape label may also be spoken as a short phrase
+      (:data:`_NONE_PHRASES`), because ``none`` is a word a model habitually wraps;
+    * several offered labels that fold to the same text is not a choice this module can
+      make, so it returns ``None``.
 
-    ⛔ **A hit CONTAINED in another hit is the SAME answer, not a second one.** An
-    offered set carrying both ``"Acme"`` and ``"Acme EMEA"`` is an ordinary graph
-    shape, and a reply naming the longer label necessarily matches the shorter too, so
-    the two-hit abstention used to fire on an unambiguous reply. The shorter hit is
-    dropped in favour of the longer; abstention is kept for genuinely DISTINCT hits.
-
-    ⛔ **A reply that DENIES the label is not that label.** Whole-label matching
-    cannot see negation, and measured on the first cut *"no contradiction here"*
-    returned `contradiction` — a NAND the model had just refused, reported by the
-    module whose contract is "the model labels". The guard reads the reply with the
-    matched label's OWN phrase removed, so an offered label that is itself a negation
-    word (`none`, the closed-choice ladder's escape label) stays answerable.
+    ⛔ **Anything else — a denial, a hedge, an invented word, a sentence around the
+    label — is ``None``**, which ``connection_dispatch._ask`` reads as "this rung did
+    not answer" and the pair is HELD, writing nothing. That is the same fail-closed
+    direction the seam's ``classify_tail`` takes.
     """
-    haystack = (reply or "").lower()
-
-    def _names(label: str) -> bool:
-        return re.search(
-            rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])",
-            haystack) is not None
-
-    # Deduplicate case-insensitively: an offered set that repeats a label is one
-    # answer, not two.
-    uniq: list[str] = []
-    for label in offered:
-        if not _names(label):
-            continue
-        if label.lower() not in {u.lower() for u in uniq}:
-            uniq.append(label)
-    if len(uniq) <= 1:
-        return _unless_denied(uniq[0], haystack) if uniq else None
-    outer = [hit for hit in uniq
-             if not any(hit is not other and hit.lower() in other.lower()
-                        for other in uniq)]
-    return _unless_denied(outer[0], haystack) if len(outer) == 1 else None
-
-
-#: Tokens that NEGATE a label rather than name one. ⛔ The CONTRACTIONS are handled
-#: by :data:`_CONTRACTION` as a SHAPE, and the bare stems below are kept because a
-#: model writes ``isnt`` as readily as ``isn't`` — an earlier cut of this guard dropped
-#: them in favour of the shape rule, which requires an apostrophe, and re-opened six
-#: measured fail-opens. The two mechanisms are complementary, not alternatives.
-_NEGATIONS = frozenset({
-    "not", "no", "none", "neither", "nor", "cannot", "never",
-    "false", "wrong", "incorrect",
-    # Denials that are not contractions, each MEASURED failing open before it was added.
-    "untrue", "negative", "nope", "bogus", "lie", "rejected", "disagree", "hardly",
-    # Apostrophe-less contraction stems.
-    "cant", "isnt", "arent", "dont", "doesnt", "wont", "wasnt", "werent", "didnt",
-    "wouldnt", "couldnt", "shouldnt", "hasnt", "havent", "hadnt", "mustnt",
-    "neednt", "aint", "darent", "shant", "mightnt", "oughtnt", "usednt",
-})
-
-#: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.)
-_APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
-
-#: ⛔ **A MARKER, not an enumeration — and that is the whole point.** A hand-written
-#: list of negated contraction stems will always miss the next one: the first cut of
-#: this guard listed six, which meant fourteen standard denials — *"this wasn't a
-#: contradiction"* among them — matched the label and wrote the very edge the model had
-#: refused. Matching the ``-n't`` SHAPE closes the family in one rule, for every stem
-#: including ones nobody has listed yet. It runs on the residue BEFORE de-apostrophising,
-#: and on the residue so that a label spelling its own contraction (``"Don't Panic
-#: Ltd"``) is not eaten by its own punctuation. ``_NEGATIONS`` carries the bare stems
-#: for the apostrophe-less spellings; the two together cover both.
-_CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n['\u2018\u2019]t(?![a-z0-9_])")
-
-#: Prefixes that negate a label by being GLUED to it (``non-contradiction``). The
-#: hyphen is a word boundary, so the token scan below cannot see them as words.
-_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[-‐ ]?$")
-
-
-def _unless_denied(label: str, haystack: str) -> str | None:
-    """``label`` unless the reply denies it (see :func:`_offered_in`).
-
-    ⛔ **Fail-closed by construction, and biased hard to suppression.** A reply a
-    human would read as an affirmation but that carries a negation token ("no
-    doubt", "no question") is suppressed too, and the pair is ``held`` — which
-    writes nothing. The opposite error is not symmetric: accepting a DENIED label
-    writes the very edge the model refused (the measured failure that created this
-    guard was *"no contradiction here"* returning ``contradiction``). So a
-    false-negative costs an answer; a false-positive costs a wrong graph write, and
-    only one of those is recoverable.
-    """
-    pattern = rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])"
-    match = re.search(pattern, haystack)
-    if match is None:
-        return label
-    # A negating prefix glued to the label is a denial the token scan cannot see.
-    if _NEG_PREFIX.search(haystack[:match.start()]):
+    text = _normalise(reply)
+    if not text:
         return None
-    residue = haystack[:match.start()] + " " + haystack[match.end():]
-    # ⛔ The contraction SHAPE first, on the un-stripped residue: any ``-n't`` is a
-    # denial, and only the shape can say so for all 21 stems.
-    if _CONTRACTION.search(residue):
+    folded = [_normalise(label) for label in offered]
+    exact = [label for label, key in zip(offered, folded, strict=True) if key == text]
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
         return None
-    residue = residue.translate(_APOSTROPHES)
-    words = set(re.findall(r"[a-z]+", residue))
-    return None if words & _NEGATIONS else label
+    # The escape label may be spoken as a phrase rather than as the bare word.
+    if text in _NONE_PHRASES:
+        escapes = [label for label, key in zip(offered, folded, strict=True) if key == "none"]
+        if len(escapes) == 1:
+            return escapes[0]
+    return None
 
 
 def ask(text: str, offered: Sequence[str], *, model: Any,

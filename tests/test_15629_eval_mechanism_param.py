@@ -586,107 +586,87 @@ class TestThePromptIsChosenByShape:
             "is measured under")
 
 
-class TestAContractionOrPrefixedDenialIsStillADenial:
-    """⛔ The negation guard must see the STANDARD spelling of a denial.
+class TestTheReplyMustBeAnOfferedLabel:
+    """⛔ The rung's contract is "the model labels" — so the reply must BE a label.
 
-    The guard exists because `"no contradiction here"` was measured returning
-    `contradiction` — a NAND the model had just refused. Closing it took THREE cuts,
-    and every miss is pinned here so none can come back:
+    Four cuts tried to INTERPRET free text (a token scan, then a `-n't` shape, then a
+    deny-list, then that plus the shape) and every one failed the same way: a negation
+    phrasing nobody had enumerated matched the label and was returned as the answer.
+    Measured through the production path with a model that refuses, that writes the
+    NAND edge the model had just denied — the single failure this module exists to
+    prevent. An open-ended deny-list cannot close an open-ended language, so the
+    contract is now ENFORCED at the boundary instead: the reply must equal an offered
+    label (after folding case, whitespace and sentence punctuation), or it is no
+    answer and the pair stays `held`, writing nothing.
 
-    1. it tokenised with `[a-z]+`, which splits `isn't` into `isn` + `t`, so its
-       contraction entries could never match their own standard form;
-    2. the repair ENUMERATED six stems, leaving fourteen standard denials
-       (`wasn't`, `didn't`, `hasn't`, `mustn't`, `ain't`, …) fail-OPEN;
-    3. switching to the `-n't` SHAPE rule then DROPPED the bare stems it replaced, so
-       the apostrophe-less spellings (`isnt`, `dont`, …) re-opened.
-
-    The invariant is the SHAPE, not a list — so `test_the_shape_decides_not_a_list`
-    uses a stem no list could plausibly carry. A future lane that tidies the regex back
-    into an enumeration reds here even if it enumerates every stem known today.
+    These arms are the accumulate of every phrasing that failed open. They all pass for
+    ONE reason now, which is why there is no deny-list left to regress.
     """
 
     LABELS: ClassVar[tuple[str, ...]] = ("entailment", "contradiction", "neutral")
 
-    @pytest.mark.parametrize("stem", [
-        # the six an early enumeration happened to cover
-        "isn't", "aren't", "don't", "doesn't", "won't", "can't",
-        # the fourteen it left fail-open
-        "wasn't", "weren't", "didn't", "wouldn't", "couldn't", "shouldn't",
-        "hasn't", "haven't", "hadn't", "mustn't", "needn't", "ain't",
-        "daren't", "shan't",
-        # stems OUTSIDE any plausible enumeration — these are what make a
-        # re-enumeration measurably insufficient rather than merely different
-        "mightn't", "oughtn't", "usedn't", "couldn't've",
-    ])
-    def test_every_negated_contraction_is_a_denial(self, stem):
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in(f"{stem} a contradiction", self.LABELS) is None
-
-    def test_the_shape_decides_not_a_list(self):
-        """A stem nobody would list: this can only pass through the `-n't` shape rule."""
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in("zzzxn't a contradiction", self.LABELS) is None
-
-    @pytest.mark.parametrize("stem", [
-        # ⛔ The apostrophe-less spellings, which the SHAPE rule cannot see. Dropping
-        # these in favour of the shape rule was a measured regression.
-        "isnt", "arent", "dont", "doesnt", "wont", "cant",
-        "wasnt", "didnt", "hasnt", "mustnt", "aint",
-    ])
-    def test_an_apostrophe_less_stem_is_still_a_denial(self, stem):
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in(f"{stem} a contradiction", self.LABELS) is None
-
     @pytest.mark.parametrize("reply", [
+        # a denial, in every shape the earlier cuts each missed in turn
+        "no contradiction here",
         "it isn't a contradiction",
         "this wasn't a contradiction",
+        "isnt a contradiction",
         "contradiction doesn't hold",
         "contradiction: false",
         "contradiction is wrong",
-        "non-contradiction",
-        # non-contraction denials, each MEASURED failing open before it was added
         "contradiction is untrue",
+        "contradiction is impossible",
+        "contradiction is unfounded",
+        "contradiction has been refuted",
+        "contradiction denied",
+        "contradiction is unlikely",
+        "it is doubtful this is a contradiction",
         "nope, contradiction",
         "hardly a contradiction",
-        "contradiction is bogus",
-        "contradiction is a lie",
-        "contradiction is rejected",
         "I disagree: contradiction",
+        "non-contradiction",
+        "non\u2013contradiction",          # en dash, which a hyphen list missed
+        "zzzxn't a contradiction",       # a stem no list would ever carry
+        # a sentence AROUND the label — chatty, not contractual
+        "I would say contradiction",
+        "the answer is contradiction.",
+        # nothing at all
+        "",
     ])
-    def test_a_denied_label_is_not_an_answer(self, reply):
+    def test_anything_that_is_not_a_label_is_no_answer(self, reply):
         from tortoise.llm_choice import _offered_in
 
         assert _offered_in(reply, self.LABELS) is None
 
-    @pytest.mark.parametrize("apostrophe", ["'", "\u2019", "\u2018"])
-    def test_both_curly_apostrophes_are_seen(self, apostrophe):
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in(f"isn{apostrophe}t a contradiction", self.LABELS) is None
-
-    def test_a_contraction_shaped_LABEL_is_not_eaten_by_its_own_punctuation(self):
-        """The guard runs on the residue, so a label may spell its own `-n't`."""
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
-            "Don't Panic Ltd")
-
-    def test_a_label_that_is_itself_a_denial_word_stays_answerable(self):
-        """`none` is the ladder's escape label; `negative` can be a real choice."""
-        from tortoise.llm_choice import _offered_in
-
-        assert _offered_in("none", ["none", "contradiction"]) == "none"
-        assert _offered_in("negative", ["negative", "contradiction"]) == "negative"
-
     @pytest.mark.parametrize("reply,expected", [
         ("contradiction", "contradiction"),
+        ("CONTRADICTION", "contradiction"),
+        ("  contradiction. ", "contradiction"),   # case / whitespace / punctuation
+        ("neutral", "neutral"),
         ("entailment", "entailment"),
-        ("neutral.", "neutral"),
     ])
-    def test_a_plain_label_still_answers(self, reply, expected):
+    def test_a_bare_label_answers(self, reply, expected):
         from tortoise.llm_choice import _offered_in
 
         assert _offered_in(reply, self.LABELS) == expected
+
+    def test_a_label_that_is_itself_a_denial_word_stays_answerable(self):
+        """The contract has no deny-list, so a label like `negative` needs no exemption."""
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("negative", ["negative", "contradiction"]) == "negative"
+
+    def test_the_escape_label_may_be_spoken_as_a_phrase(self):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("none", ["entailment", "none"]) == "none"
+        assert _offered_in("none of these", ["entailment", "none"]) == "none"
+
+    def test_multi_word_and_contraction_shaped_labels_survive(self):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("memory re-injection", ["memory re-injection", "none"]) == (
+            "memory re-injection")
+        assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
+            "Don't Panic Ltd")
+        assert _offered_in("Acme EMEA", ["Acme", "Acme EMEA", "none"]) == "Acme EMEA"
