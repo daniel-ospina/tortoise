@@ -2418,11 +2418,14 @@ def _change_markers_in(text: object, *,
         if not _clause_carries(clause, anchor=anchor - marker_tokens,
                                ignore=marker_tokens, statement_carries=inherits):
             continue
-        # `|=` rather than `found.update(here)`: the residue census counts ordinary-word
+        # `set(here)`, not `found.update(here)`: the residue census counts ordinary-word
         # `.update(` receivers as untyped (`tools/sdk_privatise.py`'s ratchet, which passes when
-        # the count falls and reds when it rises), and the sibling line below already reads this
-        # way. The set union is the same operation — ⛔ `set(here)`, because `here` is a LIST:
-        # `found |= here` on a list raises TypeError, which reddened the whole eval gate.
+        # the count falls and reds when it rises). ⛔ The `set()` is LOAD-BEARING —
+        # `set.__ior__` accepts only a set, so `found |= here` raises `TypeError` on a list and
+        # `extractor_v2`'s capture-path `except Exception` would swallow it, leaving this whole
+        # cue layer inert. Beside it, the per-clause CLAIMS this lane added (§P2): the tokens a
+        # match is spelled with are recorded against the CLAUSE INDEX so the negation bar can
+        # subtract them only where they were asserted.
         found |= set(here)
         claims[index] = frozenset(marker_tokens)
     return frozenset(found), claims
@@ -2504,6 +2507,21 @@ def _continuity_cues_in(text: object, *,
     as it did before #15630 introduced the guard. ⚠️ A cue read over the whole sentence
     refused those pairs, and the cost was not free: the earlier claim's interval stays open
     with the stale value current.
+
+    ⚠️ THAT SCOPE IS VOCABULARY, NOT REFERENCE — named residual, not fixed here.
+    :func:`_clause_carries` admits a clause if it carries ANY of the pair's shared-answer
+    tokens, so an other-attribute clause that REPEATS one of them is still read as evidence:
+
+        "Support is 24 hours." / "Support is now 4 hours and Support pricing stays at $10."
+            -> the cue `stays` IS read (the second clause repeats `Support`)
+        "Support is 24 hours." / "Support is now 4 hours and the price stays at $10."
+            -> no cue (the second clause shares no answer token)
+
+    so the exclusion holds when the other-attribute clause OMITS the pair's vocabulary, and
+    does not hold when it repeats it. Measured against `origin/main`'s module over a 33-pair
+    sweep this is not a regression — 0 pairs are refused that the old code superseded — it
+    is a recall loss in the refusal direction, and it is stated here rather than implied by
+    the paragraph above.
 
     ⚠️ Residual, still true of the MATCHER: a cue can be a HOMONYM (class (iii)). The
     verb-position test covers ``still`` after anything but a copula/auxiliary and the verb

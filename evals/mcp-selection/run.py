@@ -839,18 +839,23 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
 def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
     """Every trial, tagged with its band and — for a confusable one — its cluster.
 
-    ⛔ INTERLEAVED on purpose. `--batch` defaults to 24 and the easy band is exactly 24
-    wordings, so `easy + confusable` would make batch 1 all-easy and every later batch
-    all-confusable: every per-call effect (first-call care, a call short of trials) would
-    land 1:1 on the band comparison the table reports as two separate columns.
+    ⛔ INTERLEAVED on purpose. `--batch` defaults to 24 and the easy band is 26
+    wordings (`evals/mcp-selection/cases.py`; it was 24 before the `tortoise_rank_options`
+    case — see this note's residual below), so a naive `easy + confusable` would make
+    batch 1 all-easy and every later batch all-confusable: every per-call effect
+    (first-call care, a call short of trials) would land 1:1 on the band comparison the
+    table reports as two separate columns.
 
     ⛔ RESIDUAL, measured rather than claimed away: round-robin cannot mix the LAST batch,
-    because 24 easy against 38 confusable trials exhausts the easy band first. At the
+    because 26 easy against 38 confusable trials exhausts the easy band first. At the
     default `--batch` the three calls measure 12 easy + 12 confusable, 12 easy + 12
-    confusable, and 0 easy + 14 confusable. A call that fails there therefore costs the
-    confusable band only. The long↔short comparison (the headline) is unaffected, since
-    both arms are batched identically, and a short call is reported by `answered`/`expected`
-    and never read as accuracy — which is the guard that matters.
+    confusable, and 2 easy + 14 confusable. A call that fails there therefore costs the
+    confusable band AND two easy wordings — ⛔ NOT the confusable band alone, which is
+    what this note said while the easy band was exactly `--batch`: adding the 26th easy
+    wording pushed two of them into the last call. The long↔short comparison (the
+    headline) is unaffected, since both arms are batched identically, and a short call is
+    reported by `answered`/`expected` and never read as accuracy — which is the guard that
+    matters.
 
     ⛔ SECOND RESIDUAL, and it is why the guard below is a REFUSAL OF ONE SHAPE and not a
     fairness bound: at the default batch the last call is UNEVEN ACROSS CLUSTERS too, since
