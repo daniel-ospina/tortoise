@@ -7,7 +7,11 @@ contradiction decision is a seam with two slots, and neither hardcodes a vendor
 * ``decider`` — the closed-choice rung, ``(items) -> ({id: choice}, stats)``.
   :func:`tortoise.s2_decision_seam.classify_decider` is the shipped Jev one.
 * ``escalate`` — **this** slot: ``(item_id, text, offered) -> str | None``, the
-  caller's own model, asked when the closed-choice rung declines.
+  caller's own model, asked when the closed-choice rung declines — ⛔ **and, when
+  no decider is supplied at all, asked for EVERY ambiguous decision**
+  (``connection_dispatch._ask`` calls it whenever it is supplied). That
+  escalate-only shape is what ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms on the
+  capture path, so it is the maximum-network configuration, not the rarer one.
 
 The slot had no implementation: ``connection_dispatch.triage_pairs`` consumes
 ``escalate`` and ``extractor_v2`` never supplied it, so the rung was
@@ -44,9 +48,8 @@ asks about a RELATION BETWEEN TWO statements, not about one element, so a clause
 that fixes the answer to an element id would misdescribe the question it is framing.
 The two wordings therefore coexist by necessity, and a reader auditing the
 untrusted-data control must read :data:`_SYSTEM_PAIR` / :data:`_SYSTEM_CHOICE` here
-(the wording in force depends on the question's shape — see :func:`system_for`) — the
-seam's text is not in
-force on this path.
+(the wording in force depends on the question's shape — see :func:`system_for`): the
+seam's text is not in force on this path.
 """
 from __future__ import annotations
 
@@ -258,7 +261,6 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
     def escalate(item_id: str, text: str, offered: Sequence[str]) -> str | None:
         return ask(text, offered, model=built, stats=stats, item_id=item_id)
 
-    escalate.model_name = getattr(built, "model", None)  # type: ignore[attr-defined]
     return escalate
 
 
