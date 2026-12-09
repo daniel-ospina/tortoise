@@ -44,7 +44,7 @@ failure** is a different shape — it exits 1 with `⛔ TRANSPORT FAILED` on std
 **nothing** to stdout, so `r.json` is an EMPTY file there, not a `complete: false` report. The
 gate asserts both shapes.
 
-## The four comparisons
+## The comparisons
 
 1. **Distractor condition** — accuracy with and without the fixed 30-tool set. The
    gap is our tool-load tax.
@@ -64,6 +64,155 @@ gate asserts both shapes.
    against a projection that keeps only selection material. If accuracy holds, the
    tokens were free to go; if it drops, they were load-bearing.
 4. **Transport** — `scripted` and `pi`, described below.
+5. **Cluster projection** (`--variants clusters`) — the four confusable clusters merged into
+   four doors, scored at three separate levels; its own section below.
+
+## The merge experiment (#15521) — does collapsing four clusters into four doors buy accuracy?
+
+`--variants clusters` adds a second PROJECTION: the 19 doors of the four confusable clusters
+collapse to one door each — `tortoise_write` / `tortoise_find` / `tortoise_relate` /
+`tortoise_source`, each taking an `op` discriminator — and the other 9 are untouched, so the
+merged surface is **13 doors**. ⛔ Nothing here changes the product: like `shorten()`, it is a
+projection this eval feeds the model, and `tool_registry.py` is untouched (#4282).
+
+```bash
+python3 evals/mcp-selection/run.py --variants clusters                 # scripted, free
+python3 evals/mcp-selection/run.py --variants clusters --transport pi  # graded, 6 conditions
+```
+
+The same 62 wordings and the same fixed distractor set, against three surfaces:
+
+| row | surface | description text |
+|---|---|---|
+| `shipped` | 28 doors as shipped | the shipped descriptions |
+| `clusters` | 13 doors | what a MECHANICAL merge yields: a lead plus the op list |
+| `clusters-authored` | 13 doors | the text a real merge would NEED: one line per op, naming its sibling |
+
+### Three levels, never averaged
+
+Merging changes what a correct answer IS, so scoring a merged surface with the shipped
+expectation would be unfair by construction — every clustered item would be a miss for a door
+that surface never offered. The catalogue AND the case expectations go through the same map,
+and the result is reported at three separate levels:
+
+- **cluster** — did the answer reach the right cluster (`tortoise_write` for any write intent)?
+  On `shipped` the level credits any sibling member, so the arms are comparable rather than
+  merely adjacent.
+- **op** — within a right cluster, did it name the right `op`? Its denominator is the cluster
+  hits, stated so the rate is not flattered by dropping the misses. **This is the cost of
+  merging, made visible.**
+- **exact** — the 9 unclustered doors, where the surface did not change at all. A merged
+  surface that loses accuracy HERE has no cluster explanation.
+
+A name the surface does not offer (`tortoise_create_entity` on the merged surface, or
+`tortoise_write` on `shipped`) is counted **off-catalogue**: the call would be refused, so it is
+neither a cluster hit nor an op hit. ⛔ Two different events land there and they are counted
+SEPARATELY, because lumping them made `off-catalogue N` unreadable: **`foreign`** is a reach for
+one of the 30 advertised distractors — the model was handed that name in the `+distractors` arm,
+so it is the tax that arm exists to measure — while **`off-catalogue`** is a door in no catalogue
+shown at all, i.e. an invented one. ⛔ The CONDITION decides which, never the name: the same
+`github_list_issues` reply is `foreign` in the `+distractors` arm and `off-catalogue` in its
+paired arm, where that name was never shown (keying the split on the distractor LIST booked a
+hallucination as a reach and reported `off-catalogue 0` for a run that named doors it had not
+seen). The cluster/op miss list carries the chosen NAME, not only `off-catalogue/None`, so the
+two are distinguishable there as well. And because a merged door
+carries `op` in its SCHEMA in
+any real merge, the prompt says `op` exists AND where it goes (`args`) — this transport passes
+prose with no parameter schemas, and without that the op level would measure a prompt omission,
+or a placement convention, rather than the cost of merging.
+
+### Measured — 3 complete graded runs (`deepseek-flash`, batch 24, 62 wordings)
+
+One run is not a point estimate, so: **3 complete runs of all six conditions**, reported as
+ranges. A run that came back `INCOMPLETE` was discarded rather than quoted — and the reason it
+did is its own finding (below).
+
+| condition | cluster (of 44) | op (of the cluster hits) | exact (of 18) | our tokens | our share | confusable (of 38) |
+|---|---|---|---|---|---|---|
+| `shipped` (28) | 41, 40, 41 | 40/41, 39/40, 41/41 | 18, 18, 18 | 4,486 | 100% | 34, 33, 35 |
+| `shipped` + distractors | 42, 41, 38 | 38/42, 39/41, 36/38 | 18, 18, 18 | 4,486 | 92% | 32, 33, 30 |
+| `clusters` (13, mechanical) | 37, 37, 34 | 34/37, 32/37, 30/34 | 18, 18, 18 | 1,800 | 100% | 29, 26, 25 |
+| `clusters` + distractors | 36, 36, 36 | 32/36, 33/36, 30/36 | 18, 18, 18 | 1,800 | 82% | 27, 27, 24 |
+| `clusters-authored` (13) | 40, 38, 40 | 40/40, 36/38, 39/40 | 18, 18, 18 | 2,329 | 100% | 34, 30, 33 |
+| `clusters-authored` + distractors | 41, 39, 39 | 40/41, **22/39**, 38/39 | 18, 18, 18 | 2,329 | 86% | 34, **20**, 32 |
+
+Every cell above is a complete run (`complete: true`, zero malformed replies), and the token
+columns are the committed text's: `--check` prints `7202/17946 chars projected (40%)` and
+`round(7202/4) = 1,800`, so the two figures are one measurement rather than a pasted pair. An
+earlier sweep of these conditions was taken when `CLUSTER_DESC["projected"]` was 26 characters
+longer; its scores are **not pooled here** and are quoted only where the two sweeps disagree,
+because that disagreement is the result (below).
+
+**The sentence these support:** merging the four clusters into four doors cuts our context by
+half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written manual — and
+**buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
+arm reaches fewer clusters in **all six** paired runs (+4, +6 / +3, +5 / +7, +2 of 44 in the
+shipped arm's favour), and its op rate is 83–92% against 90–100% shipped (95.9% pooled over
+the six shipped cells). With the AUTHORED text it is behind in five of the six paired runs
+(+1, +1 / +2, +2 / +1, −1) and ahead in one, so the `+distractors` pair — this README's
+"aggregate condition" — is a wash at best: mean 39.7 cluster hits against 40.3, and 83.8% op
+against 93.4% (that mean dragged by one run at 22/39). ⛔ Those four figures are the three
+`+distractors` runs ONLY, averaged per run; over all SIX cells of each surface the same table
+gives 39.5 vs 40.5 cluster and 90.7% vs the 95.9% pooled four lines above — so a reader
+recomputing "the aggregate" across six cells will not get these and both are correct. The
+`confusable (of 38)` column of the table is the STRICT band: on a merged row it needs the right
+`op` too, which is why it can sit below the `cluster` cell (25 against 34).
+**No gain is demonstrated and none is excluded**
+at n=44 with one model; what the data does show is that the accuracy cost depends on the text
+(real under a mechanical merge, not resolvable once the merged door has a manual), while the
+nine doors the merge never touches stay perfect — 18/18 in all eighteen cells, with
+**off-catalogue calls 0 in all eighteen**.
+
+⛔ **The authored arm's sign moves between sweeps, and that is the honest reading.** The
+earlier sweep (26 chars more projected text) had it ahead in two of six; this one has it behind
+in five of six. The mechanical penalty reproduced in both (all six pairs each). A 44-wording
+band with one model cannot separate a wash from a small loss, so the defensible claim is the
+one above — no demonstrated gain — and not "merging costs accuracy when authored".
+
+What that does and does not say:
+
+- **It does not reproduce the premise that overlap is costing us here.** The four clusters were
+  merged because four overlapping tools were measured elsewhere to cost up to 27 accuracy
+  points while 22→110 *distinct* tools cost <1. On this case set, when the model reaches the
+  right cluster on the SHIPPED surface it names the right member 90–100% of the time (95.9%
+  pooled over its six cells), and the merged arms sit **below** the shipped one in 11 of the 12
+  paired cells (the exception: authored + distractors, run 3). The overlap tax the
+  research predicts is not visible at this n with this model — a statement about this
+  instrument, not about the 27-point study.
+- **It does not show the manual is worthless.** The authored text is the better merged arm on
+  the cluster level (39.7 aggregate against 36.0 mechanical) — merging is only defensible with
+  text written for the merged door, which gives back about a fifth of the token saving
+  (1,800 → 2,329: 529 of the 2,686 tokens the mechanical merge saves). It does not, on this
+  evidence, beat the shipped surface.
+- **It does not measure argument correctness or calls-to-complete.** This is a single-choice
+  eval: every item is one call by construction, and `--transport pi` passes prose with no
+  parameter schemas (see the limits below). "Calls to complete" is a different instrument.
+
+### The abstentions — a finding the instrument had to be fixed to see
+
+The merged surface, with distractors, produced `{"tool": null}` twice: **both `manage_sources`
+wordings** ("turn off the GitHub issues sync for this team" / "stop pulling in GitHub issues").
+The model was shown `tortoise_source` with four ops and declined to choose one — which is the
+cost of merging, in its purest form.
+
+⛔ Before this was fixed the eval **could not report it**: an abstention was counted
+`malformed`, so it left the denominator, and every merged run with distractors came back
+`60/62 INCOMPLETE` — three attempts running, with the abstention invisible. `tool` present-and-null
+is now an answer (a null door, scored a miss, counted in `abstained`); `tool` ABSENT is still
+`malformed`, because that is schema drift. The two are different events and only the second is
+a broken transport. A PRESENT-but-BLANK `tool` (`""`) is the third case: it named no door, so it
+joins `abstained` and stays in the denominator rather than dropping the run to `INCOMPLETE` over
+a garbled reply — the report labels both shapes, so a blank is never described as a deliberate
+decline.
+
+⛔ **But a run in which EVERY trial abstained is refused, and that arm is the other half of the
+same rule.** Keeping the bucket in the denominator fixed the `60/62` trap; it also made a
+transport that names nothing *look complete* — measured at #15631's review head, a reply of
+`"   "` for every item produced `abstentions: {'long': 62, …}` and `exit 0`, i.e. an all-zero
+table a reader could quote. Abstentions equal to `expected` now count as a gap: no scored table,
+`complete: false` in the JSON, non-zero exit. A partial abstention is still an answer and still
+scored a miss — the two halves are one predicate (`_all_abstained()`), shared by the renderer
+and by `main()` so the printed refusal and the exit code cannot disagree.
 
 ## What each transport can and cannot conclude
 
@@ -72,7 +221,7 @@ the description's own vocabulary reach its tool, more than a sibling's or a fore
 tool's"* — reproducibly, with no model and no cost. It is a **deterministic proxy that
 under-reports in aggregate, not a selection accuracy**: it cannot follow a synonym
 (`save that` is not `create`), so it under-reports a surface that a model navigates
-easily. Measured on this table it is 54% easy / 34% confusable, which is a fact about
+easily. Measured on this table it is 62.5% easy / 34% confusable, which is a fact about
 the ranker, not about our tools. **Never quote it as our selection accuracy.**
 
 ⛔ It is **not a lower bound per case**, and the recorded runs falsify that reading: BM25
@@ -80,14 +229,29 @@ answers `tortoise_approve_merge` correctly on both wordings in all four conditio
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
 Only **in aggregate** does it under-report, and only against the SAME condition: scripted
-`long` is 26/62 (13 easy + 13 confusable) where graded `long` is 55–56/62 across the three
-runs below. ⛔ Do not pair the scripted long row with the best cell of another condition —
-that comparison is the one this paragraph forbids. Every condition carries
+`long` is 28/62 (15 easy + 13 confusable) where graded `long` is 55–56/62 in the HISTORICAL
+baseline runs below (pre-#15563 trim — the scripted figure here is measured on the current
+corpus, so read the gap as transport, not as corpus). ⛔ Do not pair the scripted long row
+with the best cell of another condition — that comparison is the one this paragraph forbids.
+Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
+⛔ `graded: false` alone does NOT cover the merged rows: the shipped scripted rows carry it too
+and ARE ranker readings (62.5% / 34% above), while a merged row's bands are STRUCTURAL zeros —
+the ranker emits no `op`, so every clustered trial misses. Those cells are therefore `null` in
+the JSON, with `"bands_measured": false` and a `bands_why`, so the shape that was fixed in the
+text table cannot come back through a consumer reading the JSON.
+⛔ The `op` LEVEL is that same shape and carries its own flag, because it is unmeasurable for a
+different reason on each surface: on a merged row it comes from `args`, which the ranker never
+emits, so it is `{"hits": null, "n": <int>, "measured": false}`; on a SHIPPED row it comes
+from the member NAME (`C.OPS[tool]`), so it IS a reading and stays an integer (`"measured"`
+absent). The text table prints the number on shipped and `—` on merged, from the same rule —
+the JSON miss lists for an unmeasured row are empty too, so a defect-list consumer cannot
+reproduce the list the text deliberately drops.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 42–47% (scripted, across conditions: 26–29 of 62) against
-89–97% (graded) shows the deterministic number is not a proxy for the graded one here.
+does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against
+89–97% (graded, the same historical baseline) shows the deterministic number is not a proxy for
+the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
 the prompt as `name :: description` lines, tool names out. ⛔ That is not quite the
@@ -108,6 +272,12 @@ cluster beside the table rather than read as a per-cluster verdict on its own. T
 whose two arms are batched identically.
 
 ## Measured — 3 graded runs, on the CLUSTER-ROUND-ROBINED plan
+
+⛔ **Historical baseline.** These runs predate the #15563 description trim, so their token
+columns are the OLD corpus (`long` 5,256 = 21,025 chars; the shipped surface is now 4,486 =
+17,946 chars, the `shipped` row of the merge table above). Their selection numbers were also
+measured on the pre-trim text. Kept because they are the record of the long↔short comparison;
+do not pool them with the merge table's `shipped` row.
 
 A single model run is **not** a point estimate: the same condition still moves by up to 4 of
 38 wordings between runs. So: three full runs of every condition (12 calls each, ~3.5 min per

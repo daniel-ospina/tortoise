@@ -173,14 +173,17 @@ quality change. **Live before private-beta:**
    "truncated_boundary"` — because item 1 only makes an incomplete answer *labelled*, not *labelled with a
    reason a caller can branch on*.
 
-**Cost during private-beta, plainly:** a complete graph costs **\$11.01/tenant** at the 40-tenants-per-instance
-density — RAM \$8.75 + shared project line \$2.13 + record \$0.13 (§8.1) — against a \$5.70 storage budget, i.e.
-193 % of it — the honest per-tenant total (comment [`6714119028`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6714119028), the phase
-split, states 154 % as the beta cost; on this section's own basis that figure is the **RAM line alone** — §8.1's *"the
-same, RAM line alone"* row — against the 193 % total). ⚠️ **It is also above the product's older recorded constraint** (*"a \$19 price with < \$9 total
-cost per user"*, `STORAGE-ARCHITECTURE.md` §1), because \$11.01 > \$9 — and at beta-scale density it is higher
-still (a 1 GB instance holds ~5 complete solo tenants at the §8.1 basis of 200 MB provisioned each, so the RAM
-line alone is ~\$14.60 at the 1 GB tier's \$73). **This is a knowing,
+**Cost during private-beta, plainly:** at 40 tenants per 8 GB instance a **complete** graph costs more per tenant
+than the storage target the pricing rule sets (30 % of the tier's price, §8) — in total, not only on its RAM line
+— and it is above the product's older recorded constraint too (*"a \$19 price with < \$9 total cost per user"*,
+`STORAGE-ARCHITECTURE.md` §1). At beta-scale density it is higher still: a 1 GB instance holds ~5 complete solo
+tenants at the §8.1 basis of 200 MB provisioned each. ⛔ **The per-tenant arithmetic behind those comparisons is
+our cost basis and is not published here** (`#15536`/`#15605`; `CONTRIBUTING.md`, "May this be committed to a
+public repo?"): it is kept in the private company repo, `finance-accounting/model/pricing-cost-basis.md`, which
+is where a reader should go to re-derive the multiples (comment
+[`6714119028`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6714119028) records the
+phase split both comparisons come from). What this document keeps is the **direction and the decision**, not the
+figures. **This is a knowing,
 bounded overspend on a small, known tenant count**, taken because the alternative — arming a window nobody has
 measured — risks the quality this document ranks first. §7 records both ceilings so neither is mistaken for
 the other.
@@ -204,11 +207,13 @@ candidates* come from Postgres. Two systems **will be** in the path either way �
 vector move lands, and on the write side already.
 
 **The price multiple decides the rest** (§17.4.1; vendor pages verified 2026-10-10): FalkorDB rents
-**provisioned RAM at \$43.75/GB-month on the 8 GB tier (\$73 on the 1 GB STARTUP tier)**, and a graph may occupy
-**75 %** of it ⇒ **\$58.33 per GB of graph data at the 8 GB tier** (the 1 GB tier's equivalent is \$97.33 — the 778.7×
-`STORAGE-ARCHITECTURE.md` §17.4 prints; 584× is the pure RATE ratio there). Postgres disk is **\$0.125/GB**.
-**~467× at the 8 GB tier.** An embedding's *bytes* are the same size in either store — which is
-the point, not a defence: at these rates **every** byte of payload is 467× dearer in RAM, so the payload moves
+**provisioned RAM** — **\$350 / 8 GB / month** on the PRO tier, **\$73 / 1 GB / month** on the 1 GB STARTUP tier
+— and a graph may occupy **75 %** of it, so what we pay per GB of *graph data* is that provisioned rate divided
+by the occupancy (`STORAGE-ARCHITECTURE.md` §17.4.4 prints the density-adjusted ratio; 584× is the pure RATE
+ratio there). ⛔ **The resulting per-GB cost of hot data is our cost basis and is deliberately not stated here**
+(`#15536`/`#15605`): the arithmetic is `finance-accounting/model/pricing-cost-basis.md`. Postgres disk is
+**\$0.125/GB**. An embedding's *bytes* are the same size in either store — which is
+the point, not a defence: **every** byte of payload is far dearer in RAM, so the payload moves
 with the index and is the bulk of the saving, not a rounding error beside it.
 
 **And the vector move is quality-neutral on the evidence.** At 381,559 vectors — inside our range —
@@ -533,9 +538,11 @@ says so (`signals_informative: false`).
 
 ## 7. The window — what the graph holds once it must be bounded
 
-**Why the window exists at all:** a *complete* graph costs **\$11.01/tenant** against a **\$5.70** budget
-(30 % of \$19) — **193 %, and its RAM line alone is \$8.75 (154 %)** (§8.1; the RAM line is NOT the tenant's
-cost, which §8.1 says explicitly). Density does not fix it — `$58.33` is already the DENSEST tier's per-GB rate, and density cannot
+**Why the window exists at all:** a *complete* graph costs substantially more per tenant than the **storage
+target** the pricing rule sets (30 % of the tier's price, \$5.70 at solo) — **in total, and on its RAM line
+alone**; §8.1 carries that comparison; its arithmetic is cost basis and lives in the private company repo
+(see §8). Density does not fix it — the per-GB rate we pay for **graph data** is already the DENSEST
+tier's — and density cannot
 shrink a tenant's own graph bytes; it only spreads the *fixed* lines. **The window is what makes the pricing work at scale.**
 
 ⚠️ **Where the \$5.70 comes from, because the document it amends records a different ceiling.** `STORAGE-ARCHITECTURE.md` §1
@@ -543,11 +550,12 @@ records the product constraint as *"a \$19 price with < \$9 total cost per user"
 "\$9 → \$19 budget"; the **30 %-of-price** target here is the owner's 2026-11-07 sizing rule for the
 **storage AND shared-project lines together** (the owner's words cover falkor and postgres in one budget, §8),
 and it is **strictly tighter** than that ceiling (\$5.70 < \$9). Both are quoted so neither is mistaken for the other:
-against the older **\$9 total-cost ceiling** a complete graph's **RAM line** is **~97 % of it** and its **total is ~122 %** (above it), while against the **\$5.70 storage target** the RAM line is **154 %** and the total **193 %** — and
-the target is what governs the window. **The rule's recorded home is §8**, which quotes the owner's own words
+against the older **\$9 total-cost ceiling** a complete graph is above it on both the RAM line and the total,
+while against the **\$5.70 storage target** it is further above — the per-tenant multiples are §8.1's, in the
+private company repo — and the target is what governs the window. **The rule's recorded home is §8**, which quotes the owner's own words
 (`#4051` comment [`6712622492`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712622492))
 and derives every threshold from them — so the target is no longer an unhomed figure. §2.0's marker states the
-same two figures (the §8.1 total of \$11.01 against the \$5.70 target) rather than citing this section; the
+same comparison (a complete graph's per-tenant total against the \$5.70 target, above it) rather than citing this section; the
 derivation itself is §8 below. ⚠️ The owner's words bound **solo** (30 % of \$19 = \$5.70); carrying the rule to pro and team
 is this document's generalisation, recorded in the same thread (comment
 [`6712718679`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712718679)), and the
@@ -558,9 +566,9 @@ phase rule, so nothing decides the beta here; §9's M2 measurement is what gates
 phase, and it does not arm the window (§9.1). The bounded-cache
 literature measures latency and hit rate, not answer quality, and the best trace-aware policy reached ~54 %
 hit rate for 2-hop expansions — so arming it on a guess is exactly the quality risk this document ranks
-first. Private-beta therefore runs **complete** and **above the 30 % target, knowingly** — **193 % of it on the
-total per-tenant basis, §8.1** (the RAM line alone is 154 %, and it is also above the older <\$9 total-cost
-ceiling) — bounded by a small known tenant count, and the window is armed only when M2 says it is safe — which it does not: §9.1 measures the cost as exactly the eviction **on `:Object`**, where `found@deep` equals the resident share in every arm; on `:Point` the cost is the eviction **plus** the lexical leg's own ceiling (~11.7 points of it at `tail@0.5`, where `found@deep` is 0.410 against a resident share of 0.5267), so arming additionally needs a decision no measurement can make — §9.1 names the
+first. Private-beta therefore runs **complete** and **above the 30 % target, knowingly** — in total and on the
+RAM line alone (§8.1), and above the older <\$9 total-cost
+ceiling too — bounded by a small known tenant count, and the window is armed only when M2 says it is safe — which it does not: §9.1 measures the cost as exactly the eviction **on `:Object`**, where `found@deep` equals the resident share in every arm; on `:Point` the cost is the eviction **plus** the lexical leg's own ceiling (~11.7 points of it at `tail@0.5`, where `found@deep` is 0.410 against a resident share of 0.5267), so arming additionally needs a decision no measurement can make — §9.1 names the
 three shapes, and §10 records the trigger that has now fired. **The guardrails that make it
 safe ship before private-beta regardless**, so the eventual switch is a configuration change with measured
 justification, not a redesign in front of customers.
@@ -663,10 +671,13 @@ graph-scoped), per `#11758` — a pin is not a per-user escape from an account's
 
 ## 8. Cost — per tier, derived from the 30 % rule
 
-Rates per §17.4.1 (vendor pages, **verified 2026-10-10 — re-check before a published tier; a rate move moves
-every number here proportionally**): FalkorDB **\$43.75/GB-month provisioned** at the 8 GB tier, and a graph
-may occupy **75 %** of it ⇒ **\$58.33 per GB of graph data**; Postgres disk **\$0.125/GB**; plan `$25` +
-compute `$60` per project.
+Rates per §17.4.1 (vendor rate card, **verified 2026-10-10 — re-check before a published tier; a rate move moves
+every number here proportionally**): FalkorDB **\$350 / 8 GB / month provisioned** at the 8 GB tier (\$73 on the
+1 GB STARTUP tier), and a graph may occupy **75 %** of it; Postgres disk **\$0.125/GB**; plan `$25` +
+compute `$60` per project. ⛔ **What we pay per GB of graph data — the provisioned rate carried through that
+75 % occupancy — is cost basis, and is not published in this repo** (`#15536`/`#15605`; `CONTRIBUTING.md`, "May
+this be committed to a public repo?"). The arithmetic is in the private company repo,
+`finance-accounting/model/pricing-cost-basis.md`; every rate a reader needs to reproduce it is on this line.
 
 **The rule, in the owner's own words** (`#4051` comment
 [`6712622492`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712622492), 2026-11-07):
@@ -686,24 +697,37 @@ the pro and team rows is this document's**, and a reader who needs authority for
 the rule's form carried to another price, not as a ruling on pro or team.
 
 For a tier priced `P`, with a record allowance of 1 GB, the threshold must be solved *together with density*,
-since the shared project line is `$85 ÷ tenants`:
+since the shared project line is `$85 ÷ tenants`. Every term below is a **rate from the vendor's own card** — the
+provisioned rate per MB is its `$350 / 8 GB` line, and the shared line is its `$25` plan plus `$60` compute — so
+the formula carries no derived cost basis:
 
 ```text
-provisioned MB per tenant  p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)
+R_ram       provisioned rate per MB     = $350 ÷ 8000          # the PRO tier's card line
+R_shared    plan + compute per MB       = ($25 + $60) ÷ 8000
+R_record    record rate, 1 GB allowed   = $0.125
+
+provisioned MB per tenant  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
 graph window               = 0.75 · p                       # a graph may occupy 75 % of provisioned RAM
-tenants per 8 GB instance   = 8000 ÷ p                      # this also sets the shared project line
+tenants per 8 GB instance   = 8000 ÷ p                       # this also sets the shared project line
 ```
 
-| tier | price | 30 % budget | provisioned / tenant | **window target** | tenants per 8 GB instance | RAM \$ | shared \$ | record \$ | **total** | **% of price** |
-|---|---|---|---|---|---|---|---|---|---|---|
-| **solo** | \$19 | \$5.70 | 103 MB | **≈77 MB** | 78 | \$4.49 | \$1.09 | \$0.13 | **\$5.71** | **30.0 %** |
-| **pro** | \$25 | \$7.50 | 136 MB | ≈102 MB | 59 | \$5.93 | \$1.44 | \$0.13 | **\$7.50** | **30.0 %** |
-| **team** | \$149 | \$44.70 | 820 MB | ≈615 MB | 9.76 | \$35.87 | \$8.71 | \$0.13 | **\$44.71** | **30.0 %** |
-| free / anon | \$0 | **\$0** | — | **0** | — | — | — | — | — | funded from paid margin, or no cache |
+| tier | price | 30 % target | provisioned / tenant | **window target** | tenants per 8 GB instance |
+|---|---|---|---|---|---|
+| **solo** | \$19 | \$5.70 | 103 MB | **≈77 MB** | 78 |
+| **pro** | \$25 | \$7.50 | 136 MB | ≈102 MB | 59 |
+| **team** | \$149 | \$44.70 | 820 MB | ≈615 MB | 9.76 |
+| free / anon | \$0 | **\$0** | — | **0** | — |
 
-⚠️ **The basis, because the two earlier figures in this section do not count the same components.** Every
-cell above is a **TOTAL per tenant** — RAM **plus** the shared project line **plus** the record — because a
-per-byte cost compared against the whole budget is an error this document has already had to fix. The
+⚠️ **The per-tenant COST lines are deliberately absent from that table.** The RAM, shared-project and record
+cost per tenant, and the total's percentage of the target, are `#15536`'s cost basis: they invert in one
+multiplication to the per-GB rate this section withholds, so printing them would undo the removal. They are in
+`finance-accounting/model/pricing-cost-basis.md` with the rest of the derivation, and the **conclusion** they
+carry is stated in prose — a complete graph sits **above** its tier's target; the windowed one is designed to
+land **on** it. A reader who needs the multiple re-derives it from the rates above.
+
+⚠️ **The basis, because two earlier figures in this section did not count the same components.** Every per-tenant
+figure, wherever it is stated, is a **TOTAL** — RAM **plus** the shared project line **plus** the record —
+because a per-byte cost compared against the whole budget is an error this document has already had to fix. The
 **window target** column is a **budget-derived target, not a measurement**: no windowed graph exists, and the
 window is armed only after M2 (§1.5, §7), and M2's answer is that it must not be armed as specified (§9.1). And **the 150 MB graph figure those targets scale from is an
 ESTIMATE** from `GRAPH.MEMORY USAGE` — a sampling instrument — so it is a dated estimate, not a bound. ⚠️ **Its
@@ -711,8 +735,8 @@ known omissions bias ONE way:** `STORAGE-ARCHITECTURE.md` §2.1 records that it 
 (measured 8.5×–21.7× under-report on the index share, ~2× on the total) and excludes per-graph/Redis-key
 overhead, so the real graph is larger than measured; only the SAMPLING error itself runs both ways.
 
-**The record allowance is not a trade — it is a rounding choice.** The record is **467× cheaper per byte**
-(\$58.33 ÷ \$0.125 = 466.7), so **1 GB costs \$0.125 — printed as \$0.13 — i.e. 2.2 % of solo's \$5.70 budget — and displaces only ≈2 MB of
+**The record allowance is not a trade — it is a rounding choice.** Postgres disk is a fraction of the RAM rate,
+so **1 GB costs \$0.125 — printed as \$0.13 — i.e. 2.2 % of solo's \$5.70 target — and displaces only ≈2 MB of
 window.** Set it by what the product wants to promise and state it beside the window.
 
 ### 8.1 The two states, on the same basis
@@ -722,19 +746,18 @@ window.** Set it by what the product wants to promise and state it beside the wi
 | graph per solo tenant | ~150 MB — **an estimate**, see the basis note above | ~77 MB — the **target** the formula above yields |
 | provisioned per tenant | 200 MB | 103 MB |
 | tenants per 8 GB instance | 40 | 78 |
-| RAM + shared + record | \$8.75 + \$2.13 + \$0.13 = **\$11.01** | \$4.49 + \$1.09 + \$0.13 = **\$5.71** |
-| vs the \$5.70 budget | **193 %** — above, and accepted knowingly | **100 %** — the budget, to the cent after rounding (the unrounded model is \$5.70; the printed cells round up by \$0.01) |
-| the same, RAM line alone | \$8.75 = **154 %** of the budget | \$4.49 = **79 %** of it |
+| per-tenant cost vs the \$5.70 target | **above it** — on the RAM line alone and in total; accepted knowingly | **on it** — the target, to the cent after rounding (the unrounded model is \$5.70; the printed cells round up by \$0.01) |
 
-⛔ **The last row is the one that misleads, and it is here deliberately.** The **RAM line alone** already
-exceeds the whole budget for a complete graph (154 %), and the earlier text quoted that as if it were the
-tenant's cost; the honest figure is the **total, 193 %**. Both are printed so the weaker claim cannot be
-mistaken for the stronger one.
+⛔ **The two comparisons must not be collapsed, and that is why both are named rather than totalled.** The
+**RAM line alone** already exceeds the whole target for a complete graph, and earlier text quoted a single
+percentage as if it were the tenant's cost; the honest statement is the **total**, which is further above than
+the RAM line. Both are named here so the weaker claim cannot be mistaken for the stronger one, and the figures
+behind them are in `finance-accounting/model/pricing-cost-basis.md` — they invert to the withheld per-GB rate.
 
 ⚠️ **And the Postgres side is not free of unknowns, only of cost:** under both states the dominant
 **unmeasured** lines are compute tier, provisioned IOPS and egress, driven by the **miss rate** — which
 nobody has measured (§17.4.6). Everything above is the **storage and shared-project** lines and says so —
-the `shared $` column is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
+the shared-project line is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
 compute line and the **tier choice itself is unmeasured**: a higher compute tier raises that column and the
 total with it.
 
