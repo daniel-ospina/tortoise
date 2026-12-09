@@ -9075,9 +9075,16 @@ class TestAReportIsNotAClaim:
         # CAUSE, because `None` is the rung hole this arm exists to close.
         # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
         # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
-        # table. `by` without punctuation and `through` before a conjunction are the two
-        # spellings that pin it — delete either word from `_PREPOSITIONS` and the pair it
-        # carries WRITES a NAND between two witnesses instead of abstaining. The comma'd and
+        # table. ⛔ `by` AND `through` ARE CARRIED BY BOTH TABLES, so NEITHER spelling is
+        # evidence about (a) alone — they are also in `_AGENT_PREPOSITIONS`, so deleting their
+        # `_PREPOSITIONS` membership leaves the pair ABSTAINING through signal (c) (measured:
+        # delete `by` from `_PREPOSITIONS` and this file stays GREEN, 431 passed, because
+        # `Reported by Alice the office is in Lisbon.` is still `neutral` /
+        # `source-unstated`). The rows that pin each table INDEPENDENTLY are the ones with no
+        # second signal to fall back on: `Recorded in March the lease says …` for (a) — no
+        # agent preposition, no separator — and `recorded today by Alice …` for (c), whose
+        # first token (`today`) is not a heading. Deleting `by` from `_AGENT_PREPOSITIONS` does
+        # write (#15679 review, measured: 2 failed / 429 passed). The comma'd and
         # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
         # are not evidence about it. A first token the table does not carry keeps the
         # pre-existing identity-absorbing read, which is residual 2, not a property this arm
@@ -9167,6 +9174,27 @@ class TestAReportIsNotAClaim:
         assert claim_type(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
+        # `headed = False` this whole file stayed GREEN (431 passed at this head) while BOTH halves of
+        # `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and both are
+        # misses of a kind the leg is allowed to make but must not make SILENTLY: the
+        # PREPOSITION half turned its pair back into the `contradiction` the tree #15679 was
+        # CUT ON (`92f2efb952`, main before this arm) records
+        # (a TRUE contradiction lost), and the AUXILIARY half handed its pair to the rung
+        # (`None`), which an armed decider can answer with a NAND. Each row below is carried by
+        # ONE half of the table — drop `in` from `_PREPOSITIONS` and the first reds; drop `is`
+        # from `_AUXILIARIES` and the second does.
+        for a, b, why in (
+                ("Recorded in March the lease says the rent is 1000.",
+                 "Recorded in March the lease says the rent is 1200.",
+                 "the PREPOSITION half"),
+                ("Reported is the office in Lisbon.",
+                 "Reported is the office in Porto.",
+                 "the AUXILIARY half")):
+            heading_pair = attribution_decision(a, b)
+            assert heading_pair is not None, (why, a, b)
+            assert heading_pair["verdict"] == NLI_NEUTRAL, (why, a, b, heading_pair)
+            assert claim_type(a).anonymous_cause == _CAUSE_UNSTATED, (why, a)
         # ⛔ THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review 23/24, measured): an AGENT
         # preposition must reach across an interposed word, or one adverb buys the rung hole
         # back. Every pair below is PUNCTUATION-LESS, so the separator arm cannot see it, and
