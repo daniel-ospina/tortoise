@@ -23,9 +23,12 @@ aboutObjects: consumption model analysis, product/pricing.json, tortoise/meterin
 > fast layer from a billed dimension to a plan-sized add-on. The two documents therefore differ on the
 > *dimension set*, and this one is the older answer.
 >
-> Its **measurements, provider rates, per-item token sizes and cost arithmetic are still live** — they
-> are the basis of the canonical document's costing section. Its §5 (why nothing refuses at the
-> allowance edge) and §6 (the instrument seams) remain the derivation of record for those points.
+> Its **structural findings are still live** and are the derivation of record for their points — the census of what
+exists by symbol (§1), the dimension argument (§2), the door inventory (§3), the boundary ruling on why nothing
+refuses on a consumption dimension (§5), and the instrument seams (§6). ⚠️ **Its numbers are not**: this file carries
+no provider rate, no measured per-item token size and no cost arithmetic — every figure in its tier × dimension
+matrix (§4) is still `TBD-BY-MEASUREMENT`, and the only rate in it is the retired `$5`/10k `write_ops`. The costing
+that the canonical document rests on is derived in `USAGE-AND-OVERAGE.md` §6, from the rates in `product/pricing.json`.
 
 **Original status line (2026-11-02):** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
 cap and no code on any request path.** Every figure below is either a *measurement already landed* or
