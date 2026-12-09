@@ -425,5 +425,40 @@ def test_an_unanswerable_probe_does_not_retract_the_refusal():
 
 
 
+def test_a_store_carrying_BOTH_marks_is_repaired_to_one():
+    """The two marks are exclusive as a property of the STORE (#15597 round 6).
+
+    A store can carry both — this lane's own previous head could mint them
+    together — and when it still carries our indexes the RETIRED mark is the
+    false one. The repair is gated on the mark being set, so the steady state
+    (one mark, no refusal) stays write-free.
+    """
+    from tortoise.graph_text_index import REFUSED_MARKER_KEY
+    from tortoise.projection import _FULLTEXT_INDEX_LABEL_FIELDS, FalkorProjection
+
+    class _Both(_RecordingGraph):
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result([(True,)])          # BOTH marks report as set
+            if "CALL db.indexes()" in cypher:
+                return _Result([[label, ["content"], {"content": ["FULLTEXT"]}]
+                                for label, _f in _FULLTEXT_INDEX_LABEL_FIELDS])
+            return _Result([])
+
+    graph = _Both()
+    proj = object.__new__(FalkorProjection)
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+
+    assert [p.get("k") for q, p in graph.queries
+            if "DELETE m" in q] == [RETIRED_MARKER_KEY], (
+        "a store that still carries our indexes is NOT retired: the false mark "
+        "must be retracted")
+    assert not [q for q, _p in graph.queries if "fulltext.drop" in q], (
+        "the refusal still stands — no drop is re-issued")
+    assert REFUSED_MARKER_KEY  # the refused mark is the one that survives
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))

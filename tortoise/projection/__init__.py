@@ -22338,6 +22338,7 @@ class FalkorProjection(
         # below must not print "retiring again" over a store this engine has
         # already refused to drop — a false INFO on the very path whose rule is
         # that no line may claim a retirement that did not run.
+        marked_retired = _flag(RETIRED_MARKER_KEY)
         if _flag(REFUSED_MARKER_KEY):
             # ⛔ `ours is None` IS NOT EVIDENCE OF ABSENCE (#15597 review round 5).
             # It means `CALL db.indexes()` could not answer — exactly the engine
@@ -22347,14 +22348,23 @@ class FalkorProjection(
             # drop calls and a fresh WARNING each time: the per-request churn the
             # mark exists to prevent.
             if ours is None or ours:
+                # ⛔ AND A REFUSAL MAKES THE RETIRED MARK FALSE (#15597 review
+                # round 6). A store can carry BOTH — this lane's own previous head
+                # could mint them together, and any suppressed marker write can.
+                # When `ours` is non-empty the store is positive evidence that it
+                # is NOT retired, so retract that mark before returning: the two
+                # marks are exclusive as a property of the STORE, not merely of
+                # the paths this code takes. Gated on `marked_retired`, so the
+                # steady state stays write-free.
+                if marked_retired:
+                    with contextlib.suppress(Exception):
+                        self._clear_fts_flag(RETIRED_MARKER_KEY)
                 return
             # The indexes ARE gone (the probe answered, and answered empty), so
             # the refusal no longer describes the store: retract it and let the
             # retired bookkeeping below take over.
             with contextlib.suppress(Exception):
                 self._clear_fts_flag(REFUSED_MARKER_KEY)
-
-        marked_retired = _flag(RETIRED_MARKER_KEY)
         if ours is not None and not ours:
             # Nothing of OURS is on the store. `One row, written once per graph`:
             # mint the mark only when it is ABSENT — this method runs on every
