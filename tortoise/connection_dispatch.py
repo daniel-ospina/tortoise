@@ -3327,6 +3327,17 @@ def _attribution_frame(words: Sequence[str],
                 #     punctuation-less ASR spelling of the same shape
                 #     (*"reported by alice the office is in lisbon"*) is caught by (a), and a
                 #     participle closed by a comma (*"Recorded, the lease says …"*) by (b).
+                # ⛔ (b) CANNOT TELL A CLAUSE-CLOSING SEPARATOR FROM ONE INSIDE THE SUBJECT NP,
+                # and that is a MEASURED, DECLARED miss rather than an oversight (#15679
+                # review): *"Recorded (2024) minutes say the rent is 1000."* / *"… 1200."* and
+                # *"Recorded minutes, 2024, of the audit say …"* answer `neutral` here while
+                # `origin/main` answers `contradiction`, and so does the comma-only spelling
+                # (*"Recorded, the very detailed quarterly finance lease says …"*), where main
+                # types the CORRECT noun phrase. The trade is the one this arm was added for:
+                # over a 784-shape sweep, removing (b) reproduces `origin/main` EXACTLY (0
+                # differences) and turns its 552 answers `neutral` — 378 of them the
+                # contradiction main records (the cost) and 174 of them `None` (the RUNG hole
+                # an armed decider writes through, the benefit). Eval README residual 6.
                 # (c) An :data:`_AGENT_PREPOSITIONS` member anywhere in that span. ⛔ (a)
                 #     ALONE IS NOT ENOUGH: one interposed word leaves the pair to the rung —
                 #     *"recorded today by alice the office is in lisbon"* answers `None`

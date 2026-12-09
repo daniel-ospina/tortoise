@@ -410,8 +410,9 @@ FLAG, not a missing capability.
   6. **A SENTENCE-INITIAL reporting participle that heads its own clause** (`"Recorded in
      March, the lease says the rent is 1000."` / `"… 1200."`) — the participle clause is not
      part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
-     `neutral` (measured). It is a MISS, never a write, and it is deliberate: the alternative
-     reads the source as `recorded in march the lease` — a verbal clause inside the identity,
+     `neutral` (measured). It is a MISS, never a write, and it is deliberate: for THIS spelling
+     the alternative reads the source as `recorded in march the lease` — a verbal clause inside
+     the identity,
      which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
      ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
      discriminator is POSITIONAL and reads THREE signals: (a) the FIRST token after the
@@ -431,7 +432,7 @@ FLAG, not a missing capability.
      Alice the lease says …` / `… Bob …` types two identities and writes. All four set members
      are pinned PUNCTUATION-LESS (#15652 review 23/24, measured).
 
-     ⚠️ RESIDUALS, declared rather than implied closed — two, and they pull opposite ways:
+     ⚠️ RESIDUALS, declared rather than implied closed — three, and they pull opposite ways:
      · the AGENT set costs its own attributive shapes, because those four prepositions also
        head a noun's adjunct: `Recorded minutes by the auditor say the rent is 1000.` /
        `… 1200.` is one record with two values and answers `neutral` (as do `… through the
@@ -448,6 +449,23 @@ FLAG, not a missing capability.
        through. The agent set cannot grow to cover it without taking the subject-NP shapes
        above. Recorded on **#15685**; closing either one needs the structural read of the
        participle's own clause that also leaves residual 5 with #15667.
+     · signal (b) cannot tell a clause-closing separator from one INSIDE the subject noun
+       phrase, and the cost is every separator-bearing subject NP — measured on this tree:
+       `Recorded (2024) minutes say the rent is 1000.` / `… 1200.` and `Recorded minutes,
+       2024, of the audit say …` answer `neutral`, while `origin/main` answers `contradiction`
+       (main's identities: `recorded 2024 minutes`, `recorded minutes 2024 of the audit`).
+       Same for the comma-only spelling this residual pins: `Recorded, the very detailed
+       quarterly finance lease says …` answers `neutral` here, and ⛔ the `recorded in march
+       the lease` reason quoted above does NOT apply to it — main types the CORRECT noun
+       phrase (`the very detailed quarterly finance lease`) and records a TRUE contradiction,
+       so on that spelling the arm's cost is a lost contradiction, not an absorbed identity.
+       The trade is measured over a 784-shape sweep (4 participles × 7 separator spellings × 7
+       middles × 3 tails = 588, plus 196 same-subject controls): with signal (b) removed the
+       tree is behaviourally IDENTICAL to `origin/main` on every one of the 784 (0
+       differences), and
+       all 552 answers the arm changes become `neutral` — 378 of them the contradiction main
+       records (the MISS this arm costs) and 174 of them `None` (the RUNG hole an armed
+       decider writes through, which is the arm's whole benefit).
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.
