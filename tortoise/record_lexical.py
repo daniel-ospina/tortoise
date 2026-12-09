@@ -31,9 +31,11 @@ WHAT IT IS NOT — the contradiction test, answered in the open
 * ⛔ **NOT a migration of the text index.** §6.2's decision (the text index stays
   in the graph) is UNCHANGED and this module does not touch it: the graph's
   ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs, still
-  ranks. This read is **additive** and only reached when the graph could not
-  answer from what it holds. Moving the index is `#13082` phase 2's reopen, argued
-  on `#4051` — not a lane's call, and not this change.
+  ranks. This read is **additive**, and whether it is asked at all is the
+  RESIDENCY ROUTER's decision (:func:`set_read_route`, `#15546`) — never a
+  property of how many rows the graph happened to return. Moving the index is
+  `#13082` phase 2's reopen, argued on `#4051` — not a lane's call, and not this
+  change.
 * ⛔ **NOT a second ranking authority.** The rows come back in the SHAPE the graph
   FTS leg yields — ``[(id, score), …]``, best first — so the caller's ONE fusion
   pass consumes both and RRF decides. This module embeds no fusion formula.

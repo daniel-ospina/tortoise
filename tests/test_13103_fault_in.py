@@ -107,13 +107,60 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
         "the graph's top hit keeps its lead — the union is additive, nothing the "
         "graph returned is dropped for the record's top row")
     # The tail is capped per query (FAULT_IN_TAIL_MAX_ROWS), measured at the leg.
-    from tortoise.search_engine import FAULT_IN_TAIL_MAX_ROWS  # noqa: PLC0415
+    from tortoise.search_engine import FAULT_IN_TAIL_MAX_ROWS
     calls.clear()
     many = run_fts_query(
         _Full(), "dhow charter", entity_type="point", limit=3,
         pg_text=_searcher([(f"n{i}", 0.5) for i in range(500)], calls=calls))
     assert sum(1 for pid, _s in many if pid.startswith("n")) <= min(
         3, FAULT_IN_TAIL_MAX_ROWS)
+
+
+def test_the_search_door_routes_through_the_residency_router(monkeypatch):
+    """Whether the record is asked is the ROUTER's decision, not a row count.
+
+    `#15546`. Three arms, one behaviour. The marker for a SET read is
+    `ResidencyDeclaration.covers(None)` — a search names no `label:key`, so the
+    per-key question is unaskable and "we hold a subset" is not a claim about any
+    node the query wants. And ⛔ no `:Meta` declaration is NOT `hot` here: arming
+    the record text leg IS this leg's declaration, or the leg would be built,
+    deployed, armed and inert (the `#13610` failure mode).
+    """
+    from tortoise import record_lexical as rl
+    from tortoise.sdk import _record_lexical_searcher
+
+    class _Graph:
+        def __init__(self, coverage):
+            self._coverage = coverage
+
+        def query(self, cypher, params=None, timeout=None):
+            return _Result([[self._coverage, []]] if self._coverage else [])
+
+    class _Projection:
+        def __init__(self, graph):
+            self.g = graph
+
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record/tortoise")
+
+    # 1. Armed, no :Meta node — the arming flag is the declaration.
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    route = rl.set_read_route(_Graph(None))
+    assert route.fetches_record and route.reason == "residency-miss"
+    assert route.coordinate is None, "a set read names no label:key coordinate"
+
+    # 2. An explicit COMPLETE declaration says the cache can see everything, so
+    #    the record adds nothing — and the DOOR supplies no searcher at all.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    assert rl.set_read_route(_Graph("complete")).serves
+    assert _record_lexical_searcher(
+        projection=_Projection(_Graph("complete"))) is None, (
+        "a `serve` route must not leave a record searcher for the leg to use — "
+        "otherwise the declaration that turned the leg off is ignored")
+
+    # 3. A PARTIAL declaration is a residency miss for a SET read, whatever it
+    #    enumerates: it covers exactly the keys it lists.
+    assert rl.set_read_route(_Graph("partial")).fetches_record
 
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():

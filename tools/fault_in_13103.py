@@ -76,6 +76,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import contextlib
 import json
 import os
 import statistics
@@ -90,6 +91,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 NEEDLE_ID = "pNEEDLE-13103"
 NEEDLE_TEXT = "Zanzibari dhow charter departs at dawn from Nungwi"
 NEEDLE_QUERY = "zanzibari dhow charter"
+
+
+def _resident_text(i: int) -> str:
+    """A resident node's content — and it deliberately SHARES the needle's words.
+
+    ⛔ THE TWO LEGS DO NOT TOKENISE ALIKE, and the fixture has to reflect that or
+    the saturated arm measures the wrong thing. The graph leg runs
+    ``build_or_query`` (an OR-union: R2 #1541's fix for RediSearch's strict AND),
+    while the record leg runs Postgres ``plainto_tsquery`` (an AND of every
+    term). So a query made of the needle's own words returns EVERY resident node
+    that shares any of them and ONLY the nodes that hold all of them — which is
+    the deployed probe exactly: the graph answers in full from its own window,
+    the record mints the one row that contains the whole sentence.
+
+    Identical vocabulary in both stores is therefore not fixture tidy-up: it is
+    what makes the graph answer FULL while the record answers PRECISELY ONE row.
+    """
+    return (f"the zanzibari dhow charter was reviewed against vendor "
+            f"invoices item {i}")
+#: THE SATURATED QUERY — `#15546`'s shape, and the one this tool could not
+#: measure before. `NEEDLE_QUERY`'s words occur in NO resident row, so the graph
+#: answers EMPTY and the tail fires trivially; that is `#13103`'s acceptance and
+#: it was already true. The deployed probe is the harder one: the query matches
+#: the resident population as well, so the graph's answer is FULL and a
+#: record-only node must still be found. This query is the resident lexicon plus
+#: the needle's own words — the graph fills `--limit` from its own window, and
+#: the needle is the one row only the record can mint.
+SATURATED_QUERY = NEEDLE_TEXT
 RESIDENT_COUNT = 400
 
 
@@ -161,8 +190,7 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
         "point_kind, status, created_at, search_keys) "
         "VALUES (%s,%s,%s,%s,%s,'fact','live','2026-01-01','kw') "
         "ON CONFLICT DO NOTHING",
-        [(org, gid, f"p{i}", f"p{i}",
-          f"the quarterly review covered vendor invoices item {i}")
+        [(org, gid, f"p{i}", f"p{i}", _resident_text(i))
          for i in range(RESIDENT_COUNT)])
     # THE NEEDLE — record-only, and its words appear in NO resident row.
     cur.execute(
@@ -222,8 +250,7 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     # window's outcome, by construction, without needing a byte-budget sweeper
     # to act on a fixture that measures 0 MB.
     resident = [
-        {"id": f"p{i}",
-         "c": f"the quarterly review covered vendor invoices item {i}"}
+        {"id": f"p{i}", "c": _resident_text(i)}
         for i in range(RESIDENT_COUNT) if i != 7
     ]
     _unwind_create(
@@ -231,6 +258,18 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
         "UNWIND $rows AS r "
         "CREATE (:Point {id: r.id, content: r.c, pointKind: 'fact'})",
         resident)
+    # ⛔ THE GRAPH'S OWN LEG NEEDS ITS INDEX or it cannot answer AT ALL, and the
+    # SATURATED arm (#15546) is only meaningful when it does: an unindexed graph
+    # returns `empty_results` for every query, so "the graph came up short" would
+    # be a property of the FIXTURE rather than of the window, and the arm would
+    # pass for the wrong reason. `run_fts_query` calls
+    # `db.idx.fulltext.queryNodes('Point', $query)`, so the index is created on
+    # the field that query reads.
+    # FalkorDB refuses a second index on the same attribute, and a re-run of this
+    # tool against the same graph is the normal case — so "already indexed" is a
+    # no-op, not a failure.
+    with contextlib.suppress(Exception):
+        g.query("CALL db.idx.fulltext.createNodeIndex('Point', 'content')")
     counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
     return {"graph_points": counted[0][0] if counted else 0,
             "graph": g}
@@ -452,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
     # product default: the feature is default-OFF and this is a local process.
     os.environ["TORTOISE_RECORD_TEXT_LEG"] = "1"
 
-    from tortoise import record_serve
+    from tortoise import record_lexical, record_serve
 
     record = _seed_record(args.seed_dsn or args.record_dsn, args.org, args.graph_id)
     seeded = _seed_graph(args.graph_host, args.graph_port, args.graph_name,
@@ -472,12 +511,24 @@ def main(argv: list[str] | None = None) -> int:
 
     record_serve.reset_fallback_counts()
 
+    #: The ROUTER's answer for a SET read — the decision that replaces the row
+    #: count (`record_lexical.set_read_route`, called by the search door).
+    route = record_lexical.set_read_route(graph)
+
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
     tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit)
+    #: THE SATURATED ARM (#15546): the graph answers in full and the record-only
+    #: node must still come back. Measured through the SAME two functions the
+    #: empty-answer arm uses, so the two cannot drift.
+    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit)
+    sat_ids = [row[0] for row in sat["rows"]]
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in
                {f"p{i}" for i in range(RESIDENT_COUNT)}]
-    fault = _measure_fault_in(_SdkLike(), args.org, args.graph_id, missing)
+    sat_missing = [pid for pid in sat_ids if pid not in
+                   {f"p{i}" for i in range(RESIDENT_COUNT)}]
+    fault = _measure_fault_in(_SdkLike(), args.org, args.graph_id,
+                              sorted(set(missing) | set(sat_missing)))
     entry = fault["entries"].get(NEEDLE_ID)
     wire = _measure_wire(entry, NEEDLE_ID) if entry else {}
     counts = record_serve.fallback_counts()
@@ -490,6 +541,12 @@ def main(argv: list[str] | None = None) -> int:
     checks = {
         "needle_id_in_leg": NEEDLE_ID in [r[0] for r in leg["rows"]],
         "needle_id_in_fused_tail": NEEDLE_ID in tail_ids,
+        #: `#15546`: the graph's answer was FULL and the record-only node is
+        #: still in it. Both halves matter — a short graph answer proves nothing
+        #: (that arm passed before the fix), and a full one with the needle
+        #: present is the deployed defect closed.
+        "saturated_graph_answer_is_full": len(sat["rows"]) >= args.limit,
+        "needle_found_on_saturated_answer": NEEDLE_ID in sat_ids,
         # ⛔ the CUSTOMER-VISIBLE assertion: the node came back WITH CONTENT.
         "needle_content_returned": bool(
             entry and NEEDLE_TEXT.split()[0].lower() in entry["content"].lower()),
@@ -524,19 +581,29 @@ def main(argv: list[str] | None = None) -> int:
         window_verdict = "FAIL — the pass ran and removed nothing"
     if window_verdict.startswith("FAIL"):
         checks["window_removed_nodes"] = False
-    checks["nonresident_key_still_found"] = bool(
-        window.get("nonresident_key_still_found"))
+    if window:
+        # ⛔ ONLY WHEN THE ARM RAN. A skipped arm is NO VERDICT — the tool's own
+        # three-state rule, applied to its own checks: folding SKIPPED into FAIL
+        # made every `--skip-window-arm` run publish INCONSISTENT for a reason
+        # that is not about the code under measurement.
+        checks["nonresident_key_still_found"] = bool(
+            window.get("nonresident_key_still_found"))
 
     index = {} if args.skip_index_arms else _measure_index(
         scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
 
     report = {
         "seed": {**record, **seeded},
+        "route": {"route": route.route, "reason": route.reason,
+                  "marker": route.marker, "coordinate": route.coordinate},
         "leg": {"count": leg["count"], "cold_ms": round(leg["cold_ms"], 2),
                 "top": [r[0] for r in leg["rows"][:5]]},
         "tail": {"rows": [r[0] for r in tail["rows"]][:10],
                  "warm_ms": round(tail["warm_ms"], 2),
                  "leg_trace": tail["leg_trace"]},
+        "saturated_tail": {"rows": [r[0] for r in sat["rows"]][:10],
+                           "warm_ms": round(sat["warm_ms"], 2),
+                           "leg_trace": sat["leg_trace"]},
         "fault_in": {"ids": sorted(fault["entries"]),
                      "content_chars": len(entry["content"]) if entry else 0,
                      "warm_ms": round(fault["warm_ms"], 2)},

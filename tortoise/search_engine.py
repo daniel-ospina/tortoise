@@ -3098,14 +3098,20 @@ def run_fts_query(
     truth — so this leg asks it for the same query and APPENDS the candidates
     the graph did not produce.
 
-    ⛔ ADDITIVE AND TAIL-ONLY, and both halves of that are deliberate. The graph
-    leg still runs first, unchanged, and still leads the list: the two sides are
+    ⛔ ADDITIVE, and the graph leg still runs first, unchanged. The two sides are
     scored by DIFFERENT scorers (the graph's fulltext scorer vs Postgres
-    ``ts_rank_cd``), so interleaving them by score would compare two scales and
-    silently re-rank the graph's own answer. Appending keeps each side's order
-    intact, and the caller's RRF consumes rank, not raw score — so a faulted-in
-    candidate enters the fused pool BELOW every resident one and can only ADD
-    reachability, never displace a hit the resident graph already found.
+    ``ts_rank_cd``), so interleaving them by raw score would compare two scales
+    and silently re-rank the graph's own answer. The union is therefore by RANK
+    — the caller's own RRF primitive — and ⚠️ **the earlier "a tail can never
+    displace a resident hit" claim is CORRECTED**: measured (`tools/fault_in_13103.py`,
+    the saturated arm, `#15546`), appending every record row at a rank ≥ ``limit``
+    meant a faulted-in candidate could never be SEEN once the graph's answer was
+    full — which is the deployed probe, and the whole point of the repair. So on
+    a SATURATED answer the two lists are rank-fused and each row keeps its own
+    scorer's score; equal rank still keeps the resident row first, so the graph's
+    answer still leads and the record can only place a match the graph could not
+    see. The candidate SET stays additive — nothing the graph returned is dropped
+    here — so what changed is the ORDER, never the reachability.
 
     ⛔ IT IS NO LONGER A SHORT-FALL TAIL (#15546). It used to be asked only when
     the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``) — a statement about
