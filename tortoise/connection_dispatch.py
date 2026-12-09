@@ -2336,9 +2336,21 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     the rung was asked, and a `contradiction`-answering decider put a pair against its own
     restatement on the NAND path — strictly worse than the false supersession the refusal
     exists to prevent. A SUBSTITUTION REPLACES the value: it states one `a` does not, and
-    none that it does. ⚠️ Stated cost, in the refusal direction this read is allowed to lose:
-    *"24 hours at $10"* / *"unchanged at 24 hours at $12"* keeps the refusal, because the
-    clause repeats `24`.
+    none that it does.
+
+    ⛔ AND THAT IS STILL NOT ENOUGH ON ITS OWN (second review of this fix, P1 — MEASURED, and
+    the shape was one clause-shortening away from the one above): *"Support is unchanged in 48
+    markets."* repeats NO numeral, so "novel numeral and no repeat" fires — but `b` restates
+    the pair's own answer and adds a COUNT OF SOMETHING ELSE, and the released pair reaches a
+    `contradiction`-answering rung and the NAND path over its own restatement. The novel
+    numeral must therefore MEASURE THE EARLIER ATTRIBUTE: at least one of its NEIGHBOURS in
+    the clause is a token the earlier statement carries (`48 hours` with `hours` in `a`;
+    `60 days` with `days` in `a`). Adjacency, not vocabulary membership, because the clause
+    has already been scoped to the pair by :func:`_clause_carries` — what is in question here
+    is which VALUE it states, and a value is spelled numeral-plus-unit.
+    ⚠️ Stated cost, all in the refusal direction this read is allowed to lose: *"unchanged at
+    $48"* with no unit token keeps the refusal, and *"24 hours at $10"* / *"unchanged at 24
+    hours at $12"* keeps it too, because the clause repeats `24`.
 
     ⚠️ AND ``earlier`` IS STATEMENT-WIDE, so a competing value that ALSO appears elsewhere in
     `a` keeps the refusal: *"Support is 24 hours, priced at 48 EUR."* / *"Support is unchanged
@@ -2351,11 +2363,21 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     band and then to the rung, which is where it was decided before #15630; with nothing
     armed it is still ``held``.
     """
-    numerals = {token
-                for index in claims
-                for token in _clauses(text)[index]
-                if _states_a_value(token)}
-    return bool(numerals - earlier) and not (numerals & earlier)
+    clauses = _clauses(text)
+    numerals: set[str] = set()
+    measures_the_earlier_attribute = False
+    for index in claims:
+        clause = clauses[index]
+        for position, token in enumerate(clause):
+            if not _states_a_value(token):
+                continue
+            numerals.add(token)
+            neighbours = clause[max(position - 1, 0):position] + clause[position + 1:position + 2]
+            if any(neighbour in earlier for neighbour in neighbours):
+                measures_the_earlier_attribute = True
+    return (measures_the_earlier_attribute
+            and bool(numerals - earlier)
+            and not (numerals & earlier))
 
 
 def _subject_elided(clause: Sequence[str], *, ignore: Iterable[str] = ()) -> bool:

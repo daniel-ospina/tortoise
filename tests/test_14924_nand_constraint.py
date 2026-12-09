@@ -8369,6 +8369,28 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "unchanged" in (with_count.get("continuity_refused") or ()), with_count
         assert with_count["verdict"] != NLI_CONTRADICTION, with_count
 
+        # ⛔ AND NEITHER IS A RESTATEMENT WHOSE VALUE IS ELIDED (second review of this fix,
+        # P1 — MEASURED, and it was one clause-shortening from the count twin above). *"…is
+        # unchanged in 48 markets."* repeats NO numeral, so "novel numeral and no repeat"
+        # fires — but `b` restates the pair's own answer and adds a count of something else,
+        # and the released pair reached a `contradiction`-answering rung over its own
+        # restatement. The novel numeral must MEASURE the earlier attribute: a neighbour of it
+        # must be a token the earlier statement carries (`48 hours`), not just any novel
+        # number in a pair-scoped clause.
+        markets_asked: list = []
+
+        def markets_decider(items, _asked=markets_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        elided_value = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged in 48 markets.",
+            decider=markets_decider)
+        assert markets_asked == [], elided_value
+        assert "unchanged" in (elided_value.get("continuity_refused") or ()), elided_value
+        assert elided_value["verdict"] != NLI_CONTRADICTION, elided_value
+
 
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
