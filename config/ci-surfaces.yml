@@ -4142,6 +4142,7 @@ surfaces:
   # provider key; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
   # carve_out-registered (the fixture is embedded-native, not one of the 17).
   - test_15541_capture_diagnostics_persist.py
+  - test_15629_eval_mechanism_param.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's

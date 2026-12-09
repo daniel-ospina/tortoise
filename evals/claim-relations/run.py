@@ -1,23 +1,53 @@
-"""Run the claim-relations eval against the BUILT legs, not against a prototype.
+"""The claim-relations eval, driven through the PRODUCTION decision path (#15629).
 
-Two modes, and the difference between them is the point:
+**What changed, and why it matters more than the numbers.** This harness used to
+call its own controller — ``check_pair`` plus a private Jev question — so it
+measured a LOOKALIKE of the product: the mechanical band, the closed-choice rung
+and the escalation rung were all absent or re-implemented here. Every number it
+printed was therefore about a path the capture never runs. It now builds the real
+capture batch shape and calls :func:`tortoise.connection_dispatch.triage_pairs`
+for every case — the same function, in the same order (mechanical band →
+``decider`` → ``escalate`` → ``held``), with the mechanism as a PARAMETER.
 
-* **deterministic** (the default, and the only mode CI can run) — the arithmetic leg
-  from :mod:`tortoise.constraint_incompatibility` plus the guards in
-  ``decide()`` below. No credentials, no network, no model.
-* **``--with-model``** — the same legs, with a closed-choice decider answering only
-  "what is the second claim doing" and "can this thing hold one value". The model
-  never decides the verdict; it supplies what the graph cannot, and the guards keep
-  the authority over what is written.
+That parameter is the owner's requirement (``#15629``): *"we can run the eval with
+the production path and also can run it with alternative paths for quick tests"*.
+One harness, N mechanisms, no edit to the eval:
 
-⛔ The two failure types are counted APART and never averaged. See ``cases.json``.
+===================  ==========================================================
+``--mechanism none``  today's default: no model at all (the mechanical band and
+                      the arithmetic leg only). Runs with no credential.
+``--mechanism jev``   Jev as the ``decider`` — the shipped closed-choice rung
+                      (``s2_decision_seam.classify_decider``); the vendor and
+                      model live in that module's ONE constant.
+``--mechanism llm``   the box's own chat model in the SAME closed-choice slot
+                      (``llm_choice.as_decider``), so the comparison is the
+                      mechanism and nothing else: both are asked through
+                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
+``--mechanism jev+llm`` Jev as ``decider``, the chat model as ``escalate`` — the
+                      full ladder.
+===================  ==========================================================
+
+⛔ **A mechanism that needs a credential and has none EXITS NON-ZERO with the
+reason.** Without that check the missing key is indistinguishable from a model
+that declined every pair: ``classify_tail`` fails closed (``Unavailable``, no
+assignment) and ``llm_choice.ask`` returns ``None``, so both would silently
+reprint the no-model baseline as if it were a measurement.
+
+**The scope is the real one** (:func:`question_scope` — the exact-entity-set
+question scope the capture's own ``shared_question`` generator uses verbatim),
+and the pair's identity evidence comes from ``cases.json``: the ``constraint``
+field names the declared rule, so the entity the pair shares is the kind that
+rule ranges over. Without that evidence ``_triage_one``'s declaration gate
+(``_on_matches``) refuses every declared rule — measured: the four arithmetic
+cases fall through to ``held``. The eval supplies the identity a resolver would;
+it never supplies the verdict.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -25,15 +55,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
 
-from tortoise.constraint_incompatibility import check_pair  # noqa: E402
+from tortoise import connection_dispatch  # noqa: E402
 from tortoise.declared_constraints import ConstraintSpec  # noqa: E402
 
 CASES = json.loads((HERE / "cases.json").read_text())
-CHANGE_WORDS = (
-    "now", "no longer", "moved", "moves", "relocated", "changed", "changes",
-    "switched", "switch", "instead", "actually", "updated", "replaced",
-    "revised", "corrected", "cancelled", "canceled", "has moved", "has relocated",
-)
+
+#: The four mechanisms, in the order a reader should read them.
+MECHANISMS = ("none", "jev", "llm", "jev+llm")
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never
 #: inferred from the wording — which is the whole point of the pack-declaration seam:
@@ -81,144 +109,384 @@ if _UNRESOLVED:
         f"{sorted(_UNRESOLVED)} — the case would be decided by the implicit rule "
         "and the declared rule it claims to test would never run")
 
-
-def change_word(a: str, b: str) -> bool:
-    text = f"{a} {b}".lower()
-    return any(word in text for word in CHANGE_WORDS)
-
-
-def decide(case: dict, model: dict | None) -> tuple[str, str]:
-    """The verdict, and why. Guards live HERE, not in a prompt."""
-    verdict = check_pair(case["a"], case["b"],
-                         constraints=CONSTRAINTS.get(case.get("constraint") or "", ()))
-    if verdict is not None:
-        return "conflict", f"arithmetic: {verdict.expression}"
-
-    if model is None:
-        return "nothing", "deterministic legs only: nothing to compute, nothing asserted"
-
-    act = model.get("act")
-    # ⛔ A collection can only ever be ADDED to. "We need SSO" and "we also need SCIM"
-    # do not compete, whatever a decider answers about their wording.
-    if act in ("adds", "restates", "possibility") or model.get("shared") == "different":
-        return "nothing", f"act={act}"
-    # ⛔ A hedge, a report of what someone said, or a taste does not deny a fact.
-    if model.get("stance") in ("hedged", "reported", "taste"):
-        return "nothing", f"stance={model.get('stance')}"
-    if act == "updates":
-        if case.get("author") == "same" and change_word(case["a"], case["b"]):
-            return "replace", "same author and the text says it changed"
-        # ⛔ A replacement has to be ARGUED by the statements. Arrival order is never
-        # an argument, and two sources disagreeing is a disagreement.
-        return "conflict", "claims an update without the standing to make one"
-    if act == "denies":
-        # ⛔ A DENIAL IS A DENIAL even when the pair is "the same topic" rather than one
-        # tight slot: "All vendors on the list are cheap" / "Vendor A is not cheap" is
-        # decided by the universal, and the decider already says `denies` for it. The
-        # earlier guard read `shared == "same_topic"` and returned nothing — it threw
-        # away the decider's correct answer, and the "same topic" signal belongs to the
-        # `adds`/`neither` branches (a second ASPECT is an addition, a second VALUE for
-        # one thing is a denial).
-        return "conflict", "denies what the other asserts"
-    return "nothing", "neither"
+#: The verdicts that RECORD a relation — i.e. that would write an edge. Named
+#: once: a verdict missing from this set is an abstention, and the scoring below
+#: is the only thing that reads it.
+WRITE_VERDICTS = frozenset({
+    connection_dispatch.NLI_CONTRADICTION,
+    connection_dispatch.NLI_CONSTRAINT,
+    connection_dispatch.NLI_SUPERSEDE,
+})
 
 
-def jev_decider():
-    """The closed-choice rung, or ``None`` when this box has no credentials."""
-    try:
-        config = json.loads(Path(os.path.expanduser("~/.pi/agent/jev-config.json")).read_text())
-    except Exception:
-        return None
-    import urllib.request
-
-    questions = {
-        "shared": {"type": "choice",
-                   "instructions": "Do A and B talk about the same single thing?",
-                   "criteria": {
-                       "same_single_thing": "one location, owner, date, pick, amount or licence",
-                       "same_topic": "the same subject but different aspects of it",
-                       "different": "different things, or one word used for different things"}},
-        "stance": {"type": "choice",
-                   "instructions": "How is each side stated?",
-                   "criteria": {
-                       "asserted": "both state something as the case",
-                       "hedged": "one is hedged or uncertain",
-                       "reported": "one reports what someone else said",
-                       "taste": "one is an opinion or preference"}},
-        "act": {"type": "choice",
-                "instructions": "What is the second one doing to the first?",
-                "criteria": {
-                    "denies": "it says the first is not so",
-                    "updates": "it says the thing has changed since",
-                    "restates": "it says the same thing",
-                    "adds": "it adds another item to a set",
-                    "possibility": "it names something that could happen",
-                    "neither": "none of these"}}}
-
-    def ask(case: dict) -> dict:
-        body = {"model": config.get("model") or "jev-latest",
-                "state": {"a": case["a"], "b": case["b"],
-                          "said_by": ("the same person" if case.get("author") == "same"
-                                      else "two different sources")},
-                "questions": questions}
-        request = urllib.request.Request(
-            config["endpoint"], data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {config['apiKey']}"})
-        with urllib.request.urlopen(request, timeout=120) as response:
-            answers = (json.load(response).get("answers") or {})
-        return {key: (answers.get(key) or {}).get("choice")
-                for key in ("shared", "stance", "act")}
-    return ask
+class MechanismUnavailable(RuntimeError):
+    """A mechanism was asked for and its credential does not resolve here."""
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--with-model", action="store_true",
-                        help="use the closed-choice rung (needs ~/.pi/agent/jev-config.json)")
-    parser.add_argument("--json", action="store_true", help="machine-readable summary")
-    args = parser.parse_args()
+class _Meter:
+    """What the mechanism actually SPENT — counted, never assumed.
 
-    ask = jev_decider() if args.with_model else None
-    if args.with_model and ask is None:
-        print("no jev config on this box — run without --with-model", file=sys.stderr)
-        return 2
+    ``triage_pairs`` reports only the closed-choice rung's charge, so a caller that
+    must state the per-capture cost of an ESCALATE rung would have to re-implement
+    the accounting. This wraps the mechanism instead: the decider's own ``stats``
+    are absorbed, and the escalate rung accumulates into the shared dict. When the
+    route reports no charge (the DeepSeek-direct lane does not), the measured
+    TOKENS are priced against ``token_rates``' committed table — a price from our
+    own rate row, labelled as computed, never a guess.
+    """
 
-    rows = []
+    def __init__(self) -> None:
+        # The escalate rung writes into THIS dict directly (it has no stats return
+        # of its own), so one accumulator serves both rungs.
+        self.stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False,
+                            "input_tokens": 0, "output_tokens": 0}
+
+    def absorb(self, stats: dict | None) -> None:
+        if not isinstance(stats, dict):
+            return
+        self.stats["calls"] += int(stats.get("calls") or 0)
+        self.stats["input_tokens"] += int(stats.get("input_tokens") or 0)
+        self.stats["output_tokens"] += int(stats.get("output_tokens") or 0)
+        if stats.get("cost_usd"):
+            self.stats["cost_usd"] += float(stats["cost_usd"])
+            self.stats["cost_reported"] = True
+        self.stats["model"] = stats.get("model") or self.stats.get("model")
+        self.stats["provider"] = (stats.get("provider")
+                                   or self.stats.get("provider"))
+
+    def wrap(self, decider):
+        """A decider that meters whatever the mechanism says it spent."""
+        if decider is None:
+            return None
+
+        def metered(items):
+            assignments, stats = decider(items)
+            self.absorb(stats)
+            return assignments, stats
+
+        return metered
+
+    def summary(self) -> dict:
+        from tortoise.token_rates import price_tokens
+
+        stats = self.stats
+        priced = None
+        if stats["input_tokens"] or stats["output_tokens"]:
+            usd, _entry = price_tokens(stats.get("provider"),
+                                       str(stats.get("model") or ""),
+                                       prompt_tokens=stats["input_tokens"],
+                                       completion_tokens=stats["output_tokens"])
+            priced = usd
+        return {
+            "calls": int(stats["calls"]),
+            "input_tokens": int(stats["input_tokens"]),
+            "output_tokens": int(stats["output_tokens"]),
+            "cost_usd_reported": (round(float(stats["cost_usd"]), 6)
+                                  if stats.get("cost_reported") else None),
+            "cost_usd_priced": priced,
+            "cost_model": stats.get("model"),
+        }
+
+
+def entity_for(case: dict) -> dict:
+    """The pair's shared entity — the IDENTITY evidence a resolver would supply.
+
+    A case that names a declared rule shares the KIND that rule ranges over
+    (``capacity_seats`` → ``dev:licence``), because that is what the pack
+    declares and what ``_triage_one``'s gate reads. A case that names none
+    shares a placeholder that carries no kind and no word tokens, so it cannot
+    enter any declared rule and cannot alter the pair's answer vocabulary.
+    """
+    specs = CONSTRAINTS.get(str(case.get("constraint") or "")) or ()
+    if not specs:
+        return {"name": "«pair»", "kind": ""}
+    on = str(getattr(specs[0], "on", "") or "")
+    return {"name": on.rsplit(":", 1)[-1].replace("_", " "), "kind": on}
+
+
+def batch_for(case: dict) -> dict:
+    """ONE case as the capture batch the dispatch reads (two assertions)."""
+    entity = entity_for(case)
+    return {
+        "points": [
+            {"content": case["a"], "about_entities": [entity["name"]]},
+            {"content": case["b"], "about_entities": [entity["name"]]},
+        ],
+        "events": [], "entities": [entity], "operators": [], "relations": [],
+    }
+
+
+def scopes_for(case: dict) -> list[dict]:
+    """The case's scopes, built by the PRODUCTION scope builder."""
+    batch = batch_for(case)
+    return connection_dispatch.question_scope(batch, batch["entities"])
+
+
+def build_mechanism(name: str, meter: _Meter | None = None):
+    """``(decider, escalate, label)`` for a mechanism name — or a clear refusal.
+
+    ⛔ The availability question is asked BEFORE any call, by each mechanism's own
+    module (``s2_decision_seam.is_available`` / ``llm_choice.is_available``): both
+    degrade to "no answer" on a missing key, and an eval that read that as a
+    measurement would report the no-model baseline under a model's name.
+
+    ``meter`` is where the rungs report their spend (see :class:`_Meter`).
+    """
+    meter = meter if meter is not None else _Meter()
+    parts = [p for p in str(name).split("+") if p]
+    unknown = [p for p in parts if p not in ("none", "jev", "llm")]
+    if unknown or len(parts) > 2 or (len(parts) == 2 and "jev" not in parts):
+        raise MechanismUnavailable(
+            f"unknown mechanism {name!r} — choose one of: {', '.join(MECHANISMS)}")
+    decider = escalate = None
+    label = []
+    if "jev" in parts:
+        from tortoise import s2_decision_seam
+
+        if not s2_decision_seam.is_available():
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a Jev credential and none resolves on "
+                "this box: set TYPESAFE_API_KEY (or JEV_API_KEY), or write "
+                "~/.pi/agent/jev-config.json. Run --mechanism none for the "
+                "no-model baseline.")
+        decider = s2_decision_seam.classify_decider()
+        label.append(f"jev={s2_decision_seam.MODEL}")
+    if "llm" in parts:
+        from tortoise import llm_choice
+
+        if not llm_choice.is_available():
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a chat-model credential and none "
+                "resolves on this box (no provider key from model_adapters' own "
+                "registry is set). Run --mechanism none for the no-model baseline.")
+        # Same slot when Jev is absent (so the two mechanisms are comparable), the
+        # ESCALATE slot when Jev already holds the decider.
+        if decider is None:
+            decider = llm_choice.as_decider()
+        else:
+            escalate = llm_choice.as_escalate(stats=meter.stats)
+        label.append("llm=" + (llm_choice.model_id() or "default"))
+    return meter.wrap(decider), escalate, " ".join(label) or "no model"
+
+
+def verdict_for(case: dict, mechanism: str = "none", *,
+                decider=None, escalate=None) -> dict:
+    """ONE case through ``triage_pairs`` — the row this eval reports."""
+    constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
+    verdicts, stats = connection_dispatch.triage_pairs(
+        scopes_for(case), decider=decider, escalate=escalate,
+        constraints=constraints)
+    verdict = verdicts[0] if verdicts else {}
+    return {
+        "id": case["id"],
+        "want": case["want"],
+        "band": case["band"],
+        "constraint": case.get("constraint") or "none",
+        "verdict": verdict.get("verdict"),
+        "rung": verdict.get("rung"),
+        "evidence": verdict.get("evidence"),
+        "a": case["a"],
+        "b": case["b"],
+        "pairs": stats.get("pairs"),
+        "cost_usd": stats.get("cost_usd") or 0.0,
+        "mechanism": mechanism,
+    }
+
+
+def predict(case: dict, mechanism: str = "none") -> str:
+    """The case's verdict in ``cases.json``'s own vocabulary (``want`` space).
+
+    ``conflict`` covers both ways the engine records an impossibility (a stated
+    contradiction and a constraint the numbers proved); ``replace`` is a
+    supersession; everything else — including ``held`` — records nothing.
+    """
+    decider, escalate, _ = build_mechanism(mechanism, _Meter())
+    verdict = verdict_for(case, mechanism, decider=decider,
+                          escalate=escalate)["verdict"]
+    if verdict in (connection_dispatch.NLI_CONTRADICTION,
+                   connection_dispatch.NLI_CONSTRAINT):
+        return "conflict"
+    if verdict == connection_dispatch.NLI_SUPERSEDE:
+        return "replace"
+    return "nothing"
+
+
+def evaluate(mechanism: str = "none") -> dict:
+    """Run every case through the production path and score the two failure types.
+
+    ⛔ The two failures are counted APART and never averaged (``cases.json``'s own
+    rule): a FALSE ALARM moves belief on something nobody contested, a MISS makes
+    the system useless. They cost different things.
+    """
+    meter = _Meter()
+    decider, escalate, label = build_mechanism(mechanism, meter)
+    started = time.time()
+    rows: list[dict] = []
+    cost_total = 0.0
     for case in CASES["items"]:
-        model = ask(case) if ask else None
-        verdict, why = decide(case, model)
-        rows.append({**case, "pred": verdict, "why": why, "model": model})
+        row = verdict_for(case, mechanism, decider=decider, escalate=escalate)
+        rows.append(row)
+        cost_total += float(row["cost_usd"] or 0.0)
+    wall = round(time.time() - started, 1)
 
+    def _is_write(row: dict) -> bool:
+        return row["verdict"] in WRITE_VERDICTS
+
+    caught = [r for r in rows if r["want"] == "conflict"
+              and r["verdict"] in (connection_dispatch.NLI_CONTRADICTION,
+                                   connection_dispatch.NLI_CONSTRAINT)]
+    replaced = [r for r in rows if r["want"] == "replace"
+                and r["verdict"] == connection_dispatch.NLI_SUPERSEDE]
+    false_alarms = [r for r in rows if r["want"] == "nothing" and _is_write(r)]
+    held = [r for r in rows if r["verdict"] == "held"]
+    missed = [r for r in rows if r["want"] != "nothing"
+              and r not in caught and r not in replaced]
     bands = defaultdict(lambda: [0, 0])
     for row in rows:
         bands[row["band"]][1] += 1
-        bands[row["band"]][0] += row["pred"] == row["want"]
-    false_assertion = [r for r in rows if r["pred"] != "nothing"
-                       and r["want"] == "nothing" and r["band"] in ("subtle", "trap")]
-    false_abstention = [r for r in rows if r["pred"] == "nothing"
-                        and r["want"] != "nothing" and r["band"] in ("clear", "serendipity")]
-    ok = sum(1 for r in rows if r["pred"] == r["want"])
+        bands[row["band"]][0] += 1 if predict_ok(row) else 0
+    correct = (len(caught) + len(replaced)
+               + len([r for r in rows if r["want"] == "nothing" and not _is_write(r)]))
+    return {
+        "mechanism": mechanism,
+        "mechanism_label": label,
+        # ⛔ `mode` is kept as the historical name of the no-model run. The
+        # deterministic leg is the one a gate can run on a boxless CI worker, and
+        # a reader who greps for it must not be told it vanished.
+        "mode": "deterministic" if mechanism == "none" else mechanism,
+        "items": len(rows),
+        "correct": correct,
+        "accuracy": round(correct / len(rows), 4),
+        "bands": {k: {"correct": v[0], "items": v[1]}
+                  for k, v in sorted(bands.items())},
+        "caught": [r["id"] for r in caught],
+        "caught_count": len(caught),
+        "conflict_items": len([r for r in rows if r["want"] == "conflict"]),
+        "replaced": [r["id"] for r in replaced],
+        "replaced_count": len(replaced),
+        "replace_items": len([r for r in rows if r["want"] == "replace"]),
+        "false_alarm": [r["id"] for r in false_alarms],
+        "false_alarm_count": len(false_alarms),
+        "nothing_items": len([r for r in rows if r["want"] == "nothing"]),
+        "held": [r["id"] for r in held],
+        "held_count": len(held),
+        "missed": [r["id"] for r in missed],
+        "wall_clock_s": wall,
+        "cost_usd": (round(cost_total, 6) if cost_total else 0.0),
+        "cost_reported": bool(cost_total),
+        "spend": meter.summary(),
+        "rows": rows,
+    }
+
+
+def predict_ok(row: dict) -> bool:
+    """Whether the row's verdict is the one ``cases.json`` asks for."""
+    if row["want"] == "conflict":
+        return row["verdict"] in (connection_dispatch.NLI_CONTRADICTION,
+                                  connection_dispatch.NLI_CONSTRAINT)
+    if row["want"] == "replace":
+        return row["verdict"] == connection_dispatch.NLI_SUPERSEDE
+    return row["verdict"] not in WRITE_VERDICTS
+
+
+def _print_table(reports: list[dict]) -> None:
+    print(f"{'mechanism':<10}{'caught':>10}{'replaced':>11}{'false alarm':>14}"
+          f"{'held':>7}{'calls':>7}{'cost USD':>11}{'cost src':>11}{'wall':>9}")
+    for report in reports:
+        spend = report["spend"]
+        if spend["cost_usd_reported"] is not None:
+            cost, source = f"{spend['cost_usd_reported']:.5f}", "reported"
+        elif spend["cost_usd_priced"] is not None:
+            cost, source = f"{spend['cost_usd_priced']:.5f}", "priced"
+        else:
+            cost, source = "-", ("unpriced" if spend["calls"] else "free")
+        print(f"{report['mechanism']:<10}"
+              f"{report['caught_count']:>4}/{report['conflict_items']:<5}"
+              f"{report['replaced_count']:>5}/{report['replace_items']:<5}"
+              f"{report['false_alarm_count']:>7}/{report['nothing_items']:<6}"
+              f"{report['held_count']:>7}{spend['calls']:>7}"
+              f"{cost:>11}{source:>11}"
+              f"{report['wall_clock_s']:>8.1f}s")
+    print("\nspend (reported = the vendor's own charge; priced = our token_rates row, "
+          "computed from the measured tokens):")
+    for report in reports:
+        spend = report["spend"]
+        print(f"  {report['mechanism']:<8} calls={spend['calls']:<4} "
+              f"tokens={spend['input_tokens']} in / {spend['output_tokens']} out  "
+              f"reported={spend['cost_usd_reported']}  "
+              f"priced={spend['cost_usd_priced']}  "
+              f"model={spend['cost_model']}")
+    print("\nfailures, pair by pair (a MISS is a case that records nothing where a "
+          "relation exists):")
+    for report in reports:
+        for row in report["rows"]:
+            if predict_ok(row):
+                continue
+            what = "MISS" if row["want"] != "nothing" else "FALSE-ALARM"
+            print(f"  {report['mechanism']:<8} {what:<11} {row['id']:<20}"
+                  f" want={row['want']:<8} got={row['verdict']!s:<10}"
+                  f" rung={row['rung']!s:<10} [{row['band']}]")
+            print(f"           {row['a'][:64]!r}\n           {row['b'][:64]!r}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Claim relations through the PRODUCTION decision path.")
+    parser.add_argument("--mechanism", action="append", choices=MECHANISMS,
+                        help="decision mechanism (repeatable; default none). "
+                             "none = no model, jev = the closed-choice rung, "
+                             "llm = the box's chat model in that same slot, "
+                             "jev+llm = Jev then the chat model.")
+    parser.add_argument("--all", action="store_true",
+                        help="run every mechanism (the four-row table)")
+    parser.add_argument("--with-model", action="store_true",
+                        help="deprecated alias for --mechanism jev")
+    parser.add_argument("--json", action="store_true", help="machine-readable summary")
+    args = parser.parse_args()
+
+    names = list(args.mechanism or ())
+    if args.with_model:
+        names.append("jev")
+    if args.all:
+        names = list(MECHANISMS)
+    if not names:
+        names = ["none"]
+
+    reports = []
+    try:
+        for name in names:
+            reports.append(evaluate(name))
+    except MechanismUnavailable as exc:
+        print(f"claim-relations: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
-        print(json.dumps({
-            "mode": "with-model" if ask else "deterministic",
-            "items": len(rows), "correct": ok,
-            "accuracy": round(ok / len(rows), 4),
-            "bands": {k: {"correct": v[0], "items": v[1]} for k, v in bands.items()},
-            "false_assertion": [r["id"] for r in false_assertion],
-            "false_abstention": [r["id"] for r in false_abstention],
-        }, indent=1))
+        # The per-case rows are the largest part and the least stable contract;
+        # `rows` stays available under `--json` for a caller that wants them.
+        print(json.dumps(reports if len(reports) > 1 else reports[0], indent=1))
         return 0
 
-    print(f"mode: {'with-model' if ask else 'deterministic'}   {ok}/{len(rows)} = {ok / len(rows):.0%}")
-    for band, (correct, total) in sorted(bands.items()):
-        print(f"  {band:<12} {correct}/{total}")
-    print(f"  false assertion (fragility) {len(false_assertion)}   "
-          f"false abstention (uselessness) {len(false_abstention)}")
-    for row in false_assertion + false_abstention:
-        print(f"    x want={row['want']:<8} got={row['pred']:<8} [{row['band']:<11}] "
-              f"{row['a'][:38]!r} / {row['b'][:38]!r}")
+    if len(reports) > 1:
+        _print_table(reports)
+    else:
+        report = reports[0]
+        print(f"mechanism: {report['mechanism']} ({report['mechanism_label']})   "
+              f"{report['correct']}/{report['items']} = {report['accuracy']:.0%}")
+        for band, counts in report["bands"].items():
+            print(f"  {band:<12} {counts['correct']}/{counts['items']}")
+        print(f"  caught           {report['caught_count']}/{report['conflict_items']}")
+        print(f"  replaced         {report['replaced_count']}/{report['replace_items']}")
+        print(f"  false alarms     {report['false_alarm_count']}/"
+              f"{report['nothing_items']}")
+        print(f"  held             {report['held_count']}")
+        spend = report["spend"]
+        print(f"  model calls      {spend['calls']}  "
+              f"({spend['input_tokens']} in / {spend['output_tokens']} out tokens)")
+        print(f"  cost             reported={spend['cost_usd_reported']} "
+              f"priced={spend['cost_usd_priced']} "
+              f"model={spend['cost_model']}")
+        print(f"  wall clock       {report['wall_clock_s']}s")
+        _print_table([report])
     return 0
 
 

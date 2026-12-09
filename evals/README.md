@@ -66,15 +66,18 @@ imports nothing from `tortoise/`).
 ## Running
 
 ```bash
-python3 evals/claim-relations/run.py                 # deterministic legs, no credentials
-python3 evals/claim-relations/run.py --with-model    # + the closed-choice rung
+python3 evals/claim-relations/run.py                 # --mechanism none: no model, no credentials
+python3 evals/claim-relations/run.py --mechanism jev # Jev as the closed-choice rung
+python3 evals/claim-relations/run.py --mechanism llm # the box's chat model, same slot
+python3 evals/claim-relations/run.py --all           # the four-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
 python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
 ```
 
-The deterministic mode is the one CI can run: it needs no network and no key, and it
-is the mode that must not regress.
+`claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism
+as a parameter (#15629) — the no-model run is the one CI can execute: no network, no
+key, and it is the mode that must not regress.
 
 ## Adding an eval
 

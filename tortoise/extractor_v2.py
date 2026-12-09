@@ -1196,6 +1196,29 @@ def _s3_dispatch_jev_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
 
 
+def _s3_dispatch_escalate_enabled() -> bool:
+    """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
+
+    OFF by default, and it is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV``
+    on purpose: the Jev flag's meaning ("construct the seam's decider") stays
+    exactly what it was, so every existing armed configuration behaves
+    identically and an unarmed capture stays byte-identical to ``main``.
+
+    Armed, the dispatch is handed a second rung: the pairs the cheap checks
+    cannot settle AND the closed-choice rung declines are put to the box's own
+    chat model (``llm_choice.as_escalate``) instead of being ``held``. That is a
+    NETWORK call per ambiguous pair, which is why it is off by default; arming it
+    on a box with no chat-model key fails CLOSED at call time (``llm_choice.ask``
+    returns ``None``) and the pair stays ``held``, which writes nothing.
+
+    ⛔ The two flags are independent and BOTH are needed for the full ladder
+    (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
+    the LLM rung — that is the ``llm`` mechanism ``evals/claim-relations``
+    measures, and Jev alone is the ``jev`` one.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
+
+
 def _s4_delta_enabled() -> bool:
     """#1789: the call-time S4 delta-contract toggle — DEFAULT-ON.
 
@@ -17276,7 +17299,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "connection dispatch: the jev rung could not be armed "
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
-            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
+            # own flag (`_s3_dispatch_escalate_enabled`). Unarmed (the default) this
+            # is `None` and the dispatch is exactly what it was: the rung list on
+            # every decision record still says which rung answered, so a reader can
+            # tell the two shapes apart without this flag being inferred.
+            _s3_escalate = None
+            if _s3_dispatch_escalate_enabled():
+                try:
+                    from tortoise.llm_choice import as_escalate
+
+                    _s3_escalate = as_escalate()
+                except Exception as _esc_exc:
+                    connection_dispatch.setdefault("warnings", []).append(
+                        "connection dispatch: the escalate rung could not be armed "
+                        f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
+                        "ambiguous decision the closed-choice rung declines stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider,
+                                       escalate=_s3_escalate)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],

@@ -3097,19 +3097,26 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     """The PR's headline evidence figure must be able to RED.
 
     Round-21 review P2: `evals/claim-relations` is the suite whose numbers the PR
-    quotes (31/41, false assertion 0), and `evals/README.md` calls the deterministic
+    quotes, and `evals/README.md` calls the deterministic
     mode "the mode that must not regress" — but nothing ran it. No workflow references
     `evals/`, no test imported it, and the directory is neither `eval/**` nor an
-    `on_demand` entry, so a regression from 31/41 to 20/41 would have left every gate
-    green while the figure kept being quoted. This arm is the runner: it invokes the
-    eval the way a reader would and asserts the two properties that matter.
+    `on_demand` entry, so a regression from the pinned floor to 20/41 would have left
+    every gate green while the figure kept being quoted. This arm is the runner: it
+    invokes the eval the way a reader would and asserts the two properties that matter.
 
     The floor is a REGRESSION FLOOR, not a target — the score may rise freely, and
-    `false_assertion` is the one that must stay empty, because a false assertion is
+    the false-alarm list is the one that must stay empty, because a false alarm is
     the fabricated-contradiction class this module exists to remove.
+
+    ⛔ **The floor moved from 31 to 35 when `#15629` re-anchored the eval to the
+    PRODUCTION path, and the reason is the point of that issue:** the old harness
+    called its own controller, so the MECHANICAL band (a stated denial, a state
+    change, the arithmetic leg) was absent from its score — 31/41 measured a
+    lookalike. The product decides four more of these 41 without any model, and the
+    score now says so. The floor is re-derived from the run, never carried.
     """
 
-    FLOOR = 31
+    FLOOR = 35
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3126,16 +3133,16 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"stdout={proc.stdout[-2000:]}\nstderr={proc.stderr[-2000:]}")
         report = json.loads(proc.stdout)
         assert report["mode"] == "deterministic", report["mode"]
-        assert report["false_assertion"] == [], (
-            "a FALSE ASSERTION is a fabricated conflict — the class this module exists "
-            f"to remove, and it is not a trade against recall: {report['false_assertion']}")
+        assert report["false_alarm"] == [], (
+            "a FALSE ALARM is a fabricated conflict — the class this module exists "
+            f"to remove, and it is not a trade against recall: {report['false_alarm']}")
         # ⛔ THE METRIC ITSELF IS BAND-SCOPED, SO IT IS NOT THE WHOLE CLAIM (#14978 review
-        # cycle 3, P2). `run.py` counts a false assertion only in the `subtle` and `trap`
-        # bands, so the three `want: nothing` items in `clear` are asserted on and appear
-        # in NO list — and because `correct` is a total, one recovered miss would pay for
-        # that fabrication. This arm therefore re-decides EVERY case through the eval's
-        # own `decide()` and requires that no `want: nothing` item is ever asserted on,
-        # in any band. It is the assertion the docstring above already claimed.
+        # cycle 3, P2). `run.py` counts a false alarm in its own list, and `correct`
+        # is a total — so one recovered miss could pay for a fabrication and the total
+        # would still rise. This arm therefore re-decides EVERY case through the
+        # eval's own entry point and requires that no `want: nothing` item is ever
+        # asserted on, in any band. It is the assertion the docstring above already
+        # claimed.
         sys.path.insert(0, str(root / "evals" / "claim-relations"))
         try:
             import run as _eval_run  # the eval's own module, not a re-implementation
@@ -3143,7 +3150,7 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             sys.path.pop(0)
         fabricated = [case["id"] for case in _eval_run.CASES["items"]
                       if case["want"] == "nothing"
-                      and _eval_run.decide(case, None)[0] != "nothing"]
+                      and _eval_run.predict(case, "none") != "nothing"]
         assert fabricated == [], (
             "these cases state NO conflict and were asserted on anyway — a fabricated "
             f"contradiction, in whatever band: {fabricated}")

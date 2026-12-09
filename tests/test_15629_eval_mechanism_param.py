@@ -1,0 +1,279 @@
+"""``#15629`` — the claim-relations eval drives the PRODUCTION path, mechanism as a param.
+
+**What these pins protect.** The eval used to call its own controller, so it
+measured a lookalike of the product: the mechanical band, the closed-choice rung
+and the escalation rung were absent or re-implemented in the harness. Every claim
+built on its numbers ("no model: 0 caught") was therefore a claim about a path the
+capture never runs. These arms make that shape impossible to reintroduce quietly:
+
+* **the production function is the one called** — a spy on
+  ``connection_dispatch.triage_pairs`` sees every case, and a sentinel returned by
+  the spy becomes the score, which proves the eval decides NOTHING by itself;
+* **``--mechanism none`` reproduces the no-model baseline** — pinned counts, and
+  the model modules are made to explode so a hidden model call cannot be the
+  explanation;
+* **a missing credential is a refusal, not a number** — both modules fail CLOSED
+  on no key (``classify_tail`` counts ``unavailable``, ``llm_choice.ask`` returns
+  ``None``), so without this arm a keyless run would reprint the no-model baseline
+  under a model's name;
+* **the capture side is one flag, default off** — and unarmed it passes neither
+  rung, exactly as before.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+EVAL = REPO / "evals" / "claim-relations" / "run.py"
+
+#: The no-model baseline, pinned. These are the four numbers the issue asks for and
+#: the ones the PR body quotes; `none` must reproduce them or the "no model" row of
+#: the table is not a measurement.
+BASELINE = {"caught": 5, "conflicts": 11, "replaced": 3, "replaces": 3,
+            "false_alarms": 0, "nothing": 27, "held": 29}
+
+
+def _load_eval():
+    """Import the eval as a module (never as a re-implementation of it)."""
+    spec = importlib.util.spec_from_file_location("claim_relations_15629", EVAL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture()
+def run():
+    return _load_eval()
+
+
+class TestTheEvalDrivesTheProductionPath:
+    def test_every_case_is_decided_by_triage_pairs(self, run, monkeypatch):
+        """A spy on the PRODUCTION function sees all 41 cases, with real scopes."""
+        from tortoise import connection_dispatch
+
+        seen: list[dict] = []
+        real = connection_dispatch.triage_pairs
+
+        def spy(scopes, *, decider=None, escalate=None, constraints=None):
+            seen.append({"scopes": scopes, "decider": decider,
+                         "escalate": escalate, "constraints": constraints})
+            return real(scopes, decider=decider, escalate=escalate,
+                        constraints=constraints)
+
+        monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
+        report = run.evaluate("none")
+
+        assert len(seen) == report["items"] == 41
+        for call in seen:
+            assert call["scopes"], "a case produced no scope at all"
+            # ⛔ THE REAL SHAPE, not a hand-built stub: `answer`, `names` and
+            # `token_seq` are what `_triage_one` reads, and a scope missing any of
+            # them is the lookalike this issue removes.
+            for assertion in call["scopes"][0]["assertions"]:
+                assert {"answer", "names", "token_seq", "content"} <= set(assertion)
+        # `none` hands the production function NO model on either rung.
+        assert all(c["decider"] is None and c["escalate"] is None for c in seen)
+
+    def test_the_eval_decides_nothing_of_its_own(self, run, monkeypatch):
+        """Replace the production answer and the SCORE must follow it.
+
+        This is the arm that would have failed on the old harness: it computed a
+        verdict from the case text itself, so its score could not move with
+        ``triage_pairs``' output.
+        """
+        from tortoise import connection_dispatch
+
+        monkeypatch.setattr(
+            connection_dispatch, "triage_pairs",
+            lambda *a, **k: ([{"verdict": connection_dispatch.NLI_CONTRADICTION,
+                               "rung": "spy", "evidence": "from the spy"}],
+                             {"pairs": 1}))
+        report = run.evaluate("none")
+        assert {row["rung"] for row in report["rows"]} == {"spy"}
+        # every `want: conflict` is now caught and every `want: nothing` is a
+        # false alarm — because the VERDICT came from the spy, for all 41.
+        assert report["caught_count"] == BASELINE["conflicts"]
+        assert report["false_alarm_count"] == BASELINE["nothing"]
+
+
+class TestNoneReproducesTheNoModelBaseline:
+    def test_the_pinned_baseline(self, run):
+        report = run.evaluate("none")
+        assert report["mode"] == "deterministic"
+        assert report["caught_count"] == BASELINE["caught"]
+        assert report["conflict_items"] == BASELINE["conflicts"]
+        assert report["replaced_count"] == BASELINE["replaced"]
+        assert report["replace_items"] == BASELINE["replaces"]
+        assert report["false_alarm_count"] == BASELINE["false_alarms"]
+        assert report["nothing_items"] == BASELINE["nothing"]
+        assert report["held_count"] == BASELINE["held"]
+
+    def test_none_builds_no_model_at_all(self, run, monkeypatch):
+        """⛔ "No model" is proven, not assumed: both builders are made to explode."""
+        from tortoise import llm_choice, s2_decision_seam
+
+        def boom(*_a, **_k):
+            raise AssertionError("the `none` mechanism built a model")
+
+        monkeypatch.setattr(s2_decision_seam, "classify_decider", boom)
+        monkeypatch.setattr(llm_choice, "as_decider", boom)
+        monkeypatch.setattr(llm_choice, "as_escalate", boom)
+        decider, escalate, label = run.build_mechanism("none")
+        assert decider is None and escalate is None
+        assert label == "no model"
+        assert run.evaluate("none")["correct"] > 0
+
+
+class TestTheMechanismParameterSelectsThePath:
+    def test_jev_is_the_decider_and_jevllm_adds_the_escalate_slot(
+            self, run, monkeypatch):
+        from tortoise import llm_choice, s2_decision_seam
+
+        monkeypatch.setattr(s2_decision_seam, "is_available", lambda: True)
+        monkeypatch.setattr(llm_choice, "is_available", lambda: True)
+
+        decider, escalate, label = run.build_mechanism("jev")
+        assert decider is not None and escalate is None
+        assert s2_decision_seam.MODEL in label
+
+        # `llm` alone takes the SAME slot (so the two mechanisms are comparable),
+        # and beside Jev it takes the escalate slot instead — one harness, both
+        # rungs, no edit to the eval.
+        decider, escalate, _ = run.build_mechanism("llm")
+        assert decider is not None and escalate is None
+        decider, escalate, _ = run.build_mechanism("jev+llm")
+        assert decider is not None and escalate is not None
+
+    def test_an_unknown_mechanism_is_refused(self, run):
+        with pytest.raises(run.MechanismUnavailable):
+            run.build_mechanism("gpt")
+
+
+class TestAMissingCredentialIsARefusalNotANumber:
+    def test_the_jev_mechanism_refuses_without_a_credential(self, run, monkeypatch):
+        """⛔ `classify_tail` fails CLOSED on no key, so without this refusal the run
+        would reprint the no-model baseline and call it "jev"."""
+        from tortoise import s2_decision_seam
+
+        monkeypatch.setattr(s2_decision_seam, "is_available", lambda: False)
+        with pytest.raises(run.MechanismUnavailable) as excinfo:
+            run.build_mechanism("jev")
+        assert "TYPESAFE_API_KEY" in str(excinfo.value)
+
+    def test_the_cli_exits_non_zero_with_the_reason(self, tmp_path):
+        """The reader's actual verb: `--mechanism llm` with no provider key.
+
+        ``llm_choice.is_available`` reads ``model_adapters``' own provider-key
+        registry and nothing else, so an emptied environment is a deterministic
+        absence (the Jev seam's extra ``.env`` fallback is why that mechanism is
+        covered in-process above instead).
+        """
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+                            "VENICE_API_KEY", "TORTOISE_S3_ESCALATE_MODEL")}
+        env["HOME"] = str(tmp_path)
+        proc = subprocess.run(
+            [sys.executable, str(EVAL), "--mechanism", "llm"],
+            cwd=str(tmp_path), capture_output=True, text=True, timeout=300,
+            env=env)
+        assert proc.returncode != 0, (proc.returncode, proc.stdout[-2000:])
+        assert "chat-model credential" in proc.stderr, proc.stderr[-2000:]
+        assert "--mechanism none" in proc.stderr, proc.stderr[-2000:]
+
+
+class TestTheCapturePathIsOneFlagOffByDefault:
+    def test_the_flag_defaults_off_and_is_armable(self, monkeypatch):
+        import tortoise.extractor_v2 as ev2
+
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        assert ev2._s3_dispatch_escalate_enabled() is False
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        assert ev2._s3_dispatch_escalate_enabled() is True
+        # ⛔ The Jev flag's meaning is UNCHANGED — arming escalate must not arm the
+        # decider, or every existing armed configuration changes behaviour.
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+        assert ev2._s3_dispatch_jev_enabled() is False
+
+    def test_unarmed_configures_neither_rung(self, monkeypatch):
+        from tortoise import connection_dispatch
+
+        captured: list[dict] = []
+        real = connection_dispatch.dispatch_connections
+
+        def spy(embed_list, **kwargs):
+            captured.append(kwargs)
+            return real(embed_list, **kwargs)
+
+        monkeypatch.setattr(connection_dispatch, "dispatch_connections", spy)
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        self._capture(monkeypatch)
+        assert captured, "the capture never reached the dispatch"
+        assert captured[0].get("decider") is None
+        assert captured[0].get("escalate") is None
+
+    def test_arming_the_escalate_slot_supplies_it_and_the_capture_still_succeeds(
+            self, monkeypatch):
+        from tortoise import connection_dispatch
+
+        captured: list[dict] = []
+        real = connection_dispatch.dispatch_connections
+
+        def spy(embed_list, **kwargs):
+            captured.append(kwargs)
+            return real(embed_list, **kwargs)
+
+        monkeypatch.setattr(connection_dispatch, "dispatch_connections", spy)
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        res = self._capture(monkeypatch)
+        assert res.get("errors") == [], res.get("errors")
+        assert callable(captured[0].get("escalate"))
+
+    # ── the capture fixture (#14910's own shape: mock the model, real SDK door) ──
+    def _capture(self, monkeypatch):
+        import json as _json
+
+        import tortoise.sdk as sdk_mod
+        from tortoise.sdk import TortoiseSDK
+
+        embed = {
+            "entities": [{"name": "Tortoise", "kind": "product-strategy:product"},
+                         {"name": "memory re-injection",
+                          "kind": "product-strategy:feature"}],
+            "events": [],
+            "points": [{"content": "Tortoise ships memory re-injection.",
+                        "pointKind": "statement",
+                        "about_entities": ["Tortoise", "memory re-injection"],
+                        "quote": "Tortoise ships memory re-injection."}],
+            "operators": [], "chain_notes": [], "link_before_create": [],
+            "relations": [],
+        }
+
+        class _Model:
+            route = "mock"
+
+            def complete(self, *, system, user, max_tokens=None):
+                if "STORY SUMMARIZER" in system:
+                    return "Tortoise ships memory re-injection."
+                if "ENTITY RESOLUTION" in system:
+                    tail = user.split("NEW ENTITY NAMES:", 1)[-1]
+                    names = [ln.strip()[2:].strip() for ln in tail.splitlines()
+                             if ln.strip().startswith("- ")]
+                    return _json.dumps({"resolutions": [],
+                                        "new": [n for n in names if n and n != "(none)"]})
+                return _json.dumps(embed)
+
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+            monkeypatch.setattr(sdk_mod, "_V2SessionMock", _Model)
+            sdk = TortoiseSDK(db_path=str(Path(tmp) / "t.db"))
+            return sdk._capture_session(
+                [{"role": "user", "content": "Tortoise ships memory re-injection."}])
