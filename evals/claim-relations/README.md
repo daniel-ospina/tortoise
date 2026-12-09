@@ -111,10 +111,10 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
-jev           16/17     10/10       2/56       7     72          -  unpriced   22-32 s
+jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
 llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-52 s
-llm-escalate  14-16/17  10/10       2/56     7-19  12-24     ~0.0004   priced   12-19 s
-jev+llm       16/17     10/10       2/56       7     72          -  unpriced   23-31 s
+llm-escalate  14-16/17  10/10       2/56     7-19  12-24     ~0.0005   priced   12-19 s
+jev+llm       16/17     10/10       2/56       7     72          -  unpriced   19-31 s
 ```
 
 ⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
@@ -180,7 +180,9 @@ mints NANDs over pairs where one statement says nothing changed. The merged tree
 continuity guard's 10/10 replacements, the attribution leg's 12/17 catches, and NEITHER
 side's false alarms — which is the whole reason the two guards are kept together, and the
 reason the order between them is stated in `_triage_one` and pinned by
-`TestTheTwoGuardsCompose`.
+`TestTheTwoGuardsCompose`, whose third row is a pair BOTH legs could take. (The first two rows
+of that class only prove the legs coexist: reversing the arms leaves them — and this eval —
+green, measured, so the order needs the overlap row to be tested at all.)
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
 COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
 column above

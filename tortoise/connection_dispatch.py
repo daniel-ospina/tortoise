@@ -4479,29 +4479,37 @@ def _triage_one(
         #    assertion); the `continuity_is_evidence` arm below reads a CONTINUITY CUE in
         #    `b` scoped to the pair's shared answer vocabulary.
         #
-        # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT WHEREVER THE PAIR IS NOT FRAMED BY A
-        #    SOURCE. `attribution_decision` returns `None` in two change-argument shapes:
-        #      (i) `b` argues a change and NEITHER side is a report/anonymous (so there is
-        #          no attribution question to answer at all), and
-        #      (ii) a change barred by an unclaimed refutation cue, again with neither side
-        #          framed.
-        #    That is what stops an ordinary assertion pair — `continuity-011`'s *"Support is
-        #    no longer 24 hours … it is now 8 hours"* — from being answered `neutral` here:
-        #    measured, 9/10 replacements with the arm unconditional, 10/10 with the deferral.
-        #    ⚠️ Where a source DOES frame a barred change the leg answers `NEUTRAL` rather
-        #    than deferring (review 17, measured: deferring handed *"the contract says the fee
-        #    is not capped"* / *"… now says … capped"* to the rung, which wrote a NAND between
-        #    two values that hold at different times). `NEUTRAL` writes nothing, which is the
-        #    safety argument in 3, not a deferral.
+        # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT IN TWO SHAPES, and ONLY THE SECOND is
+        #    conditional on framing. `attribution_decision` returns `None` when:
+        #      (i) `b` argues a change and the sources are not demonstrably distinct. This one
+        #          is UNCONDITIONAL on framing, and it is deliberate: the state leg owns a
+        #          change argument. ⚠️ NAMED RESIDUAL, not covered by 3's safety argument:
+        #          it means a FRAMED pair where the later side argues a change
+        #          (*"Alice said the office is in Lisbon"* / *"the office is now in Porto"*)
+        #          is handed to the state leg and can SUPERSEDE the report. That is the
+        #          #14924 division (*logic contradicts, state supersedes*) applied to a
+        #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
+        #          property this ordering establishes or protects;
+        #      (ii) a change is barred by an unclaimed refutation cue AND neither side is
+        #          framed by a source (no report, no anonymous side). Here framing DOES
+        #          decide: where a source frames a barred change the leg answers `NEUTRAL`
+        #          instead of deferring (review 17, measured — deferring there handed
+        #          *"the contract says the fee is not capped"* / *"… now says … capped"* to the
+        #          rung, which wrote a NAND between two values that hold at different times).
+        #    What the deferral buys is stated and measured: without shape (ii)'s unframed arm
+        #    the leg answered `neutral` on *"Support is no longer 24 hours … it is now 8
+        #    hours"* — 9/10 replacements with the arm unconditional, 10/10 with it.
         #    ⛔ MEASURED, and the reason this ordering is safe: no verdict `origin/main`
         #    reached by WRITING is lost here — not one.
         #
         # 3. WHERE BOTH APPLY, ATTRIBUTION WINS THE VERDICT AND THE LABEL — its evidence is
         #    more specific (who said it, and is it reported speech) where the refusal is an
-        #    inference from a cue. ⛔ The ORDER DOES NOT COST #15645 ITS SAFETY: every arm of
-        #    this leg that is not a CONTRADICTION answers `neutral`, and `neutral` WRITES
-        #    NOTHING — the same commitment the refusal makes (`held`, nothing written). On
-        #    those pairs the legs disagree only about the RECORDED REASON.
+        #    inference from a cue. ⛔ THE SCOPE OF THAT SAFETY CLAIM IS EXACTLY:
+        #    "when this leg ANSWERS, every arm that is not a CONTRADICTION writes nothing"
+        #    (`neutral`), which is the same commitment the refusal makes (`held`, nothing
+        #    written) — so on the pairs this leg ANSWERS the two legs disagree only about the
+        #    RECORDED REASON. It is NOT a claim about the pairs this leg DEFERS (see the
+        #    residual in 2(i)), which are the state leg's to decide.
         #
         # 4. THE ONE WRITE-SIDE OVERLAP, stated rather than hidden: this leg can answer
         #    `contradiction` where the continuity arm would have refused, because a
@@ -4514,7 +4522,9 @@ def _triage_one(
         #    future case in that overlap is recognisable as an attribution NAND rather than a
         #    #15645 refusal; what will catch it is the no-model path's `0` false alarms in the
         #    eval (the armed rows' two are the aesthetic `subjective-*` pairs the #14924 ruling
-        #    calls correct), and `TestTheTwoGuardsCompose` pins the order itself.
+        #    calls correct), and `TestTheTwoGuardsCompose`'s overlap row pins WHICH LEG WINS
+        #    a pair both can take (attribution `neutral` where the refusal would have been
+        #    `held`, with the counterfactual measured in the same test).
         pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)

@@ -9521,7 +9521,8 @@ class TestTheTwoGuardsCompose:
 
         attribution (#15646) → continuity refusal (#15645) → state leg → rung
 
-    Two rows, in opposite directions, because the merge can fail in two directions:
+    Three rows. The first two prove the legs still coexist, in opposite directions, because
+    the merge can fail in two directions:
 
     * **the continuity side** — a declared change marker whose own ``no`` must not bar it
       (``no longer``) must still reach its leg. A ``neutral`` here writes nothing, so this
@@ -9529,6 +9530,11 @@ class TestTheTwoGuardsCompose:
       own row instead of relying on the false-alarm count.
     * **the attribution side** — two authoritative RECORDS disagreeing. Attribution answers,
       nothing else is consulted, and the verdict is a conflict.
+
+    ⛔ ...and the third is the one that pins the ORDER rather than coexistence: a pair BOTH
+    legs could take (a report of the same source that also carries a continuity cue). Reversing
+    the two arms leaves the first two rows green, so without it the order is untested — that
+    row asserts attribution wins, and measures the counterfactual in the same test.
     """
 
     @staticmethod
@@ -9564,3 +9570,38 @@ class TestTheTwoGuardsCompose:
             names=("office", "lisbon", "porto"))
         assert got["verdict"] == NLI_CONTRADICTION, got
         assert got["rung"] == "attribution", got
+
+    def test_a_pair_BOTH_legs_could_take_is_decided_by_attribution(self, monkeypatch) -> None:
+        """⛔ THE ONLY ROW THAT PINS THE **ORDER**, and it is the row this class was missing.
+
+        The two rows above prove the legs coexist; they cannot see the order, because
+        neither of their pairs carries a CONTINUITY cue — so a regression that put the
+        continuity refusal BEFORE attribution would leave both green (measured: reversing
+        the order keeps the whole file, and the eval, identical). This pair sits in the
+        overlap: `b` is a report of the same lease AND it carries a continuity cue
+        (`remained`), so BOTH legs can take it — and the shipped order gives the pair to
+        ATTRIBUTION (`neutral`, nothing written).
+
+        ⛔ THE DISCRIMINATOR IS IN THE SAME ROW, not asserted by hand: with the attribution
+        leg taken out of the chain the SAME pair is `held` by the continuity refusal. So the
+        row fails if attribution stops answering this pair, and it fails if the refusal is
+        given the pair first — the two directions the order can break in.
+        """
+        from tortoise import connection_dispatch as cd
+
+        a = "The lease says the office is in Lisbon."
+        b = "The lease has remained in force; it says the office is in Porto."
+
+        got = self._verdict(a, b, names=("office", "lisbon", "porto"))
+        assert got["verdict"] == cd.NLI_NEUTRAL, got
+        assert got["rung"] == "attribution", got
+        # the continuity arm did NOT get it: no refusal is recorded on the record
+        assert not got.get("continuity_refused"), got
+
+        # ── the counterfactual, in the same test: without the attribution leg in the
+        # chain, the continuity refusal takes the pair. That is what "the order decides
+        # this pair" MEANS, and it is measured rather than argued.
+        monkeypatch.setattr(cd, "_attribution_decides", lambda *a, **k: False)
+        without = self._verdict(a, b, names=("office", "lisbon", "porto"))
+        assert without["verdict"] == "held", without
+        assert without.get("continuity_refused"), without
