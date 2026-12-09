@@ -1347,6 +1347,12 @@
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },
     {
+      "kind": "risk",
+      "namespace": "dev",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
       "kind": "software",
       "namespace": "dev",
       "owner": null,
