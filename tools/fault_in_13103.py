@@ -281,9 +281,9 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     # ⛔ THE PRODUCT'S OWN DDL-FIRST HELPER, NOT A HAND-SPELLED PROCEDURE CALL
     # (#H05). The procedure form this tool used to spell here — the SINGLE-field
     # `CALL db.idx.fulltext.createNodeIndex('Point', 'content')` — is REJECTED
-    # outright by FalkorDB 6.x (`Received 2 arguments to procedure
-    # 'db.idx.fulltext.createNodeIndex', expected at most 1`, measured 2026-10-12
-    # on graph module ver 60002; the same record is `tests/test_indexes.py:1445`),
+    # outright by FalkorDB 6.x ("Received 2 arguments ... expected at most 1",
+    # recorded with that elision in `tests/test_indexes.py`'s `#H05 / #6380` block,
+    # measured 2026-10-12 on falkordb/falkordb:latest, graph module ver 60002),
     # where it leaves the index SILENTLY ABSENT — indistinguishable, on this
     # measurement arm, from "the graph came up short". `_create_fulltext_index`
     # tries the Cypher-native DDL first (accepted by 4.16.7/4.20.x/6.0.0) and keeps
