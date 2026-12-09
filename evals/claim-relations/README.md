@@ -147,7 +147,7 @@ The columns, so they cannot be read as more than they are:
   `$0.0000206` per CALL — an earlier cut of this line published `$0.0000062`, a
   ten-fold understatement, corrected here) — and for
   Jev a token count rather than a price.
-  * **The escalate rung is a third of that**, and it is the shape the capture flag
+  - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 29 pairs → 29 calls, 4,167 in / 45 out tokens, `$0.000596` priced =
     `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
     3-round decider and **$0.0002** with the single-shot escalate.
