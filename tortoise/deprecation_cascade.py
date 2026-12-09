@@ -607,7 +607,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             # speaks about its PARTS, never about the ended part itself.
             #
             # ⛔ AND THE DISCLOSURE IS ONLY TRUE WHERE THE WALK ACTUALLY STOPPED
-            # SHORT. Two guards, both measured:
+            # SHORT. Three guards, all measured:
             #   * `part not in expanded` — the node's parts were NOT examined.
             #     An ended node is often a candidate in the SAME round its own
             #     parts are being candidated (it is both a frontier member and a
@@ -616,8 +616,12 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     `max_depth=1`). Its parts own that round's disclosure, so
             #     claiming “stopped … before its parts” claims a truncation of
             #     parts the walk is enumerating RIGHT NOW, and the `bounded` it
-            #     sets invites a retry that ends exactly the same entities.
-            #   * and `_live_below` finds a live node below that a deeper walk would
+            #     sets invites a retry that ends exactly the same entities. The
+            #     cycle spelling is the same rule: `root <-> bee` at `max_depth=1`
+            #     sends the ROOT back past the bound, and the root is always in
+            #     `expanded` (it opens the walk), so no cut is claimed about a
+            #     node whose parts were walked or about itself.
+            #   * `_live_below` FINDS a live node below that a deeper walk would
             #     end. An ended LEAF yields nothing, so the sentence would name a cut
             #     that did not happen and `bounded` would promise a retry that can end
             #     nothing new — the very over-claim the `live_wholes` branch below
@@ -629,15 +633,15 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     `max_depth=1` ends the identical set (measured). Counting it set
             #     `bounded=True` and printed “stopped at the depth bound” over a retry
             #     that ends nothing new.
-            #   * The cycle spelling is the same rule: `root <-> bee` at
-            #     `max_depth=1` sends the ROOT back past the bound, and the root
-            #     is always in `expanded` (it opens the walk), so no cut is
-            #     claimed about a node whose parts were walked or about itself.
             # Pinned by
             # tests/test_15389_deprecation_cascade.py::
             # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut
-            # and ::test_a_node_already_walked_that_returns_through_a_cycle_is_not
-            # _reported_as_cut.
+            # (first guard), ::test_a_node_already_walked_that_returns_through_a
+            # _cycle_is_not_reported_as_cut (its cycle spelling),
+            # ::test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound
+            # _cut and ::test_an_ended_part_whose_only_child_is_an_argument_claims_no
+            # _cut (second), ::test_a_live_part_below_an_ended_part_is_not_a_bound
+            # _claim_when_this_call_ends_it (third).
             if not _currency(node)[0]:
                 if beyond_bound:
                     if part not in expanded:

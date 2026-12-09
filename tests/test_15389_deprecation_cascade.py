@@ -1048,6 +1048,45 @@ def test_a_spare_row_from_an_earlier_round_is_rejudged_against_the_last_cut_set(
     assert {w, p} <= set(_ids(deeper["would_end"]))
 
 
+def test_a_reconsidered_spare_row_that_is_not_bound_cut_keeps_its_live_holder(lane):
+    """`reconsider` must be able to answer NO — and that answer must be pinned.
+
+    Same `R -> P`, `R -> A`, `A -> W`, `W -> P` chain, but `W` is now ALSO held by a
+    live `gamma` outside the cascade, so the bound cuts nothing: `P` is re-candidated
+    in the boundary round only because it holds a spare row (`P` is a child of `R`,
+    not of the depth-1 frontier `{A}`), and the re-judgement must keep the live
+    holder, `bounded` must stay False and every deeper bound must end the same set.
+
+    A `reconsider` that declared its parts cut instead printed “deeper than the
+    cascade bound (max_depth=1)” with `bounded=True` over a retry that ends nothing
+    (`max_depth=2` ends the identical set) — measured, and it left the whole suite
+    GREEN, because only the positive direction of the new branch was pinned.
+    """
+    r = lane.product("acme")
+    p, a, w = lane.feature("p"), lane.feature("a"), lane.feature("w")
+    gamma = lane.product("gamma")
+    lane.link(r, p)
+    lane.link(r, a)
+    lane.link(a, w)
+    lane.link(w, p)
+    lane.link(gamma, w)                  # a live whole OUTSIDE the cascade holds W up
+
+    cut = lane.preview(r, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[p] == "still used by feature:w (live)", (
+        f"P was reconsidered and nothing cut it, so it keeps its live holder: "
+        f"{reasons[p]!r}")
+    assert reasons[w] == "still used by product:gamma (live)", reasons[w]
+    assert cut["bounded"] is False
+    _no_live_reason_names_a_bound_cut(cut)
+
+    # …and the bound really is not the reason: a deeper walk ends the same set
+    deeper = lane.preview(r, max_depth=2)
+    assert _ids(deeper["would_end"]) == _ids(cut["would_end"])
+    assert deeper["bounded"] is False
+
+
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
     """`a chain of 3 deprecates only when each link's last whole is gone` — the
     part that becomes deprecated this way is itself the last whole above something
