@@ -323,6 +323,20 @@ def test_the_residency_flag_is_read_once_per_route(monkeypatch):
         "disagree with the first and fabricate a diagnosis")
     assert sink["declaration_read"] == "absent:no-meta-node"
 
+    # ⛔ BOTH arms. The armed-declaration branch is one of TWO `_marker_read` call
+    # sites, and a re-derivation planted at the other one (the NOT-ASSESSED branch)
+    # left this test green. (`residency_enabled` is patched above, so the marker IS
+    # read here and the sentinel is `absent:no-meta-node` — the arm is the ROUTER's
+    # NOT-ASSESSED path, which is what the second call site serves.)
+    calls.clear()
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    unarmed: dict = {}
+    rl.set_read_route(object(), unarmed)
+    assert len(calls) == 1, (
+        f"the NOT-ASSESSED arm read the flag {len(calls)}x — the second call site "
+        "was left unpinned")
+    assert unarmed["declaration_read"] == "absent:no-meta-node"
+
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():
     """The record's SCORE never replaces a resident hit's — on either arm.

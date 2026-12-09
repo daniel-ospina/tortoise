@@ -293,7 +293,7 @@ def _measure_leg(scope, query: str, limit: int) -> dict:
 
 
 def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
-                  leg_budget_ms: int = 500, routed_reason: str | None = None) -> dict:
+                  leg_budget_ms: int = 500, routed: dict | None = None) -> dict:
     """`run_fts_query` WITH the fault-in tail, through the SEARCH DOOR.
 
     ⛔ THROUGH THE DOOR, not `rt.searcher(...)` directly. The door
@@ -324,26 +324,27 @@ def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
     # in "no verdict" at exit 2, which is for a measurement that could not be
     # taken. (Bailing out here also skipped every later arm and never emitted the
     # `route` field the message pointed at.)
+    # ⛔ Do NOT name a cause when it is absent: the door returns None for four
+    # reasons (leg unarmed, router `serve`, an unresolvable tenant, a swallowed
+    # exception) and this function cannot tell them apart. The artifact is still
+    # COMPLETE — `warm_ms` is a number and `door` says what happened — because a
+    # `None` here used to reach `round()` in `main` and take the whole run (and its
+    # `--json-out`) down with it, turning a measured inconsistency into a crash.
     if pg_text is None:
-        # ⛔ Do NOT name a cause: the door returns None for four reasons (leg
-        # unarmed, router `serve`, an unresolvable tenant, a swallowed exception)
-        # and this function cannot tell them apart.
-        return {"rows": [], "leg_trace": [], "warm_ms": None,
-                "door": {"supplied": False, "reason": None,
-                         "expected": routed_reason}}
+        return {"rows": [], "leg_trace": [], "warm_ms": 0.0,
+                "door": _door_payload(None, routed)}
     # ⛔ AND THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
     # stopped consulting the router (always returning a searcher when armed)
     # leaves every downstream check green — the tail still finds the needle — so
     # the routing half of this change would be reported, never measured.
-    door_reason = getattr(pg_text, "residency_reason", None)
+
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
                          timeout_ms=5000, leg_trace=leg_trace, pg_text=pg_text)
     elapsed_ms = (time.perf_counter() - t0) * 1000
     return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms,
-            "door": {"supplied": True, "reason": door_reason,
-                     "expected": routed_reason}}
+            "door": _door_payload(pg_text, routed)}
 
 
 def _measure_fault_in(sdk_like, org: str, gid: str, ids: list[str]) -> dict:
@@ -418,26 +419,47 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
 
 
 
+def _door_payload(pg_text, routed: dict | None) -> dict:
+    """What the DOOR supplied, recorded in one shape for every arm.
+
+    ``expects_searcher`` is ``route.fetches_record`` — the router's own verdict on
+    whether the record should answer — and ⛔ that is NOT ``reason is not None``:
+    a legitimate ``serve`` route also carries a reason, so keying on the reason
+    alone reports a correct ``None`` as a door failure (the false fire this check
+    was written to remove). ``routed=None`` means the arm did not ask the router at
+    all, which is NOT a pass either — ``_door_checks`` says so rather than
+    silently returning True.
+    """
+    return {"supplied": pg_text is not None,
+            "reason": getattr(pg_text, "residency_reason", None),
+            "expected": routed["reason"] if routed else None,
+            "expects_searcher": bool(routed["fetches_record"]) if routed else None}
+
+
 def _door_supplies(measured: dict) -> bool:
-    """Did the DOOR hand back a searcher while the router said `fetch-record`?"""
+    """Did the DOOR hand back a searcher exactly when the router routed to it?"""
     door = measured.get("door") or {}
-    expected = door.get("expected")
-    # No expectation (unarmed probe) = no verdict on this check; `True` keeps the
-    # three-state rule: an arm that was not asked cannot fail.
-    return True if expected is None else bool(door.get("supplied"))
+    if door.get("expects_searcher") is None:
+        # The arm never asked the router: no verdict, and `False` is the honest
+        # value — an unasked check is not a pass.
+        return False
+    return bool(door["supplied"]) == bool(door["expects_searcher"])
 
 
 def _door_matches_router(measured: dict) -> bool:
-    """Does the searcher's own reason equal the router's? See `_measure_tail`."""
+    """Does the searcher's own reason equal the router's? See `_door_payload`."""
     door = measured.get("door") or {}
-    expected = door.get("expected")
-    if expected is None or not door.get("supplied"):
+    if door.get("expects_searcher") is None:
+        return False
+    if not door["expects_searcher"]:
+        # The router said `serve`, so no searcher should exist and there is no
+        # reason to compare — the supply check owns that half.
         return True
-    return door.get("reason") == expected
+    return bool(door.get("supplied")) and door.get("reason") == door.get("expected")
 
 
 def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
-                    limit: int, routed_reason: str | None = None) -> dict:
+                    limit: int, routed: dict | None = None) -> dict:
     """Close the window with `#13989`'s OWN policy, then search through it.
 
     ⛔ THIS INVENT NO POLICY. `projection_eviction.make_room` is the merged
@@ -518,9 +540,20 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     pg_text = _record_lexical_searcher(
         _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph))
     if pg_text is None:
-        return {"door": {"supplied": False, "reason": None,
-                         "expected": routed_reason},
-                "nonresident_key_still_found": False}
+        # ⛔ THE SWEEP ALREADY RAN (`dry_run=False` above), so its evidence must
+        # survive a door that then supplied nothing: reporting a bare dict here made
+        # `main` publish "the fixture measures 0 MB" — a diagnosis about the
+        # fixture — for a routing failure, on a run that demonstrably evicted.
+        return {
+            "measured_mb": round(reading.total_mb, 4),
+            "target_mb": target,
+            "before_nodes": before, "after_nodes": after,
+            "removed": report.removed, "passes": report.passes,
+            "report_reason": report.reason,
+            "search_after_eviction": [],
+            "nonresident_key_still_found": False,
+            "door": _door_payload(None, routed),
+        }
     after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
                                limit=limit, timeout_ms=5000, pg_text=pg_text)
     return {
@@ -533,6 +566,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
         # ⛔ NON-VACUOUS: `p7` is not in the graph at all (see `_seed_graph`), so
         # this is only true if the record answered it.
         "nonresident_key_still_found": any(r[0] == "p7" for r in after_rows),
+        "door": _door_payload(pg_text, routed),
     }
 
 def main(argv: list[str] | None = None) -> int:
@@ -594,13 +628,14 @@ def main(argv: list[str] | None = None) -> int:
 
     sdk_like = _SdkLike()
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
+    routed = {"reason": route.reason, "fetches_record": route.fetches_record}
     tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit, sdk_like,
-                         routed_reason=route.reason)
+                         routed=routed)
     #: THE SATURATED ARM (#15546): the graph answers in full and the record-only
     #: node must still come back. Measured through the SAME two functions the
     #: empty-answer arm uses, so the two cannot drift.
     sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like,
-                        routed_reason=route.reason)
+                        routed=routed)
     sat_ids = [row[0] for row in sat["rows"]]
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in
@@ -643,7 +678,8 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     window = {} if args.skip_window_arm else _measure_window(
-        graph, None, args.org, args.graph_id, args.graph_name, args.limit)
+        graph, None, args.org, args.graph_id, args.graph_name, args.limit,
+        routed=routed)
     # ⛔ THREE STATES, never two (#7952's rule at a measurement): EVICTED is a
     # result, NO-VERDICT is a fixture that cannot exercise the arm, and a FAIL is
     # a sweep that ran and removed nothing. Folding the middle into either
@@ -671,6 +707,7 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ THE SAME DOOR CHECK, on the arm that runs LAST — otherwise a door that
         # stopped consulting the router is caught in `_measure_tail` and invisible
         # here, which is the hole the check exists to close.
+        checks["window_door_supplies_searcher"] = _door_supplies(window)
         checks["window_door_matches_router"] = _door_matches_router(window)
 
     #: ⛔ THE ROUTING HALF, MEASURED. `_measure_tail` supplies a searcher while
