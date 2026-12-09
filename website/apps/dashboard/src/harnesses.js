@@ -727,8 +727,14 @@ ${HERMES_CAPTURE_INSTALL}`,
   // #15607: Antigravity — reference-only, the same reachability rule as Hermes.
   // The live path is the agent prompt (`wizardPromptText` over the shipped
   // installer); this body exists so the A0 rollback render has one.
+  // ⛔ A KEY IMPLIES `--scope global`. Antigravity's workspace
+  // `mcp_config.json` is a PROJECT file and never carries a token, so
+  // `install_mcp_entry` REFUSES `--api-key` with the default `both` scope —
+  // emitting the bare `--api-key` form here would hand the user a command the
+  // CLI exits 1 on (the "instructions that fail" class this map exists to
+  // avoid).
   antigravity: (key) =>
-    `tortoise install antigravity${key ? ` --api-key ${key}` : ''}
+    `tortoise install antigravity${key ? ` --api-key ${key} --scope global` : ''}
 
 ${ANTIGRAVITY_CAPTURE_INSTALL}`,
   openclaw: () =>

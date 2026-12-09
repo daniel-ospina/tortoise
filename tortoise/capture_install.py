@@ -4293,9 +4293,16 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
         hooks[event] = kept
     else:
         hooks.pop(event, None)
-        if container != "hooks" and not hooks:
-            # Our named hook is now an EMPTY definition — drop the name too,
-            # so a file we emptied reads exactly as it did before we wrote it.
+        if container != "hooks" and not {k for k in hooks
+                                         if k != "enabled"}:
+            # Our named hook is now an EMPTY definition — drop the name too, so
+            # a file we emptied reads exactly as it did before we wrote it.
+            # ⛔ `enabled` IS EXCLUDED FROM THAT TEST BECAUSE THE INSTALLER WROTE
+            # IT: `_merge_capture_hooks` re-arms a disabled hook, so a removal
+            # that kept `{"tortoise": {"enabled": true}}` would leave behind a
+            # definition we created with no events under it — and, worse, would
+            # leave a user's deliberate `enabled: false` flipped ON after an
+            # install/uninstall cycle they expected to be a no-op.
             data.pop(container, None)
     return True
 

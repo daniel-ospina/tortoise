@@ -452,12 +452,29 @@ def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
 
 def test_removal_leaves_the_document_as_it_found_it(tmp_path):
     """A round trip must not leave an empty `"tortoise": {}` behind — a named
-    hook with no events is a definition we never wrote."""
+    hook with no events is a definition we never wrote.
+
+    ⛔ AND IT MUST NOT LEAVE `{"tortoise": {"enabled": true}}` EITHER. `install`
+    re-arms a disabled hook, so that key is OURS after a write; keeping it means
+    the removal leaves a definition we created, and — measured — leaves a user's
+    deliberate `enabled: false` flipped ON after an install/uninstall cycle they
+    expected to be a no-op. Mutation: count `enabled` as content when deciding
+    whether to drop the container; this REDs on the second half.
+    """
     home = tmp_path / "home"
-    assert install_capture("antigravity", home=home).ok
-    assert remove_capture("antigravity", home=home).ok
     root = capture_install.antigravity_home(home)
-    assert json.loads((root / "hooks.json").read_text()) == {}
+    root.mkdir(parents=True)
+    # The state `install`'s re-arm exists for: our hook present but switched off.
+    (root / "hooks.json").write_text(json.dumps(
+        {"tortoise": {"Stop": [], "SessionStart": [], "enabled": False}}))
+
+    assert install_capture("antigravity", home=home).ok
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, "the install must re-arm the hook it owns"
+
+    assert remove_capture("antigravity", home=home).ok
+    assert json.loads((root / "hooks.json").read_text()) == {}, (
+        "the round trip must not leave an `enabled` flag we wrote behind")
 
 
 # ── the parser ────────────────────────────────────────────────────────────
@@ -506,3 +523,37 @@ def test_an_unreadable_transcript_is_a_named_failure(tmp_path):
     with pytest.raises(ValueError) as excinfo:
         parse_antigravity(tmp_path / "nope.jsonl")
     assert "cannot read session file" in str(excinfo.value)
+
+
+def test_the_cli_dry_run_uninstall_claims_nothing(tmp_path):
+    """`install antigravity --uninstall --dry-run` must not say the removal
+    happened: `changed` keeps its WOULD-CHANGE meaning under `--dry-run`
+    (`InstallResult`'s contract), so the outcome sentence is a claim about a
+    write that did not occur — the same over-claim the install arm and
+    `record`'s dry-run arm already refuse (#3808 R13).
+
+    Mutation: gate the sentence only on `changed`; the dry run prints "the
+    tortoise_* tools and the capture hooks are removed" while both scripts and
+    hooks.json are untouched, and this REDs.
+    """
+    import os as _os
+    home = tmp_path / "home"
+    env = {**_os.environ, "HOME": str(home),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    argv = ["python3", "-m", "tortoise", "install", "antigravity",
+            "--dir", str(tmp_path / "proj")]
+    subprocess.run(argv, env=env, capture_output=True, text=True, timeout=180,
+                   cwd=str(REPO_ROOT))
+    root = capture_install.antigravity_home(home)
+    assert (root / "hooks").exists(), "the setup install did not land"
+
+    dry = subprocess.run([*argv, "--uninstall", "--dry-run"], env=env,
+                         capture_output=True, text=True, timeout=180,
+                         cwd=str(REPO_ROOT))
+    assert dry.returncode == 0, dry.stderr
+    assert "capture hooks are removed" not in dry.stdout, (
+        f"a dry run claimed the removal: {dry.stdout}")
+    assert "dry run" in dry.stdout
+    # …and NOTHING was removed.
+    assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+    assert "tortoise" in json.loads((root / "hooks.json").read_text())

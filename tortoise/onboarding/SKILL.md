@@ -19,7 +19,7 @@ allowed-tools: read write bash
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
 > connect command — and is never copied into a harness's skills namespace. The skill
 > installer ships the three reusable capabilities only (`how-to-use-tortoise`,
-> `tortoise-decide`, `tortoise-file-finding`); reach across all seven harnesses comes
+> `tortoise-decide`, `tortoise-file-finding`); reach across all nine harnesses comes
 > from reading this document, not from a local install.
 
 # Tortoise Onboarding — install and connect your agent
@@ -34,9 +34,10 @@ follows after you run or paste it — nothing is installed into a skills dir.
 ## When to use
 
 - The user pastes the dashboard's universal setup command into you (any of
-  the 7 harnesses this document covers — 5 config-writing harnesses that run
-  the skill installer, plus 2 teach-human leaves) or runs it in a terminal.
-  (An 8th harness — ChatGPT — connects key-less via OAuth and never runs this
+  the 8 harnesses this document's table covers — 6 config-writing harnesses
+  that run the skill installer, plus 2 teach-human leaves) or runs it in a
+  terminal.
+  (A 9th harness — ChatGPT — connects key-less via OAuth and never runs this
   command; see the #1701 note beneath the harness table.)
 - The Setup guide card / Overview says the organization is waiting on
   "Connect your agent".
@@ -154,7 +155,7 @@ mode → teach-human fallback).
 > `call_mcp_tool` with `ServerName "tortoise"` rather than expecting a bare
 > `tortoise_*` name in the tool list.
 >
-> **#1701 — ChatGPT is an 8th harness, outside this table.** ChatGPT connects
+> **#1701 — ChatGPT is a 9th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
 > Add custom MCP server → fill the dialog: Name `Tortoise`, Connection
 > **Server URL**, Server URL `https://api.premiselabs.co/mcp`, Authentication
@@ -174,7 +175,7 @@ mode → teach-human fallback).
 > (one upload, one-time), then a paste-able first job. The public setup docs
 > page at <https://premiselabs.co/docs#chatgpt> carries the reference
 > copy of those steps. It has no row
-> here — these seven rows are the harnesses this document covers (5
+> here — these eight rows are the harnesses this document's table covers (6
 > config-writing, 2 teach-human).
 > **Never a request header.** ChatGPT's connector takes NO header: never accept,
 > request, or paste a `tt_…`/`tk_…` key or an `Authorization: Bearer` value, and
@@ -284,9 +285,9 @@ must never be reported as a durable setup.
 
 ### 3b. Hosted connect — one command per harness
 
-The universal setup command is ONE copy block that works for any of the seven
-harnesses: for the five config-writing harnesses it is a shell/config-write
-recipe your agent executes; for Claude Desktop/Claude Web it is the manual
+The universal setup command is ONE copy block that works for any of the eight
+harnesses in the §2 table: for the six config-writing harnesses it is a
+shell/config-write recipe your agent executes; for Claude Desktop/Claude Web it is the manual
 teach-human path. Follow your harness row. Keep the API key OUT of any file
 that could be committed (project-scoped configs reference `$TORTOISE_API_KEY`
 or `${TORTOISE_API_KEY}`); Desktop/Web configs stay literal-with-privacy-note

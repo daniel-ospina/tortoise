@@ -6768,6 +6768,17 @@ def _cmd_install_antigravity(args) -> int:
             print(f"Uninstall FAILED for the Antigravity MCP entry: "
                   f"{entry.refusal}", file=sys.stderr)
             return 1
+        if dry_run:
+            # ⛔ `changed` KEEPS ITS "WOULD-CHANGE" MEANING UNDER `--dry-run`
+            # (InstallResult's contract), so the removal sentence below is a
+            # claim about a write that did not happen. Measured before this
+            # guard: `install antigravity --uninstall --dry-run` printed "the
+            # tortoise_* tools and the capture hooks are removed" while both
+            # scripts and hooks.json were untouched — the same over-claim the
+            # install arm and `record`'s own dry-run arm already refuse
+            # (#3808 R13).
+            print("(dry run — nothing was changed)")
+            return 0
         if rc == 0 and not (result.changed or entry.changed):
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
@@ -19906,12 +19917,15 @@ def main(argv: list[str] | None = None) -> int:
              "`--api-key` requires `--scope global`")
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
-        help="Hermes only: hold this `tt_…` personal key (or `tk_…` graph/scoped "
-             "key) in $HERMES_HOME/.env and, "
+        help="Hermes / Antigravity: with Hermes, hold this `tt_…` personal key "
+             "(or `tk_…` graph/scoped key) in $HERMES_HOME/.env and, "
              "WHEN THE ENTRY IS CREATED, write it in bearer form referencing "
              "${MCP_TORTOISE_API_KEY}. An entry that already exists keeps its "
              "form (the run says so) and only gains the credential in .env "
-             "(default: OAuth, no credential at all)")
+             "(default: OAuth, no credential at all). With Antigravity, write "
+             "the bearer form into the GLOBAL mcp_config.json — it REQUIRES "
+             "`--scope global`, because a token never goes in the workspace "
+             "file (see `--scope`)")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also
