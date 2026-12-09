@@ -64,14 +64,22 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
   (see ``compute_operator_weight``). Applied inside the structural product it
   was a SILENT NO-OP at the top of the range: ``NAND_BASE_WEIGHT × 2.0 = 16.0``
   already exceeds ``OPERATOR_WEIGHT_MAX`` (10.0), so every boost became
-  ``16 × 2.0 = 32 → 10`` and even a ``strong`` decrease landed on 10.0. That
-  is the defect the placement exists to close, pinned by
-  ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
+  ``16 × 2.0 = 32 → 10``, and a dampening was absorbed too — but only the
+  grades whose step was smaller than the overshoot: the legacy band's
+  ``strength ≤ 0.375`` (``1 − m ≤ 0.375``, i.e. ``m ≥ 0.625`` — most of that
+  band) evaluated ``16 × 0.625 = 10.0 → 10`` and changed nothing, which is the
+  ``slight``/``moderate`` pair on the new ladder. A ``strong`` decrease was NOT
+  in that set: ``16 × 0.50 = 8.0`` moved, which is why #2315's ``strong`` was
+  the one grade that appeared to work. That is the defect the placement exists
+  to close, pinned by ``tests/test_14936_mitigation_modulator.py`` for EVERY
+  ``op_type``.
 * STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
   modulators never multiply together, which preserves the #2315 no-stacking
-  ruling in a world where "strongest" is no longer a scalar order. On an
-  exact |ln m| tie the DOWN side governs (doubt beats enthusiasm) so the
-  choice cannot depend on the graph's row order. See ``_strongest_modulator``.
+  ruling in a world where "strongest" is no longer a scalar order. On a
+  ``|ln m|`` tie (equal within :data:`MITIGATION_TIE_TOLERANCE`, because the
+  symmetric pairs are reciprocals only in exact arithmetic) the DOWN side
+  governs (doubt beats enthusiasm) so the choice cannot depend on the graph's
+  row order. See ``_strongest_modulator``.
 * LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
   still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
   ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and
@@ -158,6 +166,14 @@ MITIGATION_MODULATOR_MAX = MITIGATION_MODULATOR_LADDER["strong"]["increase"]
 #: at its prior) and the scale that maps it onto the full declared effect.
 MITIGATION_CONFIDENCE_NEUTRAL = 0.5
 MITIGATION_CONFIDENCE_SCALE = 2.0
+
+#: How close two ``|ln m|`` displacements must be to count as a TIE (#14936
+#: review P2-A). The ladder's symmetric pairs (0.80/1.25, 0.625/1.60, 0.50/2.00)
+#: are exact reciprocals in ARITHMETIC and differ in their last float bits, so
+#: an exact equality test is not a tie test. Adjacent grades differ by ≥0.2 in
+#: log space — five orders of magnitude above this — so the tolerance cannot
+#: absorb a genuine ordering.
+MITIGATION_TIE_TOLERANCE = 1e-9
 
 #: Legacy-strength → ladder grade. The thresholds are the GEOMETRIC MIDPOINTS
 #: of the adjacent ``decrease`` multipliers, expressed on the #2315 strength
@@ -784,6 +800,16 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     this module's asymmetry at the extremes (relevance has a floor and no
     ceiling). It is deterministic, which is the property that matters.
 
+    ⛔ "EXACT" MEANS WITHIN :data:`MITIGATION_TIE_TOLERANCE`, NOT FLOAT-EQUAL
+    (#14936 review P2-A). `abs(log(0.80))` and `abs(log(1.25))` are equal in
+    exact arithmetic but not in IEEE-754 — they differ in the last bits — so a
+    key of ``(-abs(ln m), m)`` let the UP side win 2 of the 3 symmetric pairs
+    (measured as a 56 % swing in the WRONG direction on
+    ``decrease×slight`` + ``increase×slight``). The tolerance is compared in
+    log space, where the ladder's symmetry is stated, and a real displacement
+    difference between adjacent grades is ≥0.2 — five orders of magnitude above
+    the tolerance — so it cannot absorb a genuine ordering.
+
     Returns ``None`` when the operator carries no live mitigation at all, so
     the caller applies no multiplier — a mitigation that is absent is the ONLY
     way to express neutral; a mitigation declaring nothing resolves to the
@@ -795,4 +821,12 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     """
     if not factors:
         return None
-    return min(factors, key=lambda m: (-abs(math.log(m)), m))
+    logs = [math.log(m) for m in factors]
+    strongest = max(abs(x) for x in logs)
+    # A tie is |ln m| equal to within the tolerance; among the tied factors the
+    # DOWN side governs (`min`), which is the documented conservative reading.
+    # `min` over the tied set is order-independent, so the choice never depends
+    # on the graph's row order.
+    tied = [m for m, x in zip(factors, logs)
+            if abs(abs(x) - strongest) <= MITIGATION_TIE_TOLERANCE]
+    return min(tied)

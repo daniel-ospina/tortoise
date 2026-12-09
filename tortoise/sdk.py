@@ -31096,7 +31096,13 @@ class TortoiseSDK:
         declares a charge+pair ALSO stores the derived down-only projection of
         it as ``mitigation_strength``, so the strength-only readers (this
         method's own redelivery comparison, ``live.same_mitigation_assertion``,
-        the replay edge gate) keep getting a truthful answer.
+        the replay edge gate) keep getting a truthful answer. A ``strength=``
+        ONLY call over a node that carries a declared pair **REPLACES the
+        declaration** — the pair is removed, so the number the caller declared
+        is what prices (#14936 review P1-A: it used to resolve through the
+        surviving pair, i.e. the write applied nothing and could invert the
+        direction). That removal is also the only way to go back to a
+        dampener.
 
         The declaration is NOT how true the reason is and is NOT fused into the
         mitigation point's Beta prior (#2199 knock-on decision 3 — the
@@ -31303,12 +31309,30 @@ class TortoiseSDK:
             # #14936: the DECLARED pair rides the same `SET n += $props` write
             # as the (always-derived) legacy strength, so a re-assertion can
             # never leave a previous declaration's charge on the node beside a
-            # fresh magnitude — the two move together or not at all. Absent on
-            # a legacy `strength=` call, which leaves whatever the node holds
-            # alone (an explicit `None` in `SET n += $props` would DELETE a
-            # property, so the keys are omitted rather than set to None).
+            # fresh magnitude — the two move together or not at all.
+            #
+            # ⛔ AND A LEGACY `strength=` CALL **REMOVES** THE PAIR (#14936
+            # review P1-A): omitting the keys left the node's previous
+            # declaration in place, and `weights.mitigation_modulator_for_row`
+            # takes the DECLARED branch whenever BOTH pair fields are present —
+            # so a `strength=`-only write applied nothing it declared while
+            # reporting success. Measured: a node at `increase × strong`
+            # (`mitigation_strength = 0.10`, its derived projection) re-written
+            # at `strength=0.50` still resolved through the pair to ×2.00 — a
+            # caller asking for STRONG DAMPENING got a strong BOOST, and both
+            # live routes reach it: this re-mitigation branch (via the legacy
+            # MCP doors, which forward `strength=`) and `_apply_ingest_mitigation`
+            # (whose contract spells only a numeric `strength`). `strength` IS a
+            # declaration in the legacy spelling, so writing one replaces the
+            # declaration — and that is also the ONLY way to remove one ("go
+            # back to a dampener"), which had no door at all before. A `None`
+            # value in `SET n += $props` DELETES the property, so the removal is
+            # spelled rather than left to be re-discovered; the keys are written
+            # on BOTH arms so the pair can never survive a legacy call.
             _decl = ({"mitigation_charge": charge,
-                      "mitigation_magnitude": magnitude} if declared else {})
+                      "mitigation_magnitude": magnitude} if declared else
+                     {"mitigation_charge": None,
+                      "mitigation_magnitude": None})
             self._update_point(mid, content=f"[MITIGATION] {reason}",
                               mitigation_strength=strength, **_decl)
             # An explicit belief on the idempotent-update path re-baselines
