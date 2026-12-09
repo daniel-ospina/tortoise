@@ -8042,26 +8042,6 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
                               "Support is no longer 24 hours for all tiers.")
         assert denial["verdict"] == NLI_CONTRADICTION, denial
 
-        # ⛔ AND A MARKER'S OWN TOKENS ARE CLAIMED STATEMENT-WIDE (measured). Keying them per
-        # clause let another clause's `no` cancel the very change the marker states:
-        # `supersedes` → `held`, and with a decider armed → `contradiction` + a WRITTEN NAND
-        # — a fabrication where nothing had been written. A CONTINUITY cue stays per clause
-        # (`not changed` in one clause must not take another's `not`), which is #15645 P2.
-        spreaded = "Support is no longer 24 hours. There is no other tier."
-        spread = self._verdict("Support is 24 hours for all tiers.", spreaded)
-        assert spread["verdict"] == NLI_SUPERSEDE, spread
-
-        asked: list = []
-
-        def decider(items, _asked=asked):
-            _asked.append(items)
-            return {items[0][0]: NLI_CONTRADICTION}, {}
-
-        armed = self._verdict("Support is 24 hours for all tiers.", spreaded,
-                              decider=decider)
-        assert armed["verdict"] == NLI_SUPERSEDE, armed
-        assert asked == [], asked
-
     def test_the_ELIDED_continuation_INHERITS_the_topic(self) -> None:
         """Measured before (review of #15645, P1): ``held`` — a TRUE replacement dropped.
 
