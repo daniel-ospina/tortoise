@@ -68,11 +68,12 @@ constraint" — wrong, and worth naming because the repair that wording invites
 itself.
 
 ```bash
-python3 evals/claim-relations/run.py                     # --mechanism none: no model, no key
-python3 evals/claim-relations/run.py --mechanism jev     # Jev as the closed-choice rung
-python3 evals/claim-relations/run.py --mechanism llm     # the box's chat model, SAME slot
-python3 evals/claim-relations/run.py --mechanism jev+llm # Jev, then the chat model as escalate
-python3 evals/claim-relations/run.py --all               # the four-row table
+python3 evals/claim-relations/run.py                       # --mechanism none: no model, no key
+python3 evals/claim-relations/run.py --mechanism jev       # Jev as the closed-choice rung
+python3 evals/claim-relations/run.py --mechanism llm       # the chat model, SAME slot (3 rounds)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # the chat model, escalate slot (1 call)
+python3 evals/claim-relations/run.py --mechanism jev+llm   # Jev, then the chat model as escalate
+python3 evals/claim-relations/run.py --all                 # the five-row table
 ```
 
 `--with-model` is kept as an alias for `--mechanism jev`. A mechanism whose
@@ -80,15 +81,36 @@ credential does not resolve EXITS NON-ZERO and says which variable to set: both
 rungs fail CLOSED on a missing key (they return "no answer"), so without that
 refusal a keyless run would reprint the no-model baseline under a model's name.
 
+⛔ **`llm` and `llm-escalate` are different sights of the same model, and the
+difference is the one an operator arming the capture needs.** `llm` puts it in the
+DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
+`llm-escalate` puts it in the ESCALATE slot, which asks ONCE — the shape
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
+the first would describe a mechanism nobody can arm.
+
+⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
+The variable check is necessary and not sufficient: an expired or scope-limited key, a
+provider outage, or a key that cannot serve the resolved model family all pass it and
+then fail CLOSED into "no answer", which reads exactly like a model that declined.
+Attempts are counted separately from successes and a rung that was asked and never
+answered raises `MechanismUnavailable` (non-zero, with the transport error) instead of
+printing the no-model baseline under the model's name.
+
 ## Measured (this is the shipped code, not a prototype)
 
 ```text
-mechanism   caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none         5/11      3/3        0/27     29      0          -      free     0.8s
-jev          9/11      3/3        4/27      0     87          -  unpriced    24.7s
-llm          8/11      3/3        3/27      0     87    0.00179    priced    63.8s
-jev+llm      9/11      3/3        4/27      0     87          -  unpriced    22.4s
+mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
+none           5/11      3/3        0/27      29      0          -      free     1.7s
+jev            9/11      3/3        4/27       0     87          -  unpriced    22.7s
+llm            8/11      3/3        3/27       0     87    0.00179    priced    64.9s
+llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced    21.0s
+jev+llm        9/11      3/3        4/27       0     87          -  unpriced    20.9s
 ```
+
+⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured: `llm` 8/11 and
+9/11 across runs, `llm-escalate` 8/11 and 9/11, false alarms 3/27 in both; the provider
+is not deterministic at temperature 0). Quote the range, never one digit as if it were
+a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/11).
 
 ⛔ **These numbers REPLACE the ones this file carried before `#15629`, and the
 reason is the issue: the old harness called its own controller.** It ran
@@ -125,6 +147,10 @@ The columns, so they cannot be read as more than they are:
   `$0.0000206` per CALL — an earlier cut of this line published `$0.0000062`, a
   ten-fold understatement, corrected here) — and for
   Jev a token count rather than a price.
+  * **The escalate rung is a third of that**, and it is the shape the capture flag
+    arms: 29 pairs → 29 calls, 4,167 in / 45 out tokens, `$0.000596` priced =
+    `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
+    3-round decider and **$0.0002** with the single-shot escalate.
 
 ⚠️ **`jev+llm` is IDENTICAL to `jev` on this corpus, and the reason is structural,
 not a missing wire:** Jev answered every pair that reached it, so the escalation

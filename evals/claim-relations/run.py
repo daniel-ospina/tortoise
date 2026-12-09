@@ -62,7 +62,14 @@ from tortoise.declared_constraints import ConstraintSpec  # noqa: E402
 CASES = json.loads((HERE / "cases.json").read_text())
 
 #: The four mechanisms, in the order a reader should read them.
-MECHANISMS = ("none", "jev", "llm", "jev+llm")
+#: ⛔ ``llm`` and ``llm-escalate`` are DIFFERENT SIGHTS OF THE SAME MODEL, and the
+#: difference is the one an operator arming the capture flag must know: ``llm`` puts
+#: it in the DECIDER slot, where ``batch_normalise.closed_choice`` asks it 3 times and
+#: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, which
+#: asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE=1``
+#: alone actually arms on a capture. Measuring only the first would describe a
+#: mechanism nobody can arm.
+MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never
 #: inferred from the wording — which is the whole point of the pack-declaration seam:
@@ -139,18 +146,32 @@ class _Meter:
     def __init__(self) -> None:
         # The escalate rung writes into THIS dict directly (it has no stats return
         # of its own), so one accumulator serves both rungs.
-        self.stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False,
+        self.stats: dict = {"calls": 0, "attempted": 0, "failed": 0, "error": None,
+                            "cost_usd": 0.0, "cost_reported": False,
                             "input_tokens": 0, "output_tokens": 0}
 
     def absorb(self, stats: dict | None) -> None:
         if not isinstance(stats, dict):
             return
         self.stats["calls"] += int(stats.get("calls") or 0)
+        # ⛔ ATTEMPTS, kept apart from the calls that SUCCEEDED (see
+        # `_refuse_if_nothing_answered`). ``classify_tail`` reports failures as
+        # ``unavailable``; ``llm_choice`` as ``attempted``/``failed``.
+        self.stats["attempted"] += (int(stats.get("attempted") or 0)
+                                    + int(stats.get("unavailable") or 0))
+        self.stats["failed"] += (int(stats.get("failed") or 0)
+                                 + int(stats.get("unavailable") or 0))
         self.stats["input_tokens"] += int(stats.get("input_tokens") or 0)
         self.stats["output_tokens"] += int(stats.get("output_tokens") or 0)
-        if stats.get("cost_usd"):
-            self.stats["cost_usd"] += float(stats["cost_usd"])
+        # ⛔ A producer must SAY ``cost_reported`` before a 0.0 reads as a reported
+        # charge: ``classify_tail`` initialises ``cost_usd`` to 0.0 without ever
+        # receiving one, and a truthiness test would render that as "reported 0.0"
+        # (measured on the first cut of this fix).
+        charge = stats.get("cost_usd")
+        if charge or stats.get("cost_reported"):
+            self.stats["cost_usd"] += float(charge or 0.0)
             self.stats["cost_reported"] = True
+        self.stats["error"] = stats.get("error") or self.stats.get("error")
         self.stats["model"] = stats.get("model") or self.stats.get("model")
         self.stats["provider"] = (stats.get("provider")
                                    or self.stats.get("provider"))
@@ -180,6 +201,9 @@ class _Meter:
             priced = usd
         return {
             "calls": int(stats["calls"]),
+            "attempted": int(stats["attempted"]),
+            "failed": int(stats["failed"]),
+            "error": stats.get("error"),
             "input_tokens": int(stats["input_tokens"]),
             "output_tokens": int(stats["output_tokens"]),
             "cost_usd_reported": (round(float(stats["cost_usd"]), 6)
@@ -195,23 +219,38 @@ def entity_for(case: dict) -> dict:
     A case that names a declared rule shares the KIND that rule ranges over
     (``capacity_seats`` → ``dev:licence``), because that is what the pack
     declares and what ``_triage_one``'s gate reads. A case that names none
-    shares a placeholder that carries no kind and no word tokens, so it cannot
-    enter any declared rule and cannot alter the pair's answer vocabulary.
+    shares a placeholder whose name carries no kind and NO WORD TOKENS — measured:
+    ``connection_dispatch._content_set("«»") == frozenset()`` — so it cannot enter a
+    declared rule and cannot subtract anything from the pair's answer vocabulary.
+    (An earlier cut used ``«pair»``, whose one token DID reach the subject vocabulary;
+    harmless only because no case text contains the word.)
     """
     specs = CONSTRAINTS.get(str(case.get("constraint") or "")) or ()
     if not specs:
-        return {"name": "«pair»", "kind": ""}
+        return {"name": "«»", "kind": ""}
     on = str(getattr(specs[0], "on", "") or "")
     return {"name": on.rsplit(":", 1)[-1].replace("_", " "), "kind": on}
 
 
 def batch_for(case: dict) -> dict:
-    """ONE case as the capture batch the dispatch reads (two assertions)."""
+    """ONE case as the capture batch the dispatch reads (two assertions).
+
+    ⛔ ``source_ref`` CARRIES THE CASE'S ``author`` FIELD, and without it that
+    dimension is inert: ``_triage_one``'s state leg asks ``_same_source`` whether the
+    two sides have the standing a replacement needs, and an unlabelled pair takes
+    that function's BOTH-UNSTATED arm (True — an assumption, in its own words), so
+    all six ``author: different`` cases could be replaced as if one source had said
+    both. Labelling them is what makes the three replacements demonstrate the
+    same-source ARM instead of the assumption.
+    """
     entity = entity_for(case)
+    same_author = str(case.get("author") or "same") != "different"
     return {
         "points": [
-            {"content": case["a"], "about_entities": [entity["name"]]},
-            {"content": case["b"], "about_entities": [entity["name"]]},
+            {"content": case["a"], "about_entities": [entity["name"]],
+             "source_ref": "capture" if same_author else "capture-a"},
+            {"content": case["b"], "about_entities": [entity["name"]],
+             "source_ref": "capture" if same_author else "capture-b"},
         ],
         "events": [], "entities": [entity], "operators": [], "relations": [],
     }
@@ -248,7 +287,8 @@ def build_mechanism(name: str, meter: _Meter | None = None):
     """
     meter = meter if meter is not None else _Meter()
     parts = [p for p in str(name).split("+") if p]
-    unknown = [p for p in parts if p not in ("none", "jev", "llm")]
+    known = ("none", "jev", "llm", "llm-escalate")
+    unknown = [p for p in parts if p not in known]
     if unknown or len(parts) > 2 or (len(parts) == 2 and "jev" not in parts):
         raise MechanismUnavailable(
             f"unknown mechanism {name!r} — choose one of: {', '.join(MECHANISMS)}")
@@ -265,7 +305,7 @@ def build_mechanism(name: str, meter: _Meter | None = None):
                 "no-model baseline.")
         decider = s2_decision_seam.classify_decider()
         label.append(f"jev={s2_decision_seam.MODEL}")
-    if "llm" in parts:
+    if "llm" in parts or "llm-escalate" in parts:
         from tortoise import llm_choice
 
         if not llm_choice.is_available():
@@ -280,9 +320,13 @@ def build_mechanism(name: str, meter: _Meter | None = None):
         # a raw ``ValueError`` traceback instead of the refusal this CLI promises, so
         # the construction is wrapped and re-raised as the same typed refusal.
         try:
-            # Same slot when Jev is absent (so the two mechanisms are comparable),
-            # the ESCALATE slot when Jev already holds the decider.
-            if decider is None:
+            # `llm` = the DECIDER slot (3 rounds, 2-of-3) unless Jev already holds
+            # it, in which case the model is the escalate rung. `llm-escalate` = the
+            # ESCALATE slot ALWAYS, which is the single-shot shape the capture flag
+            # arms.
+            if "llm-escalate" in parts:
+                escalate = llm_choice.as_escalate(stats=meter.stats)
+            elif decider is None:
                 decider = llm_choice.as_decider()
             else:
                 escalate = llm_choice.as_escalate(stats=meter.stats)
@@ -296,7 +340,8 @@ def build_mechanism(name: str, meter: _Meter | None = None):
                 "provider key that family needs, or change TORTOISE_S3_ESCALATE_MODEL"
                 " / TORTOISE_ASK_MODEL. Run --mechanism none for the no-model "
                 "baseline.") from exc
-        label.append("llm=" + (llm_choice.model_id() or "default"))
+        label.append(("llm-escalate=" if "llm-escalate" in parts else "llm=")
+                     + (llm_choice.model_id() or "default"))
     return meter.wrap(decider), escalate, " ".join(label) or "no model"
 
 
@@ -342,6 +387,26 @@ def predict(case: dict, mechanism: str = "none") -> str:
     return "nothing"
 
 
+def _refuse_if_nothing_answered(mechanism: str, meter: _Meter) -> None:
+    """⛔ A rung that was ASKED and never answered is not a measurement (#15633).
+
+    The key-presence check is necessary and NOT sufficient: an expired or
+    scope-limited credential, a provider outage and a key that cannot serve the
+    resolved spec all pass it, and every one of them then fails CLOSED into "no
+    answer" — indistinguishable from a model that declined. Without this guard such a
+    run prints the no-model baseline under the model's name, reports zero calls and
+    "free", and exits 0.
+    """
+    spend = meter.summary()
+    if spend["calls"] or not spend["attempted"]:
+        return
+    raise MechanismUnavailable(
+        f"mechanism {mechanism!r} was asked {spend['attempted']} time(s) and answered "
+        f"none ({spend['error'] or 'no error reported'}). The credential is present "
+        "but the calls cannot succeed — this is NOT a score, and reporting one would "
+        "be the no-model baseline wearing the model's name.")
+
+
 def evaluate(mechanism: str = "none") -> dict:
     """Run every case through the production path and score the two failure types.
 
@@ -353,12 +418,11 @@ def evaluate(mechanism: str = "none") -> dict:
     decider, escalate, label = build_mechanism(mechanism, meter)
     started = time.time()
     rows: list[dict] = []
-    cost_total = 0.0
     for case in CASES["items"]:
         row = verdict_for(case, mechanism, decider=decider, escalate=escalate)
         rows.append(row)
-        cost_total += float(row["cost_usd"] or 0.0)
     wall = round(time.time() - started, 1)
+    _refuse_if_nothing_answered(mechanism, meter)
 
     def _is_write(row: dict) -> bool:
         return row["verdict"] in WRITE_VERDICTS
@@ -403,8 +467,10 @@ def evaluate(mechanism: str = "none") -> dict:
         "held_count": len(held),
         "missed": [r["id"] for r in missed],
         "wall_clock_s": wall,
-        "cost_usd": (round(cost_total, 6) if cost_total else 0.0),
-        "cost_reported": bool(cost_total),
+        # ⛔ ONE cost surface: `spend`. A second top-level `cost_usd` could only
+        # restate part of it (the escalate rung's charge never reaches
+        # `triage_pairs`' stats) and `cost_reported` inferred from a non-zero total
+        # could not express "reported 0.0" (#15633 review).
         "spend": meter.summary(),
         "rows": rows,
     }
@@ -466,10 +532,13 @@ def main() -> int:
     parser.add_argument("--mechanism", action="append", choices=MECHANISMS,
                         help="decision mechanism (repeatable; default none). "
                              "none = no model, jev = the closed-choice rung, "
-                             "llm = the box's chat model in that same slot, "
-                             "jev+llm = Jev then the chat model.")
+                             "llm = the box's chat model in that same slot "
+                             "(3 rounds, 2-of-3), llm-escalate = the same model in "
+                             "the ESCALATE slot (one call — the shape the capture "
+                             "flag arms), jev+llm = Jev then the chat model as "
+                             "escalate.")
     parser.add_argument("--all", action="store_true",
-                        help="run every mechanism (the four-row table)")
+                        help="run every mechanism (the five-row table)")
     parser.add_argument("--with-model", action="store_true",
                         help="deprecated alias for --mechanism jev")
     parser.add_argument("--json", action="store_true", help="machine-readable summary")

@@ -174,6 +174,13 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     shape, and a reply naming the longer label necessarily matches the shorter too, so
     the two-hit abstention used to fire on an unambiguous reply. The shorter hit is
     dropped in favour of the longer; abstention is kept for genuinely DISTINCT hits.
+
+    ⛔ **A reply that DENIES the label is not that label.** Whole-label matching
+    cannot see negation, and measured on the first cut *"no contradiction here"*
+    returned `contradiction` — a NAND the model had just refused, reported by the
+    module whose contract is "the model labels". The guard reads the reply with the
+    matched label's OWN phrase removed, so an offered label that is itself a negation
+    word (`none`, the closed-choice ladder's escape label) stays answerable.
     """
     haystack = (reply or "").lower()
 
@@ -191,11 +198,24 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
         if label.lower() not in {u.lower() for u in uniq}:
             uniq.append(label)
     if len(uniq) <= 1:
-        return uniq[0] if uniq else None
+        return _unless_denied(uniq[0], haystack) if uniq else None
     outer = [hit for hit in uniq
              if not any(hit is not other and hit.lower() in other.lower()
                         for other in uniq)]
-    return outer[0] if len(outer) == 1 else None
+    return _unless_denied(outer[0], haystack) if len(outer) == 1 else None
+
+
+#: Tokens that NEGATE a label rather than name one.
+_NEGATIONS = frozenset({"not", "no", "none", "neither", "nor", "cannot", "cant",
+                        "isnt", "arent", "dont", "doesnt", "wont", "never"})
+
+
+def _unless_denied(label: str, haystack: str) -> str | None:
+    """``label`` unless the reply denies it (see :func:`_offered_in`)."""
+    residue = re.sub(rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])",
+                     " ", haystack, count=1)
+    words = set(re.findall(r"[a-z]+", residue))
+    return None if words & _NEGATIONS else label
 
 
 def ask(text: str, offered: Sequence[str], *, model: Any,
@@ -217,11 +237,18 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         return None
     user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    if stats is not None:
+        # ⛔ ATTEMPTS are counted BEFORE the call and separately from the calls that
+        # SUCCEEDED: a rung whose every call fails must be distinguishable from one
+        # that was never asked, or a broken credential renders as "free" and the
+        # caller reports a score it did not measure (#15633 review).
+        stats["attempted"] = int(stats.get("attempted") or 0) + 1
     try:
         reply = model.complete(system=system_for(item_id), user=user,
                                max_tokens=ANSWER_MAX_TOKENS)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         if stats is not None:
+            stats["failed"] = int(stats.get("failed") or 0) + 1
             stats["error"] = f"{type(exc).__name__}: {exc}"
         return None
     if stats is not None:

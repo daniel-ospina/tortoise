@@ -176,6 +176,18 @@ class TestTheMechanismParameterSelectsThePath:
         decider, escalate, _ = run.build_mechanism("jev+llm")
         assert decider is not None and escalate is not None
 
+    def test_the_capture_flags_own_shape_is_measurable(self, run, monkeypatch):
+        """⛔ `llm-escalate` is the shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone arms
+        — the escalate slot, asked ONCE — and it is NOT the `llm` row, which runs the
+        model 3 rounds deep in the decider slot (#15633 review)."""
+        from tortoise import llm_choice
+
+        monkeypatch.setattr(llm_choice, "is_available", lambda: True)
+        decider, escalate, label = run.build_mechanism("llm-escalate")
+        assert decider is None and escalate is not None
+        assert "llm-escalate" in label
+        assert "llm-escalate" in run.MECHANISMS
+
     def test_an_unknown_mechanism_is_refused(self, run):
         with pytest.raises(run.MechanismUnavailable):
             run.build_mechanism("gpt")
@@ -211,6 +223,54 @@ class TestAMissingCredentialIsARefusalNotANumber:
         assert proc.returncode != 0, (proc.returncode, proc.stdout[-2000:])
         assert "chat-model credential" in proc.stderr, proc.stderr[-2000:]
         assert "--mechanism none" in proc.stderr, proc.stderr[-2000:]
+
+
+class TestADeniedLabelIsNotAnAnswer:
+    """⛔ A reply that DENIES a label must not become that label (#15633 review).
+
+    Measured on the first cut: `_offered_in("no contradiction here", …)` returned
+    `contradiction` — a NAND the model had just refused, from the module whose
+    contract is "the model labels".
+    """
+
+    def test_a_negated_label_returns_no_answer(self):
+        from tortoise.llm_choice import _offered_in
+
+        labels = ["entailment", "contradiction", "neutral"]
+        assert _offered_in("contradiction", labels) == "contradiction"
+        assert _offered_in("no contradiction here", labels) is None
+        assert _offered_in("not neutral", labels) is None
+
+    def test_a_label_that_is_itself_a_negation_stays_answerable(self):
+        from tortoise.llm_choice import _offered_in
+
+        # `none` is the closed-choice ladder's own escape label.
+        assert _offered_in("none of these", ["entailment", "none"]) == "none"
+
+
+class TestARungThatNeverAnswersIsNotAScore:
+    """The key-presence check is necessary and NOT sufficient (#15633 review)."""
+
+    def test_a_rung_that_always_fails_refuses_instead_of_scoring(self, run,
+                                                                 monkeypatch):
+        class _Dead:
+            last_cost_usd = None
+            last_prompt_tokens = 0
+            last_completion_tokens = 0
+            last_route = None
+            model = "dead-model"
+
+            def complete(self, **_kwargs):
+                raise RuntimeError("401 expired credential")
+
+        from tortoise import llm_choice
+
+        monkeypatch.setattr(llm_choice, "is_available", lambda: True)
+        monkeypatch.setattr(llm_choice, "_build", lambda *a, **k: _Dead())
+        with pytest.raises(run.MechanismUnavailable) as excinfo:
+            run.evaluate("llm")
+        assert "answered none" in str(excinfo.value)
+        assert "401" in str(excinfo.value)
 
 
 class TestTheCapturePathIsOneFlagOffByDefault:
@@ -260,6 +320,20 @@ class TestTheCapturePathIsOneFlagOffByDefault:
         res = self._capture(monkeypatch)
         assert res.get("errors") == [], res.get("errors")
         assert callable(captured[0].get("escalate"))
+
+    def test_an_arming_failure_reaches_the_captures_warnings(self, monkeypatch):
+        """⛔ The arming warning used to be appended to a dict REBOUND a few lines
+        later, so an armed-but-broken rung was silent (#15633 review)."""
+        from tortoise import llm_choice
+
+        def boom(*_a, **_k):
+            raise RuntimeError("no builder today")
+
+        monkeypatch.setattr(llm_choice, "as_escalate", boom)
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        res = self._capture(monkeypatch)
+        warnings = res["connection_dispatch"]["warnings"]
+        assert any("escalate rung could not be armed" in w for w in warnings), warnings
 
     def test_the_escalate_rungs_spend_reaches_the_dispatch_stats(self, monkeypatch):
         """⛔ The `escalate` contract returns only the ANSWER — no stats.

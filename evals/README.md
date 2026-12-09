@@ -68,8 +68,9 @@ imports nothing from `tortoise/`).
 ```bash
 python3 evals/claim-relations/run.py                 # --mechanism none: no model, no credentials
 python3 evals/claim-relations/run.py --mechanism jev # Jev as the closed-choice rung
-python3 evals/claim-relations/run.py --mechanism llm # the box's chat model, same slot
-python3 evals/claim-relations/run.py --all           # the four-mechanism table (#15629)
+python3 evals/claim-relations/run.py --mechanism llm # the chat model, decider slot (3 rounds)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # …escalate slot (1 call)
+python3 evals/claim-relations/run.py --all           # the five-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
 python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number

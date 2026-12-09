@@ -17302,6 +17302,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "warnings": []}
     if complete_list and (complete_list.get("entities") or []):
+        # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
+        # review). The dict above is REBOUND from `_cd` a few lines below, so a
+        # warning appended to it was discarded — measured: with `as_escalate` patched
+        # to raise, the capture reported `connection_dispatch.warnings: []` and the
+        # operator holding the armed flag was told nothing. The pre-existing Jev arm
+        # had the identical flaw; both now write here and this list is merged into
+        # the result.
+        _arm_warnings: list[str] = []
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
@@ -17317,7 +17325,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
                     _s3_decider = classify_decider()
                 except Exception as _dec_exc:
-                    connection_dispatch.setdefault("warnings", []).append(
+                    _arm_warnings.append(
                         "connection dispatch: the jev rung could not be armed "
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
@@ -17348,7 +17356,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
                     _s3_escalate = as_escalate(stats=_s3_escalate_stats)
                 except Exception as _esc_exc:
-                    connection_dispatch.setdefault("warnings", []).append(
+                    _arm_warnings.append(
                         "connection dispatch: the escalate rung could not be armed "
                         f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
                         "ambiguous decision the closed-choice rung declines stays held")
@@ -17364,7 +17372,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _cd.get("warnings") or [],
+                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:
