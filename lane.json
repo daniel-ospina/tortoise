@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796845784,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-readings-1796845784-p3154362-5200b154",
+  "lease_until": 1796882384,
+  "pid": 3154362,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796845784,
+  "state": "RUNNING",
+  "tag": "15147-readings",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-readings"
+}
