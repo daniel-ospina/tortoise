@@ -229,6 +229,11 @@ corpus, so read the gap as transport, not as corpus). ⛔ Do not pair the script
 with the best cell of another condition — that comparison is the one this paragraph forbids.
 Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
+⛔ `graded: false` alone does NOT cover the merged rows: the shipped scripted rows carry it too
+and ARE ranker readings (62.5% / 34% above), while a merged row's bands are STRUCTURAL zeros —
+the ranker emits no `op`, so every clustered trial misses. Those cells are therefore `null` in
+the JSON, with `"bands_measured": false` and a `bands_why`, so the shape that was fixed in the
+text table cannot come back through a consumer reading the JSON.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
 does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against

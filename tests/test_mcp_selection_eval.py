@@ -272,12 +272,14 @@ def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_meas
     # (a2) a cluster declared FIRST with a door but an EMPTY membership: the tiling arms pass,
     #      so `next()` had no candidate and raised a message-less StopIteration over the very
     #      door-count diagnosis `check()` had already appended.
+    #      ⛔ Asserted ALONE: a fallback on the unrelated door-count finding is satisfied by a
+    #      `check()` that silently skips the both-directions fairness probes entirely.
     monkeypatch.setattr(run.C, "CLUSTER_DOORS", {"draft": "tortoise_draft", **run.C.CLUSTER_DOORS})
     monkeypatch.setattr(run.C, "CLUSTER_MEMBERS", {"draft": (), **run.C.CLUSTER_MEMBERS})
     for wording in run.C.CLUSTER_DESC.values():
         monkeypatch.setitem(wording, "draft", "a draft door")
     bad = run.check()
-    assert any("no cluster has BOTH" in b or "not the 14" in b for b in bad), bad
+    assert any("no cluster has BOTH" in b for b in bad), bad
     monkeypatch.undo()
     # (b) a corpus with no `⛔` manual left: `descriptions` must still refuse (its `short` arm
     #     would measure `long` against itself), and `clusters` — which never calls `shorten()` —
@@ -495,6 +497,15 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     # caption.
     assert "0/38" not in text.stdout, text.stdout
     assert "merged rows show `—`" in text.stdout, text.stdout
+    # ...and the JSON must not ship the same structural zeros as measurements. `graded: false`
+    # does not say it: the shipped scripted rows carry that flag and ARE ranker readings, so the
+    # unmeasurable merged cells are null and NAME why.
+    merged_cond = report["conditions"]["clusters"]
+    assert merged_cond["bands_measured"] is False, merged_cond
+    assert merged_cond["easy"]["hits"] is None and merged_cond["confusable"]["hits"] is None
+    assert merged_cond["bands_why"], merged_cond
+    assert report["conditions"]["shipped"]["bands_measured"] is True
+    assert isinstance(report["conditions"]["shipped"]["confusable"]["hits"], int)
     # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
     # reach: that variant scores long / merged / authored and never calls `shorten()`.
     chk = _run("--check", "--variants", "clusters")
@@ -528,18 +539,21 @@ def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
     # contain the name, so keying the split on the distractor LIST alone booked a hallucination
     # as a reach and reported `off-catalogue 0` for a run that named doors it was never shown.
     unshown = run.score_levels(
-        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters")
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
     assert unshown["off_catalogue"] == len(conf), unshown
     assert unshown["foreign"] == 0, unshown
 
     hall = run.score_levels(
-        conf, {i: {"tool": invented} for i in range(1, len(conf) + 1)}, "clusters")
+        conf, {i: {"tool": invented} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
     assert hall["off_catalogue"] == len(conf), hall
     assert hall["foreign"] == 0, hall
     assert invented in hall["misses"][0]["got"], hall["misses"][0]
     # An abstention is a third reading: named nothing, and it must not read as off-catalogue.
     nothing = run.score_levels(
-        conf, {i: {"tool": None} for i in range(1, len(conf) + 1)}, "clusters")
+        conf, {i: {"tool": None} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
     assert (nothing["off_catalogue"], nothing["foreign"]) == (0, 0), nothing
     assert "nothing" in nothing["misses"][0]["got"], nothing["misses"][0]
 
@@ -560,13 +574,15 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
                     "args": {"op": opfn(cases.OPS[c["tool"]][1])}}
                 for i, (c, _) in enumerate(conf, 1)}
 
-    perfect = run.score_levels(conf, door_with(lambda op: op), "clusters")
+    perfect = run.score_levels(conf, door_with(lambda op: op), "clusters", with_distractors=False)
     assert perfect["cluster"]["hits"] == perfect["cluster"]["n"] == len(conf), perfect
     assert perfect["op"]["hits"] == perfect["op"]["n"] == len(conf), perfect
     # The SAME answers on the shipped surface name doors it was never offered: no credit.
-    assert run.score_levels(conf, door_with(lambda op: op), "shipped")["cluster"]["hits"] == 0
+    assert run.score_levels(conf, door_with(lambda op: op), "shipped",
+                            with_distractors=False)["cluster"]["hits"] == 0
 
-    wrong_op = run.score_levels(conf, door_with(lambda op: "not_" + op), "clusters")
+    wrong_op = run.score_levels(conf, door_with(lambda op: "not_" + op), "clusters",
+                                with_distractors=False)
     assert wrong_op["cluster"]["hits"] == len(conf), "the right cluster was not credited"
     assert wrong_op["op"]["hits"] == 0, f"the wrong op was credited: {wrong_op['op']}"
     # ⛔ `score()` applies the SAME rule for the band columns (`easy`/`confusable`/per-cluster),
@@ -580,11 +596,12 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     exact = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None]
     assert exact, "the easy band carries no unclustered case, so the control column is untested"
     exact_ok = run.score_levels(
-        exact, {i: {"tool": c["tool"]} for i, (c, _) in enumerate(exact, 1)}, "clusters")
+        exact, {i: {"tool": c["tool"]} for i, (c, _) in enumerate(exact, 1)}, "clusters",
+        with_distractors=False)
     assert exact_ok["exact"]["hits"] == exact_ok["exact"]["n"] == len(exact), exact_ok
     exact_bad = run.score_levels(
         exact, {i: {"tool": "tortoise_a_name_nobody_offers"} for i in range(1, len(exact) + 1)},
-        "clusters")
+        "clusters", with_distractors=False)
     assert exact_bad["exact"]["hits"] == 0, exact_bad
 
     # A name NEITHER surface offers is off-catalogue, not an abstention: an abstention reaches
@@ -605,15 +622,17 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     one = conf[:1]
     member_padded = {1: {"tool": f"  {one[0][0]['tool']}  "}}
     assert run.score(one, member_padded)["hits"] == 1
-    assert run.score_levels(one, member_padded, "shipped")["cluster"]["hits"] == 1
+    assert run.score_levels(one, member_padded, "shipped", with_distractors=False)["cluster"]["hits"] == 1
     unclustered = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None][:1]
     exact_padded = {1: {"tool": f" {unclustered[0][0]['tool']} "}}
-    assert run.score_levels(unclustered, exact_padded, "clusters")["exact"]["hits"] == 1
+    assert run.score_levels(unclustered, exact_padded, "clusters",
+                            with_distractors=False)["exact"]["hits"] == 1
 
     # The op level reads `args["op"]` and nothing else, so the prompt must SAY where `op` goes —
     # otherwise a placement convention is scored as merge cost, which is the prompt omission the
-    # hint exists to prevent.
-    assert '"args"' in run._OP_HINT, run._OP_HINT
+    # hint exists to prevent. ⛔ The PLACEMENT CLAUSE, not the bare token: `'"args"' in hint` is
+    # satisfied by a hint that says to keep `op` OUT of `args`, i.e. by the exact defect this pins.
+    assert "in `args`" in run._OP_HINT, run._OP_HINT
 
     # The projection must resolve every clustered case, and the checks must SAY SO — deleting
     # the tiling arm must redden this, not leave it green.
@@ -687,3 +706,34 @@ def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
     js = _run("--transport", "pi", "--json", path_prefix=every.parent)
     assert json.loads(js.stdout)["complete"] is False, (
         "an all-abstention run claimed completeness in --json")
+
+
+def test_the_distractor_split_is_delivered_by_the_run_not_just_by_the_function(tmp_path):
+    """`foreign` vs `off-catalogue` is decided by the CONDITION, end to end through the CLI.
+
+    ⛔ THE FUNCTION HONOURING ITS PARAMETER IS NOT THE FIX. `score_levels(…, with_distractors=)`
+    was pinned while the only production call site could drop the argument and leave this file
+    green — the same shape `--batch` was pinned for. So this drives the real `run()` with a
+    transport that answers an advertised distractor name every time, and reads the COUNTERS the
+    report actually carries: `+distractors` rows must book it `foreign`, their paired rows (whose
+    catalogue never contained that name) must book it `off_catalogue`.
+    """
+    cases = _cases()
+    distractor = cases.DISTRACTORS[0][0]
+    fake = tmp_path / "pi"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        f"n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {distractor!r}, 'args': {{}}}}"
+        " for i in range(1, n + 1)]}))\n"
+    )
+    fake.chmod(0o755)
+    proc = _run("--variants", "clusters", "--json", "--transport", "pi", path_prefix=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    cond = json.loads(proc.stdout)["conditions"]
+    for surface in ("shipped", "clusters", "clusters-authored"):
+        assert cond[surface + "+distractors"]["levels"]["foreign"] > 0, (surface, cond[surface])
+        assert cond[surface + "+distractors"]["levels"]["off_catalogue"] == 0, (surface, cond[surface])
+        assert cond[surface]["levels"]["off_catalogue"] > 0, (surface, cond[surface])
+        assert cond[surface]["levels"]["foreign"] == 0, (surface, cond[surface])

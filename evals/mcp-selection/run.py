@@ -443,7 +443,7 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str 
 
 
 def score_levels(items: list[tuple[dict, str]], answers: dict[int, int] | dict,
-                 surface: str, with_distractors: bool = False) -> dict:
+                 surface: str, *, with_distractors: bool) -> dict:
     """The three levels the MERGE experiment is decided on — never averaged into one.
 
     * `cluster` — did it reach the right cluster? The merged door IS the whole cluster, so
@@ -765,20 +765,21 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
     if consistent:
         right_door = {i: {"tool": C.CLUSTER_DOORS[C.OPS[c["tool"]][0]],
                           "args": {"op": C.OPS[c["tool"]][1]}} for i, (c, _) in enumerate(conf, 1)}
-        levels = score_levels(conf, right_door, "clusters")
+        levels = score_levels(conf, right_door, "clusters", with_distractors=False)
         if not (levels["cluster"]["hits"] == levels["cluster"]["n"] == levels["op"]["hits"]
                 == len(conf)):
             bad.append(f"a perfect merged answer did not score perfectly ({levels['cluster']}, "
                        f"{levels['op']}) — the merged surface would be unscoreable")
         partial = {i: {"tool": a["tool"], "args": {"op": "not_this_op"}}
                    for i, a in right_door.items()}
-        if score_levels(conf, partial, "clusters")["op"]["hits"]:
+        if score_levels(conf, partial, "clusters", with_distractors=False)["op"]["hits"]:
             bad.append("the op level credited the wrong op — the cost of merging cannot be reported")
         if len(C.CLUSTER_DOORS) > 1:
             elsewhere = {i: {"tool": next(d for c, d in C.CLUSTER_DOORS.items()
                                           if c != C.OPS[k["tool"]][0])}
                          for i, (k, _) in enumerate(conf, 1)}
-            if score_levels(conf, elsewhere, "clusters")["cluster"]["hits"]:
+            if score_levels(conf, elsewhere, "clusters",
+                            with_distractors=False)["cluster"]["hits"]:
                 bad.append("the cluster level credited a sibling cluster — it cannot report a miss")
         # ⛔ The fairness rule in BOTH directions: a member on the merged surface and a merged
         # door on `shipped` are names the surface does not offer.
@@ -913,7 +914,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 "args_measured": surface == "shipped",
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
-                "levels": score_levels(all_items, answers, surface, with_d),
+                "levels": score_levels(all_items, answers, surface, with_distractors=with_d),
                 "easy": score([t for b, _, t in plan if b == "easy"],
                               _answers_for(plan, answers, lambda e: e[0] == "easy"), surface),
                 "confusable": score([t for b, _, t in plan if b == "confusable"],
@@ -924,6 +925,27 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                                 _answers_for(plan, answers, lambda e, _n=name: e[1] == _n), surface)
                     for name in C.CLUSTERS},
             }
+            # ⛔ THE JSON MUST NOT SHIP A STRUCTURAL ZERO AS A MEASUREMENT. The text table prints
+            # `—` for a merged surface on a non-graded transport because the ranker emits no
+            # `args`, so every clustered trial is a STRUCTURAL miss and the easy band is capped
+            # at 18/24 (6 of its 24 wordings are clustered); `graded: false` alone does not say
+            # that, since the shipped scripted rows carry the same flag and ARE ranker readings
+            # this README quotes. So the unmeasurable cells become `null` and NAME why.
+            if not graded and surface == "clusters":
+                b = report["conditions"][f"{label}{'+distractors' if with_d else ''}"]
+                b["bands_measured"] = False
+                b["bands_why"] = ("the scripted transport emits no `op`, so every clustered "
+                                  "trial is a structural miss: these bands measure the ranker, "
+                                  "not the merged surface")
+                for band in ("easy", "confusable"):
+                    b[band]["hits"] = None
+                    b[band]["arg_hits"] = None
+                for band in b["clusters"].values():
+                    band["hits"] = None
+                    band["arg_hits"] = None
+            else:
+                report["conditions"][f"{label}{'+distractors' if with_d else ''}"][
+                    "bands_measured"] = True
     return report
 
 
