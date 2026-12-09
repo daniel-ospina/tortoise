@@ -115,8 +115,9 @@ leaves the response unchanged is **not** a gate failure, but must be recorded.
 > **111 served = 29 live + 82 retired-forward shims**.
 > So the served arithmetic is 99 − 5 + 1 − 4 + 6 + 6 + 5 + 4 = **112**, and the live arithmetic is
 > 68 − 14 + 6 − 7 + 6 − 9 + 5 − 7 − 2 − 2 − 2 − 2 + 4 − 5 = **39** at lane P7; after lane P11's nine
-> forward retirements and lane P12's two archives it is **29** live / **82** shims = **111** — the target,
-reached (#14919, then #15540, then #15147 S9).
+> forward retirements it is **30** live, and after lane P12's two archives **28** live / **82** shims =
+> **110**. Three later moves — #14919's archive, then #15540's `choices`, then #15147 S9's
+> `rank_options` — take it to **29** live / **82** shims = **111**, the target, reached.
 
 **GENERATED — see `docs/product/bridge-table.md`**, produced by
 `uv run python tools/bridge_table.py`.
@@ -201,8 +202,9 @@ approved target names that had no entry and retired five doors forward into them
 both (108 -> 112 served), and #11609 lane P11 retired nine envelope doors into containers already
 advertised — a SPLIT move only, so the population holds at 112; then #11609 lane P12 **ARCHIVED**
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
-both halves — an archived name is neither advertised nor a shim — so the population falls
-112 -> 111:
+both halves — an archived name is neither advertised nor a shim — so the population fell
+112 -> 110 at that wave. Three later moves bring it to this head's figure (#14919's archive of
+`tortoise_ingest`, then #15540's `choices`, then #15147 S9's `rank_options`):
 **29 live + 82 retired shims = 111 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
 (`tools: 29`).

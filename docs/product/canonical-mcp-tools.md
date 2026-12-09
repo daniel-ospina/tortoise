@@ -245,8 +245,11 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > **#14919 BUILT the destination the batch's THIRD door needed
 > (`POST /v1/graphs/{graph_id}/ingest`), moved its only caller onto it and ARCHIVED
 > `tortoise_ingest`, so it took it 28 → 27**, and then **#15540 registered the choice-set door
-> the owner approved on 2026-12-07 (`tortoise_choices`), so it took it 27 → 28** — **which is
-> the live advertised count at this head, and the owner's approved target**
+> the owner approved on 2026-12-07 (`tortoise_choices`), so it took it 27 → 28** — **which was
+> the live advertised count at that head** (⛔ not at this one: #15147 S9's `tortoise_rank_options`
+> merged on top and carried the advertised half to the owner's approved target of **29**, recorded
+> as its own movement in the 2026-12-04 amendment below — one movement per paragraph, so the chain
+> composes)
 > (`uv run python tools/surface_manifest.py check` is the live count). ⛔ That third door is the one case in this whole chain where the archive
 > could not be a deletion: the destination had to be BUILT first, because the approved SDK row
 > needs a DATABASE HANDLE the calling CLI does not hold — which is why the door existed at all.
@@ -552,9 +555,10 @@ name — so the composed surface is:
   (`tools/curate_graph.py`'s `IngestWriter`) moved onto it, so the served total fell 110 → 109
   and the advertised 28 → the approved **27**. ⚠️ **#15540 moved it back up by one, by the
   owner's own ruling**: the 2026-12-07 amendment above approved a 28th door (`tortoise_choices`),
-  so the advertised half is **28** again and the served total **110** (28 live + 82 shims). The
-  target moved WITH the surface — the migration's shape (one door per question, every served name
-  with exactly one destination) is what is COMPLETE, not the count.
+  so at that wave the advertised half was **28** again and the served total **110** (28 live + 82
+  shims); #15147 S9's ranking door then added one, so this tree derives **29 live / 111 served**.
+  The target moved WITH the surface — the migration's shape (one door per question, every served
+  name with exactly one destination) is what is COMPLETE, not the count.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the
