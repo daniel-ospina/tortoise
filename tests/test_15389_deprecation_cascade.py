@@ -248,8 +248,11 @@ def test_a_member_arm_removes_only_that_members_pairs_and_the_source_arm_the_who
     applied = lane.apply(acme, confirmation=preview["confirmation"])
 
     assert applied["couplings_removed"] == preview["couplings_removed"]
-    # the pair between the decision and the surviving option is untouched
-    left = lane.operators(label="options")
+    # the pair between the decision and the surviving option is untouched. The
+    # operator's `label` is the engine's spelling of the charge (#15641) — not
+    # the set word `options` — so the survivor is selected by the SHAPE the
+    # assertion is about, never by a label the engine may re-spell.
+    left = lane.operators()
     assert len(left) == 1
     pair = lane.query("MATCH (o:Point {id:$o})-[:IMPL|NAND]->(p) RETURN p.id",
                       o=left[0])
