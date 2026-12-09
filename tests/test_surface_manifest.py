@@ -3379,7 +3379,7 @@ def test_no_per_row_comment_quotes_a_stale_surface_count():
     )
 
     # Everything AFTER the header: the header is exempt BY DESIGN, because it quotes the
-    # owner's approved TARGET (28 MCP tools / 40 methods, read from
+    # owner's approved TARGET (29 MCP tools / 40 methods, read from
     # `docs/product/canonical-mcp-tools.md`), which is deliberately not this tree's count.
     body = MANIFEST.read_text(encoding="utf-8").split("manifest_version:", 1)[1]
     stale = _stale_surface_count_claims(body, live)
@@ -5705,7 +5705,7 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # off the target and it left by the same ARCHIVE mechanism as the two above — but only
     # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
-    # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
+    # term is again exactly −1 with no `+ n`, and it is the last term that chain had:
     # 28 − 1 = the approved 27.
     # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
     # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
@@ -5874,7 +5874,9 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     over the target, so `test_the_compliance_check_is_*` graded the label for free; reaching
     27 removed that case, and a verdict label with no case behind it is a line nobody has
     executed. The stub is the seam (`live_surface`), so the arm is graded without touching
-    the registry.
+    the registry — and the stub is TARGET+1 rather than a literal, because the target moves
+    whenever the owner approves a tool (#15540 moved it 27 → 28, #15147 S9 28 → 29) and a literal here reds on a
+    correct record instead of grading the label.
     """
     tc = _load_target_check()
     target = tc.read_targets()

@@ -379,8 +379,16 @@ except Exception:  # observability never denies a usable graph
 # P0 Group 3: register custom kinds for diary + checkpoint
 register_kind("diary")
 register_kind("checkpoint-item")
-register_kind("option")    # used by file_decision (#133)
-register_kind("evidence")  # used by file_decision (#133)
+register_kind("option")
+# ⛔ #15147 S6: no in-repo writer mints `option` (or `evidence`) any more — a
+# decision's options are ENTITIES and its evidence are `statement` claims
+# (#14910). The two registrations stay on purpose: `known_kinds('pointKind')` is
+# a READ vocabulary too, legacy rows carry these spellings, and
+# `DECIDE_PART_KINDS` below is what grants them the #2199 calibration baseline.
+# Removing the registrations would make every legacy row and every direct
+# `create_point` caller warn about a kind the model already retired — a
+# different change, with its own migration.
+register_kind("evidence")  # retired writer (#15147 S6); read-vocabulary only
 # #6671: `criterion` is a DECIDE_PART_KINDS member (the decide rubric's
 # criteria axis: options/criteria/findings) and was the ONE decide-part kind
 # missing from this block — so a criterion write from the decide flow
@@ -29836,34 +29844,50 @@ class TortoiseSDK:
     # ── Temporal belief timeline (W-4, #786, DE2E-6) ───────────────
 
     def _belief_timeline(self, topic: str, limit: int = 50) -> list[dict]:
-        """Dated, ordered belief chain for a topic (plan §6.1, J-4, DE2E-6).
+        """Dated, ordered chain of DECISIONS about a topic (plan §6.1, J-4, DE2E-6).
 
-        Returns decision Points aboutObject-connected to the topic entity,
-        ordered by validFrom ascending, each shaped as
-        {content, pointKind, validFrom, status, linked_by, related} where
-        linked_by is the temporal edge (NAND via an operator, or CORRECTS via
-        supersede_point) to the NEXT point in the chain, and related holds
-        the linked point ids.
+        ⛔ #15147 S7 — IT SERVES DECISION **EVENTS**, NOT DECISION POINTS. A
+        decision is an ``:Event {eventKind: decision}`` with a lifecycle
+        (``docs/plans/2026-12-03-decision-process-and-options.md`` §1), so a read
+        whose whole population was "Decision Points" stopped matching every
+        decision written after #15147 — a surface that keeps answering, correctly,
+        about nothing.
 
-        An undated point (absent ``validFrom`` ⇒ open/unbounded start, §4.7)
-        sorts FIRST — before every dated entry — never as the newest belief
-        (#3654).
+        Returns the CONCLUDED decisions (``endedAt`` set AND at least one
+        ``selectedIn`` edge — ``decision_lifecycle.concluded_decisions``'s rule,
+        keyed on the EDGES and never on the word) aboutObject-connected to the topic
+        entity, oldest first, each shaped as
+        ``{decision_id, content, eventKind, endedAt, status, selected}``.
 
-        ``limit`` is a NEWEST-END window: it returns at most the newest
-        ``limit`` entries of the chain — the current belief is the last of
-        them — never the oldest (#7293).
+        ⛔ ``selected`` IS A LIST, and ``outcome`` is GONE (#15195). The old row
+        carried a single ``outcome`` string, which could only ever hold one chosen
+        option — so a decision that ratified a POOL of them would have had to drop
+        its other selections. The record's selection is its ``selectedIn`` edges,
+        so the read serves ALL of them; a caller that wants "which one" reads the
+        single-element list, and "chose several" is ordinary rather than
+        unrepresentable.
+
+        A decision that ENDED WITHOUT an outcome — called off (``deprecated``) or
+        replaced before concluding (``superseded``) — is not in this chain: it did
+        not conclude. ``status`` is still per-row, so a concluded-then-replaced
+        decision stays readable in it AS replaced (design §1.1's second OVERRIDES),
+        which is how "which superseded which" is answered: the word on the earlier
+        record plus its position in the chain.
+
+        ``limit`` is a NEWEST-END window: it returns at most the newest ``limit``
+        entries of the chain — the current decision is the last of them — never the
+        oldest (#7293).
 
         ``topic`` is an id or a NAME coordinate, resolved through
         ``entity_identity.resolve_entity_id`` (#5509). A name is a mutable
         natural key: under #3590 D2 two live Objects may hold it, so the read
         must resolve to EXACTLY ONE live Object and never union both carriers'
-        decision Points into one chain (measured: renaming an unrelated
-        company to a topic's name appended its decisions to that topic's
-        timeline). Two or more live carriers REFUSES
-        (:class:`AmbiguousEntityName`, the non-folded entry already recorded by
-        the resolver); no live holder (absent, or held only by terminal
-        carriers — D2's ``single_terminal_holder_reference``) yields ``[]`` and
-        records the refusal, so it is distinguishable from a union.
+        decisions into one chain (measured: renaming an unrelated company to a
+        topic's name appended its decisions to that topic's timeline). Two or more
+        live carriers REFUSES (:class:`AmbiguousEntityName`, the non-folded entry
+        already recorded by the resolver); no live holder (absent, or held only by
+        terminal carriers — D2's ``single_terminal_holder_reference``) yields
+        ``[]`` and records the refusal, so it is distinguishable from a union.
 
         ``canonical_name`` is matched by the resolver's name arm, not by this
         read: it is a second spelling of the same natural key, so it takes the
@@ -29923,90 +29947,64 @@ class TortoiseSDK:
         else:
             entity_predicate = "o.id = $oid"
             _space_params = {}
-        # The DB window MUST be taken from the NEWEST end (#7293). The former
-        # `ORDER BY p.validFrom LIMIT` was ASCENDING, so it truncated to the
-        # OLDEST rows and the `entries[-limit:]` tail below could only re-take
-        # the tail of an already-oldest set — `limit=1` returned the earliest
-        # belief, not the current one.
+        # The WINDOW must land on the NEWEST end (#7293): `limit=1` returns the
+        # CURRENT decision, never the earliest one. The concluded test is
+        # `decision_lifecycle`'s own pair of coalesced predicates (an absent
+        # field, a null and the projection's empty string are the same absence),
+        # so this read cannot answer differently from the module that owns the
+        # rule; the KIND test is `names_a_decision` in Python below, for the
+        # reasons `_KIND_PREFILTER` records (namespaces, case, padding).
         #
-        # FalkorDB orders NULL LAST ascending and FIRST descending (measured
-        # on four points, #7293): a bare `validFrom DESC` would pull an undated
-        # row — the OLDEST belief per §4.7 — into a small window and could
-        # evict the genuinely newest dated point. `(p.validFrom IS NULL)` sorts
-        # `false` (dated) before `true` (undated), so this DESC window is
-        # newest-dated first, undated last, matching the Python global sort.
-        rows = proj.g.query(
-            "MATCH (p:Point {pointKind:'decision'})-[:aboutObject]->"
-            "(o:Object) "
-            "WHERE (p.is_operator IS NULL OR p.is_operator = false) "
-            f"AND {entity_predicate} "
-            "RETURN p.id, p.content, p.validFrom, p.status, p.outdated "
-            "ORDER BY (p.validFrom IS NULL), p.validFrom DESC LIMIT $limit",
-            params={"oid": entity_id, "limit": limit, **_space_params},
+        # ⛔ THE KIND FILTER COMES BEFORE THE WINDOW, and the window is therefore
+        # NOT a Cypher `LIMIT` — the same order `decision_lifecycle._decision_rows`
+        # takes, for the reason recorded there: `CONTAINS 'decision'` is a
+        # SUPERSET of `names_a_decision` (it admits `indecision`, `decision_x`), so
+        # a Cypher `LIMIT` caps the SUPERSET and lets rows the predicate REJECTS
+        # consume the window. That is under-returning, not a rounding error:
+        # measured, two concluded decisions plus two NEWER non-decision events
+        # returned `[]` at `limit=2` — a chain that says "no decisions" about a
+        # topic that has them, which is the exact failure S7 exists to end.
+        from .lifecycle_vocabulary import DECISION_EVENT_KIND, names_a_decision
+        # ⛔ THE SELECTION IS A JOIN, NOT A FIELD (#15195). `MATCH (s)-[:selectedIn]->
+        # (e)` IS the concluded test — a decision that ended without choosing has
+        # zero such edges and lands in no row — so the retired `outcome` test is
+        # replaced by the edge that carries the same fact with no single-value cap.
+        # It is the same shape `decision_lifecycle.concluded_decisions` takes, and
+        # that module remains the owner of the rule; this read only adds the topic
+        # scope and the newest-end window.
+        #
+        # ⛔ `ro_query`, never `query`: this is a READ, and GRAPH.QUERY CREATES the
+        # graph it does not find. §17.1's census reds a read that reaches the write
+        # handle with no declared lane, and it is right to — the write handle is how
+        # a read becomes an undeclared write.
+        rows = proj.g.ro_query(
+            "MATCH (s)-[:selectedIn]->(e:Event)-[:aboutObject]->(o:Object) "
+            f"WHERE {entity_predicate} "
+            "  AND coalesce(e.endedAt, '') <> '' "
+            f"  AND toLower(coalesce(e.eventKind, '')) CONTAINS '{DECISION_EVENT_KIND}' "
+            "RETURN coalesce(e.id, e.eventId), e.name, e.eventKind, "
+            "       e.endedAt, e.status, "
+            "       collect(DISTINCT coalesce(s.id, s.eventId)) "
+            "ORDER BY e.endedAt DESC",
+            params={"oid": entity_id, **_space_params},
         ).result_set
-        entries = [list(r) for r in rows]
-        # Superseded priors dropped out of the topic query (supersede_point
-        # transferred their aboutObject edges) — re-attach them via the
-        # CORRECTS chain so the timeline keeps the outdated belief (#1080).
-        if entries:
-            topic_ids = [r[0] for r in entries]
-            old_rows = proj.g.query(
-                "MATCH (cur:Point)-[:CORRECTS]->(old:Point {pointKind:'decision'}) "
-                "WHERE cur.id IN $ids "
-                "RETURN old.id, old.content, old.validFrom, old.status, "
-                "       old.outdated ORDER BY old.validFrom",
-                params={"ids": topic_ids},
-            ).result_set
-            known = {r[0] for r in entries}
-            for r in old_rows:
-                if r[0] not in known:
-                    entries.append(list(r))
-            # Globally ordered by validFrom (superseded priors appended).
-            # `not is None` puts an absent validFrom (open start, §4.7) FIRST
-            # — undated is the oldest, never the newest (#3654): the old
-            # `is None` key sorted them last, and the `[-limit:]` tail then
-            # presented an undated point as the current belief.
-            entries.sort(key=lambda e: (e[2] is not None, e[2] or ""))
-        out = []
-        ids = [e[0] for e in entries]
-        for pid, content, vf, status, outdated in entries[-limit:]:
-            # Temporal link to the NEXT point in the chain.
-            linked_by = None
-            related = []
-            for other_id in ids:
-                if other_id == pid:
-                    continue
-                nand = proj.g.query(
-                    "MATCH (op:Point {is_operator:true})-[:NAND]->"
-                    "(:Point {id:$a}), "
-                    "(op)-[:NAND]->(:Point {id:$b}) RETURN count(op)",
-                    params={"a": pid, "b": other_id},
-                ).result_set
-                if nand and nand[0][0] > 0:
-                    linked_by = "NAND"
-                    related.append(other_id)
-                    break
-                corr = proj.g.query(
-                    "MATCH (:Point {id:$a})-[:CORRECTS]->(:Point {id:$b}) "
-                    "RETURN count(*)",
-                    params={"a": pid, "b": other_id},
-                ).result_set
-                if corr and corr[0][0] > 0:
-                    linked_by = "CORRECTS"
-                    related.append(other_id)
-                    break
-            entry = {
-                "content": content,
-                "pointKind": "decision",
-                "validFrom": vf,
+        # Filter first, THEN take the newest-end window, THEN order oldest-first.
+        entries = [list(r) for r in rows
+                   if names_a_decision(r[2])][:limit]
+        # Oldest first, the way §7's reads and the AX copy describe the chain.
+        entries.reverse()
+        return [
+            {
+                "decision_id": did,
+                "content": name,
+                "eventKind": kind,
+                "endedAt": ended_at,
                 "status": status,
-                "linked_by": linked_by,
-                "related": related,
+                "selected": [i for i in (selected or [])
+                             if isinstance(i, str) and i],
             }
-            if outdated:
-                entry["outdated"] = True
-            out.append(entry)
-        return out
+            for did, name, kind, ended_at, status, selected in entries
+        ]
 
     # ── Content dedup queue (W-2, #784) ─────────────────────────────
     # Content candidates are DRAFT decision Points flagged by the two-tier
@@ -40029,7 +40027,8 @@ class TortoiseSDK:
         )
 
     def write_question(self, options: list[str], evidence: list[str],
-                       choice: int) -> dict:
+                       choice: int,
+                       option_entities: list[str] | None = None) -> dict:
         """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
         ``beta-sdk-surface.md`` row 20: *"**File a question with its options and the
@@ -40038,71 +40037,197 @@ class TortoiseSDK:
         calling it a decision (row 20's own note: "It was filing a question and
         calling it a decision").
 
-        What it writes is unchanged, because the body is unchanged: a question Point,
-        one Point per option, one per evidence statement, and the IMPL edges between
-        them — atomically, under the same batch caps.
+        ⛔ #15147 S6 — WHAT IT WRITES IS THE DECISION MODEL, not the retired one.
+        A decision is an ``:Event {eventKind: decision}`` carrying a lifecycle, and
+        its SELECTION is a ``selectedIn`` edge per chosen option
+        (`docs/plans/2026-12-03-decision-process-and-options.md` §1; #15195
+        replaced the single-valued ``outcome`` slot with those edges); an option is
+        an ordinary ENTITY playing that role, never a `pointKind: option` Point
+        (#14910). So the call writes:
+
+          * the decision **Event**, concluded at write time (``endedAt`` + the word
+            ``live`` — the table's row 3, which `live.refuse_event_lifecycle_state`
+            enforces);
+          * one ``consideredIn`` participation edge per option → the decision
+            (the declared predicate S4 landed; the ROLE is derived from the
+            ``selectedIn`` edges and never stored);
+          * one ``selectedIn`` edge, chosen option → the decision (#15195's
+            selection predicate — the ONE write door for a selection, which also
+            self-heals the menu edge and stamps ``endedAt``);
+          * one entity per option description — a **``WorkItem``** — or, when
+            ``option_entities`` is passed, NOTHING new: those existing ids are the
+            options;
+          * one ``statement`` Point per evidence string, with an IMPL edge to the
+            chosen option — reasons hang off the OPTION, never off the decision
+            (``ONTOLOGY.md`` §2; design §4).
+
+        The selected option is promoted ``draft`` → ``live`` (design §3: *selection
+        is a trigger at close*). Everything else keeps its own word, and nothing is
+        deprecated on loss.
 
         Args:
-            options: list of option descriptions (e.g. ["JSON", "YAML"])
+            options: list of option descriptions (e.g. ["JSON", "YAML"]). When
+                ``option_entities`` is also given these are its LABELS and the two
+                lists must be the same length; they may be omitted, and then the
+                entities' own names label the decision.
             evidence: list of evidence statements behind the choice
-            choice: 0-indexed index into options (the preferred option)
+            choice: 0-indexed index into the options (the preferred option)
+            option_entities: ids of EXISTING entities to use as the options. Use
+                this to decide between things the graph already knows; omit it and
+                one draft ``WorkItem`` is minted per description.
 
-        Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]} —
+        ``decision_id`` is the decision **Event**'s id, ``option_ids`` names the
+        option ENTITIES, and ``outcome`` is the reply ECHO of the selected option's
+        id. ⛔ The echo is not a stored field: since #15195 the record's selection
+        IS the ``selectedIn`` edge, and ``outcome`` survives in this reply only as
+        the answer to "which one did you choose" (removing the key would be a
+        breaking contract change for no benefit).
         """
-        return self._file_decision(options, evidence, choice)
+        return self._file_decision(options, evidence, choice,
+                                   option_entities=option_entities)
 
     def _file_decision(self, options: list[str], evidence: list[str],
-                       choice: int) -> dict:
+                       choice: int,
+                       option_entities: list[str] | None = None) -> dict:
         """File a simple decision directly to the graph — no EP, no calibration,
-        no research cycles. Creates decision + options + evidence + IMPL edges
-        atomically. For low-stakes decisions where the answer is clear (#133).
+        no research cycles. For low-stakes decisions where the answer is clear
+        (#133). The body of :meth:`write_question`; see its docstring for the
+        model (#15147 S6).
 
         Args:
-            options: list of option descriptions (e.g. ["JSON", "YAML"])
+            options: list of option descriptions (labels when ``option_entities``
+                is given; the created descriptions otherwise)
             evidence: list of evidence statements supporting the choice
-            choice: 0-indexed index into options (the chosen option)
+            choice: 0-indexed index into the options (the chosen option)
+            option_entities: ids of existing entities to use as the options
 
-        Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
         """
-        if not options:
-            raise ValueError("At least one option required")
-        if choice < 0 or choice >= len(options):
-            raise ValueError(f"choice={choice} out of range [0, {len(options)-1}]")
+        # Local import: `decide_wiring` is a leaf module (no imports of its own) and
+        # is the declared home of the predicate and of the default option kind — the
+        # same constants S5's writers use, never a second spelling here.
+        from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
 
-        # 1. Create decision point
-        decision = self._create_point(
-            "decision",
-            f"Decision: {options[choice]}",
+        proj = self._get_proj()
+        if option_entities is not None:
+            option_ids = [str(oid) for oid in option_entities]
+            if not option_ids:
+                raise ValueError(
+                    "option_entities was given but is empty: pass the ids of the "
+                    "existing option entities, or omit it and one work item is "
+                    "created per option description")
+            if options and len(options) != len(option_ids):
+                raise ValueError(
+                    f"options has {len(options)} entries but option_entities has "
+                    f"{len(option_ids)}: the lists are read POSITIONALLY (choice "
+                    "indexes both), so a misalignment would record the wrong "
+                    "outcome. Pass one label per entity, or omit options")
+            # `option_entities` names EXISTING entities — never re-minted, never
+            # re-labelled (design §2). A missing id is refused rather than skipped:
+            # a silently shorter menu would make "what did we weigh" wrong.
+            found = {row[0] for row in proj.g.ro_query(
+                "MATCH (n) WHERE (n:Point OR n:Subject OR n:Object OR n:Event) "
+                "AND coalesce(n.id, n.eventId) IN $ids "
+                "RETURN coalesce(n.id, n.eventId)",
+                params={"ids": option_ids},
+            ).result_set}
+            missing = [oid for oid in option_ids if oid not in found]
+            if missing:
+                raise ValueError(
+                    f"option_entities names entities that do not exist: {missing}. "
+                    "It takes EXISTING ids (an option is any entity playing that "
+                    "role) — omit it and one draft WorkItem is created per "
+                    "description instead")
+            if options:
+                labels = list(options)
+            else:
+                named = {row[0]: (row[1] or "") for row in proj.g.ro_query(
+                    "MATCH (n) WHERE coalesce(n.id, n.eventId) IN $ids "
+                    "RETURN coalesce(n.id, n.eventId), "
+                    "       coalesce(n.name, n.content, '')",
+                    params={"ids": option_ids},
+                ).result_set}
+                labels = [named.get(oid) or oid for oid in option_ids]
+        else:
+            if not options:
+                raise ValueError("At least one option required")
+            labels = list(options)
+        if choice < 0 or choice >= len(labels):
+            raise ValueError(f"choice={choice} out of range [0, {len(labels)-1}]")
+
+        # 1. The OPTION entities. A not-yet-real candidate is a `draft` entity —
+        #    what makes "considered and never committed" a state rather than a
+        #    cleanup problem (design §2). An existing option is left exactly as it
+        #    already is.
+        if option_entities is None:
+            option_ids = []
+            for label in labels:
+                node = self._create_object(
+                    label, objectKind=DEFAULT_OPTION_KIND, status="draft")
+                option_ids.append(node["id"])
+        chosen_id = option_ids[choice]
+
+        # 2. The DECISION — one Event for the whole deliberation (§1), concluded at
+        #    write time: `endedAt` + the word, which is row 3 of the state table.
+        #    ⛔ No `outcome` property: since #15195 the selection is a `selectedIn`
+        #    EDGE (below), because a field could only ever hold one chosen option.
+        #    There is no decision Point: a claim cannot be the process (#15147
+        #    S1/S2).
+        now = _now_iso()
+        decision = self._create_event(
+            f"Decision: {labels[choice]}",
+            eventKind="decision",
+            startedAt=now,
+            endedAt=now,
             status="live",
         )
-        decision_id = decision["id"]
+        decision_id = decision.get("eventId") or decision["id"]
 
-        # 2. Create option points + IMPL edges from decision
-        option_ids = []
-        for i, opt in enumerate(options):
-            opt_point = self._create_point(
-                "option",
-                f"Option {i+1}: {opt}",
-                status="live",  # options are targets, not sources — explicit live
-            )
-            option_ids.append(opt_point["id"])
-            # IMPL edge: decision -> option ("decision considers option")
-            self._create_operator("IMPL", decision_id, [opt_point["id"]])
+        # 3. The MENU — one participation edge per option (the predicate S4
+        #    declared and classified as record-carried, so it replays). Its role is
+        #    derived from the `selectedIn` edges by
+        #    `decide_wiring.participation_roles`.
+        for oid in option_ids:
+            self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
 
-        # 3. Create evidence points + IMPL edges to the chosen option
+        # 3b. The SELECTION — `(chosen)-[:selectedIn]->(decision)`, #15195's
+        #     predicate. ⛔ WRITTEN THROUGH THE DOOR (`link_entities`), not through
+        #     the private `_create_edge`: the `selectedIn` semantics — the concluded
+        #     stamp, the menu self-heal, and the refusal on a `deprecated` /
+        #     `superseded` decision — live in that door and nowhere else. On THIS
+        #     path all three are already satisfied (the record is fresh, `endedAt` is
+        #     set above, and the menu edges were written in step 3), so the door's
+        #     work is a no-op; routing through it keeps ONE owner so a later variant
+        #     that selects into an EXISTING decision cannot silently skip the refusal.
+        from .decide_wiring import SELECTION_PREDICATE
+        self.link_entities(SELECTION_PREDICATE, chosen_id, decision_id)
+
+        # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): the chosen option becomes
+        #    `live` if it was only a draft. Nothing else is touched — ⛔ never
+        #    deprecate on loss, so the options this decision passed over keep their
+        #    own word.
+        stored = proj.g.ro_query(
+            "MATCH (n) WHERE coalesce(n.id, n.eventId) = $i "
+            "RETURN n.status LIMIT 1",
+            params={"i": chosen_id},
+        ).result_set
+        if stored and stored[0][0] == "draft":
+            self.update_knowledge(chosen_id, status="live")
+
+        # 5. Evidence statements, IMPL'd to the CHOSEN OPTION — reasons attach to
+        #    the option (a state), never to the decision (`ONTOLOGY.md` §2, design
+        #    §4). `statement` is the claim kind a finding is; `evidence` was never a
+        #    kind (#14910).
         evidence_ids = []
-        chosen_id = option_ids[choice]
         for ev in evidence:
-            ev_point = self._create_point(
-                "evidence",
-                ev,
-            )
+            ev_point = self._create_point("statement", ev)
             evidence_ids.append(ev_point["id"])
-            # IMPL edge: evidence -> chosen option ("evidence supports choice")
             self._create_operator("IMPL", ev_point["id"], [chosen_id])
 
         return {
             "decision_id": decision_id,
+            "outcome": chosen_id,
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
         }
@@ -40116,12 +40241,19 @@ class TortoiseSDK:
         this choice, at this time"*. The approved MCP row's absorber is this verb, so
         ``file_human_approval`` retires into it.
 
-        The body is unchanged (`_file_human_approval`): an Event
-        (``eventKind: humanApproval``) carrying full provenance, a decision Point
-        (``pointKind: humanApproval``) that seeds grounding and receives an EP
-        evidence prior, and unidirectional IMPL (``approvedBy``) edges to the
-        approved claims. Returns
-        ``{event_id, decision_point_id, impl_operator_ids, confidence_delta}``.
+        The body is ``_file_human_approval``: an Event
+        (``eventKind: humanApproval``) carrying full provenance, and unidirectional
+        IMPL (``approvedBy``) edges to the approved claims, so dependent claims
+        strengthen. Returns
+        ``{event_id, decision_point_id, impl_operator_ids, confidence_delta}``,
+        where ``decision_point_id`` is always ``None``.
+
+        ⛔ #15147 S7 — THERE IS NO DECISION POINT ANY MORE. A decision is an
+        ``:Event`` (``docs/plans/2026-12-03-decision-process-and-options.md`` §1),
+        so the approval's own record is the Event and a second claim-shaped copy of
+        it is the retired model. The key stays in the return as ``None`` rather than
+        being removed: a removal is a breaking contract change for no benefit, and a
+        ``None`` tells a caller the truth.
 
         Args:
             approver_id: Subject id (or name) of the human approving.
@@ -40129,8 +40261,8 @@ class TortoiseSDK:
                 artifact approved (D10: a document is a ``:Source``, not a
                 ``:Document`` node).
             point_ids: claim Point ids the approval covers (non-operator).
-            decision_content: optional content override for the decision Point
-                (default ``"Approved: <artifact>"``).
+            decision_content: optional content override for the approval record
+                (default ``"human approval of <artifact>"``).
 
         ⛔ THE ``Args`` BLOCK IS PART OF THE CONTRACT, not decoration (#12915
         review F5). #5121/#5316 fixed the D10 wording *on the public verb* and
@@ -40154,13 +40286,30 @@ class TortoiseSDK:
 
         Canonical approval pattern (research #421): an Event
         (eventKind: ``humanApproval``) records the occurrence with full
-        provenance — approver Subject, artifact, approved claim Points — while
-        a decision Point (pointKind: ``humanApproval``) carries the epistemic
-        weight: it seeds the grounding a-vector and receives an EP evidence
-        prior so dependent claims strengthen. Unidirectional IMPL fan-out
-        (label ``approvedBy``) links the approval Point to each approved claim
-        Point — deliberately unidirectional so EP never propagates claim
+        provenance — approver Subject, artifact, approved claim Points — and
+        carries the epistemic weight as an EP evidence prior. Unidirectional IMPL
+        fan-out (label ``approvedBy``) links the approval EVENT to each approved
+        claim Point — deliberately unidirectional so EP never propagates claim
         weakness back into the approval.
+
+        ⛔ #15147 S7 — NO DECISION POINT. The approval used to also write a
+        ``pointKind: humanApproval`` Point that carried the prior and the grounding
+        seed. A decision is an ``:Event`` now (design §1), so that Point was a
+        second, claim-shaped copy of one record — the model #14910 retires. The
+        approval IS the Event, and the Beta(10,1) evidence prior is applied to the
+        EVENT's id: measured, an IMPL from an Event to a claim propagates exactly as
+        from a Point (#15147's surface suite asserts the claim's confidence rises).
+
+        ⛔ `docs/ONTOLOGY.md` STILL PRINTS THE RETIRED POINT — §3.5's `produces`
+        row (`produces → :Point {pointKind:"humanApproval"}`) and §3.8's `#531`
+        block, which says that Point seeds the grounding a-vector and takes the
+        prior. §2 is NOT the stale one: it already says decisions are not
+        first-class Points and lists `humanApproval` as a LEGACY write kind, which
+        is this model. The file is owner-gated (`CRITICAL RULE`), and no approved
+        hunk covers §3.5/§3.8, so the departure is recorded as an `OVERRIDES`
+        comment on #15147 and the stale text is knowingly left alone — see the S7
+        note in the body below for what is and is not still true there. Do not
+        re-implement the Point to make the doc true.
 
         Deliberately NOT stored: no ``approved`` status flag on the artifact —
         approval is derived from the event stream at query time (ONTOLOGY §2).
@@ -40171,11 +40320,13 @@ class TortoiseSDK:
                 artifact approved (D10: a document is a ``:Source``, not a
                 ``:Document`` node).
             point_ids: claim Point ids the approval covers (non-operator).
-            decision_content: optional content override for the decision Point
-                (default ``"Approved: <artifact>"``).
+            decision_content: optional content override for the approval record
+                (default ``"human approval of <artifact>"``).
 
         Returns {event_id, decision_point_id, impl_operator_ids,
-                 confidence_delta} where confidence_delta maps each approved
+                 confidence_delta} where ``decision_point_id`` is always ``None``
+        (#15147 S7: the key is kept so a caller's unpacking does not break, and
+        ``None`` is the truthful answer), and confidence_delta maps each approved
         claim id to its confidence change after the EP run — ``None`` for a
         claim whose belief did not exist on either side of the run (#11702: a
         delta against a fabricated 0.5 baseline reported movement that never
@@ -40240,42 +40391,34 @@ class TortoiseSDK:
 
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # 4. Decision Point (pointKind humanApproval) — epistemic weight carrier
-        content = decision_content or f"Approved: {artifact_ref}"
-        decision = self._create_point(
-            "humanApproval",
-            content,
-            status="live",
-            authoredBy=approver_id,
-        )
-        decision_id = decision["id"]
-
-        # 5. Event (eventKind humanApproval) — the occurrence record
+        # 4. Event (eventKind humanApproval) — the occurrence AND the record.
+        #    #15147 S7: there is no decision Point. One record, one id.
         event = self._create_event(
-            name=f"human approval of {artifact_ref}",
+            name=decision_content or f"human approval of {artifact_ref}",
             eventKind="humanApproval",
             startedAt=now,
             eventStatus="indexed",
         )
         event_id = event["eventId"]
         # Wire provenance: approver performs; uses artifact; aboutPoint each
-        # approved claim; produces the decision Point (design #421).
+        # approved claim (design #421).
         proj.create_edge(approver_id, event_id, "performs")
         proj.create_edge(event_id, artifact_id, "uses")
         for pid in point_ids:
             proj.create_about_edge(event_id, pid, "aboutPoint")
-        proj.create_edge(event_id, decision_id, "produces")
 
-        # 6. Unidirectional IMPL fan-out: approval → each approved claim.
+        # 5. Unidirectional IMPL fan-out: approval → each approved claim.
         #    create_operator defaults to bidirectional — direction must be
         #    explicit so EP never back-propagates claim weakness into the
-        #    approval point.
+        #    approval record. The SOURCE is the approval Event (#15147 S7: it used
+        #    to be the decision Point); EP admits all four epistemic labels, so an
+        #    Event endpoint propagates exactly as a Point one does.
         op = self._create_operator(
-            "IMPL", decision_id, point_ids,
+            "IMPL", event_id, point_ids,
             label="approvedBy", direction="unidirectional",
         )
 
-        # 7. EP with evidence prior on the approval Point: Beta(10,1) is a
+        # 6. EP with evidence prior on the approval RECORD: Beta(10,1) is a
         #    strong positive prior — dependents strengthen (issue #531).
         # #11702: both endpoints come from the SHARED belief reader
         # (`annotate_ep_batch`, the same value `search`/`recall`/`why` report),
@@ -40294,10 +40437,10 @@ class TortoiseSDK:
         # graph-wide), and this call still passes no anchors/factors — but the
         # opt-out stands on its own reason, not on the old scope: this run's
         # epistemic content is fully carried by the Beta(10,1) evidence prior
-        # on the decision Point, so there is no uncalibrated evidence input to
+        # on the approval record, so there is no uncalibrated evidence input to
         # demand. Deliberate, never a silent swallow, and it does not relax the
         # gate for any other caller: each one opts out explicitly or not at all.
-        self._compute_confidence(evidence={decision_id: (10, 1)},
+        self._compute_confidence(evidence={event_id: (10, 1)},
                                 require_calibration=False)
         after = {
             bd_id: bd.confidence_mean
@@ -40314,15 +40457,204 @@ class TortoiseSDK:
             deltas[pid] = (round(now - was, 4)
                            if now is not None and was is not None else None)
 
-        # 8. Approval seeds the grounding a-vector — re-compute (api.py pattern)
+        # 7. Recompute the grounding a-vector over the claims that exist (api.py
+        #    pattern). ⚠️ #15147 S7 consequence, stated rather than implied: the
+        #    a-vector seeds `humanApproval` POINTS (#531,
+        #    `projection/grounding.py`), and the approval is an Event now, so the
+        #    approval no longer seeds grounding. The mechanism that carries an
+        #    approval into its dependents' belief is the Beta(10,1) prior + the
+        #    IMPL fan-out above — unchanged and asserted by the suite.
+        #    ⛔ `docs/ONTOLOGY.md` still prints the RETIRED shape, in TWO places:
+        #    §3.5's `produces` row and §3.8's `#531` block (which says the Point
+        #    seeds that a-vector and takes the prior). §2 is already consistent —
+        #    it says decisions are not first-class Points and lists
+        #    `humanApproval` as a LEGACY write kind. The file is OWNER-GATED
+        #    (`CRITICAL RULE`: explicit approval of the exact changes) and has no
+        #    approved hunk for those two sections, so they are KNOWINGLY stale:
+        #    the departure is recorded as an `OVERRIDES` comment on #15147 (where
+        #    the model itself was reversed) rather than minted here. Do NOT
+        #    re-implement the Point to make the doc true — a decision IS the Event
+        #    (#15147 §1), and the Point is what this method stopped writing.
         if hasattr(proj, "compute_grounding"):
             proj.compute_grounding()
 
         return {
             "event_id": event_id,
-            "decision_point_id": decision_id,
+            # #15147 S7: no decision Point exists. The KEY stays, because removing
+            # it is a breaking contract change for no benefit, and `None` is the
+            # truthful answer a caller can branch on.
+            "decision_point_id": None,
             "impl_operator_ids": [op["id"]],
             "confidence_delta": deltas,
+        }
+
+    def _rank_options(self, decision: str) -> dict:
+        """Rank ONE decision's options — a read-only what-if (#15147 S9).
+
+        ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
+        TOOL `tortoise_rank_options`, and the SDK surface is separately gated
+        (AGENTS.md HARD RULE — no method added without Daniel). This is the body the
+        MCP row binds (`sdk_method="_rank_options"`, the `_belief_timeline`
+        precedent), so the served tool exists and the public SDK surface does not
+        grow.
+
+        A number per option, and a **mandatory ``basis`` marker on every row** so a
+        what-if number can never be read as this graph's belief. The number comes
+        from :meth:`TortoiseEP.scenario` (the non-persisting arm, #15147 S8) over the
+        decision's committed neighbourhood **plus that decision's drafts**, boundary
+        held still: everything outside the scope keeps the belief the graph already
+        commits for it.
+
+        ⛔ WHY THIS IS NOT AN ARM OF ``check_confidence``: that tool PERSISTS
+        (``recompute=True`` writes posteriors and edge messages), and a non-writing
+        contract cannot live on a writing tool — the caller could not tell which mode
+        it was in, and the one that looked identical would be the one that mutated
+        belief (design §10.2, the S9 approval).
+
+        **Writes nothing.** No node posterior, no edge message, no journal record, and
+        no ``ep_dirty`` flag: the calculation runs on a throwaway engine with no
+        emitter. A ranking never appears in ``n.confidence``; committed confidence is
+        what the calculation starts from.
+
+        Args:
+            decision: a decision **Event** id (``id`` or ``eventId``). Anything that
+                is not ``eventKind: decision`` is REFUSED — a legacy
+                ``pointKind: decision`` Point is the retired shape and is refused by
+                name, not silently ranked.
+
+        Returns ``{decision_id, selected, options, menu, basis, boundary, scope,
+        non_participating, unresolved}`` where each row in ``options`` is
+        ``{option_id, rank, confidence, role, basis}``:
+
+          * ``confidence`` is ``None`` for an option the scenario could not compute
+            (an id it could not resolve, or a claim ENDED on either axis) — it is
+            reported, never dropped, and never fabricated;
+          * ``role`` is the design's DERIVED word for this decision
+            (``considered`` / ``selected`` / ``rejected``) — read from
+            ``decide_wiring.participation_roles``, never stored;
+          * ``basis`` is REQUIRED on every row and says the number came from a
+            ``scenario``, which per-node basis it stood on (``scenario`` = the value
+            was derived; ``scenario-committed`` = no factor reached it, so the graph's
+            committed belief is reported), and the ``ep_version`` it stood on.
+
+        ``basis`` at the top level is the scenario's own audit record (boundary mode,
+        the declared approximation, ``scope_key``, seed, limits, ``ep_version``
+        before/after and its invalidation limits). ``scope`` is the exact interior the
+        calculation answered for, so the result is reproducible from the record.
+        """
+        from .decide_wiring import participation_roles
+        from .lifecycle_vocabulary import names_a_decision
+
+        proj = self._get_proj()
+        found = proj.g.ro_query(
+            "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
+            "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
+            params={"d": decision},
+        ).result_set
+        if not found:
+            # Distinguish "no such node" from "this is a decision written under
+            # the RETIRED shape": both are refusals, but only one of them tells a
+            # caller to migrate rather than to re-check the id.
+            retired = proj.g.ro_query(
+                "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
+                "RETURN count(p)",
+                params={"d": decision},
+            ).result_set
+            if retired and retired[0][0]:
+                raise ValueError(
+                    f"rank_options: {decision!r} is a decision POINT — the retired "
+                    "shape. A decision is an :Event {eventKind: 'decision'} since "
+                    "#15147 (#14910: `option`/`decision` are not Point kinds), and "
+                    "an Event's SELECTION is its `selectedIn` edges — which is what "
+                    "the ranking is scoped to (#15195 retired the `outcome` field)")
+            raise ValueError(
+                f"rank_options: {decision!r} names no Event. It takes a decision's "
+                "id (or eventId) — use tortoise_belief_timeline to find one")
+        decision_id, event_kind = found[0]
+        if not names_a_decision(event_kind):
+            raise ValueError(
+                f"rank_options: {decision!r} is an Event but not a decision "
+                f"(eventKind={event_kind!r}). Only a decision has options to rank; "
+                "for a claim's confidence use tortoise_check_confidence")
+
+        # The menu and the derived roles, from the S4 reader — the ONE place the
+        # role words exist (they are never stored on an edge).
+        roles_result = participation_roles(self, decision_id)
+        menu = list(roles_result["roles"])
+
+        # The INTERIOR: the menu, plus every claim wired to a menu member by an
+        # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
+        # scenario clamps everything outside its scope to the belief the graph
+        # already commits, which is exactly "hold the boundary still".
+        interior = list(dict.fromkeys(menu))
+        if menu:
+            for row in proj.g.ro_query(
+                "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
+                "WHERE x.id IN $ids "
+                "MATCH (op)-[:IMPL|NAND]->(c) "
+                "WHERE coalesce(c.is_operator, false) = false "
+                "RETURN DISTINCT c.id",
+                params={"ids": menu},
+            ).result_set:
+                if row[0] and row[0] not in interior:
+                    interior.append(row[0])
+
+        scenario = self._get_ep().scenario(interior)
+        nodes = scenario.get("nodes") or {}
+        scenario_basis = scenario.get("basis") or {}
+        ep_version = scenario_basis.get("ep_version")
+
+        options = []
+        for option_id in menu:
+            node = nodes.get(option_id)
+            computed = isinstance(node, dict)
+            options.append({
+                "option_id": option_id,
+                "rank": None,
+                "confidence": node.get("confidence") if computed else None,
+                "role": roles_result["roles"].get(option_id),
+                # ⛔ MANDATORY, never optional: a number with no marker is a number
+                # a caller may read as stored belief. `basis.kind` says it came from
+                # a scenario, `basis.node` says which state the per-node number
+                # stood on, and `basis.ep_version` names the graph epoch.
+                "basis": {
+                    "kind": "scenario",
+                    "node": node.get("basis") if computed else "not-computed",
+                    "ep_version": ep_version,
+                },
+            })
+
+        # Highest number first; ties broken by id so the order is reproducible from
+        # the record. An option the scenario could not compute sorts last and keeps
+        # `rank: None` — ordering it would assert a comparison that was not made.
+        options.sort(key=lambda row: (
+            row["confidence"] is None,
+            -(row["confidence"] or 0.0),
+            row["option_id"],
+        ))
+        rank = 0
+        for row in options:
+            if row["confidence"] is None:
+                continue
+            rank += 1
+            row["rank"] = rank
+
+        return {
+            "decision_id": decision_id,
+            # ⛔ ``selected`` IS A LIST (#15195): the selection is one ``selectedIn``
+            # edge per chosen option, so a decision that ratified a pool reports
+            # all of them. The old single ``outcome`` string could not.
+            "selected": list(roles_result["selected"]),
+            "options": options,
+            "menu": {
+                "size": len(menu),
+                "selected_not_in_menu": roles_result["selected_not_in_menu"],
+            },
+            "basis": scenario_basis,
+            "boundary": scenario.get("boundary"),
+            "scope": scenario.get("scope"),
+            "non_participating": scenario.get("non_participating"),
+            "unresolved": scenario.get("unresolved"),
         }
 
     # ── Lifecycle ─────────────────────────────────────────────────
