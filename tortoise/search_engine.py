@@ -3058,13 +3058,20 @@ def run_fts_query(
     owned negative ("fts skipped (no index)" vs "fts ran, no results") is
     truthful from R3 forward. Default None = no trace (byte-identical).
 
-    ``pg_text`` (#13103) — the RECORD-SERVED lexical searcher, and the
-    FAULT-IN TAIL of this leg. A ``db.idx.fulltext`` index covers the nodes the
-    GRAPH holds, so a node the residency window demoted is unfindable by this
-    leg and the index "cannot mint an id for a node it does not index"
-    (``SEARCH-ARCHITECTURE.md`` §9.1). The record CAN — it is the source of
-    truth — so this leg asks it for the same query and APPENDS the candidates
-    the graph did not produce.
+    ``pg_text`` (#13103, #15597) — the RECORD SERVED lexical searcher. Since
+    #15597 it is the leg's PRIMARY surface and the graph is the fallback: the
+    # text index lives in Postgres, so the leg that can answer over every row in
+    # the tenant — resident or demoted by a residency window — runs first, and
+    # the graph's `db.idx.fulltext` leg answers only when the record could not
+    # (unarmed, unreachable, or returning nothing). When the record DOES answer,
+    # the graph is not consulted at all.
+
+    On the pre-#15597 shape (a graph answering first) the record was the FAULT-IN
+    TAIL: a `db.idx.fulltext` index covers the nodes the GRAPH holds, so a node
+    the residency window demoted was unfindable and the index "cannot mint an id
+    for a node it does not index" (``SEARCH-ARCHITECTURE.md`` §9.1). That tail is
+    still here and still fires whenever the primary record read could not answer,
+    because the graph can hold a node the record has not projected yet.
 
     ⛔ ADDITIVE AND TAIL-ONLY, and both halves of that are deliberate. The graph
     leg still runs first, unchanged, and still leads the list: the two sides are
@@ -3127,6 +3134,12 @@ def run_fts_query(
             leg_trace.append(_trace_entry("fts", ran=ran, degraded=degraded,
                                           reason=reason, count=count))
 
+    # ``asked`` marks that the RECORD's primary read was already issued this call
+    # (#15597). When it was, the graph branch must not issue the same statement a
+    # second time as the fault-in tail — the answer is known and re-asking would
+    # double the record round trip on every short read.
+    state: dict[str, bool] = {"asked": False}
+
     def _record_text_tail(resident: list[tuple[str, float]]) -> \
             list[tuple[str, float]]:
         """Union the graph's lexical answer with the RECORD's — the fault-in tail.
@@ -3136,6 +3149,9 @@ def run_fts_query(
 
         * ``pg_text is None`` — the leg is unarmed, so this is a no-op and a
           default deployment is byte-identical;
+        * ``state["asked"]`` — the PRIMARY read already went to the record
+          (#15597). Re-asking here would issue the same statement twice, and
+          the first answer is the authoritative one;
         * ``len(resident) >= limit`` — the graph's window was SATURATED, so
           nothing this query wanted can be hiding behind the window. Not asking
           is what keeps the common case free: M5 measures 5.7 % ``:Object`` /
@@ -3158,7 +3174,7 @@ def run_fts_query(
         THAT is the event — a candidate entering the pool is not yet an answer,
         and counting pool entries would report a rate the customer never saw.
         """
-        if pg_text is None or not query or len(resident) >= limit:
+        if pg_text is None or not query or state["asked"] or len(resident) >= limit:
             return resident
         try:
             extra = pg_text(entity_type, query, int(limit), excluded_statuses)
@@ -3247,6 +3263,64 @@ def run_fts_query(
             _breaker_record("fts", False)
             _record(ran=True, degraded=True, reason="query_failed", count=0)
             return []
+    # #15597 — THE RECORD IS THE PRIMARY LEXICAL SURFACE, and the graph's
+    # `db.idx.fulltext` index is the fallback. The inversion is the change the
+    # owner's decision makes: the index moves to Postgres, so the leg that can
+    # answer over EVERY row in the tenant (resident or not) goes FIRST, and the
+    # graph answers only when the record could not.
+    #
+    # ⛔ WHAT THIS DOES NOT DO. It does not rescale the record's score to the
+    # graph's (a second ranking authority would be worse than a different scale),
+    # it does not weaken any status/kind predicate — `record_lexical` applies the
+    # same `#689` and D10 cages in SQL — and it never turns a retrieval
+    # accelerator into a 500: an unarmed, unreachable or declining record falls
+    # through to the graph branch below, which is byte-identical to the pre-#15597
+    # path.
+    #
+    # ⚠️ An EMPTY record answer also falls through. The graph is a derived cache
+    # and can hold a node the record has not been projected yet; returning the
+    # empty union would turn a projection lag into an invisible miss.
+    #
+    # ⚠️ The ONE observable difference in the response: the leg's raw score is
+    # `ts_rank_cd` (0..~1) where the graph leg returned RediSearch TF-IDF (0..~20).
+    # RRF discards leg scores, so a fused read is unaffected; the single-leg arm
+    # compares a caller's `threshold` against it, and a floor above 0 was already
+    # inert against the graph's scale. Declared, not hidden.
+    def _record_primary() -> list[tuple[str, float]] | None:
+        """The RECORD's lexical page, or ``None`` when it could not answer.
+
+        ``[]`` is a REAL answer ("the record matched nothing") and is returned
+        as such; ``None`` is "could not ask", and the caller must not confuse
+        the two (`#5090` Q2).
+        """
+        if pg_text is None or not query:
+            return None
+        state["asked"] = True
+        try:
+            rows = pg_text(entity_type, query, int(limit), excluded_statuses)
+        except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
+            logger.info(
+                "record lexical leg did not answer (%s: %s) — falling back to "
+                "the graph", type(e).__name__, e)
+            if leg_trace is not None:
+                leg_trace.append(_trace_entry(
+                    "fts", ran=True, degraded=False,
+                    reason="record_text_declined", count=0,
+                    declined=True, provenance="record_lexical"))
+            return None
+        if leg_trace is not None:
+            leg_trace.append(_trace_entry(
+                "fts", ran=True, degraded=False,
+                reason=("record_text" if rows else "empty_results"),
+                count=len(rows), declined=not rows,
+                provenance="record_lexical"))
+        return rows
+
+    _primary = _record_primary()
+    if _primary:
+        _record(ran=True, degraded=False, reason="ok", count=len(_primary))
+        return _primary
+
     if not _breaker_allow("fts"):
         logger.warning("FTS circuit breaker OPEN — skipping FTS strategy")
         _record(ran=False, degraded=True, reason="breaker_open", count=0)

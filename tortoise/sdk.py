@@ -1392,14 +1392,17 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
         read_node,
     )
 
-    labels = {"point": "Point", "object": "Object", "subject": "Subject"}
+    labels = {"point": "Point", "object": "Object", "subject": "Subject",
+              "event": "Event", "source": "Source", "document": "Source"}
     record_label = labels.get(entity_type)
     if record_label is None:
-        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only these
-        # three labels (its `LABEL_NOT_SERVED` says why for each of the rest), so
-        # no candidate for another label can have come from the record leg. An id
-        # the graph cannot describe on those labels is a real graph-record
-        # divergence, which is `record_reconcile`'s question and not a fault-in.
+        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only the five
+        # fulltext labels (its `LABEL_NOT_SERVED` says why for the rest — an
+        # operator's surface is its epistemic scalars, which the record refuses as
+        # columns), so no candidate for another label can have come from the
+        # record leg. An id the graph cannot describe on those labels is a real
+        # graph-record divergence, which is `record_reconcile`'s question and not
+        # a fault-in.
         return {}
     from .record_writer import record_tenant_effective
 

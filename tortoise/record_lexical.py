@@ -103,6 +103,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .env_truthy import is_truthy
+from .sparse import or_query_terms
 
 LOG_NAME = "tortoise.record_lexical"
 
@@ -116,13 +117,25 @@ ARMING_ENV = "TORTOISE_RECORD_TEXT_LEG"
 #: own leg does not make; the artifact measured both and neither lost at depth.
 TS_CONFIG = "simple"
 
-#: ``entity_type -> (table, key_column, text expression, recency columns)``.
+#: ``entity_type -> (table, key_column, text expression, recency columns, extra)``.
 #:
 #: The text expression is an IMMUTABLE SQL expression so the migration's GIN index
 #: can be built on exactly these bytes — an index built on a different expression
 #: is an index the planner will not use, which is the silent seq-scan shape
 #: `tools/vector_parity_13906.py` exists to catch for the dense leg.
-LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
+#:
+#: ``extra`` is a fixed SQL predicate appended to the read (never caller text),
+#: and it is how the two halves of the `:Source` population stay apart: the
+#: graph carries the discriminator as `props.documentKind`, and the record carries
+#: it as the REAL COLUMN `document_kind` (`20261012000001_record_event_stream.sql`),
+#: so the D10 split is expressible in SQL and needs no `props` read.
+#:
+#: ⛔ ALL FIVE FULLTEXT LABELS ANSWER HERE (#15597). The graph's
+#: ``_FULLTEXT_INDEX_LABEL_FIELDS`` declares five; a text surface that serves
+#: three of them is a silent capability loss on the other two, and the
+#: projection stops building the graph index this leg replaces.
+LABEL_SERVED: dict[str, tuple[str, str, str,
+                              tuple[str | None, str | None], str | None]] = {
     "point": (
         "point",
         #: ``id`` and ``node_key`` are the same datum for a Point (record_projection
@@ -131,6 +144,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
         "coalesce(t.id, t.node_key)",
         "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')",
         ("t.created_at", "t.updated_at"),
+        None,
     ),
     "object": (
         "object",
@@ -138,6 +152,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
         "coalesce(t.name, '') || ' ' || coalesce(t.title, '') "
         "|| ' ' || coalesce(t.canonical_name, '')",
         ("t.created_at", None),
+        None,
     ),
     "subject": (
         "subject",
@@ -149,21 +164,38 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
         # alone and the migration's GIN index matches it exactly.
         "coalesce(t.name, '')",
         (None, None),
+        None,
+    ),
+    # ``:Event`` is indexed on `subject` + `name` by the graph leg
+    # (`_FULLTEXT_INDEX_LABEL_FIELDS`), and the record row carries both columns.
+    "event": (
+        "event",
+        "coalesce(t.event_id, t.node_key)",
+        "coalesce(t.subject, '') || ' ' || coalesce(t.name, '')",
+        ("t.captured_at", None),
+        None,
+    ),
+    # D10: document ⟺ documentKind non-NULL, source ⟺ documentKind NULL — the
+    # same predicate the graph branch applies, on the column the record has.
+    "source": (
+        "source",
+        "coalesce(t.url, t.node_key)",
+        "coalesce(t._search_text, '')",
+        ("t.created_at", "t.updated_at"),
+        "t.document_kind IS NULL",
+    ),
+    "document": (
+        "source",
+        "coalesce(t.url, t.node_key)",
+        "coalesce(t._search_text, '')",
+        ("t.created_at", "t.updated_at"),
+        "t.document_kind IS NOT NULL",
     ),
 }
 
 #: Why each unserved label does not answer. A decision that does not name its
 #: exclusions in the same artifact is indistinguishable from an omission.
 LABEL_NOT_SERVED: dict[str, str] = {
-    "source": (
-        "the `:Source` population holds a document node and a provenance Source "
-        "behind one index and the discriminator is `props.documentKind`, not a "
-        "column — serving one half off the record without it returns the other "
-        "(the D10 defect); parity is #9721's"),
-    "document": (
-        "same table and same discriminator as `source`; the document half needs "
-        "the `props.documentKind` read that #9721 owns"),
-    "event": "the record's `event` row carries no indexed text on this leg",
     "operator": (
         "an operator's rankable surface is its epistemic scalars, which the record "
         "REFUSES as columns (`chk_point_props_no_derived`) — `record_serve`'s "
@@ -234,7 +266,7 @@ def text_statement(
     mapping = LABEL_SERVED.get(entity_type)
     if mapping is None:
         return None
-    table, key_column, text_expr, recency = mapping
+    table, key_column, text_expr, recency, extra = mapping
     if limit <= 0:
         return None
     if where is None:
@@ -242,28 +274,54 @@ def text_statement(
 
         where = list(_status_predicates(entity_type, None))
         key_params = ()
-    # ⚠️ `plainto_tsquery` and not `to_tsquery`: the caller's text is a user's
-    # question, and `to_tsquery` REFUSES a string with no operator between terms
-    # (a syntax ERROR, not an empty answer) — the graph leg never had that
-    # failure mode, so introducing it here would turn a query the graph answered
-    # into a fault-in exception. `plainto_tsquery` is total on arbitrary text.
+    if extra:
+        # The label's own fixed predicate (the D10 split). Appended to the
+        # caller's list rather than replacing it: a label can need both.
+        where = [*where, extra]
+    # ⛔ OUR TERM LIST, ONE ``plainto_tsquery`` PER TERM, OR-joined. `to_tsquery`
+    # with a pipe string would be the RediSearch spelling and REFUSES any term
+    # carrying tsquery syntax (a syntax ERROR, not an empty answer);
+    # `plainto_tsquery` is total on arbitrary text, so one per term is safe and
+    # still lets OUR tokeniser decide the terms (#12360). This is the term-list
+    # half of the move: the store tokenises what we hand it, it does not re-split
+    # a `_` run into two terms the index never holds.
+    #
+    # ⚠️ The degenerate branch is BYTE-IDENTICAL to the pre-#15597 read: the
+    # term list is then ``[query]``, i.e. one `plainto_tsquery` over the raw text.
+    terms, _degenerate = or_query_terms(query)
+    if not terms:
+        return None
+    pred = " || ".join([f"plainto_tsquery('{TS_CONFIG}', %s)"] * len(terms))
+    pred_sql = f"({pred})"
     tsv = f"to_tsvector('{TS_CONFIG}', {text_expr})"
+    # Tie order MIRRORS `search_engine.recency_tie_clause` — the CASE (not a
+    # plain coalesce) so an empty `updated_at` does not suppress a valid
+    # `created_at`, and `coalesce(key, '') DESC` on the identity. The graph leg
+    # and this one must break a score tie the same way or the two orders diverge
+    # at exactly the window boundary (#13103 round 3, requirement 6).
     tail = []
-    for column in recency:
-        if column:
-            tail.append(f"{column} DESC")
-    tail.append(f"{key_column} ASC")
+    created, updated = recency
+    if updated:
+        fallback = created or updated
+        tail.append(
+            f"CASE WHEN coalesce({updated}, '') = '' "
+            f"THEN coalesce({fallback}, '') ELSE {updated} END DESC")
+    elif created:
+        tail.append(f"coalesce({created}, '') DESC")
+    tail.append(f"coalesce({key_column}, '') DESC")
     sql = (
-        f"SELECT {key_column} AS key, ts_rank_cd({tsv}, q.query) AS score "
-        f"FROM public.{table} AS t, "
-        f"plainto_tsquery('{TS_CONFIG}', %s) AS q(query) "
+        f"SELECT {key_column} AS key, ts_rank_cd({tsv}, {pred_sql}) AS score "
+        f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
-        f"AND {tsv} @@ q.query "
+        f"AND {tsv} @@ {pred_sql} "
     )
     if where:
         sql += f"AND {' AND '.join(where)} "
     sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s"
-    return sql, (query, scope.org_id, scope.graph_id, *key_params, int(limit))
+    return sql, (
+        *terms, scope.org_id, scope.graph_id,
+        *terms, *key_params, int(limit),
+    )
 
 
 def text_search(
@@ -290,11 +348,11 @@ def text_search(
     """
     if not query or not query.strip() or limit <= 0:
         return []
-    mapping = LABEL_SERVED.get(entity_type)
-    if mapping is None:
+    if LABEL_SERVED.get(entity_type) is None:
         raise RecordTextDeclined(
             f"the record serves no lexical set read for `{entity_type}`: "
             f"{LABEL_NOT_SERVED.get(entity_type, 'no record text column')}")
+    key_column = LABEL_SERVED[entity_type][1]
     if scope is None:
         raise RecordTextDeclined(
             "no tenant could be resolved, so the record read would return ZERO "
@@ -347,7 +405,7 @@ def text_search(
                     "budget")
             terminal_keys, _available = fold
             if terminal_keys:
-                where = [f"{mapping[1]} <> ALL(%s)"]
+                where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)
         statement = text_statement(entity_type, scope, query, limit,
                                   where=where, key_params=key_params)

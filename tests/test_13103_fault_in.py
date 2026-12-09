@@ -57,65 +57,69 @@ def _searcher(rows, *, calls=None, raises=None):
     return _search
 
 
-def test_a_record_only_match_is_returned_and_the_tail_is_only_asked_when_the_graph_is_short():
-    """The whole behaviour, once: unarmed → nothing; armed → the node, appended.
+def test_the_record_answers_first_and_the_graph_is_the_fallback():
+    """The whole behaviour since #15597: the RECORD is primary, the graph a fallback.
 
-    ⛔ The second half is not a detail. `pg_text` is asked ONLY when the graph
-    came up short, and that is what makes the leg affordable: M5 measures 5.7 %
-    `:Object` / 1.4 % `:Point` fault-in at pro's window on a 150 MB graph, so a
-    resident query must not pay a record round trip. Asserting it here is the
-    difference between "the leg works" and "the leg works without costing every
-    read".
+    ⛔ The inversion is the point of the move: the text index lives in Postgres,
+    so the leg that can answer over EVERY row in the tenant — resident or demoted
+    by a residency window — runs first. The graph answers only when the record
+    could not (unarmed, unreachable, declining, or empty for a node the write path
+    has not projected yet), and when the record DOES answer the graph is not
+    consulted at all.
     """
+    # Unarmed → the graph branch, exactly as before.
     unarmed = run_fts_query(_GraphHoldingNothing(), "dhow charter",
                             entity_type="point", limit=3)
     assert unarmed == []
 
+    # Armed and answering → the record's page IS the answer; the graph is never
+    # asked (the graph here holds nothing, so reaching it would return []).
     calls: list = []
     trace: list[dict] = []
     rows = run_fts_query(
         _GraphHoldingNothing(), "dhow charter", entity_type="point", limit=3,
         leg_trace=trace, pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
     assert rows == [("pNEEDLE", 0.42)], (
-        "the record's candidate must reach the fused pool — otherwise a demoted "
-        "node is unfindable by search, which is the defect #13103 exists to fix")
+        "a demoted node is only findable if the record's page is returned — the "
+        "defect #13103 exists to fix")
     assert calls and calls[0][:3] == ("point", "dhow charter", 3)
     assert any(e.get("provenance") == "record_lexical" for e in trace), (
-        "the tail's contribution must be attributable by PROVENANCE, not by the "
-        "leg slot it shares with the graph's own answer")
+        "the record's contribution must be attributable by PROVENANCE, not by "
+        "the leg slot it shares with the graph's own answer")
 
-    # A FULL graph answer means the window hid nothing → no record statement.
+    # A record that answers EMPTY hands the read to the graph — a projection lag
+    # must not become an invisible miss — and it is asked ONCE, not twice.
     calls.clear()
-
-    class _Full(_GraphHoldingNothing):
-        def query(self, cypher, params=None, timeout=None):
-            return _Result([["p1", 1.0], ["p2", 0.9], ["p3", 0.8]])
-
-    rows = run_fts_query(_Full(), "dhow charter", entity_type="point", limit=3,
-                         pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
-    assert [r[0] for r in rows] == ["p1", "p2", "p3"]
-    assert calls == [], "a saturated graph answer must not pay a record round trip"
-
-
-def test_a_resident_hit_wins_over_the_records_copy_of_it():
-    """The tail is ADDITIVE: it may add reachability, never re-rank a found hit.
-
-    The two sides are scored by different scorers (the graph's fulltext scorer vs
-    Postgres `ts_rank_cd`), so letting the record's score replace a resident hit's
-    would move a node the resident read already found — on a scale the caller
-    never saw.
-    """
 
     class _One(_GraphHoldingNothing):
         def query(self, cypher, params=None, timeout=None):
             return _Result([["p1", 7.0]])
 
-    rows = run_fts_query(
-        _One(), "dhow charter", entity_type="point", limit=3,
-        pg_text=_searcher([("p1", 0.01), ("pNEEDLE", 0.42)]))
-    assert rows == [("p1", 7.0), ("pNEEDLE", 0.42)], (
-        "the resident row keeps the graph's own score and its rank; the record "
-        "only appends what the graph did not have")
+    rows = run_fts_query(_One(), "dhow charter", entity_type="point", limit=3,
+                         pg_text=_searcher([], calls=calls))
+    assert rows == [("p1", 7.0)], "an empty record answer falls back to the graph"
+    assert len(calls) == 1, (
+        "the primary read is issued once — the fault-in tail must not ask the "
+        f"same statement again (asked {len(calls)} times)")
+
+
+def test_the_record_is_never_asked_for_an_operator():
+    """An operator's surface is its epistemic scalars, which the record refuses.
+
+    `record_lexical.LABEL_SERVED` does not serve `operator`, and the operator
+    branch is structural (label CONTAINS) — routing it to a store that cannot
+    answer would turn a working read into a decline on every call.
+    """
+    calls: list = []
+
+    class _Ops(_GraphHoldingNothing):
+        def query(self, cypher, params=None, timeout=None):
+            return _Result([["op1", 1.0]])
+
+    rows = run_fts_query(_Ops(), "dhow charter", entity_type="operator",
+                         limit=3, pg_text=_searcher([("x", 0.1)], calls=calls))
+    assert rows == [("op1", 1.0)]
+    assert calls == [], "the operator branch must not reach the record text leg"
 
 
 def test_a_failing_record_leg_never_costs_the_graphs_answer():
@@ -171,16 +175,24 @@ def test_the_gin_index_expression_is_the_one_the_read_actually_asks():
     present but the table unanalysed the planner costs the GIN scan at 2159 and
     prefers the tenant-key index — 146.8 ms, SLOWER than having no index at all.
     """
-    ddl = (REPO_ROOT / "supabase/migrations/20261206000001_record_text_search_index.sql"
-           ).read_text()
+    migrations = [
+        REPO_ROOT / "supabase/migrations/20261206000001_record_text_search_index.sql",
+        REPO_ROOT / "supabase/migrations/20261209000001_record_text_search_all_labels.sql",
+    ]
+    ddl = "\n".join(m.read_text() for m in migrations)
 
     def _norm(text: str) -> str:
         return re.sub(r"\s+", " ", text).strip().lower()
 
-    for entity_type, (table, _key, text_expr, _rec) in record_lexical.LABEL_SERVED.items():
+    # `document` shares `:Source`'s table and index by design (D10) — the index
+    # name follows the TABLE, not the caller-facing entity_type.
+    index_for = {"source": "source", "document": "source"}
+    for entity_type, (table, _key, text_expr, _rec, _extra) in (
+            record_lexical.LABEL_SERVED.items()):
+        index_name = index_for.get(entity_type, entity_type)
         # The index's inner expression, whitespace-normalised.
         block = re.search(
-            rf"CREATE INDEX IF NOT EXISTS {entity_type}_text_fts_13103\s*"
+            rf"CREATE INDEX IF NOT EXISTS {index_name}_text_fts_\d+\s*"
             rf"ON public\.{table}\s*USING gin \(to_tsvector\('simple',\s*(.*?)\)\);",
             ddl, re.S)
         assert block, f"the migration builds no GIN index for `{entity_type}`"

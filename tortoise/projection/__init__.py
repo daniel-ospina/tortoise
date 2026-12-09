@@ -52,6 +52,7 @@ from tortoise.cypher_guard import (  # #3595 `=~` guard — the ONE seam
     tolerates_altered_numbers,  # #7174/#5011: the replay/apply exemption
 )
 from tortoise.env_truthy import FALSY, env_flag  # #4097: the declared truthy contract
+from tortoise.graph_text_index import RETIRED_MARKER_KEY  # #15597: index placement
 from tortoise.retry import (  # #9532: ONE ownership authority; #7357: ONE "reached" rule
     MEMORY_CEILING_OWNERSHIP_CONSTRAINT,
     ceiling_reading_drift,
@@ -22134,6 +22135,64 @@ class FalkorProjection(
             )
             logger.log(_level, _msg)
 
+    def _retire_fulltext_indexes(self) -> None:
+        """Drop this store's graph fulltext indexes, once (#15597).
+
+        WHY A DROP AND NOT MERELY "STOP CREATING THEM". An existing graph keeps
+        the index it already built, and a graph-key restore re-emits the indexes
+        it carries (`tortoise/graph_key_restore.py`) — so a deployment that never
+        drops the index keeps paying the instance-wide restore block `#12766`
+        measured (1.585 s at 90 k nodes, bystander `PING` tracking it). The only
+        way to stop rebuilding it is to stop carrying it.
+
+        ⛔ ONE-SHOT, MARKED IN THE GRAPH. `Meta{key: 'graph_fts_retired_15597'}`
+        is minted after the pass, so a later boot does not re-issue five drops.
+        The marker is written even when a drop reported an error, because the
+        errors include the benign "no such index" on an engine that never had
+        one; a genuinely failed drop leaves the index in place and is logged at
+        WARNING rather than retried on every setup (this function is reached from
+        the hosted per-request path).
+
+        ⛔ BEST-EFFORT BY DESIGN. An engine that cannot answer the drop (embedded
+        FalkorDBLite on some builds) must not fail a store open — the same posture
+        the creation path's ``_report_fulltext_index_failure`` takes.
+        """
+        logger = logging.getLogger(__name__)
+        try:
+            rows = self.g.query(
+                "MATCH (m:Meta {key:$k}) RETURN m.v AS v",
+                params={"k": RETIRED_MARKER_KEY},
+            ).result_set
+            if rows:
+                return
+        except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
+            pass
+        dropped_any = False
+        for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS:
+            for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
+                try:
+                    self.g.query(f"CALL {drop_proc}('{label}')")
+                    dropped_any = True
+                    break
+                except Exception as exc:  # noqa: BLE001, RUF100
+                    msg = str(exc).lower()
+                    if "no such index" in msg or "not found" in msg \
+                            or "does not exist" in msg or "unknown" in msg:
+                        break
+                    continue
+            else:
+                logger.warning(
+                    "could not drop the %s fulltext index (#15597) — the "
+                    "restore block it causes is unchanged for this label", label)
+        logger.info(
+            "graph fulltext indexes retired (#15597)%s — text search answers "
+            "from the record", " and dropped" if dropped_any else "")
+        with contextlib.suppress(Exception):  # a missing marker costs one re-scan
+            self.g.query(
+                "MERGE (m:Meta {key:$k}) SET m.v = true",
+                params={"k": RETIRED_MARKER_KEY},
+            )
+
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.
 
@@ -22576,7 +22635,21 @@ class FalkorProjection(
         _ver = getattr(self, '_falkordb_version', None)
         if _ver is None or _ver[0] >= 4:
             # ── Full-text indexes ──
+            # #15597: WHERE text search lives is a placement decision, and this
+            # is the only place the graph-side index is built. `graph_text_index`
+            # is its one home: a graph WITH a record answers from Postgres and
+            # keeps no index (a restore then rebuilds nothing — `#12766` measured
+            # 1.585 s of instance-wide block at 90 k nodes with it, 0.032 s
+            # without); a graph with NO record keeps it, because it has nowhere
+            # else to answer from. `TORTOISE_GRAPH_FULLTEXT_INDEX` pins either
+            # way for a measurement.
+            from ..graph_text_index import enabled as _graph_fts_enabled
+            _build_graph_fts = _graph_fts_enabled()
+            if not _build_graph_fts:
+                self._retire_fulltext_indexes()
             for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:
+                if not _build_graph_fts:
+                    break
                 try:
                     # #H05: the creation FORM is version-dependent -- the
                     # historical multi-field procedure is rejected by FalkorDB
