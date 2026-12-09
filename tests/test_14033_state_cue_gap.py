@@ -2838,16 +2838,19 @@ def test_the_omitted_scope_translates_to_the_live_population():
     `test_15429_search_wire_shape.py::IN_METHOD_APPLICATION` exempts `scope` from
     the forwarding probe on the strength of this file measuring its translation.
 
-    Every spelling the SDK FOLDS to the default is covered — deliberately named as
-    the branch, not counted, because a cardinality here has drifted twice: the
-    approved default itself (OMITTED), `None` and `""` (the `if scope_word in
-    (None, ""):` branch), and the whitespace/padding forms that branch only
-    receives because `sdk.py` `.strip()`s first (`"   "` folds to absent;
-    `" CURRENT "` folds to the default word). Each is a separate Python binding
-    that can regress on its own: narrowing the branch to `is None:` left `""`
-    raising a hard refusal with the rest of the suite green, and dropping
-    `.strip()` refused the padded forms — both green everywhere else (#15582
-    reviews, P3).
+    Every NOT-SET spelling is covered — deliberately named as the branch, not counted,
+    because a cardinality here has drifted twice. The branch is `sdk.py`'s
+    `_scope_given = not (scope is None or (isinstance(scope, str) and not
+    scope.strip()))`: the approved default itself (OMITTED), `None` and `""` (the
+    `scope is None` and the `not scope.strip()` arms), and the whitespace-only form
+    (`"   "`). Each is a separate Python binding that can regress on its own:
+    narrowing the branch to `is None:` left `""` raising a hard refusal with the rest
+    of the suite green, and dropping `.strip()` refused the whitespace form — both
+    green everywhere else (#15582 reviews, P3).
+
+    ⛔ `" CURRENT "` IS NOT A NOT-SET SPELLING (#15583 review, P1): it folds to the
+    WORD `current` but it NAMES one, which is a different axis and the one that now
+    decides the ended route. It is asserted on its own below.
     """
     from tortoise.sdk import TortoiseSDK
 
@@ -2859,19 +2862,20 @@ def test_the_omitted_scope_translates_to_the_live_population():
 
     assert seen.get("ended_scope") is False, (
         f"a hybrid search with `scope` OMITTED reached the arm with "
-        f"ended_scope={seen.get('ended_scope')!r} — the default is `current`, the "
-        f"LIVE graph, so the ended population must not be what an omission means "
-        f"(#15582)")
+        f"ended_scope={seen.get('ended_scope')!r} — an OMITTED word keeps today's "
+        f"read, and for this non-history query that is the live relevance read, so the "
+        f"ended population must not be what it means (#15582)")
     assert seen.get("include_terminal") is False, (
         f"a hybrid search with `scope` OMITTED reached the arm with "
         f"include_terminal={seen.get('include_terminal')!r} — an omission is the "
-        f"`current` read, not the widened `all` one")
+        f"read an existing caller gets, not the widened `all` one")
 
-    #: Only genuinely distinguishable spellings: `scope`'s signature default IS
-    #: `"current"` (`sdk.py`), so passing it explicitly binds the same value as
-    #: omitting it and could never disagree — a case that cannot go red is
-    #: ceremony, not coverage (#15582 review P3). The rest are separate bindings
-    #: that the SDK normalizes itself, so they CAN regress.
+    #: Only the NOT-SET spellings: `sdk.py` now declares `scope: str | None = None`,
+    #: so an explicit `current` IS distinguishable from an omission — that difference
+    #: is what this PR exists to create (`suppress_ended_route`, pinned by
+    #: `test_the_scope_default_is_exactly_todays_read` and by the padded case below).
+    #: The loop's members are separate bindings the SDK normalises itself, so they CAN
+    #: regress (#15582 review P3) — and a regression in them is what it catches.
     #:
     #: ⛔ `" CURRENT "` IS NOT IN THIS LOOP ANY MORE (#15583 review, P1 — measured).
     #: It used to be grouped with the NOT-SET spellings, because it folds to the same
