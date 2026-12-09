@@ -12124,11 +12124,15 @@ def _capture_consolidation_witness(block) -> dict:
       question is "how many ADDed over how many priors", and a histogram answers
       it without reading every row) and the rows themselves.
 
-    Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the decision,
-    its reason code, the overlap and the matched id. A row that is not a dict is
-    dropped rather than guessed at. The one nested member, ``near_miss``
-    (#15628), goes through `_capture_near_miss` — a projection of its own, so an
-    allow-listed key is never a pass-through.
+    Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the surface,
+    the decision, its reason code, the overlap and the matched id. A row that is
+    not a dict is dropped rather than guessed at. ⚠️ That bound is on WHICH keys
+    ride, never on their shape: the five flat keys are copied verbatim
+    (``row[key]``, no type or closed-set check — see the note on
+    ``_CONSOLIDATION_ROW_KEYS``). The one nested member, ``near_miss``
+    (#15628), is the sole member that is projected — by `_capture_near_miss`,
+    member by member — so it is the one value here that cannot arrive as
+    whatever a foreign producer wrote.
     """
     empty = {"priors": {}, "decisions": {}, "candidates": []}
     if not isinstance(block, dict):
