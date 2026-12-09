@@ -1213,6 +1213,12 @@ def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
     lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert any("cp-internal" in m for m in lines), (
         f"the fault is nowhere now that the body is curated: {lines}")
+    # …with its TRACEBACK: the curated body makes the server record the only
+    # place the cause exists, so `exc_info=True` is part of the contract, not
+    # decoration (#15647 review).
+    assert any(r.exc_info for r in caplog.records
+               if r.levelno >= logging.ERROR), (
+        "the resolution fault was logged without its traceback")
     assert any("team-refused" in m for m in lines), (
         f"the refusal is not attributable to the tenant: {lines}")
 

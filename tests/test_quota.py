@@ -146,6 +146,10 @@ class TestEnforceTeamLimit:
         assert any("db down" in r.message for r in log_records), (
             f"the counting fault was not logged: {[r.message for r in log_records]}"
         )
+        # …with its traceback: the curated body leaves this the only place the
+        # cause exists (#15647 review).
+        assert any(r.exc_info for r in log_records), (
+            "the counting fault was logged without its traceback")
 
     def test_unknown_resource_fails_closed(self):
         with pytest.raises(QuotaCheckError):

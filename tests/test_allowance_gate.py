@@ -106,9 +106,12 @@ def test_configured_without_a_reading_is_refused_not_passed():
     assert "capture_extraction" in str(caught.value)
 
 
-def test_a_meter_fault_is_a_refusal_not_an_unhandled_exception():
+def test_a_meter_fault_is_a_refusal_not_an_unhandled_exception(caplog):
     limits = _limits(max_extraction_tokens=10)
-    with pytest.raises(QuotaCheckError) as caught:
+    with (
+        caplog.at_level(logging.ERROR, logger="tortoise.allowance_gate"),
+        pytest.raises(QuotaCheckError) as caught,
+    ):
         enforce_allowances(limits, resource="sessions",
                            meters={"capture_extraction": _exploding})
     # #15647: the refusal is renderable to the TENANT (`hosted_api` wraps it as
@@ -117,6 +120,11 @@ def test_a_meter_fault_is_a_refusal_not_an_unhandled_exception():
     body = str(caught.value)
     assert "meter backend unavailable" not in body, body
     assert "capture_extraction" in body and ORG in body, body
+    # …and the operator half is the only place the cause exists now, traceback
+    # included (#15647 review).
+    lines = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("meter backend unavailable" in r.getMessage() for r in lines), lines
+    assert any(r.exc_info for r in lines), "the fault was logged without traceback"
 
 
 def test_a_stale_reading_is_refused():

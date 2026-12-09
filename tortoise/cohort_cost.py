@@ -331,6 +331,14 @@ def cohort_org_ids(since: str) -> list[str]:
             "evaluating the ceiling over a cohort that may be incomplete"
         ) from e
     if len(ids) > _MAX_COHORT_ORGS:
+        # The bound breach is a DIFFERENT state from an unresolvable cohort and
+        # has no fault to log, so its cause is named here (#15647 review): the
+        # attribution line in `enforce_cohort_cost_cap` says only "refused",
+        # and without this an all-tenant capture refusal reads as a
+        # control-plane outage when the cohort simply outgrew the priced bound.
+        _logger.error(
+            "cost cohort exceeds the priced bound (fail-closed): bound=%s "
+            "resolved=%s", _MAX_COHORT_ORGS, len(ids))
         raise QuotaCheckError(
             f"cohort is larger than the {_MAX_COHORT_ORGS}-org bound this cap "
             f"will gate ({len(ids)} orgs) — refusing to evaluate the ceiling "
@@ -458,13 +466,16 @@ def enforce_cohort_cost_cap(org: dict | None, *,
     # cannot name the tenant — it is handed a `since`, never an org — and the
     # refusal it raises is now a CONSTANT, so the tenant body carries no key at
     # all. Without this line a customer report of "the cost cohort could not be
-    # resolved" cannot be joined to a record. Attribution only: the fault itself
-    # is logged (with its traceback) one frame down, so it is not repeated here.
+    # resolved" cannot be joined to a record. Attribution only, so the wording
+    # is state-NEUTRAL: this handler sees BOTH the fault arm and the
+    # over-bound arm, and calling the second one "unresolvable" would send
+    # triage to the control plane (#15647 review). Each arm names its own cause
+    # one frame down; it is not repeated here.
     try:
         ids = cohort_org_ids(resolved.since)
     except QuotaCheckError:
         _logger.error(
-            "cost cohort unresolvable (fail-closed, tenant refused): org=%s "
+            "cost cohort refused (fail-closed, tenant refused): org=%s "
             "since=%s", org_id, resolved.since)
         raise
     if str(org_id) not in ids:
