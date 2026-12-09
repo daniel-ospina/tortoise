@@ -23,6 +23,10 @@ One harness, N mechanisms, no edit to the eval:
                       (``llm_choice.as_decider``), so the comparison is the
                       mechanism and nothing else: both are asked through
                       ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
+``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
+                      call per pair, and the only shape a capture can arm
+                      (``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone leaves the
+                      decider absent).
 ``--mechanism jev+llm`` Jev as ``decider``, the chat model as ``escalate`` — the
                       full ladder.
 ===================  ==========================================================
@@ -364,7 +368,11 @@ def verdict_for(case: dict, mechanism: str = "none", *,
         "a": case["a"],
         "b": case["b"],
         "pairs": stats.get("pairs"),
-        "cost_usd": stats.get("cost_usd") or 0.0,
+        # ⛔ ``None``, never 0.0: the DeepSeek-direct route reports no charge, and a
+        # consumer summing these rows must not read "unreported" as "free" — the same
+        # rule `spend` follows (#15633 review). This is a PER-PAIR row; the run's one
+        # cost surface is ``spend``.
+        "cost_usd": stats.get("cost_usd") or None,
         "mechanism": mechanism,
     }
 

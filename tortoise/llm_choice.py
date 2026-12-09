@@ -108,6 +108,12 @@ _SYSTEM_CHOICE = (
 #: choice over entities, predicates or relations, and gets the contract wording.
 _PAIR_SHAPES = frozenset({"nli", "impl"})
 
+#: The CHOICE shapes `connection_dispatch` poses to this rung, declared so a NEW shape
+#: has to be added HERE rather than silently falling through to the default wording —
+#: `tests/test_15629_eval_mechanism_param.py` PARSES the production module's own
+#: ``_ask(...)`` question ids and reds on a prefix in neither set.
+_CHOICE_SHAPES = frozenset({"part_of", "declared"})
+
 
 def system_for(item_id: object) -> str:
     """The system prompt for one question, selected by its ``item_id`` prefix.

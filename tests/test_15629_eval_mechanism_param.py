@@ -157,6 +157,21 @@ class TestNoneReproducesTheNoModelBaseline:
         assert run.evaluate("none")["correct"] > 0
 
 
+def test_the_evals_write_set_covers_everything_production_writes():
+    """⛔ The eval must not hold a SECOND, narrower idea of "what writes".
+
+    A verdict added to production's write path but missing from the eval's set would be
+    scored as a correct abstention on every `want: nothing` case — a fabricated write
+    invisible to the headline metric. Production already owns the NAND set; the eval's
+    set is that plus `supersedes` (which rides the supersessions channel, not a NAND).
+    """
+    from tortoise import connection_dispatch
+
+    run = _load_eval()
+    assert connection_dispatch.NAND_WRITING_VERDICTS <= run.WRITE_VERDICTS
+    assert connection_dispatch.NLI_SUPERSEDE in run.WRITE_VERDICTS
+
+
 class TestTheMechanismParameterSelectsThePath:
     def test_jev_is_the_decider_and_jevllm_adds_the_escalate_slot(
             self, run, monkeypatch):
@@ -241,6 +256,19 @@ class TestADeniedLabelIsNotAnAnswer:
         assert _offered_in("contradiction", labels) == "contradiction"
         assert _offered_in("no contradiction here", labels) is None
         assert _offered_in("not neutral", labels) is None
+
+    @pytest.mark.parametrize("reply", [
+        "Contradiction isn't supported",
+        "contradiction doesn't follow",
+        "contradiction, can't be",
+    ])
+    def test_a_contracted_negation_returns_no_answer(self, reply):
+        """⛔ A bare `[a-z]+` splits `isn't` into `isn` + `t`, which left every
+        CONTRACTED member of the negation set unmatchable — the commonest spelling a
+        model produces (#15633 cycle-6 review, measured)."""
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(reply, ["entailment", "contradiction", "neutral"]) is None
 
     def test_a_label_that_is_itself_a_negation_stays_answerable(self):
         from tortoise.llm_choice import _offered_in
@@ -487,6 +515,42 @@ class TestThePromptIsChosenByShape:
         from tortoise.llm_choice import _SYSTEM_PAIR, system_for
 
         assert (system_for(item_id) is _SYSTEM_PAIR) is pair
+
+    def test_every_shape_connection_dispatch_emits_is_known(self):
+        """⛔ THE MAPPING IS TIED TO PRODUCTION, not to this file's own literals.
+
+        A renamed (or newly added) shape prefix in `connection_dispatch` would make a
+        STATEMENT PAIR silently take the CHOICE wording — the measured regression is
+        `report-001` flipping to a contradiction, i.e. a fabricated write — while every
+        hand-written id above stayed green. So the ids are read out of the production
+        module itself.
+        """
+        import ast
+        from pathlib import Path as _Path
+
+        from tortoise import connection_dispatch, llm_choice
+
+        # ⛔ PARSED, never regexed: a `f"constraint:{…}"` warning string elsewhere in
+        # the module is NOT a question id, and an over-broad text match reds on those
+        # (measured on the first cut of this arm).
+        tree = ast.parse(_Path(connection_dispatch.__file__).read_text(encoding="utf-8"))
+        shapes = set()
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call)
+                    and getattr(node.func, "id", None) == "_ask" and node.args):
+                continue
+            first = node.args[0]
+            if isinstance(first, ast.JoinedStr) and first.values:
+                head = first.values[0]
+                if isinstance(head, ast.Constant) and isinstance(head.value, str):
+                    shapes.add(head.value.split(":", 1)[0])
+            elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+                shapes.add(str(first.value).split(":", 1)[0])
+        assert shapes, "no `_ask` question id found — this arm would be vacuous"
+        known = llm_choice._PAIR_SHAPES | llm_choice._CHOICE_SHAPES
+        assert shapes <= known, (
+            f"production poses shape(s) this module has not been taught: "
+            f"{sorted(shapes - known)} — they would get the CHOICE prompt")
 
     def test_ask_passes_the_shape_through(self, monkeypatch):
         """⛔ PAIR-shaped ids, so removing the wiring REDS these.

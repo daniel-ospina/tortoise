@@ -17,7 +17,7 @@ a contradiction at all.
 | the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
 | a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
 | the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
-| the escalation rung (`escalate`, the caller's own chat model) | what the closed-choice rung declines |
+| the escalation rung (`escalate`, the caller's own chat model) | **two shapes**: with a decider, only what the closed-choice rung declines; ARMED ALONE (the only shape a capture can arm today) **every pair the band cannot settle** — no decider exists, so nothing is declined first |
 | nothing answers | `held` — reported, never guessed, writes nothing |
 
 Hard guards, in code and never in a prompt:
@@ -191,18 +191,20 @@ FLAG, not a missing capability.
   need work outside this harness.
 - ⚠️ **The production path applies NO hedge/report guard, and that is measured here.**
   The harness this eval replaced *did* have `stance` guards — it was a lookalike, and its
-  guard never shipped. ⛔ **State the two classes APART, because the measured answer is
-  not the same for both** (`--mechanism llm --json`, per-case verdicts): of the three
-  hedges, `hedge-003` IS recorded as a contradiction while `hedge-001` and `hedge-002` are
-  `neutral` — one hedge in three is a false alarm; of the two reports, BOTH are `neutral`,
-  so no report of what someone said is recorded as a contradiction and the cost there is
-  a MISS, not a false alarm (`report-002` wants a conflict and gets `neutral`). An earlier
-  cut of this paragraph said "recorded as contradictions by both mechanisms", which is
-  true of neither class as stated. The `jev` row above is its author's own recorded run
-  and is NOT re-measured here (no Jev credential on this box), so nothing in this bullet
-  is claimed for that mechanism. Arming the rung on captures without the guard records
-  the hedge class, so the guard belongs on the list before the flag is turned on. This is
-  the eval's most useful current output.
+  guard never shipped. ⛔ **The three mechanisms do NOT answer this the same way, so
+  state them apart** (per-case verdicts, `--all` at this head):
+  * **`jev` / `jev+llm`** — 4 false alarms: `subjective-003`, `subjective-004` (both
+    CORRECT under the owner ruling below), `hedge-003` (a hedge) and `report-001`
+    ("Alice said the office is in Lisbon" — a REPORT of what someone said, recorded as a
+    contradiction).
+  * **`llm` / `llm-escalate`** — 3: the two aesthetically-correct ones and `hedge-003`.
+    Neither flags a report; `report-002` is a MISS (`neutral` where a conflict is
+    wanted), not a false alarm.
+
+  So the guard gap is not one class but two, and the REPORT half belongs to Jev — the
+  rung the capture path actually ships. Arming it without that guard records reported
+  speech as a contradiction, so the guard belongs on the list before the flag is turned
+  on. **This is the eval's most useful current output.**
 
 ⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
