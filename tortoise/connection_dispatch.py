@@ -4480,7 +4480,11 @@ def _triage_one(
         #    `b` scoped to the pair's shared answer vocabulary.
         #
         # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT IN TWO SHAPES, and ONLY THE SECOND is
-        #    conditional on framing. `attribution_decision` returns `None` when:
+        #    conditional on framing. ⛔ BOTH ARE GATED ON THE TWO SIDES NOT BEING DEMONSTRABLY
+        #    DISTINCT SOURCES: where they are, the identity test decides first and the report
+        #    arms below answer — which for two authoritative records can be a `contradiction`,
+        #    i.e. a NAND between two REPORTS rather than between two values held at different
+        #    times. Otherwise `attribution_decision` returns `None` when:
         #      (i) `b` argues a change, the pair carries NO refutation cue, and the sources are
         #          not demonstrably distinct. This one is UNCONDITIONAL on framing — a FRAMED
         #          pair that argues a change still defers, because the state leg owns it, and
@@ -4491,15 +4495,16 @@ def _triage_one(
         #          #14924 division (*logic contradicts, state supersedes*) applied to a
         #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
         #          property this ordering establishes or protects;
-        #      (ii) a change is barred by a REFUTATION CUE on either side — a RAW cue read, NOT
-        #          the claim-subtracted denial the state leg's own bar uses, so a marker's own
-        #          `no longer` bars here too — AND the pair is framed by NOTHING: no source on
-        #          either side and no anonymous report either. Here framing DOES decide: where a
-        #          source frames a barred change — or an anonymous report does, meaning one
-        #          whose identity is not TYPED (a passive, an unstated subject, a phrase longer
-        #          than the identity window, a phrase that runs past a reporting predicate) —
-        #          the leg answers `NEUTRAL` instead of deferring (review 17, measured —
-        #          deferring there handed
+        #      (ii) a change is barred by a REFUTATION CUE on either side — read on PRESENCE
+        #          from `_refutation_cues_in`, so a cue inside a non-refuting construction
+        #          (`rather than`) is already dropped, and NOT as the claim-subtracted denial
+        #          the state leg's own bar uses, so a marker's own `no longer` bars here too —
+        #          AND the pair is framed by NOTHING: no source on either side and no
+        #          anonymous report either. Here framing DOES decide: where a source frames a
+        #          barred change — or an anonymous report does, meaning one whose identity is
+        #          not TYPED (a passive, an unstated subject, a phrase longer than the identity
+        #          window, a phrase that runs past a reporting predicate) — the leg answers
+        #          `NEUTRAL` instead of deferring (review 17, measured — deferring there handed
         #          *"the contract says the fee is not capped"* / *"… now says … capped"* to the
         #          rung, which wrote a NAND between two values that hold at different times).
         #    What the deferral buys is stated and measured: without shape (ii)'s unframed arm
