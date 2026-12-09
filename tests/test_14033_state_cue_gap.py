@@ -3289,7 +3289,7 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
          "the door description's pointer"),
         (SEARCH_SCOPE_HELP, "still routes one in `mode='hybrid'`",
          "the `scope` help's OMIT clause"),
-        (SEARCH_SCOPE_HELP, "the only arm whose rows you receive",
+        (SEARCH_SCOPE_HELP, "the only arm where a ROUTED read's rows reach you",
          "the `scope` help's arm claim"),
     ):
         assert clause in served_text, (

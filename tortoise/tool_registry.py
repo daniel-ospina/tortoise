@@ -2440,15 +2440,17 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 #: passes their question meets a refusal instead of an answer.
 SEARCH_SCOPE_HELP = (
     f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
-    f"(naming it stops a history-shaped question being routed); OMIT this parameter "
-    f"for the default read, which still routes one in `mode='hybrid'` — the only "
-    f"arm whose rows you receive; `{SCOPE_HISTORY}` = the ENDED point/object/subject "
+    f"(naming it stops a history-shaped question being routed); OMIT it for the "
+    f"default read, which still routes one in `mode='hybrid'` — the only arm where "
+    f"a ROUTED read's rows reach you. The advertised `default: {SCOPE_CURRENT}` is "
+    f"the schema's spelling for \"not supplied\": naming it is a CHOICE, and it "
+    f"suppresses that route. `{SCOPE_HISTORY}` = the ENDED point/object/subject "
     f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
     f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
     f"them. An unknown value is refused naming the set. On `mode='hybrid'`, a "
-    f"history-shaped question for `entity_type='point'`/`'object'`/`'subject'` — "
-    f"and not carrying `include_retracted` — also returns a one-line `scopeNote` "
-    f"naming the word that would reach the ended records.")
+    f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
+    f"`point`/`object`/`subject` family and without `include_retracted`, also "
+    f"returns a one-line `scopeNote` naming the word that reaches the ended records.")
 
 #: `include_retracted` is the door's OLD spelling of `scope='all'` (owner decision
 #: 2026-12-07, condition 2: "do not leave two spellings unlabelled"). The schema

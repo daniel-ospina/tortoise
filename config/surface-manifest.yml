@@ -555,14 +555,16 @@ response_fields:
     its default, or the door''s own `include_retracted=True` (which the SDK forwards as `include_terminal`): those
     keep the relevance read the caller asked for, un-routed and un-reported (the router runs only for a plain question).
     ⛔ AND ABSENT ON A CALL THAT NAMED THE POPULATION: scope="current" (the served schema''s advertised `default`)
-    suppresses the ENDED arm BY REQUEST, so a shape that fires reports nothing — the caller already chose the read,
-    and the per-reply `scopeNote` says which one they hold. (The COMMITMENTS population is LIVE and still routes
-    under that word, so its reports are unaffected.) #15583
+    suppresses the ENDED arm BY REQUEST, so for a family the ended read SERVES a fired shape reports nothing — the
+    caller already chose the read. (A family with NO lifecycle still reports its decline under that word
+    (`reason: family`): no `scope` value can give an Event an arm. The COMMITMENTS population is LIVE and still
+    routes, so its reports are unaffected. The MCP door''s per-reply `scopeNote` is a SIBLING tool''s field, not one of
+    this response''s keys.) #15583
     The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and `ended_scope=`
     / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares and forwards neither
     (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
   unchanged_when_off: yes — no flag; the key is absent where neither a state shape nor an ending cue was seen (and
-    for any knob-bearing call, and on a call that named scope="current"), so `results`, `count` and every other
+    for any knob-bearing call), so `results`, `count` and every other
     field stay byte-identical and the parameter set is unchanged
 - response: tortoise_search
   field: provenance.source
