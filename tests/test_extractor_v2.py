@@ -3926,8 +3926,10 @@ def _hand_built_master() -> dict:
                                   "being",
         },
         "points": {
-            "statement": "A durable belief, claim, or proposition — the "
-                          "extraction write kind",
+            "statement": "A rationale — a justification, or an argument for "
+                         "or against, another entity (including Points); or "
+                         "bearing on the relevance between entities via the "
+                         "operator (a mitigation or a relevance boost)",
         },
         "events": {
             "core:decision": "A commitment event — a choice made with "

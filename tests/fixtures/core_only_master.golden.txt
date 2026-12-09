@@ -28,7 +28,7 @@ SUBJECTS (core)
 - core:naturalPerson — A natural person — an individual human being
 
 POINTS
-- statement — A durable belief, claim, or proposition — the extraction write kind
+- statement — A rationale — a justification, or an argument for or against, another entity (including Points); or bearing on the relevance between entities via the operator (a mitigation or a relevance boost)
 
 EVENTS
 - core:decision — A commitment event — a choice made with reasons that resolves confidence

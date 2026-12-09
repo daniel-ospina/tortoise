@@ -1,5 +1,46 @@
 # Open questions and decisions — #14936 (resume here)
 
+## ⚡ STATE AS OF 2026-12-09 — READ THIS BEFORE THE QUESTIONS BELOW
+
+**Landed:** PR **#15666** (`fix/14936-episode-not-process`, commits `6061c3e434` + `1c40e48794`). It carries the
+evaluation instruments, the measurements, and three fixes: document kinds out of the claim menu (#14964), the mitigation
+modulator (#15638), and the relation vocabulary 13 → 16 plus `outcome` (#15642). Two review lanes were running against it
+when context ran out — **collect them before merging** (A+B and C+D; their run ids are in the session, and the PR body's
+Review Scope Contract tells them what to review).
+
+⛔ **PR #15666 MUST NOT MERGE YET, for a reason that is not a defect:** `tools/surface-guard.py` is RED on purpose,
+because changing `tortoise_adjust_relationship`'s served declaration IS an MCP-surface change and the manifest re-cut
+requires the owner's approval recorded in `docs/product/canonical-mcp-tools.md` first. That approval is a real gate.
+
+**Filed, not yet dispatched (all `P1-severe`):**
+
+| issue | what | state |
+|---|---|---|
+| **#15642** | relations `realises`/`serves`/`access`, narrow `dependsOn`, `outcome` | **landed in #15666** |
+| **#15643** | replace `architecture` with `component` + `interface` | filed, **not started** — the biggest remaining change; it breaks the `productDelivery` chain terminator, a declared `requirement —addresses→ architecture` relation, its kindDef and existing writes |
+| **#15638** | the mitigation modulator | **landed in #15666** (surface re-cut still owed) |
+| **#15664** | the kind-identity RULE (same definition collapses, different stays) + its two instruments | filed, **not started** |
+
+**Still owed, in priority order:**
+1. Collect the two review lanes and fix what they find.
+2. The `capability`/`feature` synonym fix in `packs/product-strategy/manifest.yaml` (drop `synonyms: [capability,
+   function]`, add `feature —realises→ capability`) — two lines, and it needs #15642's `realises`, which has landed.
+3. The surface re-cut, with Daniel's approval.
+4. **Re-measure** — the whole point. `operating_model_probe` at ≥3 repeats, so the fixes have a baseline to differ from.
+   Every number in this lane is n=1 against a measured noise band of 0.08–0.24.
+5. A Track A subset baseline (`longmem_eval --limit N`) — never run, so "did we regress" has nothing to compare against.
+6. S2/S4 attribution — the instrument only covers S1.
+7. The stale cites left in `capstone_measure.py` (deliberately, per that module's own CITE CONVENTION).
+
+**One recorded residue outside this repo:** a lane wrote to the agent-infra checkout through the `skills/` symlink
+(`skills/how-to-use-tortoise/SKILL.md`, the modulator band). It could not be reverted — hub writes are frozen and the
+escape marker belongs to another session — so **the patch is saved at
+`/tmp/14936-modulator-band-skill-upstream.patch`** and the band edit belongs upstream in
+`tortoise-skills-and-integrations` followed by `served_skills_parity.py --sync`. agent-infra is currently DIRTY on that
+one file.
+
+---
+
 **How to use this file.** One numbered entry per thing that needs a decision. Read one, answer it, move on. Nothing here
 requires reading the rest. **Status** is one of `OPEN` (needs you), `DECIDED` (with your words), `BLOCKED` (can't proceed
 for an external reason), or `DONE`.
@@ -44,16 +85,24 @@ claim one and treat documents as a separate axis entirely; (c) merge into one.
 enough; the specific kinds have to be usable.
 **My recommendation: (b)** — keep it as a declared fallback and publish its firing rate.
 
-### A3. `dev:issue` and `pm:issue` are the same thing — `OPEN`
+### A3. `dev:issue` and `pm:issue` are the same thing — `CLOSED (keep both)`
 
-Two packs each declare their own `issue`, and each description calls the other equivalent — but they are worded
-differently. Your ruling: cross-pack duplication is fine and stays; harmonise the descriptions so they can be declared
-synonyms.
-**But the research says harmonising is not enough:** two equivalent kinds in a single-answer menu is *unresolvable by
-construction*. The model cannot be right.
-**Options:** (a) harmonise the wording and drop one from the menu (packs keep their own declaration internally);
-(b) harmonise and accept the occasional wrong pick; (c) collapse into one shared kind.
-**My recommendation: (a).**
+Two packs each declare their own `issue`. **Closed by the owner's existing rule**, which was already stated and which I
+wrongly re-opened as a three-way choice:
+
+> **Same definition → collapse into one. Different definitions → keep both, even with the same name.**
+
+`dev:issue` (*"A tracked unit of work"*) and `pm:issue` (*"A tracked work item (GitHub Issue, Linear issue, Asana
+task)"*) have **different definitions → keep both. Nothing to change in the packs.**
+
+The rule is now recorded as **#15664** (`P1-severe`), because it existed only in conversation and the ledger held a weaker
+version ("harmonise so they can be declared synonyms" — which would have forced a collapse across a real difference; that
+advice is **withdrawn**). #15664 also carries the two instruments it needs: a JEV-labelled pair inventory, and a test that
+fails on two same-menu kinds with identical definitions.
+
+**My error, recorded:** I treated a decision-free research finding ("two equivalent kinds in one menu is unresolvable by
+construction") as if it outranked a ruling. It was only true *if* the two were one concept — and the rule decides that
+from the definitions, which say they are not.
 
 ### A4. `bug` vs `incident` vs `risk` — `OPEN`
 

@@ -237,7 +237,21 @@ SUBJECTS = {
 }
 
 POINTS = {
-    "statement": "A durable belief, claim, or proposition — the extraction write kind",
+    # #14936 (owner ruling 2026-12-09): the genus is `rationale`, and the
+    # differentia is the ARGUMENTATIVE ROLE. The old description ("a durable
+    # belief, claim, or proposition — the extraction write kind") was true of
+    # EVERY extracted item, which made `statement` an always-defensible answer
+    # beside 47 only-sometimes-defensible ones — offering a superordinate class
+    # as a peer choice IS the ambiguity, not the model. This version is not true
+    # of every item, which is the whole point.
+    # Genus `rationale`, not `reason`: "reason" also means *cause* ("the reason
+    # the build failed"), and that collision is exactly the confusion this kind
+    # is meant to end.
+    "statement": (
+        "A rationale — a justification, or an argument for or against, another "
+        "entity (including Points); or bearing on the relevance between entities "
+        "via the operator (a mitigation or a relevance boost)"
+    ),
 }
 
 EVENTS = {
