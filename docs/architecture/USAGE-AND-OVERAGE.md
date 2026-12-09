@@ -48,7 +48,7 @@ Three quantities. Only reads are free.
 |---|---|---|---|---|
 | **Processing** | *how much can I put in?* | **our extractor's tokens** — 2.5× the data for long items, ~12.4× for average documents, ~24× for typical sessions (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
 | **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same three cases |
-| **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$85`/GB-month (§2.3) | **never** — capacity is capped, but nothing stops |
+| **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$85`/GB-month (§2.3) | **never** (design target) — capacity is capped; on `main` the cap is armed at 1.5×, §2.3 |
 | **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
 
 Everything the customer pays for is one of the first two rows, **plus the speed add-on when they buy one**.
@@ -129,6 +129,17 @@ not a storage product. Its rate is **`$85` per GB-month** (`product/pricing.json
   allocator nobody can read. It **is** priced per megabyte for one purpose only: so that a capacity the customer
   chooses to buy can be translated into money and back (§5.1). A price that lets a customer buy a bigger fast layer
   is not the same thing as a meter that bills them for the caching decision.
+
+⚠️ **The first sentence above is this design's target, not what `main` does today, and the difference is load-bearing.**
+The graph dimension is **armed**: `tortoise/allowance_gate.py` declares it with a
+`CapBand(warn_at=1.0, refuse_at=1.5)`, and `tortoise/quota.py` records that `resolve_org_limits` emits
+`max_graph_storage_mb` for every **paid** tier (solo 77 / pro 102 / team 615 MB) so `enforce_allowances` compares
+the tenant's measured graph residency against it and **raises `QuotaExceededError` past the 1.5× hard stop**
+(115.5 / 153 / 922.5 MB) on the `points` and `documents` doors. So a paid tenant between the cap and 1.5× is
+warned and a tenant past it is **refused a write** — which is the opposite of "never refuses a write", and means a
+sentence promising "everything still works" is false for that tenant today. The no-refusal behaviour retires with
+the residency work that makes room instead of refusing; until it ships, §5.3's RAM alert and the prototype's `[35]`
+copy state the target, and this paragraph is where the divergence is disclosed rather than hidden.
 
 **The cadence, stated once.** The add-on is charged **per period, for each period the capacity is held**, at
 `$85`/GB-month, debited from the balance like any other consumption; **lowering the speed cap ends it**. That makes
@@ -342,7 +353,7 @@ Three rules that keep this coherent with everything else in this document:
    quantity held, so the percentage is always meaningful; for extraction it is a flow, and a percentage of a tier
    allowance is meaningless because the allowance is not yet a number (§9 decision 1).
 3. **The RAM alert must never imply that anything stopped.** It is the only one of the three where maxing out is a
-   speed event, not a work event.
+   speed event, not a work event — the design target, with the shipped 1.5× refusal disclosed in §2.3.
 
 **The +20 % is a credit line against the balance, not relief from the cap.** It exists for one situation: the
 customer is **inside their cap but the balance cannot pay**. Its base is the **authorisation** (`tier + cap`) in
@@ -656,7 +667,7 @@ ingestion scope of their integration.
 |---|---|
 | **Write ops** (one API call, $5 per 10k) | it counted calls, not work; a capture is one call and ~441 database operations. Superseded by **processed tokens**. No external customer is on the old unit today, so it is retired at launch rather than migrated. |
 | **Nodes** (`max_graph_nodes`) as a customer-facing quantity | it is a cap on what we hold, not on what they may do; superseded by **storage bytes** and by the fast layer's size. ⚠️ **That is the design's intent, not what `main` does today:** `max_graph_nodes` is still an **enforced** per-tier cap (`product/pricing.json` → `tortoise/billing.py:702`'s `max_points` → a `402` before the capture write on every tier), which §5's vocabulary bans ("upgrade your plan") and `CONSUMPTION-MODEL-CHANGELOG.md` records as the model defect `#4495`. It retires when that refusal does. |
-| **The fast layer as a billed dimension** | it is a cache size, not a product; it never refuses, so there is nothing to bill for exceeding it. |
+| **The fast layer as a billed dimension** | it is a cache size, not a product; by design it never refuses, so there is nothing to bill for exceeding it. ⚠️ `main` still refuses at 1.5× (§2.3), and **that refusal is what retires with this design**, not the billing. |
 
 ---
 
