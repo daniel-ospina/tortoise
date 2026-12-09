@@ -8126,18 +8126,11 @@ class TestAReportIsNotAClaim:
             ("The minutes say the board thanked Alice.",
              "The minutes say the board thanked Bob."),
             # ⛔ A RECIPIENT / ORIGIN / DIRECTION IS NOT AN EXCLUSIVE SLOT (#15646 review 19,
-            # measured): `to`, `from`, `toward(s)`, `into`, `around` sat in the locative frame
-            # set, so *"the notice goes to Alice"* / *"… to Bob"* — both TRUE — were read as one
-            # slot's two values and wrote a NAND. Only `in`/`at`/`on` name a place something
-            # sits in exactly one of.
-            ("The lease says the notice goes to Alice.",
-             "The lease says the notice goes to Bob."),
-            ("The lease says the rent is paid to Alice.",
-             "The lease says the rent is paid to Bob."),
-            ("The lease says the fee is due from Alice.",
-             "The lease says the fee is due from Bob."),
-            ("The report says the summary was sent to Alice.",
-             "The report says the summary was sent to Bob."),
+            # measured; the loop that PINS it is below, with the two names RESOLVED). `to`,
+            # `from`, `toward(s)`, `into`, `around` sat in the locative frame set, so *"the
+            # notice goes to Alice"* / *"… to Bob"* — both TRUE — were read as one slot's two
+            # values and wrote a NAND. Only `in`/`at`/`on` name a place something sits in
+            # exactly one of.
             # ⛔ AND THE NINE INTRA-PHRASE PREPOSITIONS, EACH OF WHICH WROTE (#15646 review
             # 18, measured): the backward source scan cut at the preposition and kept only its
             # OBJECT, so two named WITNESSES normalised to the same `the lease`/`the meeting`
@@ -8196,6 +8189,34 @@ class TestAReportIsNotAClaim:
             decision = attribution_decision(a, b)
             written = decision is not None and writes_nand(decision)
             assert not written, (a, b, decision)
+
+        # ⛔ AND THE RECIPIENT SHAPES ARE PINNED WITH THE TWO NAMES **RESOLVED** (#15646
+        # review 20, measured): asserted only through `attribution_decision(a, b)` they
+        # abstained for the WRONG reason — with no `known_names`, `_value_kind` refuses both
+        # names and the pair never reaches the frame test, so restoring the whole locative set
+        # left every suite byte-identical (`485 passed`). With the names resolved the exclusive
+        # frame is what decides, which is also the realistic capture shape (each point carries
+        # its own resolved entity).
+        for a, b in (
+                ("The lease says the notice goes to Alice.",
+                 "The lease says the notice goes to Bob."),
+                ("The lease says the rent is paid to Alice.",
+                 "The lease says the rent is paid to Bob."),
+                ("The lease says the fee is due from Alice.",
+                 "The lease says the fee is due from Bob."),
+                ("The report says the summary was sent to Alice.",
+                 "The report says the summary was sent to Bob.")):
+            recipient = attribution_decision(a, b, known_names=frozenset({"alice", "bob"}))
+            assert recipient is not None, (a, b)
+            assert recipient["verdict"] == NLI_NEUTRAL, (a, b, recipient)
+            assert not writes_nand(recipient), (a, b, recipient)
+        # … and the CONTROL on the same two resolved names: an EXCLUSIVE frame still writes.
+        exclusive = attribution_decision(
+            "The lease says the office is in Lisbon.",
+            "The lease says the office is in Porto.",
+            known_names=frozenset({"lisbon", "porto"}))
+        assert exclusive is not None and exclusive["verdict"] == NLI_CONTRADICTION, exclusive
+        assert writes_nand(exclusive), exclusive
 
         # ⛔ A MODAL THAT INTRODUCES A REPORT IS NOT A STOP BETWEEN SUBJECT AND PREDICATE
         # (#15652 review 17, measured): `can confirm` / `confirms` / `confirming` were not

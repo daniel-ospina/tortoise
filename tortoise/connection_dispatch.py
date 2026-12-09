@@ -2855,11 +2855,6 @@ def _is_time_value(folded: str) -> bool:
     return folded in _TIME_WORDS or bool(_TIME_VALUE_RE.match(folded))
 
 
-_LOCATIVE_FRAMES: frozenset[str] = frozenset({
-    "in", "at", "on", "from", "to", "near", "inside", "outside", "within",
-    "around", "off", "into", "toward", "towards", "across", "throughout",
-})
-
 #: ⛔ THE NAME ARM'S SLOT MUST BE **EXCLUSIVE**, and that is a SMALLER set (#15646 review 19,
 #: measured). The frames above are locative — they say where a value sits — but a RECIPIENT, an
 #: ORIGIN or a DIRECTION is not a one-value slot: *"the notice goes to Alice"* / *"… to Bob"*,
