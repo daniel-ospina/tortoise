@@ -8286,10 +8286,12 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         cue whose OWN CLAUSE states a value the earlier claim does not, so a real conflict
         was recorded nowhere and the record's reason was false.
 
-        *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* was
+        *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* is
         ``held`` with ``continuity_refused=['unchanged']`` — *"about this pair, so nothing
         was replaced"* — while the two statements state DIFFERENT durations for one
-        attribute, and the rung was never asked. `origin/main` asked it.
+        attribute, and the rung is never asked. ⛔ `origin/main` REFUSES THIS PAIR TOO: the
+        refusal is #15630's and it is the bug, not a difference from it. Only the PRE-#15630
+        base reached the rung, which is where the release sends the pair back to.
 
         ⛔ ASSERTED ON WHICH ARM DECIDED, not only on the verdict: this pair is ``held`` on
         BOTH sides of the fix when nothing arms a decider (the rung returns no label), so a
@@ -8346,6 +8348,26 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert same_asked == [], restated
         assert "unchanged" in (restated.get("continuity_refused") or ()), restated
         assert restated["verdict"] != NLI_CONTRADICTION, restated
+
+        # ⛔ AND A RESTATEMENT THAT ADDS A COUNT IS NOT A SUBSTITUTION (review of this fix,
+        # P1 — MEASURED). The clause states the pair's own `24 hours` AND an unrelated `48
+        # markets`; firing on any novel numeral read that as a competing answer and put a
+        # SIGNAL against its own restatement on the NAND path — `contradiction` from a
+        # decider, where `origin/main` refuses and can write nothing at all. A substitution
+        # REPLACES the value: one `a` does not state, and none that it does.
+        count_asked: list = []
+
+        def count_decider(items, _asked=count_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        with_count = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours in 48 markets.",
+            decider=count_decider)
+        assert count_asked == [], with_count
+        assert "unchanged" in (with_count.get("continuity_refused") or ()), with_count
+        assert with_count["verdict"] != NLI_CONTRADICTION, with_count
 
 
 class TestTwoSourcesNeverReplaceEachOther:
