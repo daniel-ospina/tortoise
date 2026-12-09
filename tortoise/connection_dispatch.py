@@ -2565,7 +2565,9 @@ def _claims_merged(*maps: _CueClaims) -> _CueClaims:
     return merged
 
 
-def _unclaimed_denials(text: object, *, claims: _CueClaims) -> frozenset[str]:
+def _unclaimed_denials(text: object, *, claims: _CueClaims,
+                       always_claiming: frozenset[str] = frozenset(),
+                       ) -> frozenset[str]:
     """The negation cues in ``text`` that NO cue in the SAME CLAUSE has consumed.
 
     ⛔ PER CLAUSE, not per statement (#15645 review P2). A cue is a STRING, and the two
@@ -2591,11 +2593,21 @@ def _unclaimed_denials(text: object, *, claims: _CueClaims) -> frozenset[str]:
     that no cue in its own clause owns is a denial even when another clause's cue happens to
     be spelled with the same token — which is why `a`'s bare ``There is no support target of
     24 hours`` still blocks a state leg, and should.
+
+    ⛔ ``always_claiming`` IS THE ONE EXCEPTION, AND IT IS FOR MATCHED CHANGE MARKERS ONLY
+    (measured). A :data:`CHANGE_MARKERS` phrase is a CLOSED phrase whose spelling is never a
+    denial in ANY clause — ``no longer`` states the change it is declared for — so keying it
+    per clause let an unrelated clause's negation cancel the change: *"Support is no longer 24
+    hours. There is no other tier."* went ``supersedes`` → ``held``, and with a decider armed
+    → ``contradiction`` + a WRITTEN NAND, a fabrication where nothing had been written. A
+    CONTINUITY cue stays per clause (the clause is the whole point of #15645 P2): ``not
+    changed`` in one clause must not take another clause's ``not`` with it.
     """
     out: set[str] = set()
     for index, clause in enumerate(_clauses(text)):
         consumed = claims.get(index, frozenset())
-        out |= {t for t in _refutation_cues_in(clause) if t not in consumed}
+        out |= {t for t in _refutation_cues_in(clause)
+                if t not in consumed and t not in always_claiming}
     return frozenset(out)
 
 
@@ -2963,14 +2975,24 @@ def _triage_one(
     # two read different token views (the bar strips stopwords, the clause read does not), so
     # a `not`+`only` collocation reads as a cue in one and not the other, 12 of 4,006 statements
     # measured. That mismatch is why the intersection with `cue_a` is the bar.
-    a_claims = (_claims_merged(
-        _change_markers_in(a.get("content"), anchor=shared_answer_vocab)[1],
-        _continuity_cues_in(a.get("content"), anchor=shared_answer_vocab)[1])
-        if cue_a else {})
+    # ⛔ A MATCHED MARKER'S TOKENS ARE CLAIMED STATEMENT-WIDE, its CUE's per clause (measured;
+    # see :func:`_unclaimed_denials`). The marker set is collected once here so the two sides
+    # read the same way — a marker is a closed phrase, never a denial in any clause.
+    a_marker_claims, a_continuity_claims = (
+        (_change_markers_in(a.get("content"), anchor=shared_answer_vocab)[1],
+         _continuity_cues_in(a.get("content"), anchor=shared_answer_vocab)[1])
+        if cue_a else ({}, {}))
+    a_marker_tokens = frozenset(
+        token for spelled in a_marker_claims.values() for token in spelled)
+    b_marker_tokens = frozenset(
+        token for spelled in marker_claims.values() for token in spelled)
+    a_claims = _claims_merged(a_marker_claims, a_continuity_claims)
     b_claims = _claims_merged(marker_claims, continuity_claims)
     denial = ((cue_a | cue_b)
-              & (_unclaimed_denials(a.get("content"), claims=a_claims)
-                 | _unclaimed_denials(b.get("content"), claims=b_claims)))
+              & (_unclaimed_denials(a.get("content"), claims=a_claims,
+                                    always_claiming=a_marker_tokens)
+                 | _unclaimed_denials(b.get("content"), claims=b_claims,
+                                      always_claiming=b_marker_tokens)))
     # ⛔ THE CONTINUITY BAR IS “**b** DENIES NOTHING”, NOT “the pair denies nothing”
     # (review cycle 6, MEASURED). The refusal below is a claim about the REPLACING statement
     # ("it carries a continuity cue, so it does not replace anything"), so an unrelated denial
@@ -2979,7 +3001,8 @@ def _triage_one(
     # the rung and a decider answering `contradiction` minted a NAND (base wrote nothing) — a
     # fabrication, because `b` never denied anything. `denial` stays PAIR-wide for `state_leg`,
     # where it belongs: a supersession is a claim about both statements.
-    denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims)
+    denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims,
+                                             always_claiming=b_marker_tokens)
     same_source = (bool(change_marker) or bool(continuity)) and _same_source(a, b, scope)
     state_leg = bool(change_marker) and not denial and same_source
     # ⛔ A CONTINUITY ASSERTION NEEDS NO CHANGE MARKER TO REFUSE (#15645 class (v)): *"the
