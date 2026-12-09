@@ -7,9 +7,9 @@ already defines (``docs/plans/2026-11-11-goal-measurement-and-reasoning.md`` §3
 row 1, §4) and :mod:`tortoise.goal_judgement` already reads:
 
     a reading is an ordinary ``:Event`` carrying ``value`` + ``unit`` + an as-of
-    instant (``startedAt``) + a ``:Source``, wired ``(e)-[:aboutObject]->(o)``
-    to the thing it measures. Readings APPEND — a correction is a new reading,
-    never an edit.
+    instant (``startedAt``) + a ``:Source``, wired ``(e)-[:about*]->(o)`` to the
+    thing it measures. Readings APPEND — a correction is a new reading, never an
+    edit.
 
 ⛔ NOTHING HERE IS A NEW NODE KIND, A NEW TABLE OR A FIELD ON THE DECISION. The
 close record is measurement data: the decision event still carries only its
@@ -26,6 +26,30 @@ The number comes from :meth:`TortoiseEP.scenario` — the non-persisting arm —
 :meth:`TortoiseSDK._rank_options`, so it never reaches a node posterior. The
 reading's ``value`` is a structural field, exactly as ONTOLOGY §4.7's value
 placement rule requires, and "stored confidence stays Point-only" is untouched.
+
+═══════════════════════════════════════════════════════════════════════════
+WHY THE READING HAS ITS OWN ``eventKind`` (``decisionReading``)
+═══════════════════════════════════════════════════════════════════════════
+
+A close reading is an ordinary reading; it is **not** a period measurement of an
+indicator, and the two must not be consumable as each other. An option is an
+ordinary entity (design §2), so an option CAN also be an indicator — and
+:func:`tortoise.goal_judgement.latest_readings` selects readings by
+``eventKind`` alone and :func:`~tortoise.goal_judgement.judge` compares a reading
+against a target **without checking that the units agree**. A close reading
+written as ``measurement`` with ``unit='confidence'`` would therefore be a
+candidate input to a goal whose target says ``>= 10 minutes``, and the state such
+a judgement derives is a number nobody measured.
+
+So the reading carries its own kind, and the existing reader still serves it —
+``latest_readings`` takes ``event_kind`` **as a parameter**, documented for
+exactly this: *"The event kind defaults to ``measurement`` but is a parameter
+because the vocabulary for a machine reading is a downstream wave (#11081), and
+this module must not become the thing that decides it."* One reader, one shape,
+two kinds, no contamination:
+
+    latest_readings(sdk, option_id)                      # period measurements
+    latest_readings(sdk, option_id, event_kind=READING_EVENT_KIND)   # close records
 
 ═══════════════════════════════════════════════════════════════════════════
 WHAT THE BASIS IS, AND WHY EVERY READING CARRIES ONE
@@ -84,17 +108,22 @@ THE TWO MEASUREMENT-SHAPE GAPS THIS INHERITS, AND WHAT IS DONE ABOUT EACH
    write: ``link_entities("references", <source url>, <reading id>,
    entity_label="Event")``, the door ``link_source_to_entity`` is reached
    through — no new surface, and no parallel provenance mechanism.
-   ⚠️ **The edge it writes is LIVE-ONLY.** ``references`` whose source endpoint is
-   a ``:Source`` is the shape the record carrier DECLINES
+   ⛔ **AND THE WRITE IS VERIFIED, not assumed.** That door is a ``MATCH … MERGE``
+   that creates nothing when an endpoint does not resolve, and it answers
+   ``None`` — so the only way to know a reading HAS its mandatory source is to
+   ask the graph. Each reading is probed after the write, and a reading without
+   the edge is named in ``provenance_unlinked`` on the reply.
+   ⚠️ **The edge is LIVE-ONLY.** ``references`` whose source endpoint is a
+   ``:Source`` is the shape the record carrier DECLINES
    (``projection/edges.py``, ``SOURCE_ENDPOINT_CANONICAL_RELS`` and the
    per-write caveat: it is reported through ``_log_identity_skip`` with
-   ``drops_record=True``), so ``rebuild_all`` will not re-mint it. That is a
-   residual of the shared shape, stated rather than glossed: the reading event
-   AND its ``about*`` edge DO replay (``EventRecorded`` + ``about*`` are in
-   ``RECORD_CARRIED_STRUCTURAL_RELS``), and the provenance survives in a durable
-   form regardless — ``decisionId`` is a property on the reading, so after a
-   rebuild "which decision produced this number" is still answerable from the
-   record even though the ``:Source`` node link is gone.
+   ``drops_record=True``), so ``rebuild_all`` will not re-mint it (#9834 owns
+   the fold change). The reading event AND its ``about*`` edge DO replay
+   (``EventRecorded`` + ``about*`` are in ``RECORD_CARRIED_STRUCTURAL_RELS``),
+   and the provenance survives in a durable form regardless — ``decisionId`` is a
+   property on the reading, so after a rebuild "which decision produced this
+   number" is still answerable from the record even though the ``:Source`` node
+   link is gone.
    The source URL is ``decision:<id>``, the same synthetic-scheme convention
    ``_materialize_session_source`` uses for a session-named source
    (``session:<id>``). ``source_kind`` is the door's registered default
@@ -104,16 +133,14 @@ THE TWO MEASUREMENT-SHAPE GAPS THIS INHERITS, AND WHAT IS DONE ABOUT EACH
 
 2. **Nothing retires a superseded reading.** (row 2, ⛔.) A superseded reading
    has no retirement mechanism at this head — an :Event cannot be superseded and
-   its status is not writable — so a correction can only APPEND. This writer is
-   therefore idempotent per decision by an EXISTENCE test, not by retirement: the
-   automatic close hook passes ``if_absent=True`` and a decision that already
-   carries close readings is left alone (a re-issued selection must not append a
-   second close record for the same close). A deliberate re-rank correction is a
-   NEW call with ``if_absent=False``, which appends — and the two are ordered by
-   the as-of instant (``startedAt``), which is the only ordering a reader has.
-   ⛔ Do not read "newest wins" into this beyond ordering: nothing marks the older
-   reading as superseded, and that gap is the design's, not something this module
-   papers over with a marker of its own.
+   its status is not writable — so a correction can only APPEND. Nothing here
+   invents the missing mechanism: the older reading is **not** marked, and the
+   only ordering a reader has is the as-of instant.
+   What this DOES mean for the automatic close is that presence is tested **per
+   option**, not per decision: a close write that failed halfway (or a decision
+   whose menu grew) leaves the written options in place and the retry COMPLETES
+   the record, where a per-decision test would either append duplicates or
+   declare a partial record complete.
 
 ═══════════════════════════════════════════════════════════════════════════
 WHERE IT IS CALLED FROM, AND WHICH EXISTING DOOR READS IT BACK
@@ -126,22 +153,25 @@ self-healed). ⛔ **No MCP tool and no public SDK method was added** (#4282's
 surface rule): the writer is a module function, and the readings are read back
 through doors that already exist:
 
-* ``tortoise_get_events(eventKind="measurement")`` — the readings' own event kind;
+* ``tortoise_get_events(eventKind="decisionReading")`` — the readings' own kind;
   each row carries ``value`` / ``unit`` / ``startedAt`` / ``decisionId`` /
-  ``optionId`` / ``readingKind`` and the ``readingBasis*`` fields.
+  ``optionId`` and the ``readingBasis*`` fields.
 * ``tortoise_get_entity(<reading id>)`` — one reading, exactly.
-* ``goal_judgement.latest_readings(sdk, <option id>)`` — the goal-measurement
-  reader, UNCHANGED, for an option that is an ``:Object`` (the normal case: a
-  minted option is a ``WorkItem``). It is the reader a judgement already uses, and
-  a close reading is deliberately the same shape so that it can be.
+* ``goal_judgement.latest_readings(sdk, <option id>,
+  event_kind=READING_EVENT_KIND)`` — the goal-measurement reader, UNCHANGED: its
+  ``event_kind`` parameter is the seam the design already left open for a
+  machine-reading vocabulary.
+* :func:`stored_close_readings` — the internal reader for the audit question
+  "what did THIS decision write", which the ``about*`` edge cannot answer (that
+  edge points at the option).
 
-⛔ ``latest_readings`` only knows ``aboutObject``. An option may be a ``:Point``
+⛔ ``aboutObject`` only addresses an ``:Object``. An option may be a ``:Point``
 or ``:Subject`` (design §2: any epistemic endpoint is a valid option), and
 ``aboutObject`` on a non-Object id resolves to NOTHING at the write door
-(``create_entity``'s #3586 handle arm), so the edge would be silently absent.
-This module therefore picks the ``about*`` predicate from the OPTION'S OWN LABEL,
-and a label outside the four epistemic ones is reported in the reply as
-``unlinked`` rather than being written as an edge that lands nowhere.
+(``create_entity``'s #3586 handle arm — no edge, no error), so the link would be
+silently absent. This module therefore picks the ``about*`` predicate from the
+OPTION'S OWN LABEL, and a label outside the four epistemic ones is reported in
+the reply as ``unlinked`` rather than being written as an edge that lands nowhere.
 """
 from __future__ import annotations
 
@@ -151,26 +181,24 @@ from typing import Any
 from .lifecycle_vocabulary import is_decision_finished, names_a_decision
 
 __all__ = [
-    "CLOSE_READING_KIND",
     "CONFIDENCE_UNIT",
     "READING_EVENT_KIND",
+    "SOURCE_URL_PREFIX",
     "close_readings",
     "stored_close_readings",
 ]
 
 _logger = logging.getLogger(__name__)
 
-#: The reading's ``eventKind``. ⛔ It is ``measurement`` ON PURPOSE — that is the
-#: default :func:`tortoise.goal_judgement.latest_readings` filters on, so a close
-#: reading is readable by the reader that already exists instead of needing a
-#: second one. ``readingKind`` below is what tells a close reading apart from a
-#: period measurement; the kind stays shared.
-READING_EVENT_KIND = "measurement"
-
-#: The discriminator on the reading: this is a decision's close record, not a
-#: period measurement of an indicator. It is a PROPERTY, not a second event kind,
-#: because the kind is what makes the reading readable by the existing reader.
-CLOSE_READING_KIND = "decision-close"
+#: The reading's ``eventKind``.
+#:
+#: ⛔ NOT ``measurement``, and the module docstring's first section is the reason:
+#: ``goal_judgement`` selects readings by kind and never compares units, so a
+#: close reading filed as a period measurement is a candidate input to an
+#: unrelated goal's judgement. The existing reader takes the kind as a PARAMETER
+#: (documented for exactly this), so the shape is shared and the populations are
+#: not.
+READING_EVENT_KIND = "decisionReading"
 
 #: The unit of an EP posterior mean — dimensionless, ``0..1``, the same number
 #: ``_rank_options`` serves as ``confidence``. Not ``"%"``: the stored value is
@@ -197,6 +225,10 @@ _ABOUT_REL_BY_LABEL: tuple[tuple[str, str], ...] = (
     ("Event", "aboutEvent"),
 )
 
+#: The labels :func:`_option_labels` probes — the same four, and the same list
+#: ``sdk._file_decision`` uses for its own existence probe.
+_EPISTEMIC_LABELS: tuple[str, ...] = ("Point", "Subject", "Object", "Event")
+
 #: ``scenario basis key -> the reading property it is recorded as``.
 #:
 #: ⛔ DERIVED FROM THE SCENARIO'S OWN DICT, never re-typed: a field the arm adds
@@ -219,23 +251,33 @@ _BASIS_FIELDS: tuple[tuple[str, str], ...] = (
 
 
 def _option_labels(sdk, option_ids: list[str]) -> dict[str, list[str]]:
-    """Each option's node labels, keyed by the id the menu named.
+    """Each option's epistemic labels, keyed by the id the menu named.
 
-    ONE read for the whole menu: the label decides the ``about*`` predicate, and
-    four rel-probes per option would be four round trips for one answer.
+    ONE round trip for the whole menu, in the shape the repo measures as bounded:
+    a **label-anchored** UNION of index-keyed lookups (the ``_resolve_entity``
+    spelling). ⛔ NOT ``MATCH (n) WHERE coalesce(n.id, n.eventId) IN $ids`` —
+    that anchors on no label and no index and scans EVERY node in the graph, the
+    cost ``goal_judgement.latest_readings``' docstring records for this shape.
     """
     if not option_ids:
         return {}
-    rows = sdk._get_proj().g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId) IN $ids "
-        "RETURN coalesce(n.id, n.eventId), labels(n)",
-        params={"ids": list(option_ids)},
-    ).result_set
-    return {
-        row[0]: [str(lbl) for lbl in (row[1] or []) if lbl]
-        for row in rows
-        if isinstance(row[0], str)
-    }
+    ids = list(option_ids)
+    # ⛔ BOTH columns are ALIASED: FalkorDB refuses a UNION whose branches do not
+    # agree on the column NAMES ("All sub queries in a UNION must have the same
+    # column names") — measured on the unaliased spelling, where the coalesce
+    # expression's auto-generated name differed per branch.
+    union = " UNION ".join(
+        f"MATCH (n:{label}) WHERE n.id IN $ids OR n.eventId IN $ids "
+        f"RETURN coalesce(n.id, n.eventId) AS node_id, '{label}' AS label"
+        for label in _EPISTEMIC_LABELS
+    )
+    rows = sdk._get_proj().g.ro_query(union, params={"ids": ids}).result_set
+    found: dict[str, list[str]] = {}
+    for row in rows:
+        node_id, label = row[0], row[1]
+        if isinstance(node_id, str) and node_id:
+            found.setdefault(node_id, []).append(str(label))
+    return found
 
 
 def _about_rel(labels: list[str]) -> str | None:
@@ -251,17 +293,53 @@ def _reading_name(decision_id: str, option_id: str) -> str:
     return f"Close reading: {option_id} (decision {decision_id})"
 
 
-def _already_recorded(sdk, decision_id: str) -> bool:
-    """Does this decision already carry close readings?
+def _recorded_option_ids(sdk, decision_id: str) -> set[str]:
+    """The options this decision ALREADY has a close reading for.
 
-    ⛔ An EXISTENCE test, not a retirement test — see the module docstring's gap 2.
-    Scoped by ``decisionId`` so it answers for the decision's own records and not
-    for another decision's readings about the same options.
+    ⛔ PER OPTION, not per decision. A close write that failed halfway leaves the
+    options before the failure recorded; a per-decision yes/no would then either
+    declare the partial record complete (silently losing the rest) or append
+    duplicates of the ones already there. With a set, the retry writes exactly
+    the missing rows and a re-issued selection writes none.
     """
     rows = sdk._get_proj().g.ro_query(
-        "MATCH (e:Event) WHERE e.decisionId = $d AND e.readingKind = $k "
-        "RETURN count(e)",
-        params={"d": decision_id, "k": CLOSE_READING_KIND},
+        "MATCH (e:Event) WHERE e.decisionId = $d AND e.eventKind = $k "
+        "RETURN e.optionId",
+        params={"d": decision_id, "k": READING_EVENT_KIND},
+    ).result_set
+    return {row[0] for row in rows if isinstance(row[0], str) and row[0]}
+
+
+def _menu_size(sdk, decision_id: str) -> int:
+    """How many options the decision weighed — the ``consideredIn`` menu.
+
+    One aggregate, asked only on the ``if_absent`` path, so a re-issued selection
+    that has nothing left to write does not pay for a scenario run.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (o)-[:consideredIn]->(d:Event) WHERE d.id = $d OR d.eventId = $d "
+        "RETURN count(DISTINCT o)",
+        params={"d": decision_id},
+    ).result_set
+    try:
+        return int(rows[0][0] or 0) if rows else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _provenance_linked(sdk, reading_id: str, source_url: str) -> bool:
+    """Does the reading actually carry its ``:Source``?
+
+    ⛔ ASKED, NOT ASSUMED. ``link_source_to_entity`` is a ``MATCH … MERGE`` that
+    answers ``None`` and creates nothing when an endpoint does not resolve, so
+    its return value cannot report a miss and D10's mandatory source would
+    otherwise be indistinguishable from an absent one. ``:Source {url}`` is
+    index-keyed, so this is one lookup per reading.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source {url: $u})-[:references]->(e:Event) "
+        "WHERE e.id = $r OR e.eventId = $r RETURN count(s)",
+        params={"u": source_url, "r": reading_id},
     ).result_set
     try:
         return bool(rows and int(rows[0][0] or 0))
@@ -272,16 +350,16 @@ def _already_recorded(sdk, decision_id: str) -> bool:
 def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
     """Write ONE reading per option of a CONCLUDED decision.
 
-    Returns ``{decision_id, as_of, written, unlinked, source_url, reason}``.
+    Returns ``{decision_id, as_of, written, skipped, unlinked,
+    provenance_unlinked, source_url, reason}``.
 
-    ``reason`` is ``None`` when readings were written, and otherwise names why
-    nothing was: ``"already recorded"`` (``if_absent=True`` and the decision
-    carries close readings), ``"ended without a selection"`` (called off or
-    replaced before concluding — design §6: *no winner, and no required close
-    reading*), or ``"not a decision"`` / ``"not concluded"`` refusals never
-    return — they RAISE, because a caller asking for a non-decision's close
-    record has asked a question with no answer, and an empty list would read as
-    "it has none".
+    ``reason`` is ``None`` when readings were written (or completed), and
+    otherwise names why nothing was: ``"already recorded"`` (``if_absent=True``
+    and every option already has a reading), or ``"ended without a selection"``
+    (called off or replaced before concluding — design §6: *no winner, and no
+    required close reading*). ``skipped`` names the options that already had one;
+    ``provenance_unlinked`` names readings whose mandatory ``:Source`` link did
+    not land.
 
     ⛔ **No winner, no close record.** A decision that ended without a selection
     (`deprecated`, or `superseded` before concluding) writes nothing here. The
@@ -294,7 +372,9 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
 
     Errors PROPAGATE. The caller (the selection door) decides its own posture;
     this function does not swallow a failure into an empty result, because "no
-    readings" and "the readings failed" must not look alike.
+    readings" and "the readings failed" must not look alike — and because the
+    per-option presence test makes the retry a COMPLETION rather than a
+    duplicate.
     """
     proj = sdk._get_proj()
     found = proj.g.ro_query(
@@ -320,9 +400,14 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
             "weighed so far are a READ (`tortoise_rank_options`), not a record; "
             "concluding it (a `selectedIn` edge) writes them")
 
-    if if_absent and _already_recorded(sdk, resolved):
+    already: set[str] = _recorded_option_ids(sdk, resolved) if if_absent else set()
+    menu_size = _menu_size(sdk, resolved) if if_absent else 0
+    if if_absent and already and menu_size and len(already) >= menu_size:
+        # Nothing left to write — the common re-issued-selection case, answered
+        # without paying for a scenario run.
         return {"decision_id": resolved, "as_of": ended_at, "written": [],
-                "unlinked": [], "source_url": None,
+                "skipped": sorted(already), "unlinked": [],
+                "provenance_unlinked": [], "source_url": None,
                 "reason": "already recorded"}
 
     # The ranking — the SAME call the served read answers with, so the stored
@@ -333,23 +418,24 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
     if not ranking.get("selected"):
         # Ended without choosing (called off / replaced before concluding).
         return {"decision_id": resolved, "as_of": ended_at, "written": [],
-                "unlinked": [], "source_url": None,
-                "reason": "ended without a selection"}
+                "skipped": [], "unlinked": [], "provenance_unlinked": [],
+                "source_url": None, "reason": "ended without a selection"}
 
-    labels_by_id = _option_labels(
-        sdk, [row["option_id"] for row in ranking.get("options") or []])
+    rows = ranking.get("options") or []
+    pending = [row for row in rows if row["option_id"] not in already]
+    labels_by_id = _option_labels(sdk, [row["option_id"] for row in pending])
     source_url = f"{SOURCE_URL_PREFIX}{resolved}"
     written: list[dict] = []
     unlinked: list[str] = []
+    provenance_unlinked: list[str] = []
 
-    for row in ranking.get("options") or []:
+    for row in pending:
         option_id = row["option_id"]
         value = row.get("confidence")
         node_basis = (row.get("basis") or {}).get("node")
         props: dict[str, Any] = {
             "decisionId": resolved,
             "optionId": option_id,
-            "readingKind": CLOSE_READING_KIND,
             "readingBasisNode": node_basis,
         }
         # ⛔ The basis, one property per field, from the scenario's own dict.
@@ -383,13 +469,16 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
             **props,
         )
         reading_id = event.get("eventId") or event.get("id")
-        # GAP 1 (see the module docstring): `:Source` needs this second write.
-        # It is best-effort in the sense of never losing the READING — the number
-        # is the record — but it is REPORTED, never swallowed: a reading whose
-        # provenance link failed is in `provenance_unlinked` on the reply.
+        # GAP 1 (see the module docstring): `:Source` needs this second write,
+        # and the write cannot report its own miss — so it is VERIFIED.
         if reading_id:
             sdk.link_entities("references", source_url, reading_id,
                               entity_label="Event")
+            if not _provenance_linked(sdk, reading_id, source_url):
+                _logger.warning(
+                    "close reading %s for decision %s has NO :Source link",
+                    reading_id, resolved)
+                provenance_unlinked.append(reading_id)
         written.append({
             "reading_id": reading_id,
             "option_id": option_id,
@@ -402,7 +491,10 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
         })
 
     return {"decision_id": resolved, "as_of": ended_at, "written": written,
-            "unlinked": unlinked, "source_url": source_url, "reason": None}
+            "skipped": sorted(already), "unlinked": unlinked,
+            "provenance_unlinked": provenance_unlinked,
+            "source_url": source_url,
+            "reason": None if written else "already recorded"}
 
 
 def stored_close_readings(sdk, decision_id: str) -> list[dict]:
@@ -419,8 +511,8 @@ def stored_close_readings(sdk, decision_id: str) -> list[dict]:
     not a traversal from the decision — it is this property.
     """
     rows = sdk._get_proj().g.ro_query(
-        "MATCH (e:Event) WHERE e.decisionId = $d AND e.readingKind = $k "
+        "MATCH (e:Event) WHERE e.decisionId = $d AND e.eventKind = $k "
         "RETURN properties(e) ORDER BY e.startedAt DESC, e.eventId DESC",
-        params={"d": decision_id, "k": CLOSE_READING_KIND},
+        params={"d": decision_id, "k": READING_EVENT_KIND},
     ).result_set
     return [row[0] for row in rows if row and isinstance(row[0], dict)]

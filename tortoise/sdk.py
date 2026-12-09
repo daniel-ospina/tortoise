@@ -24745,20 +24745,31 @@ class TortoiseSDK:
                 _close = _close_readings(self, to_id, if_absent=True)
                 _selection_echo["close_readings"] = {
                     "written": len(_close.get("written") or []),
+                    "skipped": _close.get("skipped") or [],
                     "as_of": _close.get("as_of"),
                     "reason": _close.get("reason"),
                     "unlinked": _close.get("unlinked") or [],
+                    "provenance_unlinked":
+                        _close.get("provenance_unlinked") or [],
                 }
             except Exception as _close_exc:  # the decision stands regardless
                 _logger.warning(
                     "close readings NOT written for decision %s: %s", to_id,
                     _close_exc)
+                # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
+                # and reporting zero beside a stored reading is the false
+                # negative this echo exists to avoid. The retry COMPLETES the
+                # record (presence is tested per option), so the count is never
+                # the thing the caller has to reconstruct.
                 _selection_echo["close_readings"] = {
-                    "written": 0,
+                    "written": None,
                     "error": str(_close_exc),
                     "basis": ("the selection was recorded; the close reading "
-                              "is a separate write and failed — retry it with "
-                              "tortoise.decision_readings.close_readings"),
+                              "is a separate write and failed part-way — some "
+                              "readings may exist. Retry it with "
+                              "tortoise.decision_readings.close_readings(sdk, "
+                              "<decision id>, if_absent=True), which COMPLETES "
+                              "the record rather than duplicating it"),
                 }
         if _selection_echo and isinstance(_res, dict):
             _res = {**_res, **_selection_echo}
@@ -40417,22 +40428,23 @@ class TortoiseSDK:
         for oid in option_ids:
             self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
 
-        # 3b. The SELECTION — `(chosen)-[:selectedIn]->(decision)`, #15195's
-        #     predicate. ⛔ WRITTEN THROUGH THE DOOR (`link_entities`), not through
-        #     the private `_create_edge`: the `selectedIn` semantics — the concluded
-        #     stamp, the menu self-heal, and the refusal on a `deprecated` /
-        #     `superseded` decision — live in that door and nowhere else. On THIS
-        #     path all three are already satisfied (the record is fresh, `endedAt` is
-        #     set above, and the menu edges were written in step 3), so the door's
-        #     work is a no-op; routing through it keeps ONE owner so a later variant
-        #     that selects into an EXISTING decision cannot silently skip the refusal.
-        from .decide_wiring import SELECTION_PREDICATE
-        self.link_entities(SELECTION_PREDICATE, chosen_id, decision_id)
-
         # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): the chosen option becomes
         #    `live` if it was only a draft. Nothing else is touched — ⛔ never
         #    deprecate on loss, so the options this decision passed over keep their
         #    own word.
+        #
+        # ⛔ #15147 S10 — STEP 4 AND STEP 5 RUN BEFORE THE SELECTION, and that order
+        # is load-bearing. The selection is the act that CONCLUDES the decision, and
+        # concluding it writes the close readings (`decision_readings`): the numbers
+        # the ranking saw. Running the selection first froze the record at a
+        # half-built decision — the readings were taken over a menu whose evidence
+        # statements did not exist yet (every option still had no factor, so every
+        # number was the committed 0.5 fallback, marked `scenario-committed`), and
+        # over an `ep_version` captured before `_create_point` advanced it. That is
+        # a stale basis in the one direction the basis exists to prevent: the
+        # discount (design §6 / §10.1) is for a graph that moved AFTER the close, not
+        # before it. Reordering costs nothing — neither step reads the selection —
+        # and it makes "the number on screen" the number for the record as filed.
         stored = proj.g.ro_query(
             "MATCH (n) WHERE coalesce(n.id, n.eventId) = $i "
             "RETURN n.status LIMIT 1",
@@ -40450,6 +40462,19 @@ class TortoiseSDK:
             ev_point = self._create_point("statement", ev)
             evidence_ids.append(ev_point["id"])
             self._create_operator("IMPL", ev_point["id"], [chosen_id])
+
+        # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`, #15195's
+        #    predicate. ⛔ WRITTEN THROUGH THE DOOR (`link_entities`), not through
+        #    the private `_create_edge`: the `selectedIn` semantics — the concluded
+        #    stamp, the menu self-heal, the refusal on a `deprecated` /
+        #    `superseded` decision, and the CLOSE READING (#15147 S10) — live in
+        #    that door and nowhere else. On THIS path the first three are already
+        #    satisfied (the record is fresh, `endedAt` is set above, and the menu
+        #    edges were written in step 3), so the door's work is the close reading
+        #    alone; routing through it keeps ONE owner so a later variant that
+        #    selects into an EXISTING decision cannot silently skip the refusal.
+        from .decide_wiring import SELECTION_PREDICATE
+        self.link_entities(SELECTION_PREDICATE, chosen_id, decision_id)
 
         return {
             "decision_id": decision_id,

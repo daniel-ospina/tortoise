@@ -8,6 +8,8 @@ rather than a reply field:
   * **one reading per option, in the goal-measurement shape** — value + unit +
     as-of + ``:Source`` + basis, appended (never edited), readable through the
     doors that already exist;
+  * **the basis distinguishes a DERIVED number from a committed echo** — the one
+    thing a stored number cannot say by itself, and the reason the basis exists;
   * **no close record for a decision that ended without a selection** — there is
     no winner, so there is nothing to name one with;
   * **nothing stored as ``n.confidence``** and **nothing aggregated** — the
@@ -26,12 +28,6 @@ import pytest
 from tortoise import decision_readings
 from tortoise.goal_judgement import latest_readings
 from tortoise.sdk import TortoiseSDK
-
-#: The per-node markers the scenario arm can report. The middle one is the
-#: load-bearing one: ``scenario-committed`` means the number reported is the
-#: graph's COMMITTED belief (nothing in the calculation reached the node), which
-#: is exactly the fact a reader cannot recover from the value alone.
-BASIS_NODE_MARKERS = ("scenario", "scenario-committed", "not-computed")
 
 
 @pytest.fixture
@@ -56,6 +52,11 @@ def _event(sdk, event_id):
     return rows[0][0] if rows else {}
 
 
+def _close(sdk, decision_id):
+    return {row["optionId"]: row
+            for row in decision_readings.stored_close_readings(sdk, decision_id)}
+
+
 def test_a_concluded_decision_records_one_reading_per_option(sdk):
     """The close record IS the ranking: value, unit, as-of, source, basis.
 
@@ -73,11 +74,11 @@ def test_a_concluded_decision_records_one_reading_per_option(sdk):
     assert len(rows) == 3, "one reading per option, and no aggregate row"
     assert {row["optionId"] for row in rows} == set(filed["option_ids"])
 
-    ranking = {row["option_id"]: row for row in sdk._rank_options(decision_id)["options"]}
+    ranking = {row["option_id"]: row
+               for row in sdk._rank_options(decision_id)["options"]}
     for row in rows:
         option_id = row["optionId"]
         assert row["eventKind"] == decision_readings.READING_EVENT_KIND
-        assert row["readingKind"] == decision_readings.CLOSE_READING_KIND
         assert row["decisionId"] == decision_id
         # The number is the ranking's number, not a second calculation — to
         # within float noise: a LATER `_rank_options` over the graph this close
@@ -85,13 +86,13 @@ def test_a_concluded_decision_records_one_reading_per_option(sdk):
         # is precisely why the reading is pinned instead of re-derived: the close
         # record is the number AS OF the close, and a fresh one is a different
         # calculation (design §6's staleness argument, one direction over).
-        assert row["value"] == pytest.approx(
-            ranking[option_id]["confidence"], abs=1e-9)
+        assert row["value"] == pytest.approx(ranking[option_id]["confidence"],
+                                             abs=1e-9)
         assert row["unit"] == decision_readings.CONFIDENCE_UNIT
         assert row["startedAt"] == ended_at
         # ⛔ THE BASIS, per reading: which state the calculation stood on.
         assert row["readingBasis"] == "scenario"
-        assert row["readingBasisNode"] in BASIS_NODE_MARKERS
+        assert row["readingBasisNode"] in ("scenario", "scenario-committed")
         assert "readingBasisEpVersion" in row
         assert row["readingBasisScopeKey"]
         # ⛔ No rank and no role are stored — both are DERIVED (`_rank_options`
@@ -106,14 +107,110 @@ def test_a_concluded_decision_records_one_reading_per_option(sdk):
         assert absent not in decision_props
 
 
+def test_the_basis_tells_a_derived_number_from_a_committed_echo(sdk):
+    """Two options, two DIFFERENT answers, and the marker says which is which.
+
+    The chosen option carries an ``IMPL`` factor (from the decision's own
+    evidence), so the scenario DERIVES its number and reports ``scenario``; the
+    option nothing reaches keeps the graph's committed belief and reports
+    ``scenario-committed``. ⛔ That second number is a real answer, but it is not
+    a computed one — and a reader who cannot tell them apart has an audit trail
+    of numbers with no idea which of them the calculation actually produced.
+    """
+    filed = sdk.write_question(["supported", "untouched"],
+                               ["the supported one has a reason"], 0)
+    decision_id = filed["decision_id"]
+    rows = _close(sdk, decision_id)
+    chosen = rows[filed["outcome"]]
+    other_id = next(oid for oid in filed["option_ids"] if oid != filed["outcome"])
+
+    assert chosen["readingBasisNode"] == "scenario", (
+        "the option the evidence IMPL reaches must be DERIVED, not echoed — "
+        "which is only true because the evidence is written BEFORE the close")
+    assert rows[other_id]["readingBasisNode"] == "scenario-committed"
+    # ⚠️ Their VALUES may legitimately coincide, and this fixture's do: an
+    # evidence statement with no baseline of its own carries the 0.5 prior, and a
+    # factor from a 50/50 source moves nothing. The marker is the distinction that
+    # matters here; two genuinely different numbers are
+    # `test_two_options_record_two_different_numbers`.
+
+
+def test_two_options_record_two_different_numbers(sdk):
+    """The readings carry the ranking's per-option numbers, not one value N times.
+
+    A Point option carries a stored prior of its own (`set_point_baseline` is
+    Point-only, #9063), so the two options stand at different beliefs and the
+    close records two different numbers. ⛔ Per-option numbers with NO aggregate
+    row: the decision itself carries nothing to sum (#11934).
+    """
+    confident = sdk._create_point("statement", "the well-supported candidate")
+    sdk._set_point_baseline(confident["id"], 9, 1, source="set-by-author")
+    unbacked = sdk._create_point("statement", "the unresearched candidate")
+    filed = sdk.write_question(["confident", "unbacked"], [], 0,
+                               option_entities=[confident["id"], unbacked["id"]])
+
+    rows = _close(sdk, filed["decision_id"])
+    assert len(rows) == 2
+    assert rows[confident["id"]]["value"] > rows[unbacked["id"]]["value"]
+
+
+def test_a_number_the_arm_could_not_compute_still_gets_a_reading(sdk):
+    """An ended claim is not computable — and the READING says so, not nothing.
+
+    Dropping the row would make "we weighed two and could number one"
+    indistinguishable from "we weighed one" (the silent-bound class), so the
+    reading is written with **no value** and ``not-computed``.
+    """
+    ended = sdk._create_point("statement", "candidate already retired")
+    # `retract_point`, not `status='superseded'`: a Point retired with no
+    # successor is 'retracted', and the state table refuses the other spelling
+    # (a supersession must name what replaced it). Either way the claim is ENDED,
+    # and an ended claim is what the scenario arm may not compute (#2422).
+    sdk._retract_point(ended["id"])
+    live = sdk._create_object("candidate still standing", objectKind="WorkItem",
+                              status="draft")
+    filed = sdk.write_question(["retired", "standing"], [], 0,
+                               option_entities=[ended["id"], live["id"]])
+    decision_id = filed["decision_id"]
+
+    rows = _close(sdk, decision_id)
+    assert len(rows) == 2, "the uncomputable option is recorded, not dropped"
+    assert rows[ended["id"]]["readingBasisNode"] == "not-computed"
+    assert "value" not in rows[ended["id"]]
+    assert "unit" not in rows[ended["id"]]
+    assert rows[live["id"]].get("value") is not None
+
+
+def test_the_reading_is_dated_by_the_epoch_it_stood_on_and_that_goes_stale(sdk):
+    """The recorded ``ep_version`` is the discount for staleness — so it must move.
+
+    Design §10.1: confidence is overwritten, never versioned, so a stored number
+    is only as current as the epoch it stood on. A basis that never diverges from
+    the current epoch would be a label, not a discount.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    recorded = {row["readingBasisEpVersion"]
+                for row in decision_readings.stored_close_readings(
+                    sdk, decision_id)}
+    assert len(recorded) == 1, "one close, one epoch"
+
+    # A write after the close moves the graph on; the readings do NOT follow it.
+    sdk._create_point("statement", "something learned after the decision")
+
+    fresh = sdk._rank_options(decision_id)["basis"]["ep_version"]
+    assert fresh > max(recorded), (
+        "the graph's epoch moved, so the recorded one is now distinguishable "
+        "as stale — which is the whole point of recording it")
+
+
 def test_the_reading_carries_its_source_and_is_readable_from_the_option(sdk):
     """``:Source`` + the goal-measurement reader, both through existing doors.
 
     The reading is deliberately the SAME shape ``goal_judgement.latest_readings``
-    already reads (``(e:Event)-[:aboutObject]->(o)`` with value/unit/startedAt),
-    so an option that is an Object is readable by that reader with no change to
-    it — and the ``:Source`` the machine-reading rule (D10) requires is attached
-    by the second write the shape needs.
+    already reads, so the reader serves it through its ``event_kind`` parameter —
+    and the ``:Source`` the machine-reading rule (D10) requires is attached by the
+    second write the shape needs, then VERIFIED against the graph.
     """
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
@@ -125,11 +222,17 @@ def test_the_reading_carries_its_source_and_is_readable_from_the_option(sdk):
     assert {url for (url,) in sources} == {f"decision:{decision_id}"}
     assert len(sources) == 2, "one source link per reading"
 
-    shown = latest_readings(sdk, filed["outcome"])
+    shown = latest_readings(sdk, filed["outcome"],
+                            event_kind=decision_readings.READING_EVENT_KIND)
     assert len(shown) == 1
     assert shown[0].available
     assert shown[0].unit == decision_readings.CONFIDENCE_UNIT
     assert shown[0].started_at == _event(sdk, decision_id)["endedAt"]
+
+    # ⛔ …and a goal judgement cannot pick it up by accident: the default kind is
+    # the period measurement, so an option that is also an indicator does not get
+    # a `confidence` reading judged against a target in minutes.
+    assert latest_readings(sdk, filed["outcome"]) == []
 
 
 def test_an_ended_decision_with_no_selection_writes_no_close_record(sdk):
@@ -153,27 +256,41 @@ def test_an_ended_decision_with_no_selection_writes_no_close_record(sdk):
     assert result["reason"] == "ended without a selection"
     assert decision_readings.stored_close_readings(sdk, decision_id) == []
     # …and the option tells no story either: no reading, no winner.
-    assert latest_readings(sdk, option["id"]) == []
+    assert latest_readings(sdk, option["id"],
+                           event_kind=decision_readings.READING_EVENT_KIND) == []
 
 
-def test_the_close_record_is_written_once_per_decision(sdk):
-    """A re-issued selection must not append a second close record.
+def test_a_reissued_selection_writes_nothing_and_a_partial_one_completes(sdk):
+    """Presence is tested PER OPTION, so neither duplicate nor half-record stands.
 
-    ⛔ Idempotence here is an EXISTENCE test, not a retirement one: nothing at
-    this head retires a superseded reading (measurement plan §3 row 2 is ⛔), so
-    the automatic hook guards instead of appending twice.
+    ⛔ This is the property that makes the close write safe to retry: nothing at
+    this head retires a superseded reading (measurement plan §3 row 2 is ⛔), so a
+    per-decision yes/no test would either append a second full copy (the repair
+    path doubling the record) or declare a half-written record complete (the rest
+    silently lost).
     """
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     before = decision_readings.stored_close_readings(sdk, decision_id)
     assert len(before) == 2
 
-    # Re-assert the very same selection — the door's repair path for a failed
-    # close write, and an ordinary idempotent link.
+    # (a) Re-assert the very same selection — the door's repair path.
     sdk.link_entities("selectedIn", filed["outcome"], decision_id)
     after = decision_readings.stored_close_readings(sdk, decision_id)
-    assert len(after) == len(before), "the close record is not appended twice"
     assert {row["eventId"] for row in after} == {row["eventId"] for row in before}
+
+    # (b) A HALF-written record (the shape a mid-loop failure leaves): the retry
+    # completes it, writing exactly the missing option and nothing else.
+    lost = after[0]["optionId"]
+    _graph(sdk).query(
+        "MATCH (e:Event {eventId: $i}) DETACH DELETE e",
+        params={"i": after[0]["eventId"]})
+    completed = decision_readings.close_readings(sdk, decision_id,
+                                                 if_absent=True)
+    assert [row["option_id"] for row in completed["written"]] == [lost]
+    assert lost in completed["skipped"] or len(completed["skipped"]) == 1
+    finished = decision_readings.stored_close_readings(sdk, decision_id)
+    assert len(finished) == 2, "the retry completed the record, it did not gap it"
 
 
 def test_an_option_that_is_not_an_object_is_still_linked(sdk):
@@ -202,15 +319,15 @@ def test_an_option_that_is_not_an_object_is_still_linked(sdk):
     assert len(rows) == 2, "both options are recorded, not just the addressable one"
 
 
-def test_the_reading_shape_survives_a_rebuild(sdk, tmp_path):
-    """The readings and their ``about*`` edges REPLAY; the ``:Source`` link does not.
+def test_the_reading_and_its_link_survive_a_rebuild(sdk, tmp_path):
+    """The readings REPLAY with their numbers, their basis and their ``about*`` edges.
 
-    ⛔ Both halves are asserted, because only one of them is good news. A
-    ``references`` whose source endpoint is a ``:Source`` is the shape the record
-    carrier DECLINES (``SOURCE_ENDPOINT_CANONICAL_RELS``), so a rebuild keeps the
-    number, its basis and its link to the option, and loses the ``:Source``
-    EDGE — which is why ``decisionId`` is a durable PROPERTY on the reading: the
+    ⚠️ The ``:Source`` link does NOT (a ``references`` whose source endpoint is a
+    ``:Source`` is the shape the record carrier declines — ``#9834`` owns the fold
+    change), which is why ``decisionId`` is a durable PROPERTY on the reading: the
     provenance stays answerable from the record after the edge is gone.
+    ⛔ The absence is NOT asserted — pinning a known gap's output is how a
+    legitimate fix to it becomes a red test.
     """
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
@@ -222,17 +339,13 @@ def test_the_reading_shape_survives_a_rebuild(sdk, tmp_path):
     after = decision_readings.stored_close_readings(sdk, decision_id)
     assert len(after) == 2
     assert [row["value"] for row in after] == [row["value"] for row in before]
-    assert all(row["readingBasisNode"] in BASIS_NODE_MARKERS for row in after)
+    assert ({row["readingBasisNode"] for row in after}
+            == {row["readingBasisNode"] for row in before})
     about = _graph(sdk).ro_query(
         "MATCH (e:Event)-[r]->(o) WHERE e.decisionId = $d "
         "AND type(r) STARTS WITH 'about' RETURN count(r)",
         params={"d": decision_id}).result_set
     assert about[0][0] == 2, "the link to the measured option replays"
-    assert _graph(sdk).ro_query(
-        "MATCH (s:Source)-[:references]->(e:Event) WHERE e.decisionId = $d "
-        "RETURN count(s)", params={"d": decision_id}).result_set[0][0] == 0, (
-            "the :Source link is live-only — stated in the module docstring, "
-            "pinned here so the residual cannot quietly become a claim")
 
 
 def test_close_refuses_a_decision_that_has_not_ended(sdk):
