@@ -176,6 +176,18 @@ MIGRATIONS = [
     # #15597 this index IS the primary lexical surface — the graph answers only
     # when the record could not.
     "20261209000001_record_text_search_all_labels.sql",
+    # #15597 review P1's follow-up — `:Point`'s GIN expression RE-DECLARED to carry
+    # `quote`. Same reason as the entry above, and the same failure shape: this list
+    # is `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550), so leaving it off
+    # stands up a Postgres whose `:Point` index is the PRE-#15597 expression — written
+    # against a graph index that still carried `quote`, and therefore silently unable
+    # to answer a point findable only by its own source text. The probe drives the
+    # SHIPPED read, so that is a real capability loss here, not a schema diff.
+    #
+    # ⛔ This entry was missing when #15597 merged, which reddened
+    # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses` on
+    # `main` (#15644) — the list stood one migration short of the registry.
+    "20261209000002_record_point_text_includes_quote.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

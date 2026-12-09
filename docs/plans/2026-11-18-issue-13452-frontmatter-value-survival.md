@@ -57,9 +57,9 @@ the line: `missing = [key for key in REQUIRED_KEYS if key not in parsed]` asks w
 **present**, and `REQUIRED_KEYS` does not even contain the two fields that carry the affiliation
 to other entities. The number it used to carry was correct when written and rotted TWICE under it —
 `:643` where the comprehension sat at `34df19504d`, `659` at `10a3d694`, `666` from `fcf5d9cd72` on
-(measured per head). ⛔ No guard can catch that: `test_docs_citation_refs.py`'s `_PATH_REF` is
-`(docs/[A-Za-z0-9_./-]+\.md):(\d+)`, so a `tests/….py:NNN` pointer is never resolved and never
-reds (the widening is #11573, open). A name is therefore the one form that cannot go stale — the
+(measured per head). ⛔ No guard catches that today — nor did the deleted one: `test_docs_citation_refs.py`'s
+(DELETED in #15330) `_PATH_REF` was `(?<![\w/])(docs/[A-Za-z0-9_./-]+\.md):(\d+)(?:-(\d+))?`, so a `tests/….py:NNN`
+pointer was never resolved and never reddened (the widening is #11573, open). A name is therefore the one form that cannot go stale — the
 rule §9's discrimination paragraph already states for this test file, applied here as well.
 
 **Falsification check:** if a value-survival assertion does not redden when one `aboutObjects`
