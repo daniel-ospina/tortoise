@@ -47,6 +47,17 @@ Supported stores:
     transcript is SQLite under
     ``~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite``), so there is
     nothing for the codex/claude walkers to read (#2120).
+  - ``antigravity``: Google Antigravity's per-conversation transcript
+    (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
+    transcript.jsonl``, the path its hook payload hands us as
+    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
+    Antigravity's docs name the file and its location but not its schema, and
+    no live install exists on the machine this was written on. The reader is
+    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
+    two shapes every other harness in this family uses (a record-level
+    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
+    and skips anything else. A schema this cannot read yields 0 turns and a
+    recorded parse failure, never a wrong transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent
@@ -592,6 +603,77 @@ def parse_openclaw(path: str | Path) -> list[dict]:
     return turns
 
 
+def parse_antigravity(path: str | Path) -> list[dict]:
+    """Parse an Antigravity conversation transcript into turns.
+
+    ⛔ THE SHAPE IS UNVERIFIED (#15607 unknown 1) and this function says so
+    instead of pretending otherwise. Antigravity's hook reference documents the
+    transcript's LOCATION (``<app_data_dir>/brain/<conversationId>/
+    .system_generated/logs/transcript.jsonl``) and hands it to every hook as
+    ``transcriptPath``; it documents no record schema.
+
+    What it accepts, chosen because it is the union of the shapes the sibling
+    harnesses in this module already read — so a real Antigravity transcript is
+    likely to hit one of them:
+
+    * ``{"role": "user"|"assistant", "content": <str | parts>}``
+    * ``{"message": {"role": …, "content": <str | parts>}}``
+    * ``{"type": "message", "message": {"role": …, "content": …}}`` (the Pi
+      shape, which is the ``message`` form with a record type in front)
+
+    ``content`` may be a string or a list of parts; the shared
+    ``_text_from_parts`` handles both. Every other record (tool calls, system
+    notices, metadata headers) is skipped, and a malformed LINE is skipped
+    rather than failing the whole file — the same tolerance
+    ``_walk_codex_records`` documents.
+
+    A schema this cannot read produces ZERO turns, which the CLI reports as a
+    parse failure with the file named — never a silently empty session.
+    """
+    turns: list[dict] = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read session file {path}: {e}") from e
+    for lineno, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _logger.debug("skip unparsable line %d in %s", lineno, path)
+            continue
+        if not isinstance(rec, dict):
+            continue
+        role, content = _antigravity_role_content(rec)
+        if role not in _KEEP_ROLES:
+            continue
+        text = _text_from_parts(content)
+        if not text:
+            continue
+        turns.append({"role": role, "content": text})
+    return turns
+
+
+def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:
+    """``(role, content)`` from one Antigravity record, or ``(None, None)``.
+
+    Tolerant on purpose — see :func:`parse_antigravity`. A record that names a
+    role of its own and a record that nests one under ``message`` are both
+    accepted; anything else is noise.
+    """
+    role = rec.get("role")
+    if isinstance(role, str) and role in _KEEP_ROLES:
+        return role, rec.get("content")
+    msg = rec.get("message")
+    if isinstance(msg, dict):
+        inner = msg.get("role")
+        if isinstance(inner, str) and inner in _KEEP_ROLES:
+            return inner, msg.get("content")
+    return None, None
+
+
 PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "codex": parse_codex,
     "claude-desktop": parse_claude_desktop,
@@ -599,6 +681,7 @@ PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "hermes": parse_hermes,
     "pi": parse_pi,
     "openclaw": parse_openclaw,
+    "antigravity": parse_antigravity,
 }
 
 

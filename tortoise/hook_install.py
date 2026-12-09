@@ -603,6 +603,26 @@ class HarnessLayout:
     (``{"command": …, "timeout": …}``) and its own validator REJECTS a nested
     entry (``Hook script command must be a string``), which invalidates the
     WHOLE config so Cursor loads no hooks at all — a silent no-capture (#3819).
+
+    ``hook_container`` names the top-level key of the registration document
+    whose value maps EVENT → entry list.  Claude, Codex and Cursor all call it
+    ``hooks``; Antigravity's ``hooks.json`` is instead keyed by HOOK NAME, so
+    OUR registration is a named hook and the event map lives under that name
+    (``{"tortoise": {"Stop": [handler, …]}}``). Naming it here is what keeps
+    ONE reader (``_entry_command_dicts``/``registered_commands``) and ONE
+    writer for both shapes: the named shape differs ONLY in which key the event
+    map hangs from, and every consumer that hard-coded ``"hooks"`` would
+    silently read the Antigravity document as containing no registrations —
+    the "installed but reported absent" class this module exists to remove.
+
+    ``flat_entry_cursor_contract`` declares the two EXTRA requirements Cursor's
+    ``hooks.json`` carries ON TOP of the flat entry shape: a top-level
+    positive-integer ``version``, and a validator that rejects any entry it
+    cannot parse — thereby invalidating the whole file.  Both are Cursor's, not
+    the flat shape's: Antigravity is ALSO a flat-handler document and writing
+    Cursor's ``version`` key into it would add a top-level key Antigravity reads
+    as a hook definition.  Declared, never inferred from ``flat_entry``, so a
+    third flat harness cannot inherit Cursor's file format by accident.
     """
 
     harness: str
@@ -614,6 +634,16 @@ class HarnessLayout:
     root_env: str | None = None
     root_home_default: str | None = None
     flat_entry: bool = False
+    #: The top-level key of the registration document whose value is the
+    #: event → entry-list map. ``"hooks"`` for Claude/Codex/Cursor; Antigravity
+    #: keys its document by HOOK NAME, so ours lives under ``"tortoise"``.
+    hook_container: str = "hooks"
+    #: Cursor's TWO extra flat-document requirements (a positive-integer
+    #: ``version`` and a validator that invalidates the whole file on one bad
+    #: entry). Declared, never inferred from ``flat_entry`` — see the class
+    #: docstring: Antigravity is a flat-handler document WITHOUT them, and
+    #: writing ``version`` into it would add a key it reads as a hook.
+    flat_entry_cursor_contract: bool = False
     #: Whether this harness's SHIPPED hooks write a local ``hook-run``
     #: observation (``~/.tortoise/hook-runs/<harness>.json``) when they run.
     #: Only the Claude ``session-start.sh`` seam does (#3797): the reader
@@ -737,6 +767,11 @@ def _cursor_layout() -> HarnessLayout:
         root_env=None,
         root_home_default=".cursor",
         flat_entry=True,
+        # Cursor's two EXTRA file-format requirements (a positive-integer
+        # `version`, a validator that invalidates the WHOLE file on one entry it
+        # cannot parse). Declared explicitly so a flat-shaped harness that has
+        # neither — Antigravity — does not inherit them.
+        flat_entry_cursor_contract=True,
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "sessionEnd", None,
@@ -781,12 +816,86 @@ def _codex_layout() -> HarnessLayout:
     )
 
 
+def _antigravity_layout() -> HarnessLayout:
+    """The Google Antigravity capture seam as a layout (#15607 stage 2).
+
+    Antigravity reads lifecycle hooks from ``hooks.json`` — GLOBAL
+    ``~/.gemini/config/hooks.json`` or WORKSPACE ``<root>/.agents/hooks.json``
+    (docs ``antigravity.google/docs/hooks``, read 2026-12-08). The GLOBAL file
+    is the one this layout describes: ``root_home_default`` is
+    ``.gemini/config``, and there is NO config-dir env var (the docs name none,
+    unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``.
+
+    ⛔ THE DOCUMENT IS KEYED BY HOOK NAME, NOT BY EVENT — the one shape fact
+    that differs from every sibling seam. ``{"tortoise": {"Stop": [handler]}}``
+    is our registration; ``hook_container="tortoise"`` is what makes the ONE
+    reader/writer pair (``_entry_command_dicts`` / ``_merge_capture_hooks``)
+    find it, and it is also the name Antigravity's ``/hooks`` inspector shows.
+
+    The handlers themselves are FLAT (``{"type": "command", "command": …}``)
+    directly under the event key — no matcher group, because for
+    ``SessionStart``/``Stop`` the docs say the matcher is ignored and the
+    structure is "a list of handlers directly under the event key". The
+    command is registered by ABSOLUTE path (the handler runs from the agent's
+    ``cwd``, not from the install dir). ⛔ NO ``timeout`` IS DECLARED, for
+    Cursor's and Codex's reason: Antigravity's documented default is 30 s and
+    both handlers return in milliseconds (they read stdin, hand off to a
+    detached worker and exit), so a pinned budget would be a number this repo
+    must defend against a client it has never run. ``None`` means "an entry
+    WITHOUT a timeout is current, not drift"; the field stays available for the
+    day a real budget must be pinned.
+    ⛔ It is NOT Cursor's flat contract: Antigravity's document has no
+    ``version`` key and no whole-file validator, so
+    ``flat_entry_cursor_contract`` stays False. Writing ``version`` into this
+    file would define a hook named "version".
+
+    TWO scripts, because both documented events are useful and each carries a
+    different half (the same accounting rule as Cursor's #2122 pair):
+
+    * ``Stop`` — the capture half. Its stdout is parsed as JSON, which is why
+      the shipped script prints exactly one JSON object and nothing else.
+    * ``SessionStart`` — the install-probe half (harness + timestamp, zero
+      content): the only SERVER-VISIBLE signal that the seam is installed on
+      this machine, since the browser cannot stat the user's filesystem.
+
+    ⚠️ UNVERIFIED AGAINST A LIVE CLIENT (#15607): no Antigravity install exists
+    on the machine this was written on. The event names, the file locations and
+    the payload field names are read from the docs; the transcript SCHEMA is
+    undocumented, which is why the parser is tolerant rather than
+    shape-claiming.
+    """
+    return HarnessLayout(
+        harness="antigravity",
+        hooks_dir="hooks",
+        settings_file="hooks.json",
+        absolute_command=True,
+        matcher=False,
+        root_env=None,
+        root_home_default=".gemini/config",
+        flat_entry=True,
+        hook_container="tortoise",
+        scripts=(
+            HookScriptSpec(
+                "tortoise-session-end.sh", "Stop", None,
+                "hooks/tortoise-session-end.sh",
+                source_subdir="antigravity-hooks", source_name="session-end.sh",
+            ),
+            HookScriptSpec(
+                "tortoise-session-start.sh", "SessionStart", None,
+                "hooks/tortoise-session-start.sh",
+                source_subdir="antigravity-hooks", source_name="session-start.sh",
+            ),
+        ),
+    )
+
+
 #: Shipped layouts.  Every seam with an installer is registered here, so it
 #: is drift-checked and upgradeable like Claude's (#3818, #3819).
 HARNESS_LAYOUTS: dict[str, HarnessLayout] = {
     "claude": _claude_layout(),
     "codex": _codex_layout(),
     "cursor": _cursor_layout(),
+    "antigravity": _antigravity_layout(),
 }
 
 
@@ -2479,10 +2588,11 @@ def registered_commands(root: str | os.PathLike[str],
     settings_path = layout.settings_path(Path(root))
     if settings_path is None:
         return []
-    data, _refusal = _load_settings(settings_path)
+    data, _refusal = _load_settings(
+        settings_path, layout.hook_container)
     if not isinstance(data, dict):
         return []
-    hooks = data.get("hooks")
+    hooks = data.get(layout.hook_container)
     if not isinstance(hooks, dict):
         return []
     commands: list[tuple[str, str]] = []
@@ -2500,8 +2610,16 @@ def registered_commands(root: str | os.PathLike[str],
     return commands
 
 
-def _load_settings(path: Path | None) -> tuple[dict | None, str | None]:
+def _load_settings(path: Path | None,
+                   container: str = "hooks") -> tuple[dict | None, str | None]:
     """Load a settings file.  Returns ``(data, error)`` — never raises.
+
+    ``container`` is the layout's top-level key for the event map
+    (``HarnessLayout.hook_container``): ``"hooks"`` for every nested/flat
+    document, ``"tortoise"`` for Antigravity's hook-name-keyed one. It only
+    decides WHICH key the shape check below reads — the document is otherwise
+    validated identically, so a named-hook document cannot slip past a check
+    the ``"hooks"`` document is held to.
 
     "Never raises" is the contract the entry points that route through this
     loader state in their own words (``registered_commands`` and
@@ -2554,9 +2672,10 @@ def _load_settings(path: Path | None) -> tuple[dict | None, str | None]:
                       f"({e.__class__.__name__}) — refusing to touch it")
     if not isinstance(data, dict):
         return None, f"{path} top level is not a JSON object — refusing to touch it"
-    hooks = data.get("hooks")
+    hooks = data.get(container)
     if hooks is not None and not isinstance(hooks, dict):
-        return None, f'{path} "hooks" is not a JSON object — refusing to touch it'
+        return None, (f'{path} "{container}" is not a JSON object — refusing '
+                      "to touch it")
     return data, None
 
 
@@ -2805,12 +2924,47 @@ def _flat_structure_refusal(data: dict) -> str | None:
     return None
 
 
+#: The field Antigravity's hook definition carries to switch a hook off WITHOUT
+#: removing it — ``"enabled": false`` (docs ``antigravity.google/docs/hooks``,
+#: "Set to false to disable the hook without removing it. Defaults to true").
+#: A named-hook document (``harness.hook_container != "hooks"``) therefore has a
+#: state in which our registration is PRESENT and the client will NEVER RUN it.
+#: ⛔ Nothing else in this module could see that state, and both readers would
+#: call it healthy: ``detect_install`` finds the command, and
+#: ``session_verify`` FIRES THE SCRIPT ITSELF (``HEADLESS_FIRABLE``) and reports
+#: the session captured — a false PASS over an inert seam.
+_HOOK_ENABLED_KEY = "enabled"
+
+
+def _named_hook_disabled(layout: HarnessLayout, data: dict) -> bool:
+    """Whether a NAMED-hook document holds our hook switched off.
+
+    Always ``False`` for the event-keyed documents (``hook_container ==
+    "hooks"``): Claude/Codex/Cursor have no per-hook ``enabled`` sibling — their
+    ``hooks`` value IS the event map — so reading one there would be inventing
+    a field the harness never writes.
+    """
+    if layout.hook_container == "hooks":
+        return False
+    container = data.get(layout.hook_container)
+    if not isinstance(container, dict):
+        return False
+    return container.get(_HOOK_ENABLED_KEY) is False
+
+
 def _settings_findings(layout: HarnessLayout, data: dict,
                        root: str | os.PathLike[str] | None = None,
                        ) -> list[Finding]:
-    hooks = data.get("hooks") or {}
+    hooks = data.get(layout.hook_container) or {}
     findings: list[Finding] = []
-    if layout.flat_entry:
+    if _named_hook_disabled(layout, data):
+        findings.append(Finding(
+            "settings-hook-disabled",
+            f"{layout.harness} hooks.json holds our hook "
+            f"{layout.hook_container!r} with \"enabled\": false — the harness "
+            "will never run it, so this seam captures nothing",
+        ))
+    if layout.flat_entry_cursor_contract:
         # Cursor's validator rejects the WHOLE document — after which NO hook
         # fires — on a missing/non-positive `version`, an unknown event key, a
         # non-list event value, or any entry it cannot parse (verified live
@@ -2845,7 +2999,7 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                 script=spec.name, event=spec.event,
             ))
             continue
-        if layout.flat_entry:
+        if layout.flat_entry_cursor_contract:
             # (The whole-document refusal above already covers every event, so
             # this is only reached when the document is valid.)
             pass
@@ -3089,7 +3243,7 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
             "installs untouched",
             blocking=False,
         ))
-    data, error = _load_settings(settings_path)
+    data, error = _load_settings(settings_path, layout.hook_container)
     if error is not None:
         findings.append(Finding("unreadable-settings", error))
         return findings
@@ -3431,9 +3585,10 @@ def is_installed(root: str | os.PathLike[str], harness: str = "claude") -> bool:
         return True
     settings_path = layout.settings_path(Path(root))
     if settings_path is not None and settings_path.exists():
-        data, error = _load_settings(settings_path)
+        data, error = _load_settings(settings_path,
+                                       layout.hook_container)
         if error is None and data:
-            hooks = data.get("hooks") or {}
+            hooks = data.get(layout.hook_container) or {}
             for spec in layout.scripts:
                 entries = hooks.get(spec.event)
                 if isinstance(entries, list) and any(
@@ -3479,7 +3634,7 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
     changed.
     """
     changed = False
-    if layout.flat_entry:
+    if layout.flat_entry_cursor_contract:
         # Cursor's `hooks.json` REQUIRES a positive-integer `version`; without
         # it Cursor rejects the WHOLE file and loads no hooks.  Set it when
         # absent/invalid, never overwrite a user's valid value.  (A valid
@@ -3492,10 +3647,24 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                 f"hooks.json (was {version!r}; Cursor rejects the whole file "
                 "without a positive integer version)")
             changed = True
-    hooks = data.get("hooks")
+    hooks = data.get(layout.hook_container)
     if not isinstance(hooks, dict):
         hooks = {}
-        data["hooks"] = hooks
+        data[layout.hook_container] = hooks
+    if hooks.get(_HOOK_ENABLED_KEY) is False:
+        # `hooks upgrade` / `install <h>` is an explicit re-arm request. Leaving
+        # the flag off would make the repair path report a fix it did not make
+        # while the drift finding below kept firing (an installer and its own
+        # detector disagreeing about the same file).
+        hooks[_HOOK_ENABLED_KEY] = True
+        # ⛔ `changed` IS NOT IMPLIED BY APPENDING AN ACTION. `upgrade_install`
+        # writes the document only when this returns True, so the first cut
+        # reported the re-enable and left the flag off — the repair path
+        # announcing a fix it did not make, over the very file it graded.
+        changed = True
+        actions.append(
+            f"settings: re-enabled the {layout.hook_container!r} hook in "
+            f"{layout.harness} hooks.json (it carried \"enabled\": false)")
     for spec in layout.scripts:
         entries = hooks.get(spec.event)
         if not isinstance(entries, list):
@@ -3602,7 +3771,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             return result
 
-    data, error = _load_settings(settings_path)
+    data, error = _load_settings(settings_path, layout.hook_container)
     if error is not None:
         result.refused = f"Refusing: {error}"
         return result

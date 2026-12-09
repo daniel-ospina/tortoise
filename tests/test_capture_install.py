@@ -7122,6 +7122,10 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
+                             # #15607: the Antigravity seam's FIRST generation —
+                             # both of its scripts carry 1 (the pair is graded
+                             # as one contract, like Cursor's).
+                             "antigravity": 1,
                              "pi": 37}
 
 

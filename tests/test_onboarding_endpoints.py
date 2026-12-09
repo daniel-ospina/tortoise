@@ -809,6 +809,12 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     # — its derived server-owned keys need a PATCH field or the 403 refusal for
     # them can never be asserted (the coverage guard below is what reds).
     "session_capture_receipt_hermes": ("session_capture_receipt_hermes", "2026-08-25T00:00:00Z"),
+    # #15607: Antigravity joins the vocabulary — its derived receipt/last-error
+    # pair and its install probe need PATCH fields here for the same reason as
+    # OpenClaw's and Hermes' above (the coverage guard below is what reds).
+    "session_capture_receipt_antigravity": ("session_capture_receipt_antigravity", "2026-08-25T00:00:00Z"),
+    "session_capture_last_error_antigravity": ("session_capture_last_error_antigravity", "2026-08-25T00:00:00Z"),
+    "install_probe_antigravity": ("install_probe_antigravity", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude": ("session_capture_last_error_claude", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-desktop": ("session_capture_last_error_claude_desktop", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-web": ("session_capture_last_error_claude_web", "2026-08-25T00:00:00Z"),
@@ -1340,10 +1346,15 @@ def test_cross_surface_harness_vocab_contract():
     assert set(_HARNESS_ANALYTICS_VALUES) == {
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
         "hermes",
+        # #15607 stage 3: Antigravity is a LIVE chooser leaf, so its copy
+        # beacons must be attributable. It is also a SUCCESS-seam member, so
+        # #1701's "one value set" reading holds: no new receipt key is minted
+        # beyond the one its session membership already derives.
+        "antigravity",
     }
     assert frozenset({
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-        "openclaw", "hermes",
+        "openclaw", "hermes", "antigravity",
     }) == _SESSION_HARNESS_VALUES
 
     # 2. the WIZARD contract (#2936). The client declares only the EXCEPTIONS
@@ -1376,7 +1387,7 @@ def test_cross_surface_harness_vocab_contract():
     # EXCLUSION, not the #1701 vocabulary decision (see 2b, unchanged).
     assert chooser_leaves == {
         "claude", "claude-desktop", "claude-web", "codex", "codexDesktop",
-        "cursor", "pi", "hermes", "chatgpt",
+        "cursor", "pi", "hermes", "chatgpt", "antigravity",
     }, ("the chooser leaf population moved — re-check the analytics bridge "
         "(HARNESS_ANALYTICS_ALIASES) for the new leaf; #2936")
 
