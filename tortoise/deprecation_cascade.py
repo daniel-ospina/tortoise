@@ -181,9 +181,10 @@ class SetImpact:
                                   # draft counts — it renders but prices no pairs)
                                   # minus the members this call itself ends; the
                                   # ending members for a member arm
-    #: Memberships that render NOW and that THIS call ends as parts below — the
-    #: source arm retires no membership edge (§6.1), but a member that ends as a
-    #: part stops rendering as a member, so the line must not count it as staying.
+    #: Memberships that render NOW and that THIS call ends — the source arm
+    #: retires no membership edge (§6.1), but a member that ends as a part stops
+    #: rendering as a member, so the line must not count it as staying. For a
+    #: member arm these ARE the disclosed endings, so the field equals `members`.
     ending_members: tuple[str, ...]
     operators: tuple[str, ...]    # the pair operators the projection will delete
 
@@ -475,13 +476,25 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 continue
             # ⛔ The currency check is ABOVE the bound branch on purpose: an
             # already-ended part can never be “ended by this call” at ANY bound,
-            # so the bound is not what spared it — calling it “deeper than the
-            # bound” would invite a retry that changes nothing and would set
-            # `bounded` on a walk whose truncation cost nothing. It is TRAVERSED
-            # (not planned, not spared) while the walk may still descend, so a
-            # deeper interrupted run heals; beyond the bound the walk stops.
+            # so the bound is not what spared the PART — calling it “deeper than
+            # the bound” would name a cut that never happened to it. It is
+            # TRAVERSED (not planned, not spared) while the walk may still
+            # descend, so a deeper interrupted run heals.
+            #
+            # ⛔ BUT a bound that stops the walk AT an ended part still truncates
+            # it: the part's own parts are below, and a live orphan down there is
+            # exactly what the heal walk exists to find. So beyond the bound the
+            # truncation is DISCLOSED (and `bounded` set, because raising
+            # `max_depth` genuinely can end something new) with a reason that
+            # speaks about its PARTS, never about the ended part itself.
             if not _currency(node)[0]:
-                if not beyond_bound:
+                if beyond_bound:
+                    spared[part] = (
+                        _rendered(node, part),
+                        "already ended — the walk stopped at the depth bound "
+                        f"(max_depth={max_depth}) before its parts")
+                    bounded = True
+                else:
                     next_frontier.append(part)
                 continue
             # Computed AFTER the currency check and BEFORE the bound branch, which
@@ -668,7 +681,7 @@ def _impacts(sdk, planned_ids: set[str]
             disclosed = tuple(m for m in rendered if m not in planned_ids)
             ending = tuple(m for m in rendered if m in planned_ids)
         else:
-            disclosed, ending = tuple(members_ending), ()
+            disclosed, ending = tuple(members_ending), tuple(members_ending)
         stale = stale_operators(desired_pairs(state, after),
                                 owned_pair_index(proj, state))
         if stale:
@@ -847,12 +860,21 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                         f"{_plural(ending, 'ends', 'end')} as "
                         f"{_plural(ending, 'a part', 'parts')} below this call, "
                         "so none still renders")
-                else:
+                elif n:
                     clauses.append(
                         "source ending — the whole set stops pricing "
                         f"(its {n} {_plural(n, 'membership')} "
                         f"{_plural(n, 'is', 'are')} not retired — §6.1: a "
                         "non-current source still renders them)")
+                else:
+                    # ⛔ NOTHING renders — every member is already ended, or the
+                    # memberships were retired before this call. Claiming they
+                    # "are not retired / still render" would be vacuous in the
+                    # first state and false in the second, so the sentence claims
+                    # only what THIS call does: it retires no membership edge.
+                    clauses.append(
+                        f"{_prefix}; no membership renders (every member is "
+                        "already non-current or retired)")
             else:
                 clauses.append(f"member ending — {', '.join(impact.members)}")
             clauses.append(

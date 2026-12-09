@@ -218,6 +218,13 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert f"its {len(features)} memberships end as parts below this call" \
         in part_line
     assert "none still renders" in part_line
+    # the two payload sets say the same thing the line does, per arm
+    part_impact = _impact(preview, part_set_id)
+    assert part_impact["members"] == []
+    assert sorted(part_impact["ending_members"]) == sorted(features)
+    rivals_impact = _impact(preview, rivals_set_id)
+    assert sorted(rivals_impact["members"]) == sorted(rivals)
+    assert rivals_impact["ending_members"] == []
 
     # ── 4. the confirmation performs EXACTLY that ─────────────────────────
     applied = lane.apply(acme, confirmation=preview["confirmation"])
@@ -229,10 +236,12 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert applied["couplings_survived"] == []
     assert [lane.status(node) for node in [acme, *features]] == ["deprecated"] * 3
     assert [lane.status(node) for node in rivals] == before["statuses"][3:]
-    # …and no `memberRetired` was written: the set still renders its members
-    # (§6.1), which is exactly what the preview line now says.
-    assert lane.query("MATCH (e:GraphEvent) WHERE e.type = 'memberRetired' "
-                      "RETURN e.event_id") == []
+    # …and no membership edge was retired: §6.1, which is exactly what the preview
+    # line says. ⛔ The event TYPE is the CamelCase constant
+    # (`choice_sets.MEMBER_RETIRED == "MemberRetired"`); querying the lowercase
+    # spelling matches nothing and made this assertion a guaranteed pass.
+    assert lane.query("MATCH (e:GraphEvent) WHERE e.type = $t "
+                      "RETURN e.event_id", t=cs.MEMBER_RETIRED) == []
     # ⛔ the part set's line told the truth: its members are non-current after the
     # apply, so `browse` counts 0 of them — the count the preview line called
     # "0 still renders".
@@ -271,6 +280,9 @@ def test_a_member_arm_removes_only_that_members_pairs_and_the_source_arm_the_who
     assert len(member_impacts) == 1
     assert member_impacts[0]["set_id"] == options
     assert member_impacts[0]["members"] == [vector]
+    # a member arm DISCLOSES its endings, and `ending_members` promises the same
+    # thing on both arms — it is not a source-arm-only field.
+    assert member_impacts[0]["ending_members"] == [vector]
     # the options set priced (decision,vector), (decision,build), (vector,build);
     # ending ONE member costs the two pairs it is incident to, never three.
     assert member_impacts[0]["couplings"] == 2
@@ -309,8 +321,35 @@ def test_a_source_arms_membership_count_is_the_set_that_still_renders(lane):
     impact = _impact(preview, set_id)
     assert impact["arm"] == "source"
     assert sorted(impact["members"]) == sorted([live, draft])
+    assert impact["ending_members"] == []          # nothing here ends as a part
     line = next(row for row in preview["lines"] if set_id in row)
     assert "its 2 memberships are not retired" in line
+
+
+def test_a_source_ending_with_nothing_left_to_render_claims_only_what_it_does(lane):
+    """`n == 0`: every member already ended, or the memberships retired before this
+    call. "its 0 memberships are not retired — §6.1: a non-current source still
+    renders them" would claim a render that does not happen — and on a drained set
+    a retirement that already happened. The line claims only this call's doing."""
+    acme = lane.product()
+    rivals = [lane.point("Primitive"), lane.point("Mem0")]
+    set_id = lane.set_write(operation="add", word="competesWith", source=acme,
+                            members=rivals)["set_id"]
+    for rival in rivals:
+        lane.sdk.update_knowledge(rival, status="deprecated")
+
+    preview = lane.preview(acme)
+
+    impact = _impact(preview, set_id)
+    assert impact["arm"] == "source"
+    assert impact["members"] == [] and impact["ending_members"] == []
+    line = next(row for row in preview["lines"] if set_id in row)
+    assert "no membership renders" in line
+    assert "still renders them" not in line
+    assert "not retired" not in line
+    # …and the set really renders nothing, which is what the line now says
+    browse = lane.sdk._choice_set_read(read="browse")
+    assert "0 members" in next(row for row in browse["lines"] if set_id in row)
 
 
 def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
@@ -451,14 +490,47 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     assert ended not in _ids(still["would_end"])      # never re-planned
     assert still["bounded"] is False
 
-    # ⛔ and the ordering is what makes that true, not the depth: at `max_depth=0`
-    # every part is beyond the bound, so a currency check BELOW the bound branch
-    # would file the already-ended part under "deeper than the cascade bound" and
-    # set `bounded` — inviting a retry that ends nothing new. Assert on the PART,
-    # not on `bounded`: other parts here are legitimately cut by the bound.
+    # ⛔ and the ordering is what makes the REASON right, not the depth: at
+    # `max_depth=0` every part is beyond the bound, and a currency check BELOW the
+    # bound branch would file the already-ended part under "deeper than the
+    # cascade bound" — a cut that never happened to it. What the bound DID cut is
+    # its PARTS, and that truncation must be disclosed (and `bounded` set, because
+    # a deeper bound can still find a live orphan below an ended part).
     beyond = lane.preview(acme, max_depth=0)
 
-    assert ended not in {row["id"] for row in beyond["would_not"]}
+    beyond_reasons = {row["id"]: row["reason"] for row in beyond["would_not"]}
+    assert "already ended — the walk stopped at the depth bound" \
+        in beyond_reasons[ended]
+    assert "deeper than the cascade bound" not in beyond_reasons[ended]
+    assert ended not in _ids(beyond["would_end"])
+
+
+def test_a_bound_that_stops_at_an_ended_part_is_reported_and_a_deeper_one_heals(lane):
+    """The bound truncates the HEAL, not only the planning: `root` and `mid` are
+    already ended and `leaf` below `mid` is live with nothing live above it — the
+    state an interrupted run leaves. A walk that stops at `mid` must SAY the bound
+    stopped it (a retry genuinely can end something new), and a deeper walk heals.
+    Sparing it silently would report "nothing to cascade" over a live orphan."""
+    root = lane.product("acme")
+    mid, leaf = lane.feature("mid"), lane.feature("leaf")
+    lane.link(root, mid)
+    lane.link(mid, leaf)
+    lane.sdk.update_knowledge(root, status="deprecated")
+    lane.sdk.update_knowledge(mid, status="deprecated")
+
+    cut = lane.preview(root, max_depth=0)
+
+    assert cut["would_end"] == []
+    assert cut["bounded"] is True
+    assert [(row["id"], row["reason"]) for row in cut["would_not"]] == [
+        (mid, "already ended — the walk stopped at the depth bound "
+              "(max_depth=0) before its parts")]
+    assert "the walk stopped at the depth bound" in cut["receipt"]
+
+    healed = lane.preview(root, max_depth=2)
+
+    assert healed["bounded"] is False
+    assert _ids(healed["would_end"]) == [leaf]
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
