@@ -57,15 +57,18 @@ def _searcher(rows, *, calls=None, raises=None):
     return _search
 
 
-def test_a_record_only_match_is_returned_and_the_tail_is_only_asked_when_the_graph_is_short():
-    """The whole behaviour, once: unarmed → nothing; armed → the node, appended.
+def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_so():
+    """The whole behaviour, once: no searcher → nothing; routed searcher → the node.
 
-    ⛔ The second half is not a detail. `pg_text` is asked ONLY when the graph
-    came up short, and that is what makes the leg affordable: M5 measures 5.7 %
-    `:Object` / 1.4 % `:Point` fault-in at pro's window on a 150 MB graph, so a
-    resident query must not pay a record round trip. Asserting it here is the
-    difference between "the leg works" and "the leg works without costing every
-    read".
+    ⛔ THE SECOND HALF USED TO PIN THE OPPOSITE, and it pinned the defect. It
+    asserted that a FULL graph answer (``len(rows) == limit``) must not pay a
+    record round trip — reading a row count as "the window hid nothing". On a
+    partial cache that is false (`#13082` P0-a keeps ``cache_tier='record_only'``
+    rows out of the graph by construction), and it is exactly how a record-only
+    node whose words are IN the query stayed unfindable (#15546). Whether the
+    record is asked is now ``residency_router.route_residency``'s decision, taken
+    by the DOOR (``sdk._record_lexical_searcher`` → ``record_lexical.set_read_route``),
+    which is what this test pins: a ``serve`` route supplies no searcher at all.
     """
     unarmed = run_fts_query(_GraphHoldingNothing(), "dhow charter",
                             entity_type="point", limit=3)
@@ -84,17 +87,33 @@ def test_a_record_only_match_is_returned_and_the_tail_is_only_asked_when_the_gra
         "the tail's contribution must be attributable by PROVENANCE, not by the "
         "leg slot it shares with the graph's own answer")
 
-    # A FULL graph answer means the window hid nothing → no record statement.
-    calls.clear()
-
+    # A SATURATED graph answer is where a partial cache hides everything: the
+    # record-only node must still come back (#15546), and the record's share of
+    # the pool must be CAPPED so a cold population cannot take the pool over.
     class _Full(_GraphHoldingNothing):
         def query(self, cypher, params=None, timeout=None):
-            return _Result([["p1", 1.0], ["p2", 0.9], ["p3", 0.8]])
+            return _Result([[f"p{i}", 1.0 - i / 100] for i in range(3)])
 
-    rows = run_fts_query(_Full(), "dhow charter", entity_type="point", limit=3,
-                         pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
-    assert [r[0] for r in rows] == ["p1", "p2", "p3"]
-    assert calls == [], "a saturated graph answer must not pay a record round trip"
+    calls.clear()
+    rows = run_fts_query(
+        _Full(), "dhow charter", entity_type="point", limit=3,
+        pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
+    ids = [r[0] for r in rows]
+    assert "pNEEDLE" in ids, (
+        "a saturated resident answer must not hide a record-only match: appending "
+        "it at rank > limit is why the probe returned only resident hits")
+    assert len(rows) == 3
+    assert "p0" in ids, (
+        "the graph's top hit keeps its lead — the union is additive, nothing the "
+        "graph returned is dropped for the record's top row")
+    # The tail is capped per query (FAULT_IN_TAIL_MAX_ROWS), measured at the leg.
+    from tortoise.search_engine import FAULT_IN_TAIL_MAX_ROWS  # noqa: PLC0415
+    calls.clear()
+    many = run_fts_query(
+        _Full(), "dhow charter", entity_type="point", limit=3,
+        pg_text=_searcher([(f"n{i}", 0.5) for i in range(500)], calls=calls))
+    assert sum(1 for pid, _s in many if pid.startswith("n")) <= min(
+        3, FAULT_IN_TAIL_MAX_ROWS)
 
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():

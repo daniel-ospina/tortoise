@@ -2376,7 +2376,8 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  reason: str | None, count: int,
                  mechanism: str | None = None,
                  declined: bool = False,
-                 provenance: str | None = None) -> dict:
+                 provenance: str | None = None,
+                 residency: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2387,6 +2388,13 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # #2518: which pass produced this entry, for a leg asked twice in one
         # read (see LEG_PROVENANCE_KEY).
         entry[LEG_PROVENANCE_KEY] = provenance
+    if residency is not None:
+        # #15546: WHY the record was asked — the residency ROUTER's own reason
+        # (`residency_router.REASONS`: `residency-miss` / `cache-unreachable`),
+        # present only on an entry a routed record leg produced. Without it a
+        # measurement sees "the record answered" and cannot tell WHICH event
+        # routed it there; the two have different repairs (§17.3).
+        entry["residency"] = residency
     return entry
 
 
@@ -2528,6 +2536,30 @@ LEG_PROVENANCE_KEY = "provenance"
 #: Absent on every other entry — including the shipped dense leg, whose
 #: provenance is simply "the read asked for it".
 PROVENANCE_ENTITY_KEY_EXPANSION = "entity_key_expansion"
+
+#: How many RECORD candidates a SATURATED lexical answer may take (#15546).
+#:
+#: A per-query cap, and it is the answer to the one question a search-time
+#: fault-in must answer: *does every cold query pay for this?* The record's
+#: statement already carries ``LIMIT limit``, so the cap is not the statement's
+#: bound — it bounds how much of a FULL graph answer the record may displace in
+#: the pool, and therefore how many ids the later ``_fault_in_missing`` content
+#: fetch can be asked to read back. ``limit`` is the caller's POOL depth
+#: (``retrieval.DEFAULT_POOL_SIZE`` = 120), not the page size, so an uncapped
+#: tail would let a cold population take half of every pool.
+#:
+#: ⛔ It applies to the SATURATED arm only. When the graph came up short there is
+#: a gap in the graph's own list and the record simply fills it (up to
+#: ``limit``) — the pre-#13103 shape, unchanged, and it needs no share of a pool
+#: it is not competing for.
+FAULT_IN_TAIL_MAX_ROWS = 32
+
+#: The RRF constant for the saturated arm's rank-fair union. Cormack et al.'s
+#: 60, the same value the caller's own fusion default uses (``sdk``'s
+#: ``fusion_k``): the two lists are fused ONE LEVEL DOWN from that fusion and
+#: must speak the same rank arithmetic, or the same pair of rows would score
+#: differently depending on which layer fused them.
+FAULT_IN_RRF_K = 60
 
 
 # ── #4199: the dense leg's material for the READ's own scope ────────────────
@@ -3075,12 +3107,21 @@ def run_fts_query(
     candidate enters the fused pool BELOW every resident one and can only ADD
     reachability, never displace a hit the resident graph already found.
 
-    ⛔ Only asked when the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``). A
-    full graph answer means the window did not hide anything this query wanted,
-    so the statement is not issued at all — the common case (M5: 94.3 % of
-    ``:Object`` and 98.6 % of ``:Point`` queries at pro's window on a 150 MB
-    graph are fully resident) pays nothing, which is the whole reason this is
-    affordable.
+    ⛔ IT IS NO LONGER A SHORT-FALL TAIL (#15546). It used to be asked only when
+    the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``) — a statement about
+    the ANSWER that is not a residency verdict, so on a partial cache a query
+    matching many resident nodes read as *"the window hid nothing"* and a
+    record-only node was never looked for. Whether to ask is now
+    ``residency_router.route_residency``'s decision, taken by the CALLER
+    (``sdk._record_lexical_searcher`` → ``record_lexical.set_read_route``); a
+    ``serve`` route supplies no searcher at all, so a declaration-complete
+    deployment still pays nothing. When the record does answer into a SATURATED
+    graph list the two are fused by RANK (``FAULT_IN_RRF_K``) rather than
+    appended, and the record's share is capped per query
+    (``FAULT_IN_TAIL_MAX_ROWS``) — the cost, and what it can never do (restore a
+    node, and so rebuild the fulltext index the tenant-blocking **1.585 s** in
+    ``#13103``/``#15514`` is the price of), are stated at
+    ``run_fts_query._record_text_tail``.
 
     ``None`` (the default) is the pre-#13103 branch, byte-identical.
     ⛔ It is resolved by the CALLER on the request's own thread —
@@ -3129,18 +3170,42 @@ def run_fts_query(
 
     def _record_text_tail(resident: list[tuple[str, float]]) -> \
             list[tuple[str, float]]:
+        #: The ROUTER's reason, carried on the searcher the door built (#15546).
+        #: Absent when no route was asked (a caller supplying ``pg_text``
+        #: directly, e.g. a tool), which is why every use below is a getattr.
+        _why = getattr(pg_text, "residency_reason", None)
         """Union the graph's lexical answer with the RECORD's — the fault-in tail.
 
         #13103. Called on the queryNodes path only, after the graph has already
-        answered. Two conditions and both are load-bearing:
+        answered. ``pg_text is None`` — the leg is unarmed, or the RESIDENCY
+        ROUTER answered ``serve`` — so this is a no-op and a default deployment
+        is byte-identical.
 
-        * ``pg_text is None`` — the leg is unarmed, so this is a no-op and a
-          default deployment is byte-identical;
-        * ``len(resident) >= limit`` — the graph's window was SATURATED, so
-          nothing this query wanted can be hiding behind the window. Not asking
-          is what keeps the common case free: M5 measures 5.7 % ``:Object`` /
-          1.4 % ``:Point`` fault-in at pro's window on a 150 MB graph, i.e. this
-          statement is issued for a few percent of reads, not for every one.
+        ⛔ THE DECISION IS THE ROUTER'S, NOT A ROW COUNT (#15546). This function
+        used to ask the record only when ``len(resident) >= limit`` was FALSE —
+        "the graph ran out of rows". That is a statement about the ANSWER, not
+        about whether the cache could SEE everything the query matched, so on a
+        partial cache (``#13082`` P0-a keeps ``cache_tier='record_only'`` rows
+        out of the graph by construction) a query matching many resident nodes
+        declared the graph SATURATED and a record-only node was never looked
+        for. The gate is GONE: ``pg_text`` is now supplied only when
+        ``residency_router.route_residency`` said ``fetch-record`` for this read
+        (``record_lexical.set_read_route`` owns the marker), so asking again here
+        would be a second, weaker decision over the same evidence.
+
+        THE COST, AND WHY IT IS SAFE TO ASK ON EVERY SUCH READ. The statement is
+        bounded twice by construction and by nothing new: its ``LIMIT`` is this
+        leg's own ``limit``, and its ``statement_timeout`` is
+        ``min(RECORD_STATEMENT_TIMEOUT_MS, a share of the read's budget)``
+        (``record_lexical.text_search`` → ``record_serve.open_record``, ``#11691``).
+        What it never does is put a node BACK: no restore, so no fulltext index
+        rebuild — the measured **0.32 s at 20 k nodes → 1.57 s at 90 k, and that
+        one blocks other tenants** (``#13103``/``#15514``) is the price of
+        re-materialising a demoted node, and this path cannot reach it. A
+        non-resident answer also stays non-resident, so the same query pays this
+        again next time — the ``fault_in_rate`` M5 prices (5.7 % ``:Object`` /
+        1.4 % ``:Point`` at pro's window on a 150 MB graph,
+        ``docs/evidence/14015-m5-miss-rate/``).
 
         ⛔ AN ERROR HERE NEVER COSTS THE GRAPH'S ANSWER. ``record_lexical`` raises
         ``RecordTextError`` when the record did not answer and
@@ -3158,7 +3223,7 @@ def run_fts_query(
         THAT is the event — a candidate entering the pool is not yet an answer,
         and counting pool entries would report a rate the customer never saw.
         """
-        if pg_text is None or not query or len(resident) >= limit:
+        if pg_text is None or not query:
             return resident
         try:
             extra = pg_text(entity_type, query, int(limit), excluded_statuses)
@@ -3170,23 +3235,66 @@ def run_fts_query(
                 leg_trace.append(_trace_entry(
                     "fts", ran=True, degraded=False,
                     reason="record_text_declined", count=len(resident),
-                    declined=True, provenance="record_lexical"))
+                    declined=True, provenance="record_lexical", residency=_why))
             return resident
         if not extra:
             return resident
         seen = {row[0] for row in resident}
+        fresh = [(key, score) for key, score in extra if key not in seen]
+        if not fresh:
+            # ⛔ RESIDENT WINS, not the record's score: every row the record
+            # returned is already in the list at the graph's own rank, and
+            # re-scoring it from a different scale would move a hit the resident
+            # read found. The record's copy of it is the SAME node — there is
+            # nothing to repair.
+            return resident
+        # ⛔ A SATURATED ANSWER NEEDS A RANK-FAIR UNION, NOT AN APPEND (#15546).
+        # Appending puts every record row at a rank ≥ ``limit``, and the caller
+        # truncates to ``limit`` — so on a saturated answer the record's rows
+        # were UNREACHABLE even when the record leg ran. That is the measured
+        # probe: a record-only node whose words are in the query, with the graph
+        # answering from its own window. RRF is the caller's own fusion
+        # primitive (#2952), applied one level down for the SAME reason it is
+        # applied one level up: the graph's fulltext scorer and Postgres's
+        # ``ts_rank_cd`` are two incomparable scales, and rank is what carries
+        # across. Equal rank keeps the RESIDENT row first, so the graph's
+        # answer still leads and the record can only place a match the graph
+        # could not see. ⚠️ This corrects the earlier "appending means a tail can
+        # never displace a resident hit" claim: it never displaced one, and in
+        # exchange it could never be seen. The candidate SET stays additive —
+        # nothing the graph returned is dropped here.
+        if len(resident) >= limit:
+            cap = min(limit, FAULT_IN_TAIL_MAX_ROWS)
+            fresh = fresh[:cap]
+            if not fresh:
+                return resident
+            fused = rrf_fusion([resident, fresh], k=FAULT_IN_RRF_K)
+            rank = {key: i for i, (key, _s) in enumerate(resident)}
+            bound = len(resident) + 1
+            # ⛔ ORDER BY THE FUSION, RETURN EACH ROW'S OWN SCORE. A
+            # single-strategy caller applies a RELEVANCE FLOOR to this leg's
+            # scores (``fused = {pid: score … if score >= threshold}``), so
+            # emitting the RRF value would re-scale every row here and filter a
+            # healthy read to nothing. The caller's own fusion consumes RANK,
+            # which is why the ORDER follows the fusion while each score stays
+            # its own scorer's. (This list was already non-monotonic in score
+            # whenever the tail fired — the graph's rows and the record's are two
+            # scales, and the pre-existing append produced the same shape.)
+            score_of = dict(resident)
+            score_of.update(dict(fresh))
+            ordered = [key for key, _score in sorted(
+                fused.items(), key=lambda kv: (-kv[1], rank.get(kv[0], bound)))]
+            if leg_trace is not None:
+                leg_trace.append(_trace_entry(
+                    "fts", ran=True, degraded=False,
+                    reason="record_text", count=len(fresh),
+                    declined=False, provenance="record_lexical", residency=_why))
+            return [(key, score_of[key]) for key in ordered[:limit]]
         merged = list(resident)
         added = 0
-        for key, score in extra:
-            if key in seen:
-                # ⛔ RESIDENT WINS, not the record's score: the row is already in
-                # the list at the graph's own rank, and re-scoring it from a
-                # different scale would move a hit the resident read found. The
-                # record's copy of it is the SAME node — there is nothing to repair.
-                continue
+        for key, score in fresh:
             if len(merged) >= limit:
                 break
-            seen.add(key)
             merged.append((key, score))
             added += 1
         if leg_trace is not None:
@@ -3200,11 +3308,10 @@ def run_fts_query(
                 # `provenance`, not `mechanism`: `mechanism` is the DENSE leg's key
                 # (`VECTOR_MECHANISM_KEY`) and the BM25 arm reuses it because it is an
                 # alternative SCORER for the same slot. This is not a scorer — it is a
-                # SECOND PASS of the same leg whose rows are APPENDED to the first
-                # pass's, which is exactly what `LEG_PROVENANCE_KEY` was added for
-                # (#2518): "which pass produced this entry, for a leg asked twice in
-                # one read".
-                provenance="record_lexical"))
+                # SECOND PASS of the same leg whose rows join the first pass's, which
+                # is exactly what `LEG_PROVENANCE_KEY` was added for (#2518): "which
+                # pass produced this entry, for a leg asked twice in one read".
+                provenance="record_lexical", residency=_why))
         return merged
 
     if entity_type == "operator":

@@ -1301,7 +1301,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
         return None
 
 
-def _record_lexical_searcher(sdk=None, timeout_ms=None):
+def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1340,14 +1340,48 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None):
     would re-open that drift in a new position. ``record_lexical.text_search``
     hands it to the door, which applies ``min(RECORD_STATEMENT_TIMEOUT_MS, it)``
     — a caller can tighten the door and never loosen it (``#11691``).
+
+    ⛔ THE RESIDENCY DECISION IS ASKED **HERE**, AND THAT IS THE WHOLE OF #15546's
+    SEARCH HALF. This leg used to be supplied whenever it could be, and the tail
+    then decided for itself whether to ask the record — from the GRAPH'S ROW
+    COUNT (``len(rows) < limit``). A count is not a residency verdict: on a
+    partial cache a query matching many resident nodes returns ``limit`` rows,
+    the tail reads that as "the window hid nothing", and a record-only node is
+    never looked for. So the route is computed on the REQUEST's thread, through
+    the SAME ``residency_router.route_residency`` seam
+    ``_fault_in_seed`` uses for a traversal seed, by
+    ``record_lexical.set_read_route`` (its docstring owns what the marker is for
+    a SET read, and why the arming flag IS this leg's declaration).
+
+    ``route.serves`` ⇒ ``None``: a COMPLETE declaration says the graph's index
+    covers everything the query can match, so the record adds nothing and a
+    declaration-complete deployment pays no extra statement.
+    ``route.fetches_record`` ⇒ the searcher, with the route's ``reason`` attached
+    to it as ``residency_reason``. ⛔ That attribute, not a fifth argument: the
+    four-argument shape above is load-bearing, and a callable carrying its own
+    provenance is how the tail names WHY the record was asked in ``leg_trace``
+    without the ordering pass learning a new parameter.
     """
     try:
-        from .record_lexical import searcher
+        from .record_lexical import armed, searcher, set_read_route
     except Exception:  # noqa: BLE001, RUF100 — an unimportable accelerator is "unarmed"
         return None
     try:
-        return searcher(carried=getattr(sdk, "_record_tenant", None),
-                        timeout_ms=timeout_ms)
+        if not armed():
+            return None
+        # ⛔ WITH NO GRAPH HANDLE THERE IS NO DECLARATION TO READ, so the route is
+        # this leg's own default (the `:Meta` question is unaskable) — and the
+        # leg still answers, because arming it IS the partial-cache statement.
+        # A caller that does pass a projection gets the refinement: a COMPLETE
+        # declaration turns the record statement off.
+        route = set_read_route(projection.g) if projection is not None else None
+        if route is not None and not route.fetches_record:
+            return None
+        reader = searcher(carried=getattr(sdk, "_record_tenant", None),
+                          timeout_ms=timeout_ms)
+        if reader is not None and route is not None:
+            reader.residency_reason = route.reason
+        return reader
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record lexical searcher unavailable — using the graph",
                       exc_info=True)
@@ -49846,7 +49880,8 @@ class TortoiseSDK:
             # DSN, no tenant) keeps the graph branch byte-identically, which is
             # correct: the payload is still in the graph and its index still
             # covers it.
-            pg_text=_record_lexical_searcher(self, timeout_ms=_leg_budget_ms),
+            pg_text=_record_lexical_searcher(self, timeout_ms=_leg_budget_ms,
+                                             projection=proj),
         )
 
         if _bm25_lexical and "vector" not in _floored_legs:

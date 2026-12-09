@@ -197,6 +197,67 @@ def armed(record_dsn: str | None = None) -> bool:
         return False
 
 
+def set_read_route(g):
+    """The RESIDENCY route for ONE SET read — the search door's decision (#15546).
+
+    ⛔ **This leg's tail was never a residency decision, and that is the defect.**
+    ``run_fts_query`` asked the record only when the GRAPH CAME UP SHORT
+    (``len(rows) < limit``), which is a statement about how many rows the query
+    returned — never about whether the cache could SEE everything the query
+    matched. On a partial cache (``#13082`` P0-a: a ``cache_tier='record_only'``
+    row is deliberately not projected, so the graph is a capped projection by
+    construction) a query that matches many resident nodes returns ``limit``
+    rows, the graph is declared "saturated", and a record-only node whose words
+    are IN the query is never even looked for — it is `#7952`'s one wrong answer
+    that is indistinguishable from a right one.
+
+    So the decision is the ROUTER's, one level up from the row count:
+    :func:`residency_router.route_residency` — the SAME seam
+    ``sdk._fault_in_seed`` calls for a traversal seed — fed this module's marker.
+
+    THE MARKER FOR A SET READ. A search names no ``label:key`` coordinate, so the
+    per-key question the marker was built for (``mark_residency(…, key=…)``) is
+    not askable and ``coordinate`` stays ``None``. The askable question is
+    ``ResidencyDeclaration.covers(None)``, which is exactly the set-read arm the
+    marker already states: a COMPLETE declaration covers everything, so the
+    graph's index covers everything the query can match and the record adds
+    nothing; a PARTIAL declaration covers only the keys it ENUMERATES, so
+    *"we hold a subset"* is not a claim about any node this query wants.
+
+    ⛔ NO DECLARATION IS NOT "COMPLETE" HERE, and this is the one judgement the
+    function makes. ``residency.read_declaration`` fails safe to ``complete``
+    because §2.0 holds the FalkorDB limit high, so an absent declaration means
+    "the cache was never told it is partial". For THIS leg the operator has
+    already said it: arming ``TORTOISE_RECORD_TEXT_LEG`` is the statement *"the
+    graph's text index is not the whole answer, ask the record"*, which is what
+    the flag is FOR. Reading that arming as ``hot`` would leave the leg built,
+    deployed, armed and inert — the ``#13610`` failure mode verbatim. So the
+    arming flag IS this leg's declaration, and an explicit ``:Meta`` declaration
+    refines it (a COMPLETE one turns the leg back off, which is why this returns
+    a ROUTE rather than a boolean).
+
+    Precondition: this is only meaningful for a deployment whose leg is ARMED
+    (:func:`armed`), which is what supplies the `DSN` half of that statement.
+    The door checks it first; a caller that skips it asks the router a question
+    it has not been given the evidence for.
+    """
+    from .residency import (
+        RESIDENCY_HOT,
+        RESIDENCY_NOT_HOT,
+        read_declaration,
+        residency_enabled,
+    )
+    from .residency_router import route_residency
+
+    if residency_enabled():
+        declaration = read_declaration(g)
+        marker = (RESIDENCY_HOT if declaration.covers(None)
+                  else RESIDENCY_NOT_HOT)
+    else:
+        marker = RESIDENCY_NOT_HOT
+    return route_residency(marker=marker, coordinate=None)
+
+
 def _resolve_scope(carried: tuple[str, str] | None = None):
     """The request's tenant, or ``None`` — delegated, never re-decided.
 
