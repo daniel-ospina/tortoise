@@ -175,16 +175,19 @@ different case sets with them:
 ⛔ **How the outer two rows were measured, so they are reproducible rather than asserted.**
 There is no flag that disables either guard, so each side's `connection_dispatch.py` was
 loaded as a module and driven through THIS file's harness (`verdict_for(case, "none")`) on the
-one merged 83-case set — origin's file for the first row, the pre-merge attribution branch's
-file for the second, this tree for the third. Same cases, same scopes, same scoring; only the
-dispatch module differs. The MERGED row reproduces `run.py --mechanism none` exactly
-(12/17, 10/10, 0/56, 31 held, 78 correct).
+one merged 83-case set — a tree from BEFORE `#15646` merged (`#15645`'s own head) for the
+first row, the pre-merge attribution branch's file for the second, this tree for the third.
+⚠️ `origin/main` ITSELF no longer reproduces the first row: main now carries both legs, so
+driving main's file through the same harness yields the MERGED row, not the 6/17 one — the
+tree that reads `6/17` is `#15645`'s, which is what the row's label says. Same cases, same
+scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
+`run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
 
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
 the attribution leg only 6 of 17 conflicts are caught, because nothing types a REPORT
 (`report-002/003/007/009/010/020` are all `held`). Without the continuity guard the
 attribution leg reaches 12 but WRITES FOUR FALSE ALARMS on `#15645`'s own classes
-(`continuity-001/005/009/010` — clause scope, inflection, contraction and homonym): it
+(`continuity-001/005/009/010` — marker scope, inflection, and contraction twice): it
 mints NANDs over pairs where one statement says nothing changed. The merged tree has the
 continuity guard's 10/10 replacements, the attribution leg's 12/17 catches, and NEITHER
 side's false alarms — which is the whole reason the two guards are kept together, and the
