@@ -3679,9 +3679,11 @@ def test_the_deprecated_synonym_still_works_and_is_labelled(monkeypatch):
         f"the served pair never reached the SDK: {calls[-1:]!r}")
     sdk.search_knowledge("what ended", mode="hybrid", scope="current",
                          include_retracted=True)
-    assert landed[-1].get("include_terminal") is True, (
+    assert (landed[-1].get("include_terminal") is True
+            and not landed[-1].get("ended_scope")), (
         f"`include_retracted=True` beside the advertised default did not resolve to "
-        f"the `all` read `main` gave it: {landed[-1]}")
+        f"the `all` read `main` gave it — the pair is WIDENED, never REPLACED: "
+        f"{landed[-1]}")
 
     served = _with_search_scope_help(
         FunctionTool.from_function(tortoise_search_knowledge),
@@ -4507,8 +4509,10 @@ def test_neither_note_fires_beside_the_deprecated_alias(monkeypatch):
     sdk._tortoise_fts_query = lambda **kw: landed.append(kw) or []
     sdk.search_knowledge(question, mode="hybrid", include_retracted=True,
                          scope="current")
-    assert landed[-1].get("include_terminal") is True, (
-        f"the pair no longer resolves to the `all` read, so the suppressed note is now "
+    assert (landed[-1].get("include_terminal") is True
+            and not landed[-1].get("ended_scope")), (
+        f"the pair no longer resolves to the `all` read (it must be WIDENED, not "
+        f"REPLACED by an ended-only enumeration), so the suppressed note is now "
         f"hiding a real silence: {landed[-1]}")
 
 
