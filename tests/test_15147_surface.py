@@ -226,6 +226,34 @@ class TestWriteQuestionWritesEntities:
             event.get("endedAt"), event.get("outcome"), event["status"]) is None
 
 
+class _SequenceOnly:
+    """The LEGACY iteration protocol: `__getitem__`, no `__len__`, no `__iter__`.
+
+    `iter()` falls back to `__getitem__` with a rising index, so the writer walks
+    it normally — while a `hasattr(value, "__iter__")` test sees no container at
+    all. That is the shape the cap must size, not skip.
+    """
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __getitem__(self, index):
+        return self._items[index]
+
+
+class _SurlyLen:
+    """A container whose `len` raises while its items are perfectly readable."""
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __len__(self):
+        raise TypeError("no len for you")
+
+    def __iter__(self):
+        return iter(self._items)
+
+
 class TestTheNewArgumentIsOnTheOptionsGuardrails:
     """#15520 review P2 — `option_entities` arrived OUTSIDE both guardrails.
 
@@ -261,6 +289,8 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
             "tuple": tuple(ids),
             "dict keys": {oid: True for oid in ids},
             "generator": iter(ids),
+            "getitem-only sequence": _SequenceOnly(ids),
+            "len that raises": _SurlyLen(ids),
         }
         for label, payload in arms.items():
             out = mcp_server.tortoise_file_decision(

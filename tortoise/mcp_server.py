@@ -5959,18 +5959,29 @@ def tortoise_file_decision(options: Any, evidence: Any,
         amplification this cap exists to stop.
 
         The count and the value are returned TOGETHER so they cannot disagree.
-        An unsized iterable is MATERIALISED here: `len` cannot answer, and handing
-        the writer back an iterator we had only peeked at would let it write a
-        number nobody bounded (or none at all, if counting consumed it).
+        A container whose `len` will not answer is MATERIALISED here — the legacy
+        `__getitem__` sequence protocol (no `__len__`, no `__iter__`, still
+        iterable), an iterator, a `__len__` that raises — because handing the
+        writer back an object we could not count would let it write a number
+        nobody bounded (or none at all, if counting consumed it).
+
+        A NON-iterable value is handed through uncounted (0): there is nothing to
+        cap, and the SDK's own refusal is the structured one this door must not
+        replace by raising before `_safe`, which is where the write happens.
 
         A non-list value is CAPPED, never refused outright: `_tag_gate` records
         the reason (#1934) — this door must not refuse a write the SDK accepts.
         """
         if value is None:
             return None, 0
-        if not hasattr(value, "__len__") and hasattr(value, "__iter__"):
+        try:
+            return value, len(value)
+        except Exception:  # an uncooperative `len` is not a refusal
+            pass
+        if hasattr(value, "__iter__") or hasattr(value, "__getitem__"):
             value = list(value)
-        return value, (len(value) if hasattr(value, "__len__") else 0)
+            return value, len(value)
+        return value, 0
 
     options, n_options = _menu(options)
     evidence, n_evidence = _menu(evidence)
