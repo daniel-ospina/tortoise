@@ -23,7 +23,7 @@ exceeded". Capacity before tier. Numbers in USD.
 
 ## S1 · The capacity page (normal state)
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
 │  Capacity                                                        [1] Balance $14.20  │
 │                                                                  [2]  Add capacity   │
@@ -49,7 +49,7 @@ exceeded". Capacity before tier. Numbers in USD.
 └──────────────────┴──────────────────┴───────────────────────────────────────────────┘
 ```
 
-**Copy under test**
+### Copy under test
 
 | # | string |
 |---|---|
@@ -74,7 +74,7 @@ exceeded". Capacity before tier. Numbers in USD.
 
 The box appears after a cap change (or a balance change) when `caps > balance`.
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
 │  [!] [16] Your caps allow $34.00 this period. Your balance covers $20.00.           │
 │      [17] Your balance is missing $14.00 to cover your cap allowance.               │
@@ -104,7 +104,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 
 **Mode A — Every month (default).**
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  [34] Add capacity                                                       [x] │
 │                                                                              │
@@ -124,7 +124,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 
 **Mode B — One-off, reached from `[30]`.**
 
-```
+```text
 │  [35] Add capacity                                          [x]             │
 │                                                                              │
 │  [36] A one-off amount tops up your balance for this cycle only.             │
@@ -158,7 +158,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 
 ## S4 · A cap that has been reached (Store)
 
-```
+```text
 ├──────────────────┤
 │  STORE    AT CAP │
 │                  │
@@ -188,7 +188,7 @@ search, so they can take a moment longer. Nothing is lost.`
 
 ## S5 · The balance is spent
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
 │  [36] Your balance is spent. We've given you a small, temporary overdraft so the    │
 │       service doesn't stop.                                                         │
@@ -262,7 +262,8 @@ breath, which neither of the alternatives did.
 
 ### The 80 % / 100 % emails fire on **contracted capacity** (included + cap), never on a tier allowance alone
 
-**Ingest**
+#### Ingest
+
 > **Subject:** `[44] Processing is at {n}% of your capacity`
 >
 > **Body:** `[45] You've used {n}% of the processing capacity in this monthly billing cycle. Your included allowance
@@ -270,13 +271,15 @@ breath, which neither of the alternatives did.
 > saved but not processed until the next cycle. To keep processing now, add credits to your balance and raise your
 > spending cap on extraction.` **`[46] → Add credits and raise the cap`**
 
-**Store**
+#### Store
+
 > **Subject:** `[42] Your storage is at {n}%`
 >
 > **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. When it reaches the cap
 > you set, new data stops being accepted.` **`[47] → Raise the storage cap`**
 
-**Speed**
+#### Speed
+
 > **Subject:** `[40] Your graph is at {n}% — nothing is lost`
 >
 > **Body:** `[41] The part of your memory kept in the graph for faster search is {n}% full. Search keeps working across

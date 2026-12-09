@@ -225,7 +225,7 @@ the only thing charged, and the only thing the customer approves. *Set three cap
 itself; it lets the balance be spent there. **The funding surface defaults to every month** (owner, 2026-11-25); a one-off top-up is the secondary path. The
 modal states which one you are in, and the monthly path **sets a total**, never an increment.
 
-```
+```text
 what a dimension may consume this period = min( cap , remaining balance + credit line )
 consumption                              = what is actually used, debited from the balance
 tier allowance                           = free, consumed first, forfeited at period end
@@ -233,7 +233,7 @@ tier allowance                           = free, consumed first, forfeited at pe
 
 **One formula governs every stop:**
 
-```
+```text
 hard stop = min( cap , remaining balance + credit line )
             credit line = 0.20 × (tier allowance + cap)   [spendable only inside the cap]
 ```
@@ -419,6 +419,7 @@ unit **stable across every way a customer sends data** — and it removes the "t
 entirely: a 200-token write costs us $0.305 per million extractor tokens, in line with a 1 M-token **item**.
 
 Two consequences worth carrying:
+
 - **a small item carries a real, fixed charge** (~7,000 extractor tokens ≈ 1¢ at $1.50/M). That is fair, it is our
   actual cost, and it must be **stated on the price page** rather than discovered;
 - **the single biggest lever on our cost is caching that fixed prompt**, which would cut the small-item charge by

@@ -11,7 +11,7 @@ aboutObjects: consumption model analysis, product/pricing.json, tortoise/meterin
 
 # The consumption model — working analysis and measurements
 
-> ### ⛔ THE CANONICAL DESIGN IS `docs/architecture/USAGE-AND-OVERAGE.md`. READ THAT FIRST.
+> ## ⛔ THE CANONICAL DESIGN IS `docs/architecture/USAGE-AND-OVERAGE.md` — READ THAT FIRST
 >
 > This file is the **working analysis** behind it, kept for what a design document should not carry:
 > the derivation of each number, the design options that were measured and rejected, the door
