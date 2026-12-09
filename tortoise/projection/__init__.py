@@ -10637,6 +10637,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
             _ms = ev.get("mitigation_strength")
             if "mitigation_strength" in ev and _annotator_value_ok(_ms):
                 p["mitigation_strength"] = _ms
+            # #14936: the same clause for the mitigation's DECLARED modulator.
+            # `_update_point(mid, mitigation_charge=…, mitigation_magnitude=…)`
+            # is the idempotent re-mitigation write, and its `PointRevised`
+            # extras reach the GRAPH through `_persist_extra_props` (open-set)
+            # but reached this fold ONLY by being named — so without this a
+            # rebuild kept the FIRST declaration while the live node held the
+            # revised one, and `check_consistency` (whose reference view this
+            # fold is) red a faithful graph with advice that could not clear it.
+            # The #5048/#2897/#11239 class, on the two props that decide whether
+            # a mitigation boosts or dampens. Presence-conditional, same gate.
+            for _mk in ("mitigation_charge", "mitigation_magnitude"):
+                if _mk in ev and _annotator_value_ok(ev[_mk]):
+                    p[_mk] = ev[_mk]
             # #2897: fold a `tags` EDIT — parity with `_revise_point` (the
             # graph fold) and with the live `update_point`. `tags` is COMPARED
             # by `check_consistency` (it is no longer in
@@ -23741,6 +23754,20 @@ class FalkorProjection(
             set_clauses.append(
                 "n.mitigation_strength = $mitigation_strength")
             params["mitigation_strength"] = ev["mitigation_strength"]
+        # #14936: the same clause for the mitigation's DECLARED modulator, and
+        # for the same reason one order of magnitude worse. The re-mitigation
+        # calls `update_point(mid, mitigation_charge=…, mitigation_magnitude=…)`;
+        # with no clause here the rebuild fell back to the DERIVED
+        # `mitigation_strength` projection, so a re-declared BOOST came back as a
+        # ~0.80 `decrease` — `derived = replay(journal)` disagreeing with the
+        # live graph on the one property that decides the DIRECTION (measured on
+        # `test_a_RE_mitigation_declaration_replays`: 2.0 -> 0.8). Each key is
+        # presence-conditional and goes through the SAME writability gate, so a
+        # live clear still folds as absent rather than being resurrected.
+        for _mk in ("mitigation_charge", "mitigation_magnitude"):
+            if _mk in ev and _annotator_value_ok(ev[_mk]):
+                set_clauses.append(f"n.{_mk} = ${_mk}")
+                params[_mk] = ev[_mk]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already

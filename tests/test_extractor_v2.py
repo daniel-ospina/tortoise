@@ -3905,6 +3905,13 @@ def _hand_built_master() -> dict:
             "core:target": "A target state (commitment-state family)",
             "core:indicator": "An indicator definition — what is measured (unit, "
                               "source, cadence, owner); carries no pass/fail",
+            # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind —
+            # the REALISED end state. The hand-built master mirrors the core
+            # vocabulary, so a kind added to it belongs here too, or this golden
+            # stops being a rendering of what the product actually offers.
+            "core:outcome": "An outcome — the REALISED end state: what actually "
+                            "changed and why, as distinct from the goal it was "
+                            "intended to reach and the indicator that measures it",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "

@@ -5883,22 +5883,56 @@ def tortoise_get_operator(id: str) -> dict:
     return point
 
 
-def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
-                               credibility: str | int | float | None = None) -> dict:
+def tortoise_mitigate_operator(id: str, reason: str,
+                               magnitude: Literal[
+                                   "slight", "moderate", "strong", "decisive"
+                               ] | None = None,
+                               charge: Literal["decrease", "increase"] | None = None,
+                               credibility: str | int | float | None = None,
+                               strength: float | None = None) -> dict:
     """Create a mitigation Point that modulates an operator's edge strength.
 
-    MITIGATION STRENGTH SEMANTICS — single source of truth is the
-    tortoise/weights.py module docstring (#2315; product decision
-    2026-09-07: mitigation is a GRADED DAMPENER, not a refutation).
-    Sanctioned band: [0.10, 0.50] — 0.10 minor caveat (weakest), 0.50
-    major counter-evidence (STRONGEST; never >0.50 — would invert the
-    claim, use NAND). Formula: w_eff = w * (1 - strength); EP reads
-    mitigation_strength via compute_operator_weight (weights.py). Strength
-    is NOT how true the reason is and is NOT fused into the mitigation
-    point's prior. The decide tooling clamps to the band before writing.
+    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
+    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
+    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    1.0 — not a one-way dampener). Two claims can both be true and still be
+    irrelevant to each other, so relevance is its own axis; a mitigation says
+    how much a connection BEARS on the matter, never whether it is true.
 
-    reason: Why the edge is weaker than it appears.
-    strength: dampening strength in [0.10, 0.50] (0.50 = strong).
+    TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
+    so up and down are equal and opposite in log space:
+
+      charge='decrease' (lower the link's relevance)
+          magnitude='slight'    ×0.80   barely less relevant
+          magnitude='moderate'  ×0.625  (DEFAULT)
+          magnitude='strong'    ×0.50   half as relevant
+          magnitude='decisive'  ×0.10   nearly irrelevant
+      charge='increase' (raise the link's relevance)
+          magnitude='slight'    ×1.25
+          magnitude='moderate'  ×1.60
+          magnitude='strong'    ×2.00   as relevant as it gets
+          magnitude='decisive'  REJECTED — no such cell (see below)
+
+    ⛔ `increase` stops at `strong`: relevance has a FLOOR (zero bearing) and no
+    ceiling above "fully bearing", so the asymmetric top is deliberate. Asking
+    for `increase` × `decisive` is REFUSED at this door rather than evaluated,
+    because any number it could return would be a down-shift handed to a caller
+    who asked for up.
+
+    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
+    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
+    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
+    neutral). A counter-argument against the reason therefore pulls the effect
+    toward neutral from whichever side it was on — doubt means less reason to
+    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that attenuation scale.
+
+    reason: Why the edge is less (or, on `increase`, more) relevant than it
+      appears.
+    magnitude: how far to move it — one of slight/moderate/strong/decisive
+      (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
+      elicitation is measurably misread.
+    charge: 'decrease' (default, the tool's downward default) or 'increase'.
     credibility: optional starting belief for the mitigation reason itself
       (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
       numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
@@ -5909,7 +5943,29 @@ def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
     call mints a NEW mitigation Point and returns its id, because a retraction
     is terminal (#432/#2422) and is never revived by a re-assertion.
     """
-    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1), id, reason, strength, credibility)
+    # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
+    # shim, so its OLD `strength=` spelling must keep answering — that is the
+    # contract `tools/surface_capstone_probe.py` probes and
+    # `tests/test_mcp_rename_table.py` pins. The free numeric magnitude is
+    # therefore absent from the LIVE container (`tortoise_adjust_relationship`)
+    # and present here, on the compatibility surface only, exactly as
+    # `tortoise_operator_action` and the `tortoise_delete` shim already are.
+    if strength is not None and (charge is not None or magnitude is not None):
+        return _SafeError({"error": (
+            "mitigate_operator: 'strength' and 'magnitude'/'charge' are the same "
+            "declaration in two spellings — pass the closed pair, or strength "
+            "alone (legacy).")})
+    if strength is not None:
+        return _safe(
+            _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+            id, reason, strength, credibility)
+    from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                 id, reason,
+                 charge=MITIGATION_CHARGE_DEFAULT if charge is None else charge,
+                 magnitude=(MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                            else magnitude),
+                 credibility=credibility)
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
@@ -7032,14 +7088,24 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                              bias: float | None = None,
                              precision: float | None = None,
                              consistency: float | None = None,
-                             directness: float | None = None) -> dict:
+                             directness: float | None = None,
+                             magnitude: str | None = None,
+                             charge: str | None = None) -> dict:
     """Consolidated operator write action — action=mitigate|annotate.
 
-    mitigate: reason (required) + strength (0-1, default 0.5) + credibility (an
-    optional validated label) — creates/updates a CURRENT mitigation Point
+    mitigate: reason (required) + magnitude/charge (the closed choices, see
+    `tortoise_mitigate_operator`) or the LEGACY `strength` (0-1) + credibility
+    (an optional validated label) — creates/updates a CURRENT mitigation Point
     (idempotent only while it is current: a re-assertion after withdrawal mints
     a NEW Point). annotate: bias/precision/consistency/directness (all
     required, 0-1).
+
+    ⛔ `strength` SURVIVES HERE ON PURPOSE (#14936). This is the RETIRED
+    spelling, kept answering through the #3883 shim precisely so an old caller
+    keeps working; `tortoise_mitigate_operator` and `tortoise_adjust_relationship`
+    no longer offer a free numeric magnitude, because those are the doors that
+    ELICIT. Keeping the compatibility arm here is the same asymmetry the
+    `tortoise_delete` shim above already has.
 
     ⛔ `credibility` is CARRIED here, never dropped (#12915 review F4):
     `mitigate_operator` takes it as a validated label, and this handler used to
@@ -7066,16 +7132,44 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                 f"{', '.join(stray)} — those belong to the 'annotate' arm. "
                 "ONE arm per call: a silent partial write is indistinguishable "
                 "from a full one.")})
+        # `strength` and the closed pair are the SAME declaration in two
+        # spellings, so declaring both is refused rather than silently letting
+        # one win — the caller cannot tell which the graph recorded (#14936).
+        if strength is not None and (magnitude is not None or charge is not None):
+            return _SafeError({"error": (
+                "operator_action(action='mitigate') cannot record both "
+                "'strength' and 'magnitude'/'charge' — they are the same "
+                "declaration in two spellings. Pass magnitude/charge (the "
+                "closed choices), or strength alone (legacy).")})
+        if magnitude is not None or charge is not None:
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                id, reason,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
+                credibility=credibility)
+        if strength is None:
+            # ⛔ NEITHER spelling declared, so the DOCUMENTED DEFAULT governs
+            # (#14936: `decrease` × `moderate`, ×0.625). It must NOT fall through
+            # to the legacy 0.5, which the ladder reads as `strong` (×0.50): that
+            # was the old implicit default, and it is a different effect from the
+            # one every other door advertises.
+            from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                id, reason, charge=MITIGATION_CHARGE_DEFAULT,
+                magnitude=MITIGATION_MAGNITUDE_DEFAULT, credibility=credibility)
         return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
-                     id, reason, 0.5 if strength is None else strength, credibility)
+                     id, reason, strength, credibility)
     if action == "annotate":
         dims = (bias, precision, consistency, directness)
         if any(d is None for d in dims):
             return _SafeError({"error": "operator_action(action='annotate') requires "
                                          "bias, precision, consistency, directness"})
         stray = [name for name, value in zip(
-            ("reason", "strength", "credibility"),
-            (reason, strength, credibility), strict=True) if value is not None]
+            ("reason", "strength", "credibility", "magnitude", "charge"),
+            (reason, strength, credibility, magnitude, charge), strict=True)
+            if value is not None]
         if stray:
             return _SafeError({"error": (
                 f"operator_action(action='annotate') cannot record "
@@ -8971,7 +9065,10 @@ def tortoise_supersede_knowledge(old_id: str, new_id: str,
 
 def tortoise_adjust_relationship(id: str,
                                  reason: str | None = None,
-                                 strength: float | None = None,
+                                 magnitude: Literal[
+                                     "slight", "moderate", "strong", "decisive"
+                                 ] | None = None,
+                                 charge: Literal["decrease", "increase"] | None = None,
                                  credibility: str | int | float | None = None,
                                  bias: float | None = None,
                                  precision: float | None = None,
@@ -8982,8 +9079,10 @@ def tortoise_adjust_relationship(id: str,
 
     Dispatches on the ADJUSTMENT:
 
-      reason=/strength=/credibility=  → MITIGATE (the graded dampener). Was
-                                        `tortoise_mitigate_operator`.
+      reason=/magnitude=/charge=/credibility=
+                                      → MODULATE the link's relevance (the
+                                        signed modulator, neutral exactly 1.0).
+                                        Was `tortoise_mitigate_operator`.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
                                         `tortoise_annotate_operator`.
@@ -8992,6 +9091,14 @@ def tortoise_adjust_relationship(id: str,
     published, and selects the same two arms explicitly — so that door retires
     here as well, with no third code path. An unknown `action` is refused with the
     two values that exist (never defaulted: a wrong arm writes the wrong thing).
+
+    ⛔ `strength` is GONE from this door (#14936). It was a free numeric
+    magnitude, and this is the door the onboarding document TEACHES — so leaving
+    it here kept the unusable elicitation alive on the surface that a reader
+    actually follows. `charge`/`magnitude` are closed choices with the ladder
+    bracketed in `tortoise_mitigate_operator`'s description; the numeric spelling
+    still answers on the retired `tortoise_operator_action` shim and on the SDK
+    method, which the ingest connection contract depends on.
 
     ⛔ Annotating a link IS `update_knowledge` on it (`beta-sdk-surface.md` row 25,
     which states it in both directions) — the container accepts it because the
@@ -9003,8 +9110,9 @@ def tortoise_adjust_relationship(id: str,
         if action not in ("mitigate", "annotate"):
             return _SafeError({
                 "error": (f"adjust_relationship: unknown action {action!r} — the "
-                          "documented values are 'mitigate' (reason=/strength=) "
-                          "and 'annotate' (bias/precision/consistency/directness)."),
+                          "documented values are 'mitigate' (reason=/magnitude=/"
+                          "charge=) and 'annotate' "
+                          "(bias/precision/consistency/directness)."),
                 "code": ERR_INVALID})
         if action == "annotate" and any(d is None for d in dims):
             return _SafeError({
@@ -9019,13 +9127,14 @@ def tortoise_adjust_relationship(id: str,
         # ⛔ ONE arm per call — the SAME rule the fields-only spelling below
         # enforces. A keyword the chosen arm cannot record is REFUSED here, not
         # dropped: the `action=` spelling used to hand `credibility` (and
-        # `bias..directness` under 'mitigate', `reason`/`strength` under
+        # `bias..directness` under 'mitigate', `reason`/`magnitude` under
         # 'annotate') to `tortoise_operator_action`, which discarded whatever its
         # single branch did not read and returned success (#12915 review F4).
         if action == "annotate":
             stray = [name for name, value in
-                     (("reason", reason), ("strength", strength),
-                      ("credibility", credibility)) if value is not None]
+                     (("reason", reason), ("magnitude", magnitude),
+                      ("charge", charge), ("credibility", credibility))
+                     if value is not None]
         else:
             stray = [name for name, value in zip(
                 ("bias", "precision", "consistency", "directness"), dims,
@@ -9041,13 +9150,21 @@ def tortoise_adjust_relationship(id: str,
                           "from a full one."),
                 "code": ERR_INVALID})
         if action == "mitigate":
+            # Routed through the retired shim, exactly as before (#14936 kept the
+            # ROUTE and changed the KEYWORDS): `tortoise_operator_action` owns the
+            # one-arm rules for this arm, and sending this spelling straight to
+            # `tortoise_mitigate_operator` would leave the two doors disagreeing
+            # again — the #12915 F4 defect this routing exists to close. The shim
+            # still accepts the legacy numeric `strength` for old callers; this
+            # door does not offer it, so it is never forwarded.
             return tortoise_operator_action(
                 action, id, reason=reason,
-                strength=0.5 if strength is None else strength,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
                 credibility=credibility)
-        # The annotate arm takes the four dimensions and NOTHING else: `strength`
-        # has a mitigate-side default, so forwarding it here would hand the
-        # annotate branch a keyword it must refuse (#12915 review).
+        # The annotate arm takes the four dimensions and NOTHING else: every
+        # mitigate-side keyword has a default, so forwarding one here would hand
+        # the annotate branch a keyword it must refuse (#12915 review).
         return tortoise_operator_action(
             action, id, bias=bias, precision=precision, consistency=consistency,
             directness=directness)
@@ -9063,28 +9180,34 @@ def tortoise_adjust_relationship(id: str,
                       "so pass all four or none."),
             "code": ERR_INVALID})
     if named_dims:
-        if reason is not None or strength is not None or credibility is not None:
+        if (reason is not None or magnitude is not None or charge is not None
+                or credibility is not None):
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the mitigation arm "
-                          "records a reason + strength. Send them as two calls."),
+                          "arm records the four dimensions and the modulation arm "
+                          "records a reason + magnitude/charge. Send them as two "
+                          "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
                                          directness)
 
-    if reason is not None or strength is not None or credibility is not None:
+    if (reason is not None or magnitude is not None or charge is not None
+            or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the mitigation arm requires "
-                          "'reason' — strength= alone says how much weaker the "
-                          "edge is without saying why."),
+                "error": ("adjust_relationship: the modulation arm requires "
+                          "'reason' — magnitude=/charge= alone says how far to "
+                          "move the edge without saying why."),
                 "code": ERR_INVALID})
         return tortoise_mitigate_operator(
-            id, reason, 0.5 if strength is None else strength, credibility)
+            id, reason,
+            **({} if magnitude is None else {"magnitude": magnitude}),
+            **({} if charge is None else {"charge": charge}),
+            credibility=credibility)
 
     return _SafeError({
-        "error": ("adjust_relationship: nothing to adjust — pass reason=/strength= "
-                  "to mitigate the edge, or all four of bias/precision/"
+        "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
+                  "charge= to modulate the edge, or all four of bias/precision/"
                   "consistency/directness to annotate it."),
         "code": ERR_INVALID})
 

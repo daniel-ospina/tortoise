@@ -2338,24 +2338,34 @@ class TestRelationshipsAndRemainingReads:
 
     def test_adjust_relationship_requires_reason_then_writes_a_mitigation(
             self, seeded):
-        """The mitigation arm refuses `strength=` alone — that refusal IS the
+        """The modulation arm refuses a MAGNITUDE alone — that refusal IS the
         contract. With a reason it does not mutate the operator: it writes a
-        MITIGATION Point carrying `mitigation_strength` and the reason
-        (measured on this head). Asserting "the operator changed" was wrong and
-        would have reddened a correct implementation; asserting the returned
-        mitigation is the payload this arm actually promises."""
+        MITIGATION Point carrying the declaration and the reason (measured on
+        this head). Asserting "the operator changed" was wrong and would have
+        reddened a correct implementation; asserting the returned mitigation is
+        the payload this arm actually promises.
+
+        ⚠️ RE-KEYED at #14936: the arm's closed choices replaced the free numeric
+        `strength` on THIS (the live) door, so the request shape moved with it.
+        `strong` projects exactly onto the old 0.50, so the derived
+        `mitigation_strength` the arm stores is the same number a legacy caller
+        wrote — which is what keeps this assertion comparable.
+        """
         door, s, _ = seeded
         status, out = door.call("tortoise_adjust_relationship",
-                                {"id": s["operator"], "strength": 0.5})
+                                {"id": s["operator"], "magnitude": "strong"})
         assert status == 200
         assert isinstance(out, dict) and "reason" in str(out.get("error", "")), out
 
         status, mit = door.call("tortoise_adjust_relationship",
-                                {"id": s["operator"], "strength": 0.25,
+                                {"id": s["operator"], "magnitude": "strong",
+                                 "charge": "decrease",
                                  "reason": "capstone V2 weakens the seeded edge"})
         assert status == 200
         assert not (isinstance(mit, dict) and mit.get("error")), mit
-        assert mit.get("mitigation_strength") == 0.25, mit
+        assert mit.get("mitigation_magnitude") == "strong", mit
+        assert mit.get("mitigation_charge") == "decrease", mit
+        assert mit.get("mitigation_strength") == 0.5, mit
         assert "capstone V2 weakens the seeded edge" in str(mit.get("content")), mit
         assert mit.get("baseline_set") is True, mit
         # the mitigation is a real, readable point

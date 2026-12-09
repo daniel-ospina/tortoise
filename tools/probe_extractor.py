@@ -143,6 +143,12 @@ UNDESCRIBED_CORE_KINDS = frozenset({
     # `CORE_SEMANTICS` carries no row would be the silent narrowing this sized
     # exception exists to prevent.
     "indicator",
+    # #15642 (owner ruling 2026-12-09) promoted `outcome` to a core Object kind.
+    # The probe leaves it undescribed here for the same reason `indicator` is —
+    # writing its confusable-kind hints is rubric authoring (the calibration
+    # lane's), and claiming it described while `CORE_SEMANTICS` carries no row
+    # would be the silent narrowing this sized exception exists to prevent.
+    "outcome",
 })
 NEAR_MISS_ENTITY_KINDS = (
     "product-strategy:useCase, product-strategy:userJourney, "

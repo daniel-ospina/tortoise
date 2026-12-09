@@ -31066,26 +31066,44 @@ class TortoiseSDK:
             annotator_consistency=consistency, annotator_directness=directness)
 
     def _mitigate_operator(self, id: str, reason: str, strength: float = 0.5,
-                          credibility: str | int | float | None = None) -> dict:
+                          credibility: str | int | float | None = None,
+                          *, charge: str | None = None,
+                          magnitude: str | None = None) -> dict:
         """Create a mitigation Point that modulates an operator's edge strength.
 
-        MITIGATION STRENGTH SEMANTICS — single source of truth is the
-        tortoise/weights.py module docstring (#2315; product decision
-        2026-09-07: mitigation is a GRADED DAMPENER, not a refutation).
-        Sanctioned band: **[0.10, 0.50]** — 0.10 minor caveat (weakest),
-        0.30 significant limitation, 0.50 major counter-evidence
-        (STRONGEST; never >0.50 — that would invert the claim, use NAND).
-        Formula: ``w_eff = w * (1 - strength)`` — EP reads
-        ``mitigation_strength`` via ``compute_operator_weight`` and reduces
-        the operator's effective weight (weights.py applies the multiply;
-        a 0.50 mitigation keeps 50% of the weight, so the operator is
-        dampened, never refuted). Strength is NOT how true the reason is
-        and is NOT fused into the mitigation point's Beta prior (#2199
-        knock-on decision 3 — the number modulates the OPERATOR's weight;
-        the mitigation point's own prior stays a calibrated live evidence
-        point). This SDK range-checks strength to 0-1 for legacy
-        writers; the decide layer clamps to the band and weights.py clamps
-        defensively on read.
+        MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
+        module docstring (#2315 as AMENDED by the #14936 owner ruling of
+        2026-12-09: a mitigation is a signed MODULATOR of the link's RELEVANCE,
+        neutral exactly 1.0 — not a one-way dampener).
+
+        ``charge``/``magnitude`` (the preferred spelling, and the only one the
+        MCP door accepts) declare the effect directly on the geometric ladder:
+        ``decrease`` ×0.80/0.625/0.50/0.10 or ``increase`` ×1.25/1.60/2.00 for
+        ``slight``/``moderate``/``strong``/``decisive``. ``increase × decisive``
+        is REFUSED here (``ValueError``), not silently evaluated: that pair has
+        no valid cell, so any number the formula returned would be a
+        down-shift handed to a caller who asked for up. The declared pair is
+        stored as ``mitigation_charge``/``mitigation_magnitude`` and EP reads it
+        in ``compute_operator_weight``.
+
+        ``strength`` is the LEGACY #2315 spelling and is still accepted — the
+        ingest connection contract (``INGEST_CONTRACT`` §3.2 key 6 declares a
+        numeric ``strength``) and the pre-#14936 SDK callers depend on it. It
+        is range-checked to 0-1 for legacy writers and stored as
+        ``mitigation_strength``; EP maps it onto the ``decrease`` ladder
+        (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong``; never
+        ``decisive``) through ``weights.legacy_strength_grade``. A call that
+        declares a charge+pair ALSO stores the derived down-only projection of
+        it as ``mitigation_strength``, so the strength-only readers (this
+        method's own redelivery comparison, ``live.same_mitigation_assertion``,
+        the replay edge gate) keep getting a truthful answer.
+
+        The declaration is NOT how true the reason is and is NOT fused into the
+        mitigation point's Beta prior (#2199 knock-on decision 3 — the
+        declaration modulates the OPERATOR's weight; the mitigation point's own
+        prior stays a calibrated live evidence point, and its confidence is read
+        ONLY as the attenuation scale ε on the declared effect — the mitigation
+        sends no EP message of its own, ONTOLOGY §2).
 
         SCHEMA RULE (ontology §3.9): the ``mitigated_by`` edge can ONLY
         originate from an ``is_operator:true`` Point — this method is the
@@ -31094,10 +31112,10 @@ class TortoiseSDK:
 
         Args:
             id: Operator Point ID to mitigate.
-            reason: Why the edge is weaker than it appears.
-            strength: dampening strength in [0.10, 0.50] (0.50 = strong;
-                see weights.py module docstring) — clamped to the band by
-                the decide layer and by EP's read path.
+            reason: Why the edge is weaker (or, on ``increase``, stronger)
+                than it appears.
+            strength: LEGACY dampening strength in [0.10, 0.50]; ignored when
+                ``charge``/``magnitude`` are given (see above).
             credibility: optional plain-language starting belief for the
                 mitigation reason itself (gold/high/medium/low/unverified,
                 T0-T4 form, or numeric 0-4) — a VALIDATED LABEL, stamped
@@ -31110,6 +31128,13 @@ class TortoiseSDK:
                 ('medium', Beta(3,1), provenance 'system-default') so the
                 mitigation point is a calibrated live evidence point and the
                 decide flow ranks on the first try (no CalibrationError).
+            charge: ``'decrease'`` (lower the link's relevance) or
+                ``'increase'`` (raise it). Absent → the legacy ``strength``
+                path when no ``magnitude`` is given either.
+            magnitude: ``'slight'`` / ``'moderate'`` / ``'strong'`` /
+                ``'decisive'``. Absent → weights.MITIGATION_MAGNITUDE_DEFAULT.
+                Never a free number.
+
 
         Raises ``ValueError`` if id not found, not an operator, strength out of
         [0, 1], or credibility outside the ladder — AND
@@ -31152,6 +31177,34 @@ class TortoiseSDK:
         _reject_unrepresentable_number("strength", strength)
         if not 0 <= strength <= 1:
             raise ValueError(f"strength must be 0-1, got {strength}")
+        # #14936: the DECLARED modulator, when the caller gave one. Validated
+        # BEFORE any read or write, so `increase × decisive` (the one absent
+        # cell) and an unknown grade both fail with nothing written — the door
+        # refuses rather than letting the formula answer a question it has no
+        # cell for. `weights.mitigation_multiplier` is the one place the ladder
+        # is spelled, so the refusal cannot drift from the read path.
+        declared = charge is not None or magnitude is not None
+        if declared:
+            from .weights import (
+                MITIGATION_CHARGE_DEFAULT,
+                MITIGATION_MAGNITUDE_DEFAULT,
+                derived_legacy_strength,
+                mitigation_multiplier,
+            )
+            charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
+            magnitude = (MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                         else magnitude)
+            try:
+                mitigation_multiplier(charge, magnitude)
+            except ValueError as exc:
+                raise ValueError(f"mitigate_operator: {exc}") from None
+            # The legacy readers (this method's own redelivery comparison,
+            # `live.same_mitigation_assertion`, the replay edge gate) all key
+            # on `mitigation_strength`, so a declared pair stores its DERIVED
+            # down-only projection there. Derived on EVERY write, never left
+            # over from a previous declaration: a stale strength beside a fresh
+            # pair would answer those readers with a number nobody declared.
+            strength = derived_legacy_strength(charge, magnitude)
         point = self._get_point(id)
         if not point:
             raise ValueError(f"Operator {id!r} not found")
@@ -31247,8 +31300,17 @@ class TortoiseSDK:
                     "mitigation Point an id, or drop that unaddressable "
                     "mitigation and call mitigate_operator again to mint an "
                     "addressable one (#9754).")
+            # #14936: the DECLARED pair rides the same `SET n += $props` write
+            # as the (always-derived) legacy strength, so a re-assertion can
+            # never leave a previous declaration's charge on the node beside a
+            # fresh magnitude — the two move together or not at all. Absent on
+            # a legacy `strength=` call, which leaves whatever the node holds
+            # alone (an explicit `None` in `SET n += $props` would DELETE a
+            # property, so the keys are omitted rather than set to None).
+            _decl = ({"mitigation_charge": charge,
+                      "mitigation_magnitude": magnitude} if declared else {})
             self._update_point(mid, content=f"[MITIGATION] {reason}",
-                              mitigation_strength=strength)
+                              mitigation_strength=strength, **_decl)
             # An explicit belief on the idempotent-update path re-baselines
             # (never silently ignored). No credibility → keep whatever the
             # mitigation already carries — EXCEPT a legacy pre-#2199
@@ -31332,6 +31394,22 @@ class TortoiseSDK:
             ),
             what="mitigate_operator CREATE(:Point)",
         )
+        # #14936: a declared modulator is stamped by its own write, keyed by the
+        # same minted id, so both props land on the node BEFORE the PointAdded /
+        # OperatorAdded snapshots below and therefore ride the journal (a prop
+        # written after the snapshot is live-only and vanishes on rebuild — the
+        # #5048 class). It is a separate statement rather than extra CREATE
+        # parameters so the legacy path keeps its exact single-statement shape
+        # (and its `retryable_aborted_write` classification).
+        if declared:
+            self._graph_write_with_retry(
+                lambda: proj.g.query(
+                    "MATCH (m:Point {id:$id}) "
+                    "SET m.mitigation_charge=$c, m.mitigation_magnitude=$g",
+                    params={"id": mid, "c": charge, "g": magnitude},
+                ),
+                what="mitigate_operator SET modulation",
+            )
         # Bidirectional link: mitigation Point -[:IMPL]-> operator, operator <-[:mitigated_by]- mitigation
         # #7405: one statement, two fixed endpoints, abort ⇒ neither edge
         # landed, so a re-issue cannot double the pair.

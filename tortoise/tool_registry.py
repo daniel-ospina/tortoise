@@ -758,7 +758,14 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_mitigate_operator",
         id="surface.mitigate_operator",
-        description="Create a mitigation Point that modulates an operator's edge strength. "
+        description="Modulate how much an operator's connection BEARS on the matter "
+                    "(relevance, not truth) — the signed modulator, neutral exactly "
+                    "1.0. charge='decrease' lowers relevance (slight x0.80, moderate "
+                    "x0.625, strong x0.50, decisive x0.10); charge='increase' raises "
+                    "it (slight x1.25, moderate x1.60, strong x2.00) — increase "
+                    "stops at strong, so increase+decisive is REFUSED. The declared "
+                    "effect is attenuated by the strength of the premise doing the "
+                    "mitigating. "
                     "Idempotent for a CURRENT mitigation — a second call updates it in place; "
                     "once it has been withdrawn (retracted/superseded/outdated/archived) a "
                     "re-assertion mints a NEW mitigation Point and returns its id.",
@@ -1855,11 +1862,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_adjust_relationship",
         id="surface.adjust_relationship",
         description="Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: "
-                    "reason=/strength=/credibility= → mitigate the edge (a graded dampener, "
-                    "strength 0.10-0.50); bias/precision/consistency/directness → annotate "
-                    "its four epistemic dimensions; action=mitigate|annotate keeps the "
-                    "legacy spelling. Annotating a link is `update_knowledge` on it — this "
-                    "verb is the one for STRENGTH. ⛔ The mitigation arm is idempotent only "
+                    "reason=/magnitude=/charge=/credibility= → MODULATE how much the "
+                    "connection bears on the matter (relevance, signed: decrease "
+                    "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral exactly "
+                    "1.0; no numeric magnitude); bias/precision/consistency/directness "
+                    "→ annotate its four epistemic dimensions; action=mitigate|annotate "
+                    "keeps the legacy spelling. Annotating a link is `update_knowledge` "
+                    "on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only "
                     "for a CURRENT mitigation; once it has been withdrawn "
                     "(retracted/superseded/outdated/archived) a re-assertion mints a NEW "
                     "mitigation Point and returns its id — so a refused retry does NOT "
@@ -3046,7 +3055,8 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
         'tortoise_adjust_relationship(id, bias=..., precision=..., consistency=..., '
         'directness=...)',
     "tortoise_mitigate_operator":
-        'tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)',
+        'tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., '
+        'credibility=...)',
     # `credibility` is carried by BOTH spellings of the mitigate arm — the
     # `action='mitigate'` form forwards it to `mitigate_operator` rather than
     # dropping it (#12915 review F4).

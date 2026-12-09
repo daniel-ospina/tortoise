@@ -759,6 +759,19 @@ _VALID_EDGE_PREDICATES = frozenset({
     # create_about_edge — the generic create_edge set missed them.
     'aboutSubject', 'aboutObject', 'aboutEvent', 'aboutDocument',
     'aboutSource', 'aboutAction',
+    # #15642 (owner ruling 2026-12-09): the operating-model relations. All three
+    # are STRUCTURAL and mechanism-free (pack_registry.SEMANTICS_MECHANISMS
+    # carries no row for them), so the plain-edge writer is their ONLY write
+    # path — `relation_write.plan_relation_edges` reads this set through
+    # `STRUCTURAL_WRITE_PREDICATES` and would otherwise DROP every one of them
+    # with "neither in the structural writer's predicate set nor bound to a
+    # mechanism", i.e. a vocabulary entry nothing can write.
+    # ⛔ `access`'s qualifier does NOT ride the edge: the structural mint takes
+    # no property parameter (§9.6), so the qualifier is validated on the
+    # relation RECORD (extractor_v2 / relation_write) and on pack declarations,
+    # never stored on the graph edge. Said here so the absence is not read as an
+    # oversight — carrying it needs an SDK surface change (#15642 residual).
+    'realises', 'serves', 'access',
 })
 
 
@@ -1331,6 +1344,13 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
     # must classify it here, by hand"). Its target is always an `:Event`, which
     # is addressable by the fold's id sweep, so the emission is never declined.
     "consideredIn",
+    # #15642 (owner ruling 2026-12-09): the operating-model relations. Same rule
+    # as the row above — each is classified here in the change that made it
+    # writable, or the edge is live-only and a `rebuild_all` loses "who does what
+    # for whom", which is the whole point of the addition. Their endpoints are
+    # the ordinary epistemic labels the pass-2b sweep addresses, so the emission
+    # is never declined (unlike the `:Source`-targeted rows below).
+    "realises", "serves", "access",
 })
 
 #: The lane predicates whose CANONICAL target is a `:Source`, and which are

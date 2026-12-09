@@ -905,8 +905,28 @@ def test_8169_onboarding_documents_the_support_direction_of_strength():
         "(`tortoise_adjust_relationship(action='mitigate')`, which absorbed "
         "`tortoise_mitigate_operator`) — a document that teaches only the "
         "retired name sends the reader through the #3883 shim")
-    assert "never >0.50" in step, (
-        "the mitigation band is #2315's ruling and must stay stated")
+    # ⚠️ RE-KEYED at #14936. This assertion used to pin `never >0.50`, which was
+    # #2315's DAMPENER rule. The owner's 2026-12-09 ruling SUPERSEDES that band
+    # with a signed modulator, so the sentence is now false by decision, and
+    # pinning it would pin the document to teach a rule the engine no longer
+    # implements. The INVARIANT is unchanged and is what is asserted: step 5
+    # must still say how far the mitigation moves the link, in BOTH directions,
+    # and must still refuse the one cell the ladder does not have.
+    for phrase in ("charge='decrease'", "charge='increase'", "×0.625", "×2.00",
+                   "refused"):
+        assert phrase in step, (
+            f"the modulator band must stay stated with its ladder — {phrase!r} "
+            "is missing from step 5")
+    # The SUPERSEDED FORMULA must not be taught as current. Naming the old rule
+    # in order to say it was replaced is fine (that is how a reader learns the
+    # change); asserting `"never >0.50" not in step` refused exactly that, which
+    # would have made the document unable to record its own history. What must
+    # not survive is the dampener ARITHMETIC, because a reader who copies it
+    # writes a weight the engine no longer computes.
+    for formula in ("(1 - strength)", "(1 − strength)", "keeps 70%"):
+        assert formula not in step, (
+            f"step 5 still teaches the superseded #2315 dampener arithmetic "
+            f"({formula!r}); #14936 replaced it with the signed modulator")
 
     # The supporting branch, sliced so a claim made elsewhere in a 900-line
     # document cannot satisfy it.
@@ -922,8 +942,9 @@ def test_8169_onboarding_documents_the_support_direction_of_strength():
     assert "annotation_factor" in rating, (
         "the rating band must name its single source in tortoise/weights.py")
     assert "#2315" in rating, (
-        "the band must separate itself from #2315's never >0.50 dampener "
-        "rule — the two multipliers are different mechanisms")
+        "the rating band must name the #2315 decision it descends from — and, "
+        "since #14936, separate itself from the MITIGATION modulator that "
+        "decision was amended by: the two are different mechanisms")
     assert "neutral (factor 1.0)" in flat, (
         "an unset rating is exactly neutral and the paragraph must SAY so — "
         "the bare `1.0` is satisfied by `(base 1.0)` in the bounds sentence, "

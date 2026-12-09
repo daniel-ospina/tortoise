@@ -128,6 +128,11 @@ NO_SNAPSHOT_CARRIER = frozenset({
     # carrier — the mint journals `DirectEdgeCreated`, which is what makes the
     # menu survive `rebuild_all`.
     "consideredIn",
+    # #15642 (owner ruling 2026-12-09): the operating-model relations. No
+    # SNAPSHOT carrier — neither endpoint's immutable record holds "who does what
+    # for whom" — and a RECORD carrier (`RECORD_CARRIED_STRUCTURAL_RELS`), which
+    # is what makes them survive `rebuild_all`.
+    "realises", "serves", "access",
 })
 
 DOC_URL = "https://docs9195.test/page"

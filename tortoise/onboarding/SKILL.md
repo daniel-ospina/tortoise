@@ -1155,24 +1155,32 @@ connection):
    A ranking needs ≥1 IMPL edge before `tortoise_check_confidence(recompute=True)` can
    produce signal.
 5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
-   less, express it on the OPERATOR with
-   `tortoise_adjust_relationship(action='mitigate')`
-   (strength 0.10–0.50), never NAND the option for a bad fit. When you can
+   less — or matters MORE — express it on the OPERATOR with
+   `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
+   `charge=` (never a numeric strength), never NAND the option for a bad fit. When you can
    grade how much the connection contributes, rate it with
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).
 
    **Mitigation semantics (single source: tortoise/weights.py module
-   docstring, #2315):** `strength` is the graded DAMPENER of the
-   operator's effective EP weight — sanctioned band 0.10–0.50, 0.50 =
-   major counter-evidence (strongest); never >0.50 (would invert the
-   claim — use NAND). Formula `w_eff = w * (1 - strength)`: a 0.30
-   mitigation keeps 70% of the operator's weight; 0.50 keeps 50% —
-   dampened, never refuted. It is NOT how true the reason is and is NOT
-   fused into the mitigation's belief: the mitigation POINT itself is
-   calibrated like any other decision part (omit `credibility` → system
-   starting belief medium; pass it → set-by-author). EP reads
-   `mitigation_strength` via `compute_operator_weight`.
+   docstring, #2315 as amended by #14936):** a mitigation is a signed
+   MODULATOR of the operator's RELEVANCE — neutral exactly 1.0, going down
+   (`charge='decrease'`: slight ×0.80, moderate ×0.625, strong ×0.50,
+   decisive ×0.10) or up (`charge='increase'`: slight ×1.25, moderate
+   ×1.60, strong ×2.00; `decisive` is refused there because relevance has
+   no ceiling above "fully bearing"). Formula `w_eff = w * m`, attenuating
+   the declared factor by how strong the reason itself is (its own EP
+   confidence: untouched 0.5 → full effect, doubt → toward neutral,
+   refuted → exactly neutral) — so a counter-argument against the reason
+   does not erase the mitigation, it makes it matter less. `decrease` is
+   neither a refutation nor a contradiction: that is still NAND's job.
+   The declaration is NOT how true the reason is and is NOT fused into the
+   mitigation's belief: the mitigation POINT itself is calibrated like any
+   other decision part (omit `credibility` → system starting belief medium;
+   pass it → set-by-author). EP reads the declared
+   `mitigation_charge`/`mitigation_magnitude` via
+   `compute_operator_weight`, and the legacy `mitigation_strength` number
+   maps onto the `decrease` ladder.
 
    **Rating semantics — the SUPPORT direction (#6151 owner ruling, PR #8181;
    single source: `tortoise/weights.py` → `annotation_factor`).** Rating an
@@ -1195,9 +1203,13 @@ connection):
    16.0 base the clamp absorbs every factor at or above 0.625 (16.0 × 0.625 =
    10.0), so a mild downgrade moves nothing, and even the worst rating only
    reaches 16.0 × 0.5 = 8.0 — a ~20% cut, not the nominal 50%. And never use a
-   rating to disagree with a connection — that is NAND's job. #2315's
-   `never > 0.50` rule is untouched: it governs mitigation strength, not this
-   multiplier.
+   rating to disagree with a connection — that is NAND's job. Nor does a rating
+   absorb a mitigation: since #14936 the mitigating modulator is applied AFTER
+   the structural clamp, so the two are independent axes (the rating says how
+   SOUND the connection is, the modulator how much of it BEARS on the matter),
+   and neither can squeeze the other off the ceiling. The `never >0.50`
+   dampener band this paragraph used to defer to was #2315's, and #14936
+   replaced it with that modulator — it was never this multiplier's rule.
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
 7. **Rank + sanity-check.** Run `tortoise_check_confidence(recompute=True)` (anchors =

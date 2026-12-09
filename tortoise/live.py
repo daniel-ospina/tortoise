@@ -547,7 +547,7 @@ def is_terminal_status(status, outdated: bool = False, *,
 MITIGATION_REASON_PREFIX = "[MITIGATION] "
 
 #: The strength a mitigation with NO stored ``mitigation_strength`` prices at.
-#: ``weights.mitigation_dampening_factor`` is the reader that OWNS this rule (a
+#: ``weights.legacy_strength_grade`` is the reader that OWNS this rule (a
 #: pre-convention import may omit the property) and re-exports this name; the
 #: declaration lives HERE because assertion IDENTITY has to agree with that read
 #: rule — a redelivery at the documented default must match the withdrawn node —
@@ -604,7 +604,7 @@ def same_mitigation_assertion(stored_content, stored_strength,
     STRENGTH identity follows the same read rule the dampener uses, so the two
     cannot disagree about what the graph records: a mitigation with NO stored
     ``mitigation_strength`` is priced at ``MITIGATION_STRENGTH_DEFAULT`` (0.30)
-    by ``weights.mitigation_dampening_factor``, so its assertion IS
+    by ``weights.legacy_strength_grade``, so its assertion IS
     ``(reason, 0.30)`` and a redelivery at 0.30 matches it. Reading an absent
     strength as "different" left the one hole in "a human ``retract_point`` is
     never undone by a machine redelivery": the guard fell through and

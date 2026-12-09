@@ -159,8 +159,12 @@ CASES = [
     },
     {
         "tool": "tortoise_adjust_relationship",
-        "args": {"id": "@operator@", "reason": "surface eval", "strength": 0.25},
-        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25,
+        "args": {"id": "@operator@", "reason": "surface eval",
+                 "magnitude": "strong", "charge": "decrease"},
+        # #14936: the closed pair replaces the free numeric magnitude on this
+        # (the LIVE) door. `strong` projects exactly onto the old 0.50, so the
+        # derived `mitigation_strength` this case reads back is unchanged.
+        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.50,
                    "pointKind": "statement", "baseline_set": True,
                    "baseline_source": "system-default"},
         "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength — and the answer carries the EP BASELINE the write froze (`baseline_set: True`, `baseline_source: 'system-default'`), which are the graph's own values, not the request's; `content`/`mitigation_strength`/`pointKind` alone are request-shaped and a stub can answer them. LIMIT: the mitigation node is not read back here; V2's `test_adjust_relationship_requires_reason_then_writes_a_mitigation` grades the write.",

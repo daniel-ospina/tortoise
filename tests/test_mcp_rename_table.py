@@ -155,7 +155,8 @@ RETIRED_LITERAL: dict[str, str] = {
     "tortoise_invalidate":
         "tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)",
     "tortoise_mitigate_operator":
-        "tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)",
+        "tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., "
+        "credibility=...)",
     "tortoise_operator_action":
         'tortoise_adjust_relationship(id, action="mitigate"|"annotate", ...)',
     "tortoise_promote_point": 'tortoise_refresh_confidence(scope="promote", point_id=...)',

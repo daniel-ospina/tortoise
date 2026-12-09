@@ -106,7 +106,7 @@ from tortoise.log import EventLog
 from tortoise.sdk import TortoiseSDK
 from tortoise.weights import (
     compute_operator_weight,
-    mitigation_dampening_factor,
+    mitigation_factor_for_strength,
 )
 
 # A plain IMPL operator's base weight is the generic 1.0 (weights.py: no NAND
@@ -230,7 +230,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(strength))
+                BASE_WEIGHT * mitigation_factor_for_strength(strength))
             assert _all_mitigated_by(sdk), "live write lost the edge"
 
             sdk._get_proj().rebuild_all(events, confirm_destructive=True)
@@ -293,7 +293,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(0.50)), (
+                BASE_WEIGHT * mitigation_factor_for_strength(0.50)), (
                 "live re-mitigation did not take; the test cannot measure replay"
             )
 
@@ -418,7 +418,7 @@ class TestMitigatedBySurvivesRebuild:
             )
             after = compute_operator_weight(sdk._get_proj(), op_id)
             assert after == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(0.50))
+                BASE_WEIGHT * mitigation_factor_for_strength(0.50))
         finally:
             sdk.close()
 
@@ -639,7 +639,7 @@ class TestMitigatedBySurvivesRebuild:
         """A ``bool`` strength is REAL to the writer, so it must not be refused.
 
         ``mitigate_operator`` accepts one (the range check passes for
-        ``False``/``True``), ``weights.mitigation_dampening_factor`` clamps it
+        ``False``/``True``), ``weights.mitigation_factor_for_strength`` clamps it
         to the band edge, and the node stores it. Refusing it in the gate would
         silently drop a real mitigation's edge — measured ``w_eff`` 0.9 live ->
         1.0 rebuilt for ``False``. Rejecting a bool belongs at the WRITER, as
@@ -759,5 +759,73 @@ class TestMitigatedBySurvivesRebuild:
             assert _all_mitigated_by(sdk) == [], (
                 "an operator payload must not create mitigated_by edges"
             )
+        finally:
+            sdk.close()
+
+
+# ── #14936: the DECLARED modulator survives `rebuild_all` too ────────────────
+
+class TestDeclaredModulatorSurvivesRebuild:
+    """A migrating row's `mitigation_charge`/`mitigation_magnitude` must replay.
+
+    ⛔ WHY THIS IS NOT OPTIONAL (#14936). The pair is a new open-set prop on the
+    mitigation Point. If a rebuild loses it, the read path falls back to the
+    DERIVED down-only `mitigation_strength` projection — so a rebuilt BOOST
+    silently becomes a dampening. That is the pristine #5048 shape: `derived =
+    replay(journal)` disagreeing with the live graph, on the property that
+    decides which DIRECTION the mitigation points.
+    """
+
+    @pytest.mark.parametrize("charge,magnitude,expected", [
+        ("increase", "strong", 2.00),
+        ("decrease", "decisive", 0.10),
+        ("decrease", "moderate", 0.625),
+    ])
+    def test_resolved_weight_is_identical_across_rebuild(
+            self, tmp_path, charge, magnitude, expected):
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, f"{charge} {magnitude}",
+                                   charge=charge, magnitude=magnitude)
+
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * expected), (
+                f"the live write did not price {charge}×{magnitude}")
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild moved the resolved weight for {charge}×{magnitude}: "
+                f"before={before}, after={after}. The declared pair did not "
+                "replay, so the derived strength alone priced it")
+        finally:
+            sdk.close()
+
+    def test_a_RE_mitigation_declaration_replays(self, tmp_path):
+        """The UPDATE path: a row that started legacy and was re-declared.
+
+        The first write carries only `mitigation_strength`, so the declared pair
+        reaches the graph through the `PointRevised` extras of the IDEMPOTENT
+        re-mitigation. Without the fold clause for those extras a rebuild keeps
+        the FIRST declaration — and since the legacy strength now reads as a
+        `decrease`, a rebuilt boost comes back as a dampening.
+        """
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, "same reason", strength=0.30)
+            sdk._mitigate_operator(op_id, "same reason", charge="increase",
+                                   magnitude="strong")
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * 2.00)
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild reverted a RE-declared modulator: before={before}, "
+                f"after={after} — the PointRevised extras did not fold")
         finally:
             sdk.close()

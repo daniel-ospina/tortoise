@@ -314,6 +314,13 @@ def test_the_plan_consumes_only_the_typed_record():
         # assertion that a record's prose cannot reach it, so this pin is not
         # resting on an argument.
         "orientation",
+        # #15642: `access`'s QUALIFIER — already validated against the closed
+        # `pack_registry.RELATION_QUALIFIER_VALUES` (`read`/`write`/
+        # `read-write`) before it reaches this field, so it is a typed token and
+        # the prose loop above checks it like every other string field. It is
+        # carried on the record/receipt rather than stamped on the graph edge
+        # because the structural mint takes no property parameter.
+        "qualifier",
     }
 
 
