@@ -268,8 +268,11 @@ search, so they can take a moment longer. Nothing is lost.`
 | **storage + processing** | `No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
 | **storage only** | `No more data can be added to memory. Add credits to resume now — nothing frees up by waiting. Or delete data to make room.` |
 | **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now.` |
+| **storage + graph** | `No more data can be added to memory, and search will be slower for your least-used data. Add credits to resume — storage does not reset, so nothing frees up by waiting. Delete data to make room, or buy graph capacity.` |
+| **processing + graph** | `Nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle, or you can raise the caps and add credits to resume now.` |
 | **graph** | `Your graph allowance is maxed out. We mirror some of your data to a graph for faster search. Continuing as things are will make search slightly slower for your least-used data, or purchase more credits and raise the overage cap for faster search now.` |
-| **any pair or all three** | **the enumerated rows above ARE the approved strings** — two dimensions and all three each have their own row and their own `[62]`, so there is no composed variant to approve and none is rendered |
+| **storage + processing + graph** | `No more data can be added to memory, nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle; storage and the graph do not reset, so both need credits or more capacity to continue.` |
+| **any pair or all three** | **every subset above has its own row and its own `[62]`** — all seven are enumerated, so there is no composed variant to approve and none is rendered |
 
 ⚠️ **Three things corrected here, flagged rather than silently changed:** *"Storage does not rest"* → **"Storage does
 not reset"**; *"Continue as is will lead"* → **"Continuing as things are will make search slightly slower"**; and the

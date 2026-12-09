@@ -28,7 +28,8 @@ exists by symbol (§1), the dimension argument (§2), the door inventory (§3), 
 refuses on a consumption dimension (§5), and the instrument seams (§6). ⚠️ **Its numbers are not**: this file carries
 no provider rate, no measured per-item token size and no cost arithmetic — every figure in its tier × dimension
 matrix (§4) is still `TBD-BY-MEASUREMENT`, and the only rate in it is the retired `$5`/10k `write_ops`. The costing
-that the canonical document rests on is derived in `USAGE-AND-OVERAGE.md` §6, from the rates in `product/pricing.json`.
+that the canonical document rests on is derived in `USAGE-AND-OVERAGE.md` §6.4 — from the provider's peak rates over
+the §2.1 measured sizes, with `product/pricing.json` supplying only the customer-facing storage and graph rates.
 
 **Original status line (2026-11-02):** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
 cap and no code on any request path.** Every figure below is either a *measurement already landed* or

@@ -609,7 +609,8 @@ does not roll over.
 **Related:** this document's **structure** — the census of what exists by symbol, the dimension argument, the door
 inventory, the boundary ruling and the instrument seams — is drawn from the working analysis in
 `CONSUMPTION-MODEL-CHANGELOG.md`; its **numbers** are not, because that file carries no rate and no measured token
-size (§6 above derives the costing from `product/pricing.json`). The physical storage design is
+size (§6.4 derives the cost from the provider's peak rates over §2.1's measured sizes; `product/pricing.json`
+supplies only the customer-facing storage and graph rates). The physical storage design is
 `STORAGE-ARCHITECTURE.md`; the search
 leg placement and its measured quality cost are `SEARCH-ARCHITECTURE.md`; the extraction rate's record is §6.6 above
 (entered here pending that file's re-cut), and `product/pricing.json` is the live billing artifact for the rates it
