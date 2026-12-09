@@ -238,7 +238,7 @@ search, so they can take a moment longer. Nothing is lost.`
 | **B · balance** | past included, inside the cap, balance covers it | debited from balance | nothing (the gauges show it) |
 | **C · overdraft** | past included, **inside the cap**, balance spent | up to `20 % × (included + cap)` allowed as **debt**, settled next cycle | **[60]** |
 | **D · cap** | the cap is reached | stops per dimension | **[61]** |
-| **E · overdraft spent** | balance spent **and** overdraft used, cap not reached | stops | **[62]** + the consequence line from the matrix below |
+| **E · overdraft spent** | balance spent **and** any overdraft used — with a ceiling set the ceiling was not reached; **with no ceiling set `cap` *is* the balance**, so this is where that account stops | stops | **[62]** + the consequence line from the matrix below |
 
 ### The three state messages
 

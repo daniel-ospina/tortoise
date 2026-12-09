@@ -183,7 +183,8 @@ allowance without changing plan* — never a plan upgrade, and never a surprise.
 **A ceiling is the customer's own safety measure, and it defaults to off.** With no ceiling, a paying customer
 is never stopped **on the meter** — that is the recorded position: we do not refuse a paying customer's data on a
 consumption meter. The one case that stops them is not a meter decision at all: once the funded balance **and** its
-credit line are both spent, the money is gone and the work stops (§5.2 E). A ceiling exists because some customers
+credit line are both spent, the money is gone and the work stops (§5.2 **E** — the state that covers a paying
+account with no ceiling, whose `cap` *is* the remaining balance). A ceiling exists because some customers
 want one, not because we require it.
 
 **Overage never changes the plan.** If a customer wants a bigger allowance *and* fewer features than the
@@ -294,8 +295,8 @@ action.
 | **A · included** | within the tier allowance | free | nothing |
 | **B · balance** | past included, inside the cap, balance covers it | debited from the balance | nothing |
 | **C · overdraft** | past included, **inside the cap**, balance spent | up to `20 % × (included + cap)` as **debt**, settled next cycle | *add credits*, or reduce the caps |
-| **D · cap** | the cap is reached | stops where the dimension *can* stop work — processing and storage; the **graph** only slows, and reads never fail (§5.3) | *raise the cap* |
-| **E · overdraft spent** | balance and overdraft both gone, cap not reached | stops, on the same two dimensions as D | *add credits* |
+| **D · cap** | a **ceiling the customer set** is reached | stops where the dimension *can* stop work — processing and storage; the **graph** only slows, and reads never fail (§5.3) | *raise the cap* |
+| **E · the money is gone** | the balance and any overdraft are both spent — with a ceiling set, the ceiling was not reached; **with no ceiling set `cap` *is* the balance**, so this is the stop §4 means | stops, on the same two dimensions as D | *add credits* |
 
 **And not everything resets by waiting**, which is why D and E need per-dimension copy rather than one line:
 **extraction** renews at the start of the next billing cycle; **storage** and **graph** do not — storage is held data
@@ -344,7 +345,8 @@ one a token-native team actually asks:
 
 **The answer is a multiplier, and it depends on how the data is chunked into items — not on the total alone.** Most
 of an item's spend is **per-item overhead, not per-token work**: the pipeline makes roughly four calls per document
-and two of its four stages barely scale with the document at all (S2 and S4, R² = 0.000 / 0.009), so a large item
+across **three** model-calling stages (S1, S2, S4), and two of the three barely scale with the document at all
+(S2 and S4, R² = 0.000 / 0.009), so a large item
 amortises the overhead and a small one is almost entirely overhead. `docs/evidence/14277-extractor-cost/report.md`
 is the measurement (`#14295`/`#14277`) and the derivation of record for the **cost and multiplier** figures in this
 section. The context-versus-transcript ratio further down is a separate measurement over a 1,297-session cohort and
@@ -446,12 +448,17 @@ irrelevant to the answer.
 
 ### 6.4 What it costs us — private, and pointed at
 
-⛔ **This analysis is deliberately NOT in this repository.** `CONTRIBUTING.md` classifies *"what a unit of the
-service costs us, the multiple we sell it at, the comparables we anchored a price to, and where that leaves us
-relative to the market"* as **private** (owner decision, `#15536`, 2026-12-07), and **a figure restated is a figure
-published**. The cost basis, the margin and the comparables anchor live in `premise-labs`,
-`finance-accounting/model/pricing-cost-basis.md`; the *measurement* they are derived from is
-`docs/evidence/14277-extractor-cost/report.md`.
+⛔ **This repository is not a clean home for this analysis, and this section does not pretend otherwise.**
+`CONTRIBUTING.md` classifies *"what a unit of the service costs us, the multiple we sell it at, the comparables we
+anchored a price to, and where that leaves us relative to the market"* as **private** (owner decision, `#15536`,
+2026-12-07), and **a figure restated is a figure published**. The derivation lives in `premise-labs`,
+`finance-accounting/model/pricing-cost-basis.md`.
+
+⚠️ **And the artifact this section derives from carries the dollar cost itself.**
+`docs/evidence/14277-extractor-cost/report.md` publishes the per-item provider cost (cold and cached), the blended
+per-million figure and the perfect-replay price — the same class the rule above marks private. It predates the
+`#15536` decision and is **not** in that sweep's list; the residue is recorded on **`#15605`**, which owns the
+publication and its re-home. Do not add to it from this section.
 
 What this document may state is the **behaviour**: what the extractor *spends*, which is the quantity the customer is
 billed on. §6.1 gives it per shape and the shape is the finding:
@@ -465,9 +472,10 @@ billed on. §6.1 gives it per shape and the shape is the finding:
 
 Two properties of that quantity are load-bearing, and both are statements about the meter rather than about a margin:
 
-- **it is dominated by per-item overhead, not by the item's size.** Two of the pipeline's four stages do not scale
-  with the document at all (S2 and S4, R² = 0.000 / 0.009), so a 1.5 k session spends 36,415 tokens where a 128 k
-  document spends 323,194. A small item is not *relatively* expensive — it is *entirely* overhead;
+- **it is dominated by per-item overhead, not by the item's size.** Two of the pipeline's three model-calling
+  stages do not scale with the document at all (S2 and S4, R² = 0.000 / 0.009), so a 1.5 k session spends 36,415
+  tokens where a 128 k document spends 323,194. A small item is not *relatively* expensive — it is *entirely*
+  overhead;
 - **it tracks the work, where the data count does not.** The same 1 M tokens of data is 2.5× as long documents and
   23.7× as typical sessions (§6.1), a spread of an order of magnitude. Charging the extractor's own count makes one
   published rate apply to every shape, instead of a rate that has to be re-justified per input length.
@@ -615,7 +623,7 @@ ingestion scope of their integration.
 | retired | why |
 |---|---|
 | **Write ops** (one API call, $5 per 10k) | it counted calls, not work; a capture is one call and ~441 database operations. Superseded by **processed tokens**. No external customer is on the old unit today, so it is retired at launch rather than migrated. |
-| **Nodes** (`max_graph_nodes`) as a customer-facing quantity | it is a cap on what we hold, not on what they may do; superseded by **storage bytes** and by the fast layer's size. It survives only as our own cost basis. |
+| **Nodes** (`max_graph_nodes`) as a customer-facing quantity | it is a cap on what we hold, not on what they may do; superseded by **storage bytes** and by the fast layer's size. ⚠️ **That is the design's intent, not what `main` does today:** `max_graph_nodes` is still an **enforced** per-tier cap (`product/pricing.json` → `tortoise/billing.py:702`'s `max_points` → a `402` before the capture write on every tier), which §5's vocabulary bans ("upgrade your plan") and `CONSUMPTION-MODEL-CHANGELOG.md` records as the model defect `#4495`. It retires when that refusal does. |
 | **The fast layer as a billed dimension** | it is a cache size, not a product; it never refuses, so there is nothing to bill for exceeding it. |
 
 ---
