@@ -1154,6 +1154,69 @@ def test_cohort_larger_than_the_priced_bound_fails_closed(monkeypatch):
     assert len(_cc.cohort_org_ids(COHORT_SINCE)) == _cc._MAX_COHORT_ORGS
 
 
+# ── 6. the resolution fault arm: the tenant body vs the server line (#15647) ─
+
+
+def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
+        monkeypatch, caplog):
+    """#15647: the tenant-readable refusal carries the CATEGORY, never the fault.
+
+    `cohort_org_ids` is called unguarded from `enforce_cohort_cost_cap`, whose
+    refusal reaches the customer as `detail=f"Quota check failed: {error}"`. A
+    control-plane fault interpolated into that message shipped the RPC name and
+    the upstream host/port (`HTTPConnectionPool(host="cp-internal…",
+    port=5432)`) to a tenant — measured on the wire, not hypothesised.
+
+    Both halves are pinned because the curated body makes the SERVER line the
+    only place the cause exists: the refusal must not carry the markers, the
+    fault's own text must be at ERROR, and the refusal must be attributable to
+    the tenant that was refused (the raise site below knows the org; the
+    resolution arm does not).
+
+    REDs on: restoring `{e}` in the raise (the body regains "cp-internal"),
+    deleting the ERROR log (the cause disappears from both halves), or dropping
+    the org attribution line (a customer report cannot be joined to a record).
+
+    GREEN legitimate form: the RPC raises.
+    """
+    import logging
+
+    import tortoise.supabase_control as sc
+    from tortoise.quota import QuotaCheckError
+
+    def _unreachable(*_a, **_kw):
+        raise RuntimeError(
+            "Supabase control-plane RPC failed (cohort_org_ids_since): "
+            'HTTPConnectionPool(host="cp-internal.supabase.internal", '
+            "port=5432)")
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    # Pin the PLANE too: without it `get_control_plane()` raises first ("not
+    # configured"), the RPC is never reached, and the assertion would be
+    # measuring a different arm — measured while mutating this very fix.
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "cohort_org_ids_since", _unreachable)
+
+    with (
+        caplog.at_level(logging.ERROR, logger="tortoise.cohort_cost"),
+        pytest.raises(QuotaCheckError) as caught,
+    ):
+        _cc.enforce_cohort_cost_cap(
+            {"org_id": "team-refused"},
+            cap=_cc.CohortCostCap(cap_usd=5.0, since=COHORT_SINCE))
+
+    body = str(caught.value)
+    for marker in ("cp-internal", "port=5432", "cohort_org_ids_since"):
+        assert marker not in body, body
+    assert "cohort" in body.lower(), body
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("cp-internal" in m for m in lines), (
+        f"the fault is nowhere now that the body is curated: {lines}")
+    assert any("team-refused" in m for m in lines), (
+        f"the refusal is not attributable to the tenant: {lines}")
+
+
 # ── 6. the cap's OWN configuration contract (fail-open is the whole risk) ───
 
 

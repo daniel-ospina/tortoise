@@ -315,8 +315,20 @@ def cohort_org_ids(since: str) -> list[str]:
     except QuotaCheckError:
         raise
     except Exception as e:
+        # The cause is LOGGED, never rendered (#15647). This message reaches the
+        # tenant body: `enforce_cohort_cost_cap` is called unguarded from
+        # `_check_org_limit`/the hosted capture door, whose refusal renders
+        # `detail=f"Quota check failed: {error}"`. A control-plane fault
+        # interpolated here carried the RPC name AND the upstream host/port
+        # (`HTTPConnectionPool(host="cp-internal.supabase.internal",
+        # port=5432)`) straight to the customer. Curated text below; the fault
+        # (with its traceback) stays here at ERROR for the operator.
+        _logger.error(
+            "cohort resolution failed (fail-closed): since=%s error=%r",
+            since, e, exc_info=True)
         raise QuotaCheckError(
-            f"cohort resolution failed (created_at > {since}): {e}"
+            "the cost cohort could not be resolved - refusing rather than "
+            "evaluating the ceiling over a cohort that may be incomplete"
         ) from e
     if len(ids) > _MAX_COHORT_ORGS:
         raise QuotaCheckError(
@@ -442,7 +454,19 @@ def enforce_cohort_cost_cap(org: dict | None, *,
     if resolved is None:
         return  # unset → gate off (the default posture)
 
-    ids = cohort_org_ids(resolved.since)
+    # ⛔ ATTRIBUTION (review on #15647): `cohort_org_ids` logs the CAUSE but
+    # cannot name the tenant — it is handed a `since`, never an org — and the
+    # refusal it raises is now a CONSTANT, so the tenant body carries no key at
+    # all. Without this line a customer report of "the cost cohort could not be
+    # resolved" cannot be joined to a record. Attribution only: the fault itself
+    # is logged (with its traceback) one frame down, so it is not repeated here.
+    try:
+        ids = cohort_org_ids(resolved.since)
+    except QuotaCheckError:
+        _logger.error(
+            "cost cohort unresolvable (fail-closed, tenant refused): org=%s "
+            "since=%s", org_id, resolved.since)
+        raise
     if str(org_id) not in ids:
         return  # not in the cohort — the cap never reaches outside it
 

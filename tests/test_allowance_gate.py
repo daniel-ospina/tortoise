@@ -108,9 +108,15 @@ def test_configured_without_a_reading_is_refused_not_passed():
 
 def test_a_meter_fault_is_a_refusal_not_an_unhandled_exception():
     limits = _limits(max_extraction_tokens=10)
-    with pytest.raises(QuotaCheckError):
+    with pytest.raises(QuotaCheckError) as caught:
         enforce_allowances(limits, resource="sessions",
                            meters={"capture_extraction": _exploding})
+    # #15647: the refusal is renderable to the TENANT (`hosted_api` wraps it as
+    # `Quota check failed: {e}`), so the meter's own fault text must not ride it.
+    # The dimension and the team stay — they are the caller's own context.
+    body = str(caught.value)
+    assert "meter backend unavailable" not in body, body
+    assert "capture_extraction" in body and ORG in body, body
 
 
 def test_a_stale_reading_is_refused():

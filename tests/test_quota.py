@@ -134,11 +134,17 @@ class TestEnforceTeamLimit:
         with pytest.raises(QuotaCheckError) as exc_info:
             enforce_org_limit(limits, "points", sdk=sdk)
         sdk.close()
-        # Verify ERROR log was emitted (#686 alerting)
-        assert "quota count failed" in str(exc_info.value)
+        # The refusal is fail-closed AND curated (#15647): the tenant body names
+        # the category, and the counting fault's own text never rides it.
+        assert "could not be counted" in str(exc_info.value), exc_info.value
+        assert "db down" not in str(exc_info.value), exc_info.value
         log_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert any("quota count failed (fail-closed)" in r.message for r in log_records), (
             f"Expected ERROR log for count failure, got: {[r.message for r in log_records]}"
+        )
+        # …and the OPERATOR half: the fault itself is on the server-side line.
+        assert any("db down" in r.message for r in log_records), (
+            f"the counting fault was not logged: {[r.message for r in log_records]}"
         )
 
     def test_unknown_resource_fails_closed(self):
