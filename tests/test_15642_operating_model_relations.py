@@ -52,7 +52,7 @@ from tortoise.pack_registry import (
     SEMANTICS_VALUES,
     validate_relation_qualifier,
 )
-from tortoise.relation_write import plan_relation_edges
+from tortoise.relation_write import apply_relation_edges, plan_relation_edges
 from tortoise.sdk import TortoiseSDK
 
 #: The three relations #15642 adds. Every case asserts what the RULING says each
@@ -134,7 +134,8 @@ def _edges_of(sdk, rel: str, name: str) -> list[tuple[str, str, str]]:
     return [(r[0], r[1], r[2]) for r in rows]
 
 
-@pytest.mark.parametrize("relation", NEW_RELATIONS)
+@pytest.mark.parametrize("relation", [
+    r for r in NEW_RELATIONS if r not in RELATION_QUALIFIER_REQUIRED])
 def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
     """write → read, on the type the ruling added.
 
@@ -142,12 +143,61 @@ def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
     answers with whatever the chosen writer returns, and a writer can report
     success on an edge whose type was normalised, dropped or re-spelled. Only
     the graph can say the relation landed as itself.
+
+    ⛔ `access` is NOT in this parametrization (#14936 review P1-C): it carries a
+    qualifier that no generic door can supply, so the generic door REFUSES it —
+    see `test_a_qualified_relation_is_REFUSED_by_the_generic_door` and
+    `test_access_round_trips_into_the_graph_through_the_relation_record`. This
+    test used to call `link_entities("access", …)` with no qualifier and assert
+    the bare edge LANDED — the exact write its own module docstring says must
+    not happen.
     """
     src, dst = _pair(sdk, relation)
     result = sdk.link_entities(relation, src["id"], dst["id"])
     assert not (isinstance(result, dict) and result.get("created") is False), result
     assert _edges_of(sdk, relation, relation) == [
         (src["name"], dst["name"], relation)]
+
+
+@pytest.mark.parametrize("relation", sorted(RELATION_QUALIFIER_REQUIRED))
+def test_a_qualified_relation_is_REFUSED_by_the_generic_door(sdk, relation):
+    """A qualifier-carrying relation is not writable BARE — and is not written.
+
+    ONTOLOGY §8: an unqualified `access` is REFUSED, not written with a default,
+    because it would assert no more than `dependsOn`/`uses` under another name.
+    The generic doors (`link_entities` / `tortoise_create_edge`) take no
+    qualifier parameter and §9.6 gives the structural mint no property slot, so
+    the only honest answer there is a refusal that names the qualified channel.
+    The write itself is covered by the record test below.
+    """
+    src, dst = _pair(sdk, f"bare-{relation}")
+    with pytest.raises(ValueError, match="QUALIFIER|qualifier"):
+        sdk.link_entities(relation, src["id"], dst["id"])
+    assert _edges_of(sdk, relation, f"bare-{relation}") == [], (
+        "the refused write still left an edge — an unqualified access is the "
+        "`uses` collapse ONTOLOGY §8 forbids")
+
+
+def test_access_round_trips_into_the_graph_through_the_relation_record(sdk):
+    """write → read for `access`, on the door that HAS the qualifier.
+
+    The extractor/narrative channel validates the qualifier and then plans the
+    edge; the writer for a qualified predicate must reach the mint the public
+    verb would have reached, or the one channel able to carry the fact would be
+    unable to write it.
+    """
+    src, dst = _pair(sdk, "access-record")
+    index = {src["name"]: [(src["id"], "workflow")],
+             dst["name"]: [(dst["id"], "workflow")]}
+    receipt = apply_relation_edges(
+        sdk,
+        [{"src": src["name"], "dst": dst["name"], "predicate": "access",
+          "qualifier": "read"}],
+        index)
+    assert receipt["written"] == 1, receipt
+    assert receipt["edges"][0]["qualifier"] == "read", receipt["edges"]
+    assert _edges_of(sdk, "access", "access-record") == [
+        (src["name"], dst["name"], "access")]
 
 
 @pytest.mark.parametrize("relation", NEW_RELATIONS)
@@ -180,6 +230,57 @@ def test_each_new_relation_round_trips_through_the_relation_record(relation):
 
 
 # ── 2. `access` and its qualifier ──────────────────────────────────────────
+
+def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
+    """A qualifier-carrying meaning is refused BARE; nothing else is.
+
+    `link_entities`, `tortoise_create_edge` and the relation-record writer's
+    guard all read this one function, so the three doors cannot come to disagree
+    about which predicates need a qualifier (#14936 review P1-C).
+    """
+    from tortoise.pack_registry import bare_edge_refusal
+
+    for meaning in sorted(RELATION_QUALIFIER_REQUIRED):
+        reason = bare_edge_refusal(meaning)
+        assert reason and "qualifier" in reason.lower(), (meaning, reason)
+    for meaning in ("dependsOn", "serves", "realises", "produces", "", None):
+        assert bare_edge_refusal(meaning) is None, meaning
+
+
+def test_the_pack_declaration_path_validates_the_qualifier():
+    """The THIRD door `validate_relation_qualifier` names — the PACK DECLARATION.
+
+    ⛔ Its docstring claims ONE home for "the extraction channel, the
+    pack-declaration validator and the narrative write leg", and nothing called
+    it on the pack path (#14936 review P1-C): a pack could declare `access` with
+    no qualifier — or a decoration on `serves` — and load CLEAN, describing a
+    relation the runtime must drop. That is the #12067 shape (a declaration that
+    reads exactly like shipped and does nothing).
+    """
+    from tortoise.pack_registry import PackRegistry
+
+    def _errors(extra):
+        return PackRegistry("/tmp/nonexistent")._validate({
+            "namespace": "dev", "name": "Dev",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["issue", "code"],
+                "relations": [{
+                    "predicate": "access",
+                    "fromKind": "dev:issue",
+                    "toKind": "dev:code",
+                    "mechanism": "IMPL",
+                    **extra,
+                }],
+            },
+        })
+
+    missing = _errors({})
+    assert any("requires a qualifier" in e for e in missing), missing
+    assert _errors({"qualifier": "read"}) == []
+    bad = _errors({"qualifier": "rw"})
+    assert any("'rw' is not in the closed vocabulary" in e for e in bad), bad
+
 
 @pytest.mark.parametrize("qualifier", sorted(RELATION_QUALIFIER_VALUES))
 def test_access_accepts_each_qualifier_and_carries_it(qualifier):
@@ -342,6 +443,40 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
     # nothing else, which is the vagueness the ruling names. A future edit that
     # drops the narrowing reds here rather than quietly reverting the ruling.
     assert "serves" in gloss and "access" in gloss, gloss
+
+
+def test_the_narrowing_reaches_the_prompt_the_model_CHOOSES_from():
+    """#14936 review P1-D — a narrowing no chooser reads is not a narrowing.
+
+    `SEMANTICS_DESCRIPTIONS` had exactly ONE consumer in the tree: a test. The
+    channel where a meaning is CHOSEN is the S2/S4 output contract, which spelled
+    the closed set as bare names with no gloss — so the amendment's stated
+    purpose ("without the narrowing it becomes the next `architecture`") reached
+    nothing that selects a relation. The tell: the ruling's OTHER half
+    (`qualifier` REQUIRED for `access`) DID reach that line.
+
+    So the assertion is on the RENDERED prompt, for all four variants, and on the
+    words coming FROM the registry map — one home, so the gloss the model reads
+    and the gloss the vocabulary declares cannot drift apart.
+
+    ⚠️WHAT THIS TEST DOES NOT CLAIM: that the prompt now WORKS. Prompt wording
+    is not the lever (#14936 §2 measured 0.08-0.24 across six runs on an
+    unchanged prompt); this makes the ruling REACH the chooser, and leaves the
+    measured effect to whatever is measured next.
+    """
+    gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
+    for core_only in (False, True):
+        for prompt in (v2.render_s2_prompt(core_only=core_only),
+                       v2.render_s4_prompt("S", {}, {}, core_only=core_only)):
+            assert "PREREQUISITE" in prompt, (
+                "the relations contract still offers `dependsOn` with no gloss "
+                "— the model has no reason to prefer `serves`/`access`")
+            assert gloss in prompt, (
+                "the prompt's dependsOn gloss is not the registry's — two "
+                "copies have already started to disagree")
+            assert "`serves`" in prompt and "`access`" in prompt, (
+                "the probe names dependsOn but not the two meanings the "
+                "ruling separates it FROM")
 
 
 # ── 5. `outcome` is a core Object kind ────────────────────────────────────

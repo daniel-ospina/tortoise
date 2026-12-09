@@ -722,6 +722,43 @@ def validate_relation_qualifier(
     return value, None
 
 
+def bare_edge_refusal(predicate: object) -> str | None:
+    """Why a GENERIC structural door may not write ``predicate`` BARE, or None.
+
+    ONE rule for every door that has no qualifier parameter (#14936 review
+    P1-C). ``access`` is the only member, and the reason is structural rather
+    than stylistic: the structural mint takes NO property parameter (§9.6,
+    pinned by ``tests/test_references_boundary_5213.py``), so a door that
+    cannot supply ``read``/``write``/``read-write`` can only write an
+    UNQUALIFIED ``access`` — which says no more than ``dependsOn``/``uses``
+    under another name (ONTOLOGY §8). It is refused, never written with a
+    default.
+
+    ⛔ SO WHERE DOES A QUALIFIED ``access`` LAND? The RELATION RECORD — the
+    extraction/narrative channel, whose ``qualifier`` is validated by
+    :func:`validate_relation_qualifier` BEFORE the edge is planned
+    (``relation_write.plan_relation_edges``) and on pack declarations below.
+    That leg writes through the private ``TortoiseSDK._create_edge`` for
+    exactly this reason: the public verb is the generic door this function
+    refuses. Carrying the qualifier ON the edge is a separate, still-open
+    question (it needs an SDK surface change — #15642 residual 2), so today
+    the qualifier lives on the relation record and the graph edge says only
+    that the doer uses the thing.
+    """
+    name = str(predicate or "").strip()
+    if name not in RELATION_QUALIFIER_REQUIRED:
+        return None
+    return (
+        f"'{name}' carries a QUALIFIER and this door has no qualifier "
+        f"parameter, so it must not write it bare: say HOW the doer uses the "
+        f"thing ({', '.join(sorted(RELATION_QUALIFIER_VALUES))}) on the "
+        f"relation RECORD (the extraction/narrative channel — a relation with "
+        f"`src`/`dst`/`predicate='{name}'`/`qualifier`), which validates it "
+        f"and then mints the edge. An unqualified '{name}' is not a weaker "
+        f"fact, it is a different one (#15642, ONTOLOGY §8)"
+    )
+
+
 # ── The ruled DIRECTION of the #15642 relations, as the fact each word states ─
 # `SEMANTICS_DIRECTIONS` above is the MACHINE value (all three run `->`); this
 # map is the ruling in words, kept beside it so the direction cannot be read as
@@ -2594,6 +2631,23 @@ class PackRegistry:
                 pred = rel.get("predicate", "")
                 if not pred or not pred[0].islower():
                     errors.append(f"relation predicate '{pred}' must be camelCase")
+
+                # #14936 review P1-C — THE QUALIFIER IS VALIDATED AT LOAD, by the
+                # same one rule every write leg uses. `validate_relation_qualifier`
+                # named a "pack-declaration validator" among its consumers and
+                # NOTHING called it, so a pack could declare `access` with no
+                # qualifier (or a decoration on `serves`) and still load clean —
+                # and an unqualified `access` declaration is unwritable by design,
+                # so the declaration would look shipped and do nothing. A REFUSAL,
+                # not a warning: unlike an out-of-vocabulary `semantics` (whose
+                # closed set is a target packs are still aligning to, #7852), the
+                # qualifier is REQUIRED for the meaning — silently loading a
+                # relation the runtime must drop is the "declared and inert"
+                # failure the write-path verdict exists to prevent (#12067).
+                _qualifier, _qualifier_refusal = validate_relation_qualifier(
+                    pred, rel.get("qualifier"))
+                if _qualifier_refusal is not None:
+                    errors.append(f"relation '{pred}': {_qualifier_refusal}")
 
                 # New format: fromKind/toKind (specific pack kinds)
                 if "fromKind" in rel or "toKind" in rel:

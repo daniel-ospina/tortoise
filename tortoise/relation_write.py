@@ -233,6 +233,7 @@ from __future__ import annotations
 import dataclasses
 
 from .pack_registry import (
+    RELATION_QUALIFIER_REQUIRED,
     declared_directions,
     declared_meanings,
     declared_mechanisms,
@@ -1371,6 +1372,26 @@ def apply_relation_edges(
                                            edge.dst_id,
                                            label=edge.label,
                                            direction=edge.direction)
+            elif edge.qualifier is not None:
+                # ── #14936 review P1-C: THE QUALIFIED STRUCTURAL ARM ──────────
+                # A predicate in `RELATION_QUALIFIER_REQUIRED` (`access`) may not
+                # be written BARE — `link_entities` refuses it, because the
+                # qualifier has no home on that verb and an unqualified `access`
+                # is `uses` under another name (ONTOLOGY §8). This leg is the
+                # ONE channel that HAS the qualifier, already validated by
+                # `plan_relation_edges`; it reaches the private mint
+                # (`TortoiseSDK._create_edge` → `projection.create_edge`), the
+                # same writer the public verb would have called, so the edge is
+                # the same edge. Bypassing the public verb is deliberate and is
+                # the only way to write the fact at all without an SDK surface
+                # change (a `qualifier=` parameter on `link_entities`).
+                if edge.predicate not in RELATION_QUALIFIER_REQUIRED:
+                    raise ValueError(
+                        f"{edge.predicate!r} carries a qualifier no rule declares "
+                        f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
+                        f"refusing rather than guessing which field it qualifies")
+                result = sdk._create_edge(edge.predicate, edge.src_id,
+                                          edge.dst_id)
             else:
                 result = sdk.link_entities(edge.predicate, edge.src_id,
                                            edge.dst_id)

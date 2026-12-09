@@ -23739,6 +23739,21 @@ class TortoiseSDK:
                 "offer no single verb for this pair — pass relation='<verb>' "
                 "(a structural predicate from the writer's set, or any verb a "
                 "pack declares).")
+        # ── #14936 review P1-C: A QUALIFIED PREDICATE IS NEVER WRITTEN BARE ──
+        # `access` says HOW the doer uses the thing (read/write/read-write) and
+        # that qualifier has no home on this verb (§9.6: the structural mint
+        # takes no property parameter, and an SDK parameter would itself be a
+        # surface change). So this door REFUSES it rather than writing an
+        # unqualified `access`, which asserts no more than `dependsOn`/`uses`
+        # under another name (ONTOLOGY §8, #15642). The qualified channel is the
+        # RELATION RECORD (extraction/narrative), where `qualifier` is validated
+        # before the edge is planned; its writer reaches the private
+        # `_create_edge` for exactly this reason. ONE rule for every generic
+        # door — `pack_registry.bare_edge_refusal`.
+        from .pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(rel)
+        if _bare_refusal is not None:
+            raise ValueError(f"link_entities: {_bare_refusal}")
 
         # What each arm can actually RECORD (#4282). A parameter the caller set
         # that the chosen writer has no home for is refused by `_dispatch`
