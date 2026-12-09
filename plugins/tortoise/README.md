@@ -45,19 +45,48 @@ The three-step manual install (`claude mcp add`, the skills installer, and
 of it, not a replacement for it: older Claude Code builds, and surfaces that do
 not install plugins, keep the manual flow.
 
-## Capture needs the local CLI
+## Capture is OFF until you opt in
 
 The bundled hooks do not carry a copy of Tortoise's capture code — they call the
 `tortoise` CLI that is already installed on the machine (resolved from `PATH`,
-then `~/.tortoise/hook-src-dir`, then `TORTOISE_SRC_DIR`). With no CLI on the
-machine the hooks are inert: they exit 0, they never break a session, and the
-session-start hook prints a one-line `install-inert` breadcrumb to the agent so
-the gap is visible instead of silent.
+then `~/.tortoise/hook-src-dir`, then `TORTOISE_SRC_DIR`). Filing a session
+needs three things, and the seam is **fail-closed on the last one** — consent
+(`#3615`):
 
-So: the plugin removes the MCP and skills steps. Filing sessions still needs
-`tortoise` installed — `uv tool install tortoise-graph` (the PyPI name; the bare
-`tortoise` name belongs to an unrelated library). To wire the hooks without the
-plugin, `tortoise install claude` remains the supported path.
+1. the `tortoise` CLI (`uv tool install tortoise-graph` — the PyPI name; the bare
+   `tortoise` name belongs to an unrelated library);
+2. a Tortoise credential for that CLI;
+3. `export TORTOISE_CAPTURE=1` (truthy: 1/true/yes/on) — a credential alone never
+   enables capture. Without this opt-in the SessionEnd hook never calls
+   `session capture`.
+
+Nothing is filed until all three are in place, and no path ever breaks a session
+(every one of them exits 0). What you actually see depends on which one is
+missing — they are three different states, and only the first one is loud:
+
+- **No `tortoise` CLI resolved.** Nothing is spooled and nothing is filed; the
+  session-start hook writes an `install-inert` breadcrumb and shows it to the
+  agent, so the gap is visible.
+- **CLI present, no credential.** The per-turn hook still spools the text
+  locally under `~/.tortoise/capture-spool/`; the SessionEnd hook files nothing
+  and says nothing — its closed-gate notice is itself conditioned on a
+  credential being configured.
+- **CLI and credential present, `TORTOISE_CAPTURE=1` unset.** The per-turn spool
+  still runs; the SessionEnd hook files nothing and prints a one-line closed-gate
+  notice on stderr at session close, written once to
+  `~/.tortoise/capture-consent-notice`.
+
+Two consequences worth stating plainly:
+
+- the plugin's hooks fire in **every** project where the plugin is enabled, not
+  only in the one where an installer ran, so `TORTOISE_CAPTURE=1` is a
+  machine-wide enable for your Claude Code sessions;
+- the SessionStart hook separately sends an install probe (harness + timestamp,
+  no content). It is not consent-gated — it is install telemetry, not a session.
+
+So: the plugin removes the MCP and skills steps. Filing sessions needs the CLI,
+a credential and the opt-in. To wire the hooks per project instead,
+`tortoise install claude` remains the supported path.
 
 ## The skills differ from the served documents by six fence tags
 

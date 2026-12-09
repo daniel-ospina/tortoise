@@ -109,13 +109,16 @@ export const CLAUDE_PLUGIN_ROUTE =
   + `claude plugin marketplace add ${CLAUDE_PLUGIN_SOURCE}\n`
   + `claude plugin install ${CLAUDE_PLUGIN_ID}@${CLAUDE_PLUGIN_MARKETPLACE}\n`
   + `(In a Claude Code session the same two are /plugin marketplace add ${CLAUDE_PLUGIN_SOURCE} and /plugin install ${CLAUDE_PLUGIN_ID}@${CLAUDE_PLUGIN_MARKETPLACE}.)\n`
-  // #15609 review (P1): the plugin DELIVERS the hooks but does not carry the capture
-  // code — each bundled script shells out to the local `tortoise` CLI. Without it the
-  // hooks load, exit 0 and file nothing, which is the silent-inert install the whole
-  // seam exists to make visible. The prompt therefore states the dependency where the
-  // user reads the install, not only in the plugin README. `tortoise-graph` is the
-  // PyPI name; the bare `tortoise` name is an unrelated library (repo README).
-  + `Capture (filing sessions to Tortoise) also needs the tortoise CLI on this machine — \`uv tool install tortoise-graph\` — and the hooks file nothing until it is there.\n`
+  // #15609 review round 2 (P1): the plugin DELIVERS the hooks but does not carry the
+  // capture code, a credential, or the consent flag — so the prompt states the whole
+  // precondition set, not just the CLI. The seam is fail-closed on an explicit
+  // per-machine opt-in (#3615): without `TORTOISE_CAPTURE=1` the SessionEnd hook never
+  // calls `session capture`, whatever credential is present. The wording follows
+  // `captureInstallNote` (harnesses.js), the ONE canonical statement of this gate
+  // that the #3661 guard covers for the OTHER capture surfaces; this route is pinned
+  // by the same assertion in `tests/test_claude_plugin_bundle.py`. `tortoise-graph` is
+  // the PyPI name (the bare `tortoise` name is an unrelated library).
+  + `Capture (filing sessions to Tortoise) is OFF until this machine opts in: it needs the tortoise CLI (\`uv tool install tortoise-graph\`), a Tortoise credential for that CLI, and \`export TORTOISE_CAPTURE=1\` — a credential alone never enables capture, and until then the hooks file nothing.\n`
   + 'The Tortoise tools may appear under a plugin prefix (mcp__plugin_tortoise_tortoise__…); that is the same server — use whichever names Claude Code shows.'
 
 export function wizardPromptText(harness, step, key, mode) {

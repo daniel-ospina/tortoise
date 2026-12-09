@@ -319,9 +319,52 @@ def test_rendered_connect_prompt_names_the_plugin_route_before_the_fallback():
         "otherwise an agent shown the prefixed names reads them as a different "
         "server")
 
+    # #3615/#3661: capture is fail-closed on an explicit per-machine consent flag.
+    # This route is a capture surface, so it must name the flag AND the line to run —
+    # the same duty `captureInstallNote` states for the other seams, and the same
+    # defect class the #3661 guard exists for (a seam that tells users capture
+    # happens, or names only the credential). Without this, a user follows the
+    # plugin route, sees "session-capture hooks" delivered, and files nothing.
+    assert "TORTOISE_CAPTURE=1" in prompt, (
+        "the plugin route must state the per-machine consent opt-in — the seam is "
+        "fail-closed on TORTOISE_CAPTURE=1 and a credential alone never enables it")
+    assert "credential alone never enables capture" in prompt, (
+        "the route must say a credential alone does not enable capture: the plugin "
+        "hands out no credential, so silence here reads as 'nothing else needed'")
 
-def test_readme_states_the_three_unverified_unknowns():
-    text = README.read_text(encoding="utf-8")
+
+def test_readme_states_the_capture_preconditions_and_the_three_unknowns():
+    # Whitespace-normalized: the README is hard-wrapped prose, so a sentence can
+    # span a line break — the assertion is about the SENTENCE being present, not
+    # about where the wrap fell.
+    text = re.sub(r"\s+", " ", README.read_text(encoding="utf-8"))
+    for precondition in (
+        "uv tool install tortoise-graph",
+        "a Tortoise credential for that CLI",
+        "export TORTOISE_CAPTURE=1",
+        "a credential alone never enables capture",
+    ):
+        assert precondition in text, (
+            f"the README must state {precondition!r} — capture needs all three "
+            "preconditions, and naming only the CLI is the #3615/#3661 defect "
+            "(the user is told the hooks now file, and nothing is filed)")
+
+    # The three missing-precondition states are DIFFERENT observable behaviours,
+    # and the #3615 defect class is copy that claims a consequence its precondition
+    # does not produce: `install-inert` is written only when no CLI resolved, and
+    # the SessionEnd closed-gate notice only when a credential exists. Pin the
+    # distinction so a future edit cannot collapse them back into one sentence.
+    for state in (
+        "No `tortoise` CLI resolved",
+        "CLI present, no credential",
+        "`TORTOISE_CAPTURE=1` unset",
+        "capture-consent-notice",
+    ):
+        assert state in text, (
+            f"the README must keep the {state!r} state distinct — collapsing the "
+            "states makes the copy claim a breadcrumb/notice that state never "
+            "produces")
+
     for question in (
         "Do plugin hooks fire for Claude Code sessions?",
         "How are the plugin's MCP tools named?",
