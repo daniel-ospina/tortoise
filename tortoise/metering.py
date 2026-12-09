@@ -2121,9 +2121,21 @@ def get_cohort_spend_usd(org_ids: list[str],
             # control-plane read raises RuntimeError; classifying it here is
             # what makes the gate's own ``except QuotaCheckError`` clause (and
             # MCP's ERR_QUOTA_SERVER) actually fire. code-review cycle 1, P2.
+            # ⛔ And the cause is LOGGED, never rendered (#15647): this is the
+            # refusal the cohort door raises one call after the resolver arm
+            # `cohort_cost.cohort_org_ids` was curated, and it reaches the
+            # tenant verbatim through `hosted_api`'s
+            # `detail=f"Quota check failed: {error}"` and MCP's `_safe`. An
+            # interpolated control-plane fault shipped the RPC name and the
+            # upstream host/port to the customer (measured).
+            _logger.error(
+                "cohort spend read failed (fail-closed): orgs=%s window=[%s, "
+                "%s) error=%r", len(ids), period.start_iso, period.end_iso, e,
+                exc_info=True)
             raise QuotaCheckError(
-                f"cohort spend read failed for {len(ids)} org(s), window "
-                f"[{period.start_iso}, {period.end_iso}): {e}"
+                f"the cohort spend could not be read for {len(ids)} org(s) in "
+                f"[{period.start_iso}, {period.end_iso}) - refusing rather "
+                "than reading an unmeasured cohort as having spent nothing"
             ) from e
     sdk = _reg_sdk()
     rows = sdk._get_registry().query(

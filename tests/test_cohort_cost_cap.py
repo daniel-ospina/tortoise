@@ -1222,6 +1222,51 @@ def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
     assert any("team-refused" in m for m in lines), (
         f"the refusal is not attributable to the tenant: {lines}")
 
+    # ── the SAME door's NEXT refusal (#15647 review round 3) ────────────────
+    # Curating the resolver arm left the very next call in the same function
+    # interpolating the same control-plane fault, so the channel stayed open.
+    # One test, both arms: the customer-visible property is the same.
+    import tortoise.metering as metering
+
+    def _spend_unreachable(*_a, **_kw):
+        raise RuntimeError(
+            "Supabase control-plane RPC failed (metering_cohort_spend): "
+            'HTTPConnectionPool(host="cp-internal.supabase.internal", '
+            "port=5432)")
+
+    monkeypatch.setattr(sc, "cohort_org_ids_since",
+                        lambda *_a, **_k: ["team-refused"])
+    monkeypatch.setattr(
+        metering, "_current_period",
+        lambda *_a, **_k: SimpleNamespace(
+            start_iso="2026-01-01T00:00:00+00:00",
+            end_iso="2026-02-01T00:00:00+00:00"))
+    # Patch the SEAM, not `get_cohort_spend_usd` itself: the wrapper's
+    # `except Exception` arm is the thing under test, and replacing the whole
+    # function would bypass it (measured — the raw RuntimeError escaped).
+    monkeypatch.setattr(metering, "_supabase_mode", lambda: True)
+    monkeypatch.setattr(sc, "metering_cohort_spend", _spend_unreachable)
+    caplog.clear()
+
+    with (
+        caplog.at_level(logging.ERROR, logger="tortoise.cohort_cost"),
+        pytest.raises(QuotaCheckError) as spend_caught,
+    ):
+        _cc.enforce_cohort_cost_cap(
+            {"org_id": "team-refused"},
+            cap=_cc.CohortCostCap(cap_usd=5.0, since=COHORT_SINCE))
+
+    spend_body = str(spend_caught.value)
+    for marker in ("cp-internal", "port=5432", "metering_cohort_spend"):
+        assert marker not in spend_body, spend_body
+    spend_lines = [r.getMessage() for r in caplog.records
+                   if r.levelno >= logging.ERROR]
+    assert any("metering_cohort_spend" in m for m in spend_lines), (
+        f"the spend-read fault is nowhere: {spend_lines}")
+    assert any(r.exc_info for r in caplog.records
+               if r.levelno >= logging.ERROR), (
+        "the spend-read fault was logged without its traceback")
+
 
 # ── 6. the cap's OWN configuration contract (fail-open is the whole risk) ───
 
