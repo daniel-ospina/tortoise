@@ -229,7 +229,10 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     from falkordb import FalkorDB
 
     from tools.projection_eviction_shadow import _unwind_create
-    from tortoise.projection import _bounded_server_socket_kwargs
+    from tortoise.projection import (
+        FalkorProjection,
+        _bounded_server_socket_kwargs,
+    )
 
     # ⛔ THE CLIENT IS BOUNDED ON THE PRODUCT'S ONE RESOLVER (#3065/#8118):
     # ``falkordb.FalkorDB`` defaults ``socket_timeout=None`` and hands it to
@@ -275,8 +278,17 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     # FalkorDB refuses a second index on the same attribute, and a re-run of this
     # tool against the same graph is the normal case — so "already indexed" is a
     # no-op, not a failure.
+    # ⛔ THE PRODUCT'S OWN DDL-FIRST HELPER, NOT A HAND-SPELLED PROCEDURE CALL
+    # (#H05). The multi-field procedure this tool used to spell here is REJECTED
+    # by FalkorDB 6.0.0 (`Received 3 arguments to procedure
+    # 'db.idx.fulltext.createNodeIndex', expected at most 1`), where it leaves the
+    # index SILENTLY ABSENT — which on a measurement arm reads exactly like "the
+    # graph came up short". `_create_fulltext_index` tries the Cypher-native DDL
+    # first and keeps the procedure as the fallback, and it is called unbound here
+    # for the reason the tests call it that way: its whole contract is a handle
+    # exposing `.g` as the statement door, which is the adapter `door` already is.
     with contextlib.suppress(Exception):
-        g.query("CALL db.idx.fulltext.createNodeIndex('Point', 'content')")
+        FalkorProjection._create_fulltext_index(door, "Point", ["content"])
     counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
     return {"graph_points": counted[0][0] if counted else 0,
             "graph": g}

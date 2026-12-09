@@ -3382,8 +3382,7 @@ def run_fts_query(
             # its own scorer's. (This list was already non-monotonic in score
             # whenever the tail fired — the graph's rows and the record's are two
             # scales, and the pre-existing append produced the same shape.)
-            score_of = dict(resident)
-            score_of.update(dict(fresh))
+            score_of = {**dict(resident), **dict(fresh)}
             ordered = [key for key, _score in sorted(
                 fused.items(), key=lambda kv: (-kv[1], rank.get(kv[0], bound)))]
             page = ordered[:limit]
