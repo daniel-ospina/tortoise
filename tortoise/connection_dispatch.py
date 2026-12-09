@@ -2057,7 +2057,8 @@ def _continuity_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     pair was already in the set as a supersession, so the veto is not this refusal's
     doing — the point is that "writes nothing" is not the same as "costs nothing").
     Separating the senses needs the cue's own CLAUSE, which is not built: the match is
-    whole-sentence. Filed as residual (iii) on #15630 with the other five.
+    whole-sentence. Filed as residual (iii) on #15630 with the other six, and for a false
+    refusal it is not a free outcome: the pair superseded correctly before this change.
     """
     seq = [str(t) for t in tokens]
     found: set[str] = set()
@@ -2417,40 +2418,52 @@ def _triage_one(
         # this refuses. Narrowing `offered` for a refused pair would keep the module's
         # escalation ladder and was the alternative considered; refusing the pair outright
         # is preferred because the evidence in hand already says it is not a conflict.
-        # ⚠️ WHAT A REFUSAL COSTS, stated exactly (review 2): NOTHING INCREMENTAL on the
-        # veto path. The supersession it replaces also made `writes_nand` False, so the
+        # ⚠️ WHAT A REFUSAL COSTS, stated exactly (review 2/3): NOTHING INCREMENTAL on the
+        # veto path — the supersession it replaces also made `writes_nand` False, so the
         # pair was already in `held_pairs` and `veto_held_operators` already refused a
         # model-declared NAND on it. What changes is the LABEL and the interval: a false
-        # replacement is no longer recorded as one. The clause-blind residuals below are
-        # therefore not "free because held writes nothing" — they are bounded because the
-        # outcome is reported (`held`) rather than written.
+        # replacement is no longer recorded as one. ⛔ But "writes nothing" is not "costs
+        # nothing": for residuals (ii)/(iii) the pair DID supersede correctly before this
+        # change, so the refusal drops a true replacement and the earlier claim's interval
+        # stays open. Those two are reported, not tidied away.
         #
-        # ⛔ RESIDUALS, recorded rather than claimed closed (filed on #15630): this set is
-        # a DETECTOR, not the property. (i) A marker scoping over an ADDITION in a
-        # sentence that never mentions continuity ("…is 24 hours for all tiers" /
-        # "…is 24 hours for all tiers and now everyone is happy") still supersedes —
-        # nothing here reads what `now` scopes over. (ii) The cue is matched over the
-        # whole sentence, so a continuity clause about ANOTHER subject refuses a real
-        # change ("The battery is now sealed, and the housing is still aluminium").
-        # (iii) The cue tokens have HOMONYMS that are not continuity at all ("the
-        # distillery's still now runs 500 litres an hour"), which (ii)'s clause scoping
-        # would separate and nothing here does. (iv) The list is a declared set, not a
-        # stemmer. (v) A continuity claim spelled with a SPELLED-OUT negation ("has not
-        # changed", "no different") never reaches this leg — the negation bar above has
-        # already excluded the pair — so it cannot supersede (the #15630 harm does not
-        # occur), but it does reach the model rung, which may answer `contradiction`. (vi)
-        # A CONTRACTION is a different case and the harm STILL OCCURS: ``hasn't`` /
-        # ``didn't`` are single tokens that are neither negation cues nor cues here, so
-        # "…and hasn't changed the target" / "…and didn't change the target" still
-        # supersede. Normalising contractions is a tokenizer change with blast radius
-        # beyond this leg, so it is named, not done.
+        # ⛔ RESIDUALS, measured and filed on #15630 (comment 7541806855) — this set is a
+        # DETECTOR, not the property:
+        #   (i) a marker scoping over an ADDITION in a sentence that mentions no continuity
+        #       ("…is 24 hours for all tiers" / "…is 24 hours for all tiers and now
+        #       everyone is happy") still supersedes;
+        #  (ii) the cue is matched over the whole sentence, so a continuity clause about
+        #       ANOTHER subject refuses a real change ("The battery is now sealed, and the
+        #       housing is still aluminium");
+        # (iii) HOMONYMS ("the distillery's still now runs 500 litres an hour") refuse a
+        #       real change the same way;
+        #  (iv) a declared list, not a stemmer ("has been remaining at 24 hours and now
+        #       covers enterprise" still supersedes);
+        #   (v) a continuity claim spelled with a SPELLED-OUT negation ("has not changed",
+        #       "no different", and `no change`, which is why that member is not in the
+        #       set) is excluded by the negation bar above, so it cannot supersede — but it
+        #       reaches the model rung, and with a rung configured the measured verdict is
+        #       `contradiction`, which WRITES A NAND. That is the rung's pre-existing path
+        #       for the whole negation population, unchanged by this refusal;
+        #  (vi) a CONTRACTION ("hasn't" / "didn't") is a single token that is neither cue
+        #       class, so a marker elsewhere in the sentence still supersedes it into a
+        #       replacement: "…hasn't changed in substance but now covers enterprise" →
+        #       supersedes;
+        # (vii) `no longer` is a CHANGE_MARKERS member that can never reach this leg (it
+        #       carries a negation cue), so a change spelled that way is decided by the
+        #       scope band as a contradiction — a NAND, where the SUPERSESSION the marker
+        #       was declared for is what the owner ruling would want.
+        # ⚠️ (ii) and (iii) are NOT free: there the pre-fix leg closed the earlier claim's
+        # interval CORRECTLY, and the refusal drops a true replacement — the stale value
+        # stays current. For those two the product outcome is worse than main's, which is
+        # why they are reported here rather than accepted as a safe direction.
         record |= {
             "verdict": "held", "label": None, "band": "held",
             # ⛔ `rung` NAMED EXPLICITLY (review). Without it the record kept the
             # function's initial default (`scope`), which would attribute a refuse-nothing
             # decision to a rung that never answered — the NAND-audit readers in
             # `docs/evidence/14911-nand-audit/` (`enumerate_nand.py`, `classify_nand.py`)
-            # group by this field.
+            # carry `rung` onto every row and render it there.
             "rung": "held",
             "continuity_refused": sorted(continuity),
             # ⛔ THE SENTENCE STATES WHAT WAS MEASURED, not the conclusion drawn from it
