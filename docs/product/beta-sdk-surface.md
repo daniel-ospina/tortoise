@@ -132,16 +132,17 @@ person managing their own account).
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**,
+arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
 because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
-switches it retires were not target tools — and #15195 (2026-12-07) added the choice-set door
-`tortoise_choices`, which has no SDK twin at all (it is served by the private `_choice_set_write`
-seam, so no public method is minted) and is therefore declared in the MCP-only table below. The
-**served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head it is
-**110 = 28 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 28`).
+switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
+`tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
+of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
+and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
+below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
+it is **111 = 29 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
-> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **22** have neither — no target name matches a served name verbatim.
+> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
 > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
 Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
 *current* tool to its destination but does not name the target's replacing name.
@@ -242,6 +243,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
 | `choices` | owner ruling 2026-12-07 (#15195): the 28th target, served by the private choice-set write seam, so there is no SDK method row to twin |
+| `rank_options` | owner approval 2026-12-04 (#15147 S9): served by the private ranking seam, so there is no SDK method row to twin. It landed on a branch whose own base had 28 targets; merged with `choices` the target is 29 |
 
 ## Provisioning: primitives, and the credential carries the tenant
 

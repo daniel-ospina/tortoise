@@ -549,7 +549,15 @@ def seeded(tmp_path, monkeypatch):
         "event", "The capstone retrieval window ships in Q3.",
         eventKind="decision", status="live",
         startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-04T00:00:00Z",
-        outcome="none", aboutObject="capstone-topic")["node"]["id"]
+        aboutObject="capstone-topic")["node"]["id"]
+    # ⛔ A concluded decision's selection is a `selectedIn` edge (#15195), not the
+    # retired `outcome` field — `belief_timeline`'s population is CONCLUDED
+    # decisions, so the seed needs the edge or the chain is legitimately empty.
+    sdk._create_edge(
+        "selectedIn",
+        sdk._create_object("Q3 window option",
+                           objectKind="WorkItem", status="live")["id"],
+        s["topic_decision"])
     # ── the `rank_options` seed (#15147 S9) ───────────────────────────────
     # That arm ranks ONE decision's options, so the seed is a decision with a
     # real menu and a chosen outcome: `write_question` is the writer that mints
@@ -2195,7 +2203,7 @@ class TestConfidenceArms:
         what-if number that arrived without one is indistinguishable from stored
         confidence, which is the one misreading the tool exists to prevent.
         Also asserts the write-nothing property at the DOOR: a second identical
-        call returns the same numbers, and the decision's stored outcome/status
+        call returns the same numbers, and the decision's stored selection/status
         are unchanged by it.
         """
         door, s, _ = seeded
@@ -2204,7 +2212,8 @@ class TestConfidenceArms:
         assert status == 200
         assert isinstance(out, dict) and "error" not in out, out
         assert out.get("decision_id") == s["rank_decision"], out
-        assert out.get("outcome") == s["rank_options"][0], out
+        # ⛔ the selection is a LIST since #15195 (a decision may ratify a pool)
+        assert out.get("selected") == [s["rank_options"][0]], out
         rows = out.get("options")
         assert isinstance(rows, list) and len(rows) == 2, out
         assert {r["option_id"] for r in rows} == set(s["rank_options"]), rows
@@ -2296,10 +2305,12 @@ class TestConfidenceArms:
         assert status == 200
         assert isinstance(out, list) and out, out
         # #15147 S7: the row is a decision EVENT, so what makes it a decision is
-        # `eventKind`, and what makes it CONCLUDED is the date + the outcome.
+        # `eventKind`, and what makes it CONCLUDED is the date + a selection
+        # (#15195 retired the single-valued `outcome` for `selectedIn` edges, so
+        # the row serves `selected`, a LIST).
         assert all("decision" in str(r.get("eventKind") or "") for r in out), out
         assert all(r.get("endedAt") for r in out), out
-        assert all("outcome" in r for r in out), out
+        assert all(r.get("selected") for r in out), out
         contents = [r.get("content") or "" for r in out]
         assert any("capstone retrieval window" in c for c in contents), (
             "the chain must carry the seeded decision Event, not just any "

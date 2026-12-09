@@ -2110,8 +2110,15 @@ class TestThe12120ReadersOutsideTheEntityModule:
         event = sdk.create_entity(
             "event", "the widget ships in Q3", eventKind="decision",
             startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-02T00:00:00Z",
-            outcome="none", status="live", aboutObject="Widget")["node"]
-        assert event.get("eventId") or event.get("id")
+            status="live", aboutObject="Widget")["node"]
+        did = event.get("eventId") or event.get("id")
+        assert did
+        # ⛔ A concluded decision's selection is a `selectedIn` edge (#15195), not
+        # the retired `outcome` field; without the edge the record is finished but
+        # not concluded, and the timeline would (correctly) exclude it.
+        option = sdk._create_object("widget Q3 option",
+                                    objectKind="WorkItem", status="live")["id"]
+        sdk._create_edge("selectedIn", option, did)
 
         named = sdk._belief_timeline("Widget")
         folded = sdk._belief_timeline("the widget")

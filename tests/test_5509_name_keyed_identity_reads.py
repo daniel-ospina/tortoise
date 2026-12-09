@@ -89,7 +89,8 @@ def _about_decision(sdk, content: str, object_id: str,
 
     ⛔ #15147 S7 — this was a `pointKind: 'decision'` Point, and
     `belief_timeline`'s population is concluded decision **Events** now
-    (`eventKind` naming a decision + `endedAt` + an outcome, design §1). This
+    (`eventKind` naming a decision + `endedAt` + a `selectedIn` edge, design §1;
+    #15195 retired the single-valued `outcome` field). This
     file's subject is the NAME-KEYED IDENTITY READ (which carrier a coordinate
     resolves to, and the refusal when it resolves to none or two), so the
     fixture follows the served population rather than pinning the retired shape.
@@ -97,9 +98,15 @@ def _about_decision(sdk, content: str, object_id: str,
     """
     node = sdk.create_entity(
         "event", content, eventKind="decision", startedAt=ended_at,
-        endedAt=ended_at, outcome="none", status="live",
+        endedAt=ended_at, status="live",
         aboutObject=object_id)["node"]
-    return node.get("eventId") or node.get("id")
+    did = node.get("eventId") or node.get("id")
+    # ⛔ The selection IS an edge (#15195): without one the record is FINISHED but
+    # not CONCLUDED, and `belief_timeline` correctly excludes it.
+    option = sdk._create_object(f"{content}: chosen",
+                                objectKind="WorkItem", status="live")["id"]
+    sdk._create_edge("selectedIn", option, did)
+    return did
 
 
 class TestThe12120UnaddressableTimelineFallback:
@@ -127,7 +134,9 @@ class TestThe12120UnaddressableTimelineFallback:
             "MATCH (o:Object {name:'widget'}) "
             "CREATE (e:Event {id:'dec-widget', name:'the widget should ship in "
             "Q1', eventKind:'decision', endedAt:'2026-12-01T00:00:00Z', "
-            "outcome:'none', status:'live'})-[:aboutObject]->(o)")
+            "status:'live'})-[:aboutObject]->(o) "
+            "CREATE (:Object {id:'opt-dec-widget', name:'chosen', "
+            "objectKind:'WorkItem', status:'live'})-[:selectedIn]->(e)")
 
         ts = sdk._belief_timeline("The Widget")
         assert [e.get("content") for e in ts] == [
@@ -148,7 +157,9 @@ class TestThe12120UnaddressableTimelineFallback:
             "MATCH (o:Object {name:'zeta'}) "
             "CREATE (e:Event {id:'dec-omega', name:'omega should ship in Q2', "
             "eventKind:'decision', endedAt:'2026-12-01T00:00:00Z', "
-            "outcome:'none', status:'live'})-[:aboutObject]->(o)")
+            "status:'live'})-[:aboutObject]->(o) "
+            "CREATE (:Object {id:'opt-dec-omega', name:'chosen', "
+            "objectKind:'WorkItem', status:'live'})-[:selectedIn]->(e)")
 
         ts = sdk._belief_timeline("The Omega Corp")
         assert [e.get("content") for e in ts] == [

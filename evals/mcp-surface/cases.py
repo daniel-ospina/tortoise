@@ -124,13 +124,15 @@ CASES = [
         "expect": {
             "0.content": "The capstone retrieval window ships in Q3.",
             "0.eventKind": "decision",
-            "0.outcome": "none",
+            "0.selected.#": 1,
         },
         "why": (
             "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision — "
             "which is a concluded decision EVENT (#15147 S7): `eventKind` names it as a "
-            "decision and `outcome` carries the slot §1 requires, while the retired "
-            "`pointKind` key is gone."
+            "decision and `selected` carries the selection §1 requires — a LIST of the chosen "
+            "options (#15195 replaced the single-valued `outcome` with `selectedIn` edges) — "
+            "while the retired `pointKind` key is gone. The seeded id is minted, so the line "
+            "asserts the selection's LENGTH; `test_15147_surface.py` asserts its identity."
         ),
     },
     {
