@@ -75,6 +75,52 @@ export const verifyFileStepText = (harness) => (
   LEGACY_VERIFY_HARNESSES.includes(harness) ? WIZARD_STEP2_TEXT : ADVERTISED_VERIFY_FILE_STEP_TEXT
 )
 
+// ── #15609: the Claude Code PLUGIN route, alongside the three-step one ────
+// A Claude Code plugin bundles exactly what the three steps install separately:
+// `skills/<name>/SKILL.md`, `.mcp.json` (the MCP server), and `hooks/hooks.json`
+// (the capture seam). The bundle lives in this repo at `plugins/tortoise`, and
+// `.claude-plugin/marketplace.json` lists it, so one marketplace-add plus one
+// install delivers all three. The plugin is the PRIMARY route for Claude Code;
+// the three-step flow below is KEPT in the same prompt, because a user on an
+// older CLI (one without `/plugin`) or on a surface with no plugin installer
+// still needs it. Both routes stay visible in the SAME pinned string, so the
+// pair cannot drift apart unnoticed.
+//
+// ⛔ TOOL NAMING (issue #15609 unknown 2): a plugin's MCP server surfaces its
+// tools as `mcp__plugin_<plugin>_<server>__<tool>` — i.e.
+// `mcp__plugin_tortoise_tortoise__tortoise_*` — while our prompts and skills
+// name the canonical `tortoise_*` form. Neither form is proven to be what a
+// client displays (no live install was exercised), so the prompt names the
+// SERVER ("the Tortoise tools"), states that the prefixed form is the same
+// server, and leaves the agent to use whichever it is shown. It names one
+// canonical tool nowhere, deliberately: a prompt that hard-codes either form is
+// broken by the other.
+//
+// The marketplace and source are literals here because copy cannot interpolate
+// a `harnesses.js` value that does not exist yet; `tests/test_claude_plugin_bundle.py`
+// pins them against `.claude-plugin/marketplace.json` and
+// `plugins/tortoise/.claude-plugin/plugin.json`, so the copy cannot name a
+// marketplace or plugin id the bundle does not declare.
+export const CLAUDE_PLUGIN_SOURCE = 'daniel-ospina/tortoise'
+export const CLAUDE_PLUGIN_MARKETPLACE = 'premise-labs'
+export const CLAUDE_PLUGIN_ID = 'tortoise'
+export const CLAUDE_PLUGIN_ROUTE =
+  `Install the Tortoise plugin — one step, and it brings the Tortoise MCP server, the Tortoise skills and the session-capture hooks:\n`
+  + `claude plugin marketplace add ${CLAUDE_PLUGIN_SOURCE}\n`
+  + `claude plugin install ${CLAUDE_PLUGIN_ID}@${CLAUDE_PLUGIN_MARKETPLACE}\n`
+  + `(In a Claude Code session the same two are /plugin marketplace add ${CLAUDE_PLUGIN_SOURCE} and /plugin install ${CLAUDE_PLUGIN_ID}@${CLAUDE_PLUGIN_MARKETPLACE}.)\n`
+  // #15609 review round 2 (P1): the plugin DELIVERS the hooks but does not carry the
+  // capture code, a credential, or the consent flag — so the prompt states the whole
+  // precondition set, not just the CLI. The seam is fail-closed on an explicit
+  // per-machine opt-in (#3615): without `TORTOISE_CAPTURE=1` the SessionEnd hook never
+  // calls `session capture`, whatever credential is present. The wording follows
+  // `captureInstallNote` (harnesses.js), the ONE canonical statement of this gate
+  // that the #3661 guard covers for the OTHER capture surfaces; this route is pinned
+  // by the same assertion in `tests/test_claude_plugin_bundle.py`. `tortoise-graph` is
+  // the PyPI name (the bare `tortoise` name is an unrelated library).
+  + `Capture (filing sessions to Tortoise) is OFF until this machine opts in: it needs the tortoise CLI (\`uv tool install tortoise-graph\`), a Tortoise credential for that CLI, and \`export TORTOISE_CAPTURE=1\` — a credential alone never enables capture, and until then the hooks file nothing.\n`
+  + 'The Tortoise tools may appear under a plugin prefix (mcp__plugin_tortoise_tortoise__…); that is the same server — use whichever names Claude Code shows.'
+
 export function wizardPromptText(harness, step, key, mode) {
   // #2865: the keyed URL comes from harnesses.js — a third hardcoded copy
   // here would re-create exactly the drift the MCP_URL/CANONICAL_MCP_URL
@@ -126,7 +172,13 @@ export function wizardPromptText(harness, step, key, mode) {
     // first `tortoise_health` could only fail (or hit a stale tool list) and the
     // checkpoint never landed. Step 1 now ends at the restart cue; the verify and
     // the memory write are step 2's block, after the client has read the config.
-    if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyLine}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('claude')}\n${docs}`
+    // #15609: the plugin route comes FIRST (it is the one-step path on a current
+    // Claude Code), and the three-step flow is the labelled FALLBACK — not a
+    // deleted path. A user whose CLI predates `/plugin`, or whose surface has no
+    // plugin installer, follows the fallback and gets exactly the onboarding the
+    // product shipped before the plugin existed. The plugin's MCP server is
+    // OAuth (no key), which is why the key line sits inside the fallback only.
+    if (step === 1) return `${CLAUDE_PLUGIN_ROUTE}\nIf your Claude Code cannot install plugins, connect the long way instead:\nAdd Tortoise MCP at ${url}.\n${keyLine}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('claude')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
   }
   if (harness === 'codex') {

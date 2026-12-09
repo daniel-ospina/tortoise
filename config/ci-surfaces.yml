@@ -12188,6 +12188,15 @@ surfaces:
   # `core` (tortoise/analytics.py).
   - test_onboarding_telemetry_w11.py
   - test_onboarding_variants.py
+  # #15609: the Claude Code plugin bundle. Registered HERE because the bundle is
+  # the one-step form of this surface's onboarding (it carries the MCP server,
+  # the three skills and the capture hooks), and because this test also pins the
+  # dashboard's RENDERED connect prompt against the bundle's declared marketplace
+  # and plugin id — the same snapshot `test_onboarding_variants.py` reads. Without
+  # a surface entry the manifest-integrity leg reports drift and a `plugins/**`
+  # diff is an unknown path (full matrix), so the guard would run everywhere but
+  # be classified nowhere.
+  - test_claude_plugin_bundle.py
   - test_onboarding_w4_settings.py  # #2000 (W4): docker-lane Settings-surface toggle-persistence tests
   - test_onboarding_w6_capture_disclosure.py  # #2002 (W6): docker-lane first-capture disclosure + Settings view/delete (DE2E-11)
   - test_onboarding_w6_member_authz.py  # #2002 (W6): dual-auth member-authz on the Settings view/delete leg (lane-agnostic)

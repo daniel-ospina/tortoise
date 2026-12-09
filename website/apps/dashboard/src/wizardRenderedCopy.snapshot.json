@@ -146,6 +146,20 @@
       ]
     },
     {
+      "family": "wizard-note",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace daniel-ospina/tortoise and install Tortoise. The three skills arrive with it, and the Tortoise connector is then listed on the plugin's page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.",
+          "tags": [
+            "code",
+            "strong"
+          ]
+        }
+      ]
+    },
+    {
       "family": "wizard-caption",
       "kind": "data",
       "renders": [
