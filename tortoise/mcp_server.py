@@ -5967,7 +5967,12 @@ def tortoise_file_decision(options: Any, evidence: Any,
 
         A NON-iterable value is handed through uncounted (0): there is nothing to
         cap, and the SDK's own refusal is the structured one this door must not
-        replace by raising before `_safe`, which is where the write happens.
+        replace by raising before `_safe`, which is where the write happens. The
+        SAME goes for an iterable that will not iterate for us: the materialisation
+        below is a COUNTING aid, so a failure inside it hands the value back with 0
+        and lets the identical failure happen where it belongs — inside `_safe`.
+        (0 cannot under-count a SUCCESSFUL write: the write walks the value the same
+        way we just failed to.)
 
         A non-list value is CAPPED, never refused outright: `_tag_gate` records
         the reason (#1934) — this door must not refuse a write the SDK accepts.
@@ -5979,7 +5984,10 @@ def tortoise_file_decision(options: Any, evidence: Any,
         except Exception:  # an uncooperative `len` is not a refusal
             pass
         if hasattr(value, "__iter__") or hasattr(value, "__getitem__"):
-            value = list(value)
+            try:
+                value = list(value)
+            except Exception:  # an uncooperative iterable is the SDK's to refuse
+                return value, 0
             return value, len(value)
         return value, 0
 

@@ -254,6 +254,20 @@ class _SurlyLen:
         return iter(self._items)
 
 
+class _SurlyGetitem:
+    """Mapping-like: `__getitem__` refuses integer keys, no `__len__`/`__iter__`.
+
+    Iteration reaches it through the `__getitem__` fallback, so the WRITER refuses
+    with a KeyError — and the cap must not turn that into a traceback out of the
+    tool: counting is an aid, and a container the cap cannot walk is handed BACK
+    for the SDK to refuse inside `_safe`, exactly where the refusal lived before
+    this cap existed.
+    """
+
+    def __getitem__(self, key):
+        raise KeyError(key)
+
+
 class TestTheNewArgumentIsOnTheOptionsGuardrails:
     """#15520 review P2 — `option_entities` arrived OUTSIDE both guardrails.
 
@@ -323,6 +337,19 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
         # BE the bypass, so this arm pins that the menu survives.
         monkeypatch.setattr(mcp_server, "_transport_mode", type(
             "_M", (), {"get": staticmethod(lambda: "http")})())
+
+        # ⛔ AND A CONTAINER THE CAP CANNOT WALK IS THE SDK'S TO REFUSE (#15520
+        # review, round 5). Counting is an aid; a failure to materialise must hand
+        # the value BACK (count 0) so the identical iteration failure happens
+        # inside `_safe` — the door's error shape — instead of becoming a traceback
+        # out of a tool that used to answer with a structured refusal.
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=[], choice=0,
+            option_entities=_SurlyGetitem())
+        assert isinstance(out, dict) and out.get("error"), out
+        assert _graph(sdk).ro_query(
+            "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
+            "an unwalkable menu wrote something before the SDK refused it")
         gen = [sdk.create_entity("object", f"yielded option {i}",
                                  objectKind="WorkItem")["node"]["id"]
                for i in (1, 2)]
