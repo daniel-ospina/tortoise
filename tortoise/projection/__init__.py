@@ -22197,9 +22197,10 @@ class FalkorProjection(
     def _clear_fts_flag(self, key: str) -> None:
         """Retract one fulltext watermark. See :meth:`_fts_flag` for the seam.
 
-        A watermark records a STATE, and a state can stop being true — the
-        retirement's REFUSAL is cleared when the indexes it describes are gone,
-        and a successful pass clears it so the two marks can never both stand.
+        A watermark records a STATE, and a state can stop being true: the
+        retirement's REFUSAL is cleared when a later probe shows the indexes it
+        describes are gone, and its RETIRED mark is cleared by a pass that
+        REFUSES — so exactly one of the two can stand at a time.
         """
         self.g.query("MATCH (m:Meta {key:$k}) DELETE m", params={"k": key})
 
@@ -22338,11 +22339,18 @@ class FalkorProjection(
         # already refused to drop — a false INFO on the very path whose rule is
         # that no line may claim a retirement that did not run.
         if _flag(REFUSED_MARKER_KEY):
-            if ours:
+            # ⛔ `ours is None` IS NOT EVIDENCE OF ABSENCE (#15597 review round 5).
+            # It means `CALL db.indexes()` could not answer — exactly the engine
+            # family whose drops are refused — so there is no positive evidence
+            # that the indexes are gone and the refusal must stand. A truthiness
+            # test here cleared the mark on every setup, re-issued ten failing
+            # drop calls and a fresh WARNING each time: the per-request churn the
+            # mark exists to prevent.
+            if ours is None or ours:
                 return
-            # The indexes are GONE, so the refusal no longer describes the store
-            # (an operator re-created and dropped them, or the engine changed):
-            # clear it and let the retired bookkeeping below take over.
+            # The indexes ARE gone (the probe answered, and answered empty), so
+            # the refusal no longer describes the store: retract it and let the
+            # retired bookkeeping below take over.
             with contextlib.suppress(Exception):
                 self._clear_fts_flag(REFUSED_MARKER_KEY)
 
@@ -22394,18 +22402,21 @@ class FalkorProjection(
                 ", ".join(refused), REFUSED_MARKER_KEY)
         else:
             # ⛔ GATED ON `not refused`: the terminal line says the indexes are
-            # gone, so it may not print over a pass where they are not. And the
-            # two marks are MUTUALLY EXCLUSIVE — a successful pass clears any
-            # stale refusal, so neither can block the other later.
+            # gone, so it may not print over a pass where they are not.
             logger.info(
                 "graph fulltext indexes retired (#15597)%s — text search answers "
                 "from the record", " and dropped" if dropped_any else "")
         with contextlib.suppress(Exception):  # a missing marker costs one re-scan
             self._set_fts_flag(
                 REFUSED_MARKER_KEY if refused else RETIRED_MARKER_KEY)
-        if not refused:
+        if refused:
+            # ⛔ THE TWO MARKS ARE MUTUALLY EXCLUSIVE, and this is the line that
+            # makes it true (#15597 review round 5): a pass that REFUSED proves
+            # the store still carries the indexes, so the RETIRED mark is the
+            # false one and is retracted with it. Without this, a store could hold
+            # both — and `retired` would be asserted about a store that is not.
             with contextlib.suppress(Exception):
-                self._clear_fts_flag(REFUSED_MARKER_KEY)
+                self._clear_fts_flag(RETIRED_MARKER_KEY)
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.

@@ -362,13 +362,66 @@ def test_a_store_with_none_of_our_indexes_is_not_dropped_five_times(
     merges = [(q, p) for q, p in graph.queries if "MERGE (m:Meta" in q]
     assert len(merges) == 1 and merges[0][1].get("k") == RETIRED_MARKER_KEY
 
-    # Steady state: the mark is there, so the pass is READ-ONLY.
-    steady = _RecordingGraph(marker_present=True, carries=())
+    # Steady state: the RETIRED mark is there, so the pass is READ-ONLY.
+    class _Steady(_RecordingGraph):
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                # ⛔ Keyed, not "yes to every marker": a stub that reported the
+                # REFUSED mark as set too would take that early return and prove
+                # nothing about this pass's steady state.
+                return _Result([(True,)]
+                               if params.get("k") == RETIRED_MARKER_KEY else [])
+            if "CALL db.indexes()" in cypher:
+                return _Result([])
+            return _Result([])
+
+    steady = _Steady(carries=())
     proj.g = steady
     proj._retire_fulltext_indexes()
-    assert not [q for q, _p in steady.queries if "MERGE (m:Meta" in q], (
-        "a store already marked retired must take no write on every setup")
+    writes = [q for q, _p in steady.queries
+              if "MERGE (m:Meta" in q or "DELETE m" in q]
+    assert not writes, (
+        "a store already marked retired must take NO write on every setup — a "
+        f"`MERGE` is a write at request rate, and so is a `DELETE`: {writes}")
     assert not [q for q, _p in steady.queries if "fulltext.drop" in q]
+
+
+def test_an_unanswerable_probe_does_not_retract_the_refusal():
+    """`ours is None` is not evidence of absence (#15597 review round 5).
+
+    The engine family whose drops are refused is the same family whose
+    `CALL db.indexes()` can fail. Reading its silence as "the indexes are gone"
+    retracted the refusal on every setup and re-issued ten failing drops plus a
+    fresh WARNING each time — the churn the mark exists to prevent.
+    """
+    from tortoise.graph_text_index import REFUSED_MARKER_KEY
+    from tortoise.projection import FalkorProjection
+
+    class _Blind:
+        """Markers readable; the catalogue probe and both drop names refused."""
+
+        def __init__(self):
+            self.queries: list[tuple[str, dict]] = []
+            self.refused_marked = True
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result(
+                    [(True,)] if params.get("k") == REFUSED_MARKER_KEY else [])
+            if "CALL db.indexes()" in cypher:
+                raise RuntimeError("CALL db.indexes() is not available")
+            raise RuntimeError("Procedure `db.idx.fulltext.drop` not found")
+
+    graph = _Blind()
+    proj = object.__new__(FalkorProjection)
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in graph.queries if "DELETE m" in q], (
+        "an unanswerable probe must not retract the refusal")
+    assert not [q for q, _p in graph.queries if "fulltext.drop" in q], (
+        "a refused store must not re-issue the drops")
 
 
 
