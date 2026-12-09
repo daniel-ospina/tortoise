@@ -205,23 +205,34 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     return _unless_denied(outer[0], haystack) if len(outer) == 1 else None
 
 
-#: Tokens that NEGATE a label rather than name one. The CONTRACTIONS are handled by
-#: :data:`_CONTRACTION` below rather than listed here — see why.
-_NEGATIONS = frozenset({"not", "no", "none", "neither", "nor", "cannot", "never",
-                        "false", "wrong", "incorrect"})
+#: Tokens that NEGATE a label rather than name one. ⛔ The CONTRACTIONS are handled
+#: by :data:`_CONTRACTION` as a SHAPE, and the bare stems below are kept because a
+#: model writes ``isnt`` as readily as ``isn't`` — an earlier cut of this guard dropped
+#: them in favour of the shape rule, which requires an apostrophe, and re-opened six
+#: measured fail-opens. The two mechanisms are complementary, not alternatives.
+_NEGATIONS = frozenset({
+    "not", "no", "none", "neither", "nor", "cannot", "never",
+    "false", "wrong", "incorrect",
+    # Denials that are not contractions, each MEASURED failing open before it was added.
+    "untrue", "negative", "nope", "bogus", "lie", "rejected", "disagree", "hardly",
+    # Apostrophe-less contraction stems.
+    "cant", "isnt", "arent", "dont", "doesnt", "wont", "wasnt", "werent", "didnt",
+    "wouldnt", "couldnt", "shouldnt", "hasnt", "havent", "hadnt", "mustnt",
+    "neednt", "aint", "darent", "shant", "mightnt", "oughtnt", "usednt",
+})
 
 #: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.)
 _APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
 
-#: ⛔ **A MARKER, not an enumeration — and that is the whole point.** Twenty-one
-#: negated contraction stems exist in English (``isn't``, ``wasn't``, ``didn't``,
-#: ``hasn't``, ``mustn't``, ``ain't``, …) and a hand-written list will always miss the
-#: next one: the first cut of this guard listed six, which meant fourteen standard
-#: denials — *"this wasn't a contradiction"* among them — matched the label and wrote
-#: the very edge the model had refused. Matching the ``-n't`` SHAPE closes the family
-#: in one rule. It runs on the residue BEFORE de-apostrophising, and on the residue so
-#: that a label spelling its own contraction (``"Don't Panic Ltd"``) is not eaten by
-#: its own punctuation.
+#: ⛔ **A MARKER, not an enumeration — and that is the whole point.** A hand-written
+#: list of negated contraction stems will always miss the next one: the first cut of
+#: this guard listed six, which meant fourteen standard denials — *"this wasn't a
+#: contradiction"* among them — matched the label and wrote the very edge the model had
+#: refused. Matching the ``-n't`` SHAPE closes the family in one rule, for every stem
+#: including ones nobody has listed yet. It runs on the residue BEFORE de-apostrophising,
+#: and on the residue so that a label spelling its own contraction (``"Don't Panic
+#: Ltd"``) is not eaten by its own punctuation. ``_NEGATIONS`` carries the bare stems
+#: for the apostrophe-less spellings; the two together cover both.
 _CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n['\u2018\u2019]t(?![a-z0-9_])")
 
 #: Prefixes that negate a label by being GLUED to it (``non-contradiction``). The
