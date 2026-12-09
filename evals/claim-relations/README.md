@@ -177,11 +177,20 @@ different case sets with them:
 There is no flag that disables either guard, so each side's `connection_dispatch.py` was
 loaded as a module and driven through THIS file's harness (`verdict_for(case, "none")`) on the
 one merged 83-case set — a tree from BEFORE `#15646` merged (`#15645`'s own head) for the
-first row, the pre-merge attribution branch's file for the second, this tree for the third.
+first row, a tree that has the attribution leg and NO `continuity_is_evidence` arm (any commit
+of `fix/15646-report-not-claim` from before it was rebased onto `#15645`) for the second, this
+tree for the third. ⛔ Each outer row is named by the PROPERTY that makes its figures appear,
+not by a sha or a branch TIP, because both of those trees are now only reachable behind a
+moving name.
 ⚠️ `origin/main` ITSELF no longer reproduces the first row: main now carries both legs, so
 driving main's file through the same harness yields the MERGED row, not the 6/17 one — the
-tree that reads `6/17` is `#15645`'s, which is what the row's label says. Same cases, same
-scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
+tree that reads `6/17` is `#15645`'s, which is what the row's label says. ⚠️ The same has
+happened to the second row's branch: its tip was rebased onto `#15645` and now carries both
+legs, so it also yields the MERGED row (measured) — the row is reproducible from an earlier
+commit on that branch, and the test is the file's own contents (the absence of a
+`continuity_is_evidence` arm), not the branch name.
+
+Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
 `run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
 
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
@@ -251,9 +260,11 @@ The columns, so they cannot be read as more than they are:
   the counts do not", which understated the wall clock by ~25× and contradicted the
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
-  Per ambiguous pair that is 1,324 Jev input tokens or ~431 in / ~5 out chat-model
-  tokens — measured **$0.000062/pair** for the chat model at the priced row
-  (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
+  Per ambiguous pair that is 1,324 Jev input tokens (`31,779 / 24`) or 432 in / ~5 out
+  chat-model tokens (`10,359 / 24` = 431.6, rounded; ⛔ not the 431 the pre-merge 29-pair
+  run gave — `12,501 / 29` = 431.1 truncates to the same integer, which is why this figure
+  is written as the division) — measured **$0.000062/pair** for the chat model at the
+  priced row (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
   corpus's own pair count, so the per-pair figure and the row cannot drift apart — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
