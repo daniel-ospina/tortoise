@@ -112,6 +112,19 @@ class Lane:
             "MATCH (e:GraphEvent) WHERE e.type IN $types RETURN e.event_id",
             types=list(cs.JOURNAL_TYPES))
 
+    def events_of_type(self, event_type: str) -> list:
+        """Event ids of ONE journal type, read through the READ-ONLY door.
+
+        A named probe so the "the event TYPE is the CamelCase constant" assertion
+        cannot be written against the payload's `recordKind` spelling, and typed
+        (`ro_query`) rather than an untyped receiver — the `sdk_privatise` ratchet
+        counts `.query(` receivers and this read is not a write path.
+        """
+        rows = self.sdk._get_proj().g.ro_query(
+            "MATCH (e:GraphEvent) WHERE e.type = $t RETURN e.event_id",
+            params={"t": event_type}).result_set
+        return [row[0] for row in rows or []]
+
     def event_rows(self):
         return self.query("MATCH (e:GraphEvent) RETURN e.event_id")
 
@@ -240,8 +253,7 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     # line says. ⛔ The event TYPE is the CamelCase constant
     # (`choice_sets.MEMBER_RETIRED == "MemberRetired"`); querying the lowercase
     # spelling matches nothing and made this assertion a guaranteed pass.
-    assert lane.query("MATCH (e:GraphEvent) WHERE e.type = $t "
-                      "RETURN e.event_id", t=cs.MEMBER_RETIRED) == []
+    assert lane.events_of_type(cs.MEMBER_RETIRED) == []
     # ⛔ the part set's line told the truth: its members are non-current after the
     # apply, so `browse` counts 0 of them — the count the preview line called
     # "0 still renders".

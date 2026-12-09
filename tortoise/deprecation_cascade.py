@@ -457,7 +457,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
         frontier = sorted({n for n in frontier if n and n not in expanded})
         if not frontier:
             break
-        expanded.update(frontier)
+        expanded |= set(frontier)
         children = [(whole, part) for whole, part in
                     _bare_children(proj, frontier)]
         for whole in frontier:
