@@ -2385,6 +2385,9 @@ class ClaimType:
     #: :data:`_SOURCE_MAX_TOKENS`, which is not typed at all rather than compared from a
     #: truncated identity (#15652 review 12).
     anonymous: bool = False
+    #: Which arm produced :attr:`anonymous` — :data:`_CAUSE_PASSIVE` or :data:`_CAUSE_TOO_LONG`
+    #: — so the verdict's evidence can name it (#15652 review 16). Empty on a typed source.
+    anonymous_cause: str = ""
 
     def as_record(self) -> dict:
         return {"hedged": self.hedged, "source": self.source,
@@ -2500,10 +2503,23 @@ _BE_FORMS: frozenset[str] = frozenset({"is", "are", "was", "were", "am", "been",
 #: 3.6 KB content field). Nothing real needs a longer identity than this.
 _SOURCE_MAX_TOKENS = 6
 
+#: WHICH arm produced the ANONYMOUS report — carried so the neutral's evidence names the cause
+#: that actually fired instead of listing both (#15652 review 16). Two arms reach it: a PASSIVE
+#: with no stated source, and a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS`, whose
+#: identity is deliberately not typed rather than compared from a truncation.
+_CAUSE_PASSIVE = "passive"
+_CAUSE_TOO_LONG = "source-too-long"
+
 
 def _attribution_frame(words: Sequence[str],
-                       breaks: Sequence[bool]) -> tuple[str, int] | None:
-    """``(source identity, index the reported content starts at)`` — or ``None``.
+                       breaks: Sequence[bool]) -> tuple[str, int, str] | None:
+    """``(source identity, index the reported content starts at, cause)`` — or ``None``.
+
+    ⛔ THE CAUSE IS RETURNED SO THE EVIDENCE CAN NAME THE ARM THAT FIRED (#15652 review 16,
+    measured): two different arms produce the ANONYMOUS report — a PASSIVE with no stated
+    source, and a source phrase LONGER than the window — and a single message that named both
+    left an auditor unable to tell which one answered (and a test that grepped for `PASSIVE`
+    passed on letter case alone). ``cause`` is `""` when a source WAS typed.
 
     Two frames are read, because English has two: the verb frame (*"the 2024 lease says
     …"*, source PRECEDING the reporting predicate) and the prepositional frame (*"according
@@ -2533,10 +2549,10 @@ def _attribution_frame(words: Sequence[str],
             if stop - start >= _SOURCE_MAX_TOKENS and stop < len(words) \
                     and words[stop] not in _SOURCE_FORWARD_STOP \
                     and not (breaks[stop] if stop < len(breaks) else False):
-                return "", stop
+                return "", stop, _CAUSE_TOO_LONG
             phrase = " ".join(words[start:stop])
             if phrase:
-                return phrase, stop
+                return phrase, stop, ""
         if word in REPORT_PREDICATES:
             if breaks[i] if i < len(breaks) else False:
                 # A clause separator immediately before the predicate ⇒ it opens another
@@ -2557,7 +2573,7 @@ def _attribution_frame(words: Sequence[str],
                     anonymous = True
                     break
             if anonymous:
-                return "", i + 1
+                return "", i + 1, _CAUSE_PASSIVE
             phrase = _source_before(words, subject_end, breaks)
             if phrase is None:
                 # ⛔ A SOURCE LONGER THAN THE WINDOW IS THE ANONYMOUS FRAME (#15652 review 12,
@@ -2566,9 +2582,9 @@ def _attribution_frame(words: Sequence[str],
                 # The anonymous shape is the TESTED one — a report whose source cannot be
                 # identified is never contradicted by another claim — so it is reused here
                 # rather than leaving a hole behind the rung.
-                return "", i + 1
+                return "", i + 1, _CAUSE_TOO_LONG
             if phrase:
-                return phrase, i + 1
+                return phrase, i + 1, ""
     return None
 
 
@@ -2607,6 +2623,10 @@ def _named_by_owner(words: Sequence[str]) -> bool:
     # a modifier separates from it, and that shape WRITES — *"The tenants 2024 report"* /
     # *"The landlords 2024 report"* were two authoritative records and minted the NAND. With
     # the determiner's position allowed as well, the same pair is two witnesses.
+    # ⚠️ The pair the guard below is OBSERVABLE on is the plural RECORD NOUN: *"The minutes
+    # 2024 report"* / *"… 2025 …"* is `contradiction` with this predicate and `neutral` without
+    # it (#15652 review 16 corrected an earlier note that quoted `the minutes for the board`,
+    # which is a voice for the HEAD reason in `_source_class`, not for this arm).
     lead = 1 if words[0] in _DETERMINERS else 0
     for index, word in enumerate(words):
         if word.endswith(("'s", "s'", "'")):
@@ -2751,7 +2771,7 @@ def claim_type(text: object, *,
     if frame is None:
         return ClaimType(hedged=hedged, source=None, source_class="none",
                          core=core, raw_core=raw_core, raw_prev=raw_prev)
-    source, content_start = frame
+    source, content_start, anonymous_cause = frame
     anonymous = not source
     # ⛔ A FRAME WITH NOTHING BEHIND IT REPORTS NOTHING (review, measured): *"the battery is
     # replaceable, the engineer said"* has `said` at the end, so the "reported content" was the
@@ -2776,7 +2796,8 @@ def claim_type(text: object, *,
         raw_core=tuple(raw[index] for index, _word in reported) or raw_core,
         raw_prev=(tuple(words[index - 1] if index else "" for index, _word in reported)
                   or raw_prev),
-        anonymous=anonymous)
+        anonymous=anonymous,
+        anonymous_cause=anonymous_cause if anonymous else "")
 
 
 #: The prepositions a LOCATIVE value is introduced by. ⛔ A NAME is a slot value only in an
@@ -2924,9 +2945,12 @@ def _identities_distinct(source_a: str, source_b: str) -> bool:
     when what separates them is a NUMBER (``the 2024 lease`` / ``the 2026 lease`` — a
     different document, an updated edition, a different ticket). Everything else is read as
     one source spelled two ways, which DEFERS to the state leg and writes nothing this leg
-    decides. The error direction is the safe one: two genuinely different documents named
-    without a number (``the lease`` / ``the deed``) are treated as one, so their disagreement
-    goes to the state leg / rung rather than being announced here.
+    decides. The error direction is the safe one: two genuinely different documents that SHARE
+    a token and carry no number are treated as one (``the master lease`` / ``the sub lease``
+    — measured, and it DEFERS), so their disagreement goes to the state leg / rung rather than
+    being announced here. ⚠️ An earlier note quoted ``the lease`` / ``the deed``: those share
+    NO token, so they are already distinct and their disagreement IS announced (#15652 review
+    16 corrected the example).
     """
     words_a = {w for w in source_a.split() if w not in _STOPWORDS}
     words_b = {w for w in source_b.split() if w not in _STOPWORDS}
@@ -3020,12 +3044,25 @@ def attribution_decision(text_a: object, text_b: object, *,
                 "temporal update the state leg cannot order (it expects the replacing side "
                 "second) — nothing is written, and no rung is asked")
     if typed_a.anonymous or typed_b.anonymous:
+        # ⛔ SAY WHICH ARM ANSWERED (#15652 review 16, measured): naming both left an auditor
+        # unable to tell a passive from an identity the leg declined to type, and a test that
+        # grepped for `PASSIVE` passed on letter case alone.
+        causes = {side.anonymous_cause for side in (typed_a, typed_b) if side.anonymous}
+        if causes == {_CAUSE_PASSIVE}:
+            detail = ('one side is a PASSIVE report with no stated source ("the office is said '
+                      'to be in Lisbon")')
+        elif causes == {_CAUSE_TOO_LONG}:
+            detail = ('one side names its source in a phrase LONGER than the identity window, '
+                      'so that identity is not typed at all rather than compared from a '
+                      'truncation')
+        else:
+            detail = ('one side reports an UNIDENTIFIED source — a passive, or a phrase longer '
+                      'than the identity window')
         return decided(
             NLI_NEUTRAL,
-            "one side reports an UNIDENTIFIED source: a passive with none (\"the office is "
-            "said to be in Lisbon\") or a source phrase too long to type. It reports "
-            "reported content, so the world cannot contradict it, and with no source "
-            "identity there is nothing to compare it with — nothing is written")
+            detail + ": it reports reported content, so the world cannot contradict it, "
+                     "and with no source identity there is nothing to compare it with — "
+                     "nothing is written")
     hedged = [side for side, typed_side in (("A", typed_a), ("B", typed_b))
               if typed_side.hedged]
     if hedged:

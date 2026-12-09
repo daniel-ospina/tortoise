@@ -8231,10 +8231,15 @@ class TestAReportIsNotAClaim:
         # ⛔ ALL SIX APOSTROPHE SPELLINGS, not the three an editor happens to produce
         # (#15652 review 12, measured): U+201A / U+201B / U+FF07 kept writing the same NAND
         # while the fold knew only U+2018/U+2019/U+02BC.
+        # ⛔ AND THE NAMES ARE RESOLVED, or the assertion cannot see the failure at all
+        # (#15652 review 16, measured): without `known_names` the differing tokens are not
+        # typed VALUES, so a 3-code-point fold still answers `neutral` and this loop stays
+        # GREEN over the exact write it exists to catch.
         for mark in ("\u2018", "\u2019", "\u201a", "\u201b", "\u02bc", "\uff07"):
             apostrophe = attribution_decision(
                 f"Alice{mark}s report says the office is in Lisbon.",
-                f"Bob{mark}s report says the office is in Porto.")
+                f"Bob{mark}s report says the office is in Porto.",
+                known_names=frozenset({"lisbon", "porto"}))
             written = apostrophe is not None and writes_nand(apostrophe)
             assert not written, (mark, apostrophe)
 
@@ -8258,12 +8263,18 @@ class TestAReportIsNotAClaim:
         assert truncated is not None, truncated
         assert truncated["verdict"] == NLI_NEUTRAL, truncated
         assert not writes_nand(truncated), truncated
-        # ⛔ AND ITS EVIDENCE DOES NOT CLAIM A CAUSE THAT DID NOT FIRE (#15652 review 13,
-        # measured): the message read "one side is a PASSIVE report" for a source that is
-        # merely too long to type — a reader auditing the neutral could not tell which arm
-        # answered. `#15108` is the same defect class in this file.
-        assert "UNIDENTIFIED" in truncated["evidence"], truncated
+        # ⛔ AND ITS EVIDENCE NAMES THE CAUSE THAT ACTUALLY FIRED (#15652 review 13, and
+        # review 16 for the assertion): a message listing both arms left a reader unable to
+        # tell which answered, and `assert "PASSIVE" not in evidence` passed on LETTER CASE
+        # alone. The cause is threaded from the frame now, so each shape names its own arm.
+        assert "LONGER than the identity window" in truncated["evidence"], truncated
         assert "PASSIVE" not in truncated["evidence"], truncated
+        passive_pair = attribution_decision(
+            "The office is said to be in Lisbon.",
+            "The office is said to be in Porto.")
+        assert passive_pair is not None, passive_pair
+        assert "PASSIVE" in passive_pair["evidence"], passive_pair
+        assert "LONGER than the identity window" not in passive_pair["evidence"], passive_pair
 
         # ⛔ A SEPARATOR *INSIDE* A DOCUMENT'S NAME IS NOT A CLAUSE BOUNDARY (#15652 review 13,
         # measured): trusting it made north/south tower truncate to the same tail, and the leg
@@ -8306,15 +8317,15 @@ class TestAReportIsNotAClaim:
         # ⛔ …BUT A PLURAL WORD THAT *IS* A RECORD NOUN IS THE DOCUMENT, NOT ITS OWNER (#15652
         # review 15, measured): allowing the determiner's position unconditionally demoted a
         # plural record noun to an owner — the arm's rationale is `Alice`'s spelling, not
-        # `minutes`'. Pinned on the PREDICATE, because on this head the verdict-level shape is
-        # masked by the head-noun test: the phrase's head is not the record noun, so a pair
-        # abstains for a DIFFERENT reason and a verdict assertion could pass for the wrong one.
-        from tortoise.connection_dispatch import _named_by_owner
-
-        assert not _named_by_owner(["the", "minutes", "binder", "report"]), (
-            "a plural RECORD NOUN is the document, not an owner")
-        assert _named_by_owner(["the", "tenants", "binder", "report"]), (
-            "the same shape with an owner word IS an owner")
+        # `minutes`'. Pinned on the VERDICT (#15652 review 16 — an earlier cut pinned the
+        # private predicate and justified it with a claim measurement falsified: the head of
+        # `the minutes binder report` IS `report`, so nothing was masked).
+        minutes_report = attribution_decision(
+            "The minutes 2024 report says the rent is 1000.",
+            "The minutes 2025 report says the rent is 1200.")
+        assert minutes_report is not None, minutes_report
+        assert minutes_report["verdict"] == NLI_CONTRADICTION, minutes_report
+        assert writes_nand(minutes_report), minutes_report
 
         # ⛔ THE FORWARD (`according to`) FRAME IS BOUNDED TOO (#15652 review 14, measured): it
         # truncated SILENTLY at the window, so a source it could not finish typing was compared
