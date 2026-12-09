@@ -2985,12 +2985,15 @@ def _command_opens_shell_command_string(
         if not quoted and (tok in _SEPARATORS or tok in _GROUP):
             sees_shell = False  # a new command started: forget the shell
             continue
-        if quoted:
-            continue
+        # ⛔ THE SHELL WORD MAY ITSELF BE QUOTED. `_as_launcher` deliberately
+        # accepts a quoted launcher (`'/bin/bash' -c …`), so skipping every
+        # quoted token here made that spelling certify as ours while bash ran
+        # the string. Only the FLAG keeps its unquoted requirement, matching
+        # `_invokes_script`, which does not recurse into a quoted `-c`.
         word = tok.rsplit("/", 1)[-1]
         if word in _SHELLS:
             sees_shell = True
-        elif sees_shell and tok in _SHELL_COMMAND_FLAGS:
+        elif sees_shell and not quoted and tok in _SHELL_COMMAND_FLAGS:
             return True
     return False
 
@@ -3092,10 +3095,18 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                         # `2>&1`/`>&2`: the `&` here duplicates a descriptor, it
                         # does not chain a command — and a registration written
                         # `<hook> 2>&1` is ours, not a foreign container.
+                        # ⛔ ONLY THE DESCRIPTOR-DUP SPELLING. The test must be
+                        # an EXACT, UNQUOTED operator followed by an fd number:
+                        # `_REDIRECT_RE` is a PREFIX match, so it also matched
+                        # `>/dev/null` — and `<hook> >/dev/null & theirs` then
+                        # certified as ours while bash ran the second command.
                         if tok == "&" and index >= 1:
-                            prev = tokens[index - 1][0]
-                            if _REDIRECT_OPS.issuperset({prev}) \
-                                    or _REDIRECT_RE.match(prev):
+                            prev_tok, prev_quoted, _ = tokens[index - 1]
+                            next_tok = (tokens[index + 1][0]
+                                        if index + 1 < len(tokens) else "")
+                            if (not prev_quoted
+                                    and prev_tok in _REDIRECT_OPS
+                                    and next_tok.isdigit()):
                                 continue
                         return False
                     # ⛔ SUBSTITUTION IS NOT OWN-TOKEN. `_split_command` only

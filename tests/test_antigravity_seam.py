@@ -916,6 +916,13 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     # ⛔ ARITHMETIC SUBSTITUTES, and the tokenizer drops the expansion — so a
     # token-level test cannot see `$(…)` hidden inside it.
     "{hook} $(( $(/usr/local/bin/theirs.sh) ))",
+    # ⛔ A REDIRECT DOES NOT TURN `&` INTO A DESCRIPTOR DUP. The exception for
+    # `2>&1` must be an EXACT operator: a PREFIX match also covers `>/dev/null`
+    # and certifies this background chain as ours.
+    "{hook} >/dev/null & /usr/local/bin/theirs.sh",
+    "{hook} 2>err & /usr/local/bin/theirs.sh",
+    # ⛔ THE SHELL WORD MAY BE QUOTED: `_as_launcher` accepts `'/bin/bash' -c`.
+    '"bash" -c "{hook}; /usr/local/bin/theirs.sh"',
 ])
 def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
@@ -963,6 +970,7 @@ def test_a_quoted_argument_on_our_handler_is_still_ours(tmp_path):
     doc["tortoise"]["Stop"] = [{"command": f"'{ours}' --flag \"a & b; c\""}]
     # …and a descriptor dup is not a chain: `2>&1` runs nothing.
     doc["tortoise"]["SessionStart"] = [{"command": f"{ours} 2>&1"}]
+    doc["tortoise"]["PreToolUse"] = [{"command": f"{ours} 1>&2"}]
     doc["tortoise"]["enabled"] = False
     (root / "hooks.json").write_text(json.dumps(doc, indent=2))
 
