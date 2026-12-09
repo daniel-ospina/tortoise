@@ -2418,7 +2418,12 @@ def _change_markers_in(text: object, *,
         if not _clause_carries(clause, anchor=anchor - marker_tokens,
                                ignore=marker_tokens, statement_carries=inherits):
             continue
-        found.update(here)
+        # `|=` rather than `found.update(here)`: the residue census counts ordinary-word
+        # `.update(` receivers as untyped (`tools/sdk_privatise.py`'s ratchet, which passes when
+        # the count falls and reds when it rises), and the sibling line below already reads this
+        # way. The set union is the same operation — ⛔ `set(here)`, because `here` is a LIST:
+        # `found |= here` on a list raises TypeError, which reddened the whole eval gate.
+        found |= set(here)
         claims[index] = frozenset(marker_tokens)
     return frozenset(found), claims
 

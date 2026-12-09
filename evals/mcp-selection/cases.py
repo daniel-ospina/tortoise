@@ -65,6 +65,9 @@ EASY = [
      "why": "the event stream — nothing else takes a cursor."},
     {"queries": ["how confident are we in the claim about seat-based pricing", "what is our belief level on the seat-pricing claim"], "tool": "tortoise_check_confidence", "args": {"claim_id": "@"},
      "why": "`claim_id` is the EP posterior read; a topic read uses `topic=`."},
+    {"queries": ["rank the deployment options we are weighing for the new region", "of the candidates on the table for the region decision, which one looks strongest"], "tool": "tortoise_rank_options", "args": {"decision": "@"},
+     "why": "a NUMBER per option, comparing candidates AGAINST EACH OTHER; `check_confidence` reads one "
+            "claim's posterior instead, and `write_question` only records the menu without scoring it."},
     {"queries": ["this claim was replaced by the newer one, keep the history", "move the old belief to the new one but do not lose the old"], "tool": "tortoise_supersede_knowledge", "args": {"old_id": "@", "new_id": "@"},
      "why": "supersede keeps the old node and moves the edges; retract is `update_knowledge`."},
     {"queries": ["recompute confidence for everything that has gone stale", "refresh beliefs on whatever has drifted"], "tool": "tortoise_refresh_confidence", "args": {"scope": "dirty"},
