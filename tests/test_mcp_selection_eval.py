@@ -245,6 +245,42 @@ def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"
 
 
+def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_measures(
+        monkeypatch, capsys):
+    """Two ways `check()` failed to be the reporter it claims to be.
+
+    ⛔ (a) AN EMPTY CASE SET RAISED instead of reporting. `_plan()` -> `[]` reached `max()` with
+    no argument, so a truncated `cases.py` produced a ValueError traceback where `check()`
+    already had the diagnosis ("both bands must be populated"). `check()` gates EVERY run,
+    including the free scripted one, so the crash REPLACED the message.
+
+    ⛔ (b) THE `shorten()` CORPUS ARMS GATED A VARIANT THAT NEVER CALLS IT. `--variants clusters`
+    scores `long` / the merged projection / its authored text and never runs `shorten()`, so
+    with the last `⛔` manual removed from the descriptions it was refused — exit 1, no table —
+    over a projection it does not use. The synthetic `shorten()` PROPERTY probes stay
+    unconditional on purpose: they are facts about the function, not about this corpus.
+    """
+    run = _module()
+    # (a) the truncated-case-set shape.
+    monkeypatch.setattr(run.C, "EASY", [])
+    monkeypatch.setattr(run.C, "CONFUSABLE", [])
+    monkeypatch.setattr(run.C, "CLUSTERS", {n: [] for n in run.C.CLUSTERS})
+    bad = run.check()
+    assert any("both bands must be populated" in b for b in bad), bad
+    assert any("round-robin plan is empty" in b for b in bad), bad
+    monkeypatch.undo()
+    # (b) a corpus with no `⛔` manual left: `descriptions` must still refuse (its `short` arm
+    #     would measure `long` against itself), and `clusters` — which never calls `shorten()` —
+    #     must run. Driven through `main()` so the CALL SITE is pinned, not just the parameter.
+    manual = {n: re.sub(r"⛔.*", "", d).strip() for n, d in run.live_descriptions().items()}
+    monkeypatch.setattr(run, "live_descriptions", lambda: dict(manual))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--variants", "clusters"])
+    assert run.main() == 0, capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["run.py"])
+    assert run.main() == 1, "the descriptions variant stopped refusing a corpus it cannot project"
+    assert "SELF-CHECK FAILED" in capsys.readouterr().out
+
+
 def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
     """The non-vacuity arms are PINNED, not merely observed green (#15595 review P2).
 

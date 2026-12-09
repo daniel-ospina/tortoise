@@ -476,13 +476,22 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surfac
     return out
 
 
-def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> list[str]:
+def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
+          uses_short_projection: bool = True) -> list[str]:
     """Self-checks, run on EVERY invocation — no model, no cost.
 
     `short` is the `--short-file` map. It is an ON/OFF test only: the three projection arms
     run when the projection resolves at least one door, and are skipped when it resolves none.
     They are NOT scoped to the residual doors — `shorten()`'s integrity does not depend on what
     the file authored (#15595).
+
+    ⛔ `uses_short_projection` is the OTHER scope, and it is not the same question: the arms
+    below measure `shorten()` against the LIVE corpus, so they belong to the variants that score
+    its output. `--variants clusters` runs `long` / `projected` / `authored` and never calls
+    `shorten()` at all, so a corpus edit that removed the last `⛔` manual used to refuse the
+    MERGE experiment over a projection it does not use — exit 1 with a remedy naming the wrong
+    object. The synthetic `shorten()` property probes further down stay unconditional: they are
+    facts about the function, not about this corpus.
 
     The scorer check is load-bearing: an instrument that cannot report a miss is not a
     measurement, so the scorer is driven with an answer that picks a sibling.
@@ -603,7 +612,7 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`
     # never calls `shorten()`). Scoping them to the residual doors made a PARTIAL file refuse a
     # projection it had not replaced, with a false "no door carries a ⛔ manual" (#15595).
-    projection_used = any(n not in (short or {}) for n in live)
+    projection_used = uses_short_projection and any(n not in (short or {}) for n in live)
     if projection_used:
         moved, manuals, moved_long, moved_short = _variant_reach()
         if not manuals:
@@ -1050,7 +1059,7 @@ def main() -> int:
         print("--short-file replaces the `short` description variant, which --variants clusters "
               "does not run — use --variants descriptions, or drop the file", file=sys.stderr)
         return 2
-    bad = check(args.batch, short)
+    bad = check(args.batch, short, uses_short_projection=args.variants == "descriptions")
     if bad:
         print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
         for b in bad:
