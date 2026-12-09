@@ -794,6 +794,149 @@
    "a": "Fund A takes 40% of the 2027 budget.",
    "b": "Fund B takes 30% of the 2027 budget.",
    "why": "a declared bound TIGHTER than the implicit 100: 70% of one budget exceeds the pack's 50% ceiling"
+  },
+  {
+   "id": "continuity-001",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target is 24 hours for all tiers and now everyone is happy.",
+   "why": "#15645 class (i) marker scope: `now` scopes over an ADDITION — nothing about the support target changed"
+  },
+  {
+   "id": "continuity-002",
+   "kind": "continuity",
+   "want": "replace",
+   "band": "clear",
+   "author": "same",
+   "constraint": "none",
+   "a": "The battery is replaceable.",
+   "b": "The battery is now sealed, and the housing is still aluminium.",
+   "why": "#15645 class (ii) clause scope: the continuity clause is about ANOTHER SUBJECT; the battery's value really changed"
+  },
+  {
+   "id": "continuity-003",
+   "kind": "continuity",
+   "want": "replace",
+   "band": "clear",
+   "author": "same",
+   "constraint": "none",
+   "a": "Support is 24 hours.",
+   "b": "Support is now 4 hours and the price stays at $10.",
+   "why": "#15645 class (ii) clause scope: the continuity clause is about ANOTHER ATTRIBUTE of the same subject"
+  },
+  {
+   "id": "continuity-004",
+   "kind": "continuity",
+   "want": "replace",
+   "band": "clear",
+   "author": "same",
+   "constraint": "none",
+   "a": "The distillery's output is 400 litres an hour.",
+   "b": "The distillery's still now runs 500 litres an hour.",
+   "why": "#15645 class (iii) homonym: `still` is a NOUN here, so it asserts no continuity and the output really changed"
+  },
+  {
+   "id": "continuity-005",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target has been remaining at 24 hours and now covers enterprise.",
+   "why": "#15645 class (iv) inflection: `remaining` is the same assertion as the declared `remains`"
+  },
+  {
+   "id": "continuity-006",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target has not changed in substance; it now covers enterprise accounts.",
+   "why": "#15645 class (v): `has not changed` asserts continuity and is not a denial, so no NAND may be written"
+  },
+  {
+   "id": "continuity-007",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target is 24 hours for all tiers, with no change.",
+   "why": "#15645 class (v): the bare `no change` appendage asserts continuity and is not a denial"
+  },
+  {
+   "id": "continuity-008",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target is no different.",
+   "why": "#15645 class (v): `is no different` asserts continuity and is not a denial"
+  },
+  {
+   "id": "continuity-009",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target hasn't changed in substance but now covers enterprise accounts.",
+   "why": "#15645 class (vi) contraction: `hasn't changed` is one negation assertion, not a change"
+  },
+  {
+   "id": "continuity-010",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target didn't change in substance but now covers enterprise accounts.",
+   "why": "#15645 class (vi) contraction: `didn't change` is one negation assertion, not a change"
+  },
+  {
+   "id": "continuity-011",
+   "kind": "continuity",
+   "want": "replace",
+   "band": "clear",
+   "author": "same",
+   "constraint": "none",
+   "a": "Support is 24 hours for all tiers.",
+   "b": "Support is no longer 24 hours for all tiers; it is now 8 hours.",
+   "why": "#15645 class (vii): `no longer` is a declared change marker and must reach the state leg"
+  },
+  {
+   "id": "continuity-012",
+   "kind": "continuity",
+   "want": "nothing",
+   "band": "trap",
+   "author": "same",
+   "constraint": "none",
+   "a": "The support target is 24 hours for all tiers.",
+   "b": "The support target is unchanged in substance but now also covers enterprise accounts.",
+   "why": "#15630's own pair: the statement says nothing was replaced, so its `now` is not a change argument"
+  },
+  {
+   "id": "continuity-013",
+   "kind": "continuity",
+   "want": "replace",
+   "band": "clear",
+   "author": "same",
+   "constraint": "none",
+   "a": "Support is 24 hours.",
+   "b": "Support is now 4 hours.",
+   "why": "the control: an unmistakable change still supersedes"
   }
  ]
 }

@@ -47,9 +47,9 @@ Two conventions are not optional:
 | eval | items | question |
 |---|---|---|
 | [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
-| [`claim-relations/`](claim-relations/README.md) | 41 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`claim-relations/`](claim-relations/README.md) | 83 | given two statements, is it a conflict, a replacement, or nothing? |
 | [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
-| [`mcp-selection/`](mcp-selection/README.md) | 31 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
+| [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
