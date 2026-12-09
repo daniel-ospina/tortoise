@@ -27,9 +27,9 @@ when they land the arithmetic moves: `used` is net of them, so storage at a 13.3
 amount reads `$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
 — those are what this document exists to settle.
 
-**The speed column is not part of that assumption.** `[15]`'s 102 MB is the plan's own included graph size — the live
-`max_graph_storage_mb`, a decided figure, not a `$0` allowance. `[77]` on the pricing block keeps `{X}` open for the
-same quantity, which is the one place it is still a placeholder.
+`[15]`'s 102 MB is the plan's own included graph size — the **published** `max_graph_storage_mb`, which
+`product/pricing.json` records as **`DERIVED, NOT OWNER-CONFIRMED`**: a default of record, pending. It is not a `$0`
+allowance, and it is not owner-confirmed either — which is why `[77]` keeps the same quantity open.
 
 ---
 
@@ -46,7 +46,7 @@ same quantity, which is the one place it is still a placeholder.
 │      ███████████████████░░░░░░░░░░░░░░  [5] Ingest  ▓▓▓  Store ▓▓  Speed ░          │
 ├─────────────────────────────────────────────────────────────────────────────────────┤
 │  [6] Last 12 periods                                                                │
-│      ▁▂▃▅▆▄▃▂  ▁▂▃▄▅▆▇█                                                             │
+│      ▁▂▃▅▆▄▃▂ ▁▂▃▄                                                                  │
 ├──────────────────┬──────────────────┬───────────────────────────────────────────────┤
 │  INGEST          │  STORE           │  SPEED                                        │
 │                  │                  │                                               │
@@ -74,7 +74,7 @@ same quantity, which is the one place it is still a placeholder.
 | 6 | `Last 12 periods` |
 | 7 | `cap $10.00` + `+6.67 M tokens` + `≈422 documents` |
 | 8 | `used $4.60` |
-| 9 | `included in your plan` — the floor label a gauge shows at zero (`USAGE-AND-OVERAGE.md` §5.1); conditional, so S1 renders none of the three (no gauge is at zero) |
+| 9 | `included in your plan` — the floor label a gauge shows at zero (`USAGE-AND-OVERAGE.md` §5.1). In S1 that is the **Speed** gauge, whose `[13]` cap is `$0.00` — the sketch draws the value, not the floor label |
 | 10 | `cap $5.00` + `+16.7 GB` |
 | 11 | `used $4.00` |
 | 12 | `holding 13.1 GB · peak 13.3 GB` |
@@ -286,9 +286,9 @@ breath, which neither of the alternatives did.
 
 > **Subject:** `[44] Processing is at {n}% of your contracted capacity`>
 > **Body:** `[45] You've used {spent} of your {cap} processing capacity this cycle — {n}%. At this rate you will
-> reach your ceiling around {date}. Your data is still saved, but it stops being processed once the cap is reached;
-> the renewal on the {day} of the month does not bring it forward. To keep processing now, add credits to your
-> balance and raise your spending cap on processing.` **`[46] → Add credits and raise the cap`**
+> reach your ceiling around {date}. Your data is still saved, and it stops being processed once the cap is reached;
+> processing resumes at the start of the next billing cycle, on the {day} of the month. To keep processing now, add
+> credits to your balance and raise your spending cap on processing.` **`[46] → Add credits and raise the cap`**
 
 #### Store
 
@@ -327,7 +327,7 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 
 | screen | numbers | what it covers |
 |---|---|---|
-| **S1** | 1–8, 10–15 | the capacity page: balance, funding, aggregate bar, three gauges and their grounding |
+| **S1** | 1–9, 10–15 | the capacity page: balance, funding, aggregate bar, three gauges and their grounding |
 | **S2** | 16–20 | caps committing more than the balance |
 | **S3** | 23, 25–29, 30b, 30–36 | the funding modal, both modes |
 | **S4** | 30–35 | a cap reached: storage, ingest, graph |

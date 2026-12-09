@@ -573,7 +573,7 @@ ingestion scope of their integration.
    told about (§5.2).
 10. **The customer's cap is never exceeded; our balance is where a bounded overdraft lives.** The 20 % credit line is
    a debt against the balance, never relief from the cap.
-11. **A cap is a permission, not a purchase.** Unused permission does not roll over — only money does.
+11. **A cap is a permission, not a purchase — except the speed cap, which buys capacity.** Unused permission does not roll over — only money does. The `$85`/GB-month speed add-on is the one cap whose raising *is* the charge (§5.1, §2.3).
 
 ---
 
