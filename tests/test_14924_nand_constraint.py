@@ -8320,6 +8320,9 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
           · a restatement plus an unrelated count → numeral arm, decision unchanged
           · the value elided, count only               → numeral arm, decision unchanged
           · a numeral in a NON-cue clause              → NOT named (the read is per cue clause)
+          · the competing numeral stated ELSEWHERE in `a` → NOT named (the novelty reference
+            set is the whole earlier statement, not its value for this attribute) — the
+            residual the docstring now states instead of denying (`#15672` attribute alignment)
           · cross-topic, empty anchor                  → UNSCOPED sentence, never "about this pair"
         A predicate that scanned every clause, fired on nothing, or borrowed the pair scope for
         an empty anchor reds here.
@@ -8426,6 +8429,35 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert asked == [], cross_topic
         assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
         assert "about this pair" not in str(cross_topic.get("evidence") or ""), cross_topic
+
+        # ⛔ TWIN 6 — THE BOUNDARY OF THE NUMERAL ARM, and the reason the helper docstring no
+        # longer promises it unconditionally (review of 01f6557924, P2, MEASURED). The novelty
+        # reference set is the WHOLE earlier statement's tokens (`a_tokens`), not its value for
+        # this attribute, so a competing numeral `a` states ANYWHERE is already carried: the
+        # numeral arm does NOT fire and the record falls back to the plain pair-scoped
+        # sentence. ⛔ Pinned as the DELIBERATE residual it is (`#15672` attribute alignment)
+        # rather than left to be re-discovered as a defect, and pinned on the RECORD as well as
+        # the decision so that widening `earlier` later reds here and has to say so:
+        # in the first `a` the `48` is a MARKET COUNT, in the second it is a PRICE, and it is
+        # `b`'s duration in both — so no clause of `a` carries the value `b` states.
+        # MEASURED: narrowing `earlier` to `a`'s first clause (the shape #15672's attribute
+        # alignment would take) fires the numeral arm on both pairs and reds the fallback
+        # assertion below while TWIN 1 stays green — so this is the boundary, not a copy of it.
+        for competing in ("Support is 24 hours; we serve 48 markets.",
+                          # #15672's own verbatim example of the shape
+                          "Support is 24 hours, priced at 48 EUR."):
+            shared_numeral = self._verdict(
+                competing, "Support is unchanged at 48 hours.", decider=decider)
+            assert asked == [], shared_numeral
+            assert "unchanged" in (shared_numeral.get("continuity_refused") or ()), \
+                shared_numeral
+            assert shared_numeral["verdict"] != NLI_CONTRADICTION, shared_numeral
+            evidence = str(shared_numeral.get("evidence") or "")
+            # the FALLBACK arm, asserted POSITIVELY: the pair IS scoped (shared answer
+            # vocabulary exists), so "about this pair" is earned here — it is the absence of
+            # the numeral arm that is the boundary, and a silent third wording must red.
+            assert "about this pair, so nothing was replaced" in evidence, shared_numeral
+            assert "TOKENS DO NOT CARRY" not in evidence, shared_numeral
 
 
 class TestTwoSourcesNeverReplaceEachOther:

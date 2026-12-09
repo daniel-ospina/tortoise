@@ -2535,10 +2535,44 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ⛔ SO THE REFUSAL STAYS DECISIVE — it is the fail-closed side of an asymmetric pair: a
     refusal costs a missed conflict (recall, in the direction this module says it may lose),
     while a release can fabricate a constraint between two claims that agree. What the fix
-    delivers instead is that the RECORD tells the truth: the evidence names the numeral, so a
-    NAND-audit reader is not told the pair agreed. Reconciling the two values needs a
-    VALUE comparison this module does not have (word numerals, digit grouping, attribute
-    alignment); it is filed as its own issue rather than approximated here.
+    delivers instead is that the RECORD tells the truth WHERE IT CAN: the evidence names the
+    numeral when the earlier statement's tokens do not already carry it AND the pair shares
+    answer vocabulary to scope the cue to — so a NAND-audit reader is not told the pair agreed.
+
+    ⛔ AND THAT IS NOT UNCONDITIONAL — the sentence this docstring used to state without a
+    qualifier was over-broad, and the evidence falls back to *"about this pair, so nothing was
+    replaced"* (review of 01f6557924, P2, MEASURED). TWO of the reasons are (i) and (ii)
+    below; a third is that no numeral SURVIVES this read: :data:`_TOKEN_RE` never produces the
+    token at all (*"…unchanged at 4 hours."* — a single character is below its minimum), or
+    :func:`_states_a_value` declines it here as a year (*"…unchanged at 24 hours in 2000
+    markets."*, where the token does arrive and is rejected). Both are MEASURED to fall back;
+    the year filter's loss is the one :func:`_states_a_value` already accepts above, and the
+    single-character drop is stated here.
+
+    (i) the competing numeral ``a`` states ELSEWHERE in the earlier statement. ``earlier`` is
+    the WHOLE earlier statement's content tokens (``a_tokens``, what :func:`_triage_one`
+    passes), not the earlier VALUE for the same attribute, so a numeral any clause of ``a``
+    carries is not named — the agreement reading this function exists to avoid, over two
+    statements that disagree:
+
+        a="Support is 24 hours; we serve 48 markets."  b="Support is unchanged at 48 hours."
+        a="Support is 24 hours, priced at 48 EUR."     b="Support is unchanged at 48 hours."
+            -> "about this pair, so nothing was replaced" (the 24-vs-48 hours conflict)
+
+    That one is #15672's ATTRIBUTE-ALIGNMENT item ("the reference set is the whole earlier
+    STATEMENT"), not repaired here because doing so is the value comparison named below, not
+    a token test.
+
+    (ii) the numeral sits in a clause of ``b`` that the CUE did not match in — ``claims`` is
+    :func:`_continuity_cues_in`'s per-clause map, so ``a="Support is 24 hours."`` /
+    ``b="Support is unchanged. The limit is 48 hours."`` also falls back even though no
+    clause of ``a`` carries ``48``. That one is the deliberate PER-CLAUSE read the paragraph
+    above defends (a value anywhere else in the statement is a different clause's business),
+    not a residual: the refusal is decisive there for the same reason it is everywhere.
+
+    Reconciling the two values needs a VALUE comparison this module does not have (word
+    numerals, digit grouping, attribute alignment); it is filed as its own issue rather than
+    approximated here.
     """
     clauses = _clauses(text)
     return {token
@@ -4202,7 +4236,10 @@ def _triage_one(
     # helper docstring lists every shape that broke it. A refusal costs a missed conflict; a
     # release fabricates one, and this module's own record calls the fabricated one strictly
     # worse. What the fix does instead is make the RECORD name the competing value — see the
-    # `another_value_in_b` sentence in the evidence below.
+    # `another_value_in_b` sentence in the evidence below. ⚠️ AND NOT UNCONDITIONALLY: the
+    # sentence is chosen only when the numeral is novel against `a_tokens` AND the pair shares
+    # answer vocabulary AND the numeral is in the clause the CUE matched; the helper docstring
+    # states the fallback shapes. `another_value_in_b` never decides — it only picks a wording.
     continuity_is_evidence = bool(continuity) and not denial_in_b and same_source
     same_answer = answer_a == answer_b
     if same_answer:
