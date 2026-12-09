@@ -7406,6 +7406,44 @@ _FULLTEXT_INDEX_LABEL_FIELDS: tuple[tuple[str, list[str]], ...] = (
     # `summary`.
 )
 
+# #15597 review P1 — a fulltext DROP can fail for two OPPOSITE reasons, and
+# conflating them is how a registered procedure name never got tried.
+#
+#   * the INDEX is not on this store (benign: nothing to drop, answer `absent`);
+#   * the PROCEDURE is not registered on this engine, or rejects its arguments
+#     (`db.idx.fulltext.drop` on server v4.16.7, `dropIndex` on some builds): the
+#     NEXT form must be tried — the whole reason the helper knows two names.
+#
+# ⚠️ "not found" appears in BOTH shapes (`Procedure … not found`, `Index … not
+# found`), so the test is on the SUBJECT of the message, never on the word.
+_INDEX_ABSENT_SIGNATURES: tuple[str, ...] = (
+    "no such index",         # FalkorDB/RediSearch: `ERR no such index`
+    "index not found",
+    "index does not exist",
+)
+
+
+def _drop_refusal(message: str) -> str:
+    """``"index"`` (benign — already gone) or ``"procedure"`` (try the next form).
+
+    ⛔ THE SUBJECT IS CHECKED FIRST, BEFORE ANY WORD TEST. The second drop name is
+    ``db.idx.fulltext.dropIndex`` — it CONTAINS "index" — so a PROCEDURE refusal
+    about it (``Procedure `db.idx.fulltext.dropIndex` not found``) also matches
+    `"index" in msg and "not found" in msg`, and was read as "the index is
+    already gone": all five labels logged "already absent", no WARNING was
+    emitted, and the one-shot marker was minted with every index still on the
+    store. The subject is the only field that separates the two shapes.
+    """
+    msg = message.lower()
+    if "procedure" in msg:
+        return "procedure"
+    if any(sig in msg for sig in _INDEX_ABSENT_SIGNATURES):
+        return "index"
+    if "index" in msg and ("not found" in msg or "does not exist" in msg):
+        return "index"
+    return "procedure"
+
+
 # #2981 — a FalkorDB/Redis server that has reached `maxmemory` with
 # `noeviction` REFUSES WRITES while the graph is perfectly intact. The reply
 # text is the only signal that separates "full" from "corrupt", so it is
@@ -22153,26 +22191,75 @@ class FalkorProjection(
         self.g.query("MERGE (m:Meta {key:$k}) SET m.v = true",
                      params={"k": key})
 
-    def _drop_fulltext_index(self, label: str) -> bool:
-        """Drop ``label``'s fulltext index; return whether a form was accepted.
+    def _graph_fulltext_labels(self) -> set[str] | None:
+        """Which labels carry a graph FULLTEXT index — or ``None`` if unanswerable.
 
+        The probe :meth:`_retire_fulltext_indexes` uses to RE-VALIDATE its own
+        one-shot marker instead of trusting a past state: a marker is stale the
+        moment something re-creates the index, and a stale marker made the next
+        armed setup skip the drop forever while `describe()` reported the index
+        DISABLED (`#15597` review round 2).
+
+        ``None`` is "this engine cannot answer", which is NOT "nothing is there":
+        the caller honours the marker in that case rather than turning an
+        unanswerable probe into five WARNINGs on every setup.
+        """
+        try:
+            rows = self.g.query("CALL db.indexes()").result_set
+        except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
+            return None
+        labels: set[str] = set()
+        for row in rows or ():
+            try:
+                label, types = row[0], row[2]
+            except (IndexError, TypeError):
+                return None
+            if not isinstance(types, dict):
+                return None
+            if any(str(kind).upper() == "FULLTEXT"
+                   for kinds in types.values()
+                   for kind in (kinds if isinstance(kinds, (list, tuple))
+                                else (kinds,))):
+                labels.add(str(label))
+        return labels
+
+    def _drop_fulltext_index_verdict(self, label: str) -> str:
+        """Drop ``label``'s fulltext index: ``"dropped"`` | ``"absent"`` | ``"refused"``.
+        ⛔ TWO REFUSALS, TWO VERDICTS — conflating them was the #15597 review P1.
         The procedure name varies by engine (`db.idx.fulltext.drop` on server
-        v4.16.7, `dropIndex` on some builds), which is why both are tried. An
-        engine that registers neither (embedded FalkorDBLite) answers False and
-        the caller decides how loud that is — never fatal, because an engine that
-        cannot hold FTS must still open.
+        v4.16.7, `dropIndex` on some builds), which is why both are tried. On a
+        build registering only the SECOND, the first call fails with an
+        unknown-PROCEDURE error — and the previous version matched the word
+        "unknown" and returned `False` before the registered name was ever tried.
+        That broke this retirement pass AND the two `#H05` migrations that had
+        always retried past it (their comments still say the helper tries both).
+
+        So: an INDEX refusal (`no such index`) is the benign `"absent"`; any other
+        failure is a PROCEDURE refusal and `continue`s to the next form;
+        `"refused"` means no form was accepted and the index is still there — the
+        one verdict the operator must see (`_retire_fulltext_indexes` logs it at
+        WARNING rather than as "already absent").
         """
         for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
             try:
                 self.g.query(f"CALL {drop_proc}('{label}')")
-                return True
+                return "dropped"
             except Exception as exc:  # noqa: BLE001, RUF100
-                msg = str(exc).lower()
-                if "no such index" in msg or "not found" in msg \
-                        or "does not exist" in msg or "unknown" in msg:
-                    return False
+                if _drop_refusal(str(exc)) == "index":
+                    return "absent"
                 continue
-        return False
+        return "refused"
+
+    def _drop_fulltext_index(self, label: str) -> bool:
+        """Drop ``label``'s fulltext index; True iff a form was accepted.
+
+        The boolean the three call sites already speak (two `#H05` migrations and
+        the retirement pass). An engine that registers neither name (embedded
+        FalkorDBLite) answers False and the caller decides how loud that is —
+        never fatal, because an engine that cannot hold FTS must still open. See
+        :meth:`_drop_fulltext_index_verdict` for the verdict behind it.
+        """
+        return self._drop_fulltext_index_verdict(label) == "dropped"
 
     def _retire_fulltext_indexes(self) -> None:
         """Drop this store's graph fulltext indexes, once (#15597).
@@ -22184,13 +22271,23 @@ class FalkorProjection(
         measured (1.585 s at 90 k nodes, bystander `PING` tracking it). The only
         way to stop rebuilding it is to stop carrying it.
 
-        ⛔ ONE-SHOT, MARKED IN THE GRAPH. `Meta{key: 'graph_fts_retired_15597'}`
-        is minted after the pass, so a later boot does not re-issue five drops.
-        The marker is written even when a drop reported an error, because the
-        errors include the benign "no such index" on an engine that never had
-        one; a genuinely failed drop leaves the index in place and is logged at
-        WARNING rather than retried on every setup (this function is reached from
-        the hosted per-request path).
+        ⛔ ONE-SHOT, MARKED IN THE GRAPH — AND THE MARKER IS RE-VALIDATED, NOT
+        TRUSTED. `Meta{key: 'graph_fts_retired_15597'}` means "this store's graph
+        fulltext indexes were retired", so a store that CARRIES them is evidence
+        the marker is stale: an unarmed boot rebuilds all five (the sweep creates
+        them whenever ``graph_text_index.enabled()``), and a pre-fix deployment
+        could mint the marker under a weaker placement predicate. Trusting the
+        marker alone then skipped every drop forever while the operator log said
+        the index was gone — the restore block `#12766` measured still paid, and
+        nothing red anywhere (the #15597 review round 2). So the probe asks the
+        STORE first: if it carries a fulltext index, the retirement runs whatever
+        the marker says, and re-mints it after.
+
+        A drop that answers "no such index" is BENIGN (an engine that never had
+        one) and logged at INFO; a drop NO form accepted is a genuine failure,
+        logged at WARNING with the labels named — it leaves the index (and the
+        restore block) in place, and is not retried on every setup because this
+        function is reached from the hosted per-request path.
 
         ⛔ BEST-EFFORT BY DESIGN. An engine that cannot answer the drop (embedded
         FalkorDBLite on some builds) must not fail a store open — the same posture
@@ -22199,19 +22296,43 @@ class FalkorProjection(
         logger = logging.getLogger(__name__)
         try:
             if self._fts_flag(RETIRED_MARKER_KEY):
-                return
+                present = self._graph_fulltext_labels()
+                # `None` = the engine cannot answer `CALL db.indexes()`; honour
+                # the marker rather than turn an unanswerable probe into five
+                # WARNINGs on every setup.
+                if present is None or not present:
+                    return
+                logger.info(
+                    "the retirement marker says this store's fulltext indexes "
+                    "are gone but it still carries %s — retiring again "
+                    "(#15597)", ", ".join(sorted(present)))
         except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
             pass
         dropped_any = False
+        refused: list[str] = []
         for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS:
             try:
-                accepted = self._drop_fulltext_index(label)
+                verdict = self._drop_fulltext_index_verdict(label)
             except Exception:  # noqa: BLE001, RUF100 — never fail a store open
-                accepted = False
-            dropped_any = dropped_any or accepted
-            if not accepted:
+                verdict = "refused"
+            if verdict == "dropped":
+                dropped_any = True
+            elif verdict == "absent":
                 logger.info(
                     "the %s fulltext index was already absent (#15597)", label)
+            else:
+                refused.append(label)
+        if refused:
+            # WARNING, not INFO: the index is STILL THERE, so the instance-wide
+            # restore block #12766 measured has not been removed, and the store
+            # will not try again (see the marker note above). Silence here was the
+            # review's complaint — the docstring promised a WARNING and both
+            # outcomes arrived on the same INFO line.
+            logger.warning(
+                "could not drop the %s fulltext index(es) (#15597): no drop form "
+                "was accepted, so this store still carries them and still pays "
+                "the restore block #12766 measured — not retried on every setup",
+                ", ".join(refused))
         logger.info(
             "graph fulltext indexes retired (#15597)%s — text search answers "
             "from the record", " and dropped" if dropped_any else "")

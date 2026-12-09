@@ -96,8 +96,8 @@ LABELS = {
     "subject": ("Subject", ["name"], "id", {"name": "text"}),
     "event": ("Event", ["subject", "name"], "eventId",
               {"subject": "text", "name": "text"}),
-    "point": ("Point", ["content", "search_keys"], "id",
-              {"content": "text", "search_keys": ""}),
+    "point": ("Point", ["content", "search_keys", "quote"], "id",
+              {"content": "text", "search_keys": "", "quote": ""}),
     "source": ("Source", ["_searchText"], "url", {"_searchText": "text"}),
 }
 
@@ -318,11 +318,24 @@ _LABEL_VALUES = {
                           "name": r["text"]},
     "point": lambda r: {"id": r["id"], "node_key": r["id"],
                         "content": r["text"], "search_keys": "",
+                        #: ⛔ The column exists so the graph's THIRD indexed field
+                        #: — `quote`, which `POINT_INDEX_TEXT_FIELDS` carries and
+                        #: `#11682` added on purpose — is measured rather than
+                        #: assumed. The pinned population has no prose in it, so
+                        #: every measured row's `quote` is empty and the `:Point`
+                        #: row is a LOWER bound on the shipped field set (declared
+                        #: in this directory's README).
+                        "quote": "",
                         "status": "active", "outdated": "false",
                         "created_at": "2026-01-01",
                         "updated_at": "2026-01-01"},
     "event": lambda r: {"event_id": r["id"], "node_key": r["id"],
                         "subject": r["text"], "name": r["text"],
+                        #: Both clock columns the REAL statement names: the tie
+                        #: tail reads `updated_at` and falls back to
+                        #: `captured_at` (the record's own creation clock —
+                        #: `public.event` has no `created_at`).
+                        "updated_at": "2026-01-01",
                         "captured_at": "2026-01-01"},
     # `source` indexes `_searchText`. The read's own D10 split sends
     # `entity_type="source"` to `document_kind IS NULL`, so the row is written on
@@ -352,12 +365,13 @@ def pg_arm(rows: list[dict], entity_type: str, dsn: str,
     # expression's inputs, the scope, and the status/D10 columns the statement
     # reads. Built from the label's declaration rather than hand-listed.
     columns = {
-        "point": ["id", "node_key", "content", "search_keys", "status",
-                  "outdated", "created_at", "updated_at"],
+        "point": ["id", "node_key", "content", "search_keys", "quote",
+                  "status", "outdated", "created_at", "updated_at"],
         "object": ["id", "node_key", "name", "title", "canonical_name",
                    "created_at"],
         "subject": ["id", "node_key", "name"],
-        "event": ["event_id", "node_key", "subject", "name", "captured_at"],
+        "event": ["event_id", "node_key", "subject", "name", "updated_at",
+                  "captured_at"],
         "source": ["url", "node_key", "_search_text", "document_kind",
                    "created_at", "updated_at"],
     }[table]

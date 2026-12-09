@@ -89,9 +89,11 @@ $ SELECT * FROM ts_debug('simple','tools/test_lane.py');
 ### 2.2 `ts_rank_cd` has no IDF, so an OR-only ranking rewards matching MORE terms
 
 The split halves of a `_` run are common terms, so they outrank the exact record. Measured on the
-same population: OR-only ranks **−7.00 pts @3 (p = 0.0005, 28 lost / 7 gained)**. And on a 12-word
-prose query a plain `s_exact + s_union/2` sum let a document matching 8 of 12 common terms outrank the
-one holding all 12 — **0.47 recall@3 where exact-tier-first gives 0.93**.
+same population, `graph->pg_naive` at k=3 on `:Object`: OR-only ranks
+**−6.33 pts (p = 0.0026, 28 lost / 9 gained)** — the arm `artifact.json` records, one PR review
+earlier mis-quoted as "−7.00 pts (p = 0.0005, 28 lost / 7 gained)". An additive sum (`s_exact +
+s_union/2`) is not lexicographic and lets a document matching MANY common terms (`s0 = 0`, `s1` high)
+outrank the one holding ALL of them.
 
 ⇒ the page is ranked **exact tier first**, with the union tier packed below it
 (`score = s_exact + s_union × 0.001`; `s_union ≤ 1`, so `0.001` is below any meaningful
@@ -124,16 +126,31 @@ The committed `#12766` figures are the same direction and a little slower on thi
 that the kept arm pays the restore duration as its bystander stall and the index-free arm does not**,
 which both runs show.
 
-**And the product actually ships the index-free state.** Driven live on this worktree's lane:
+**And the index-free state IS what a store reaches once its text reader is armed — with ONE
+predicate for placement and read.** ⛔ It is not the default yet, and that is a ROLLOUT step rather
+than a property of the code: `TORTOISE_RECORD_TEXT_LEG` defaults OFF and nothing in `fly.toml`,
+`Procfile` or `Dockerfile.hosted` sets it, so a hosted deployment on today's defaults keeps all five
+graph indexes (rows 1–2 below) until an operator arms the leg after the record's three text migrations
+are applied. Placement deliberately follows the READER rather than the DSN — a record whose text leg is
+unarmed answers nothing, so retiring the graph index on the DSN alone was a silent, one-shot capability
+loss on all five labels (this PR's review P0).
+Driven live on this worktree's lane (`CALL db.indexes()`, five FULLTEXT indexes created first):
 
 ```text
-record armed                      → CALL db.indexes() : 0 FULLTEXT rows
-TORTOISE_GRAPH_FULLTEXT_INDEX=1   → 5 FULLTEXT rows
-reopen without the override       → 0 FULLTEXT rows + Meta{graph_fts_retired_15597}, schema still current
+no record                                  → ENABLED  5 FULLTEXT rows kept
+TORTOISE_RECORD_DSN set, text leg unset    → ENABLED  5 FULLTEXT rows kept
+TORTOISE_RECORD_DSN set + TEXT_LEG=1       → DISABLED 0 FULLTEXT rows (all five dropped)
+… + TORTOISE_GRAPH_FULLTEXT_INDEX=1         → ENABLED  5 FULLTEXT rows kept
+reopen without the override                → 0 FULLTEXT rows + Meta{graph_fts_retired_15597}, schema still current
 ```
 
-⇒ an existing graph is **retired once** (marked in the graph), and a store with no record keeps its
-index, because it has nowhere else to answer text search from.
+⇒ an existing graph is **retired once** (marked in the graph), and a store whose text reader is not
+armed keeps its index. ⛔ **Placement asks the READ's question, not "is a DSN configured"**: an
+unarmed text leg answers nothing, so a graph that retired its index on the strength of the DSN alone
+would answer `no such index` to every text search on all five labels — silently, and one-shot. That
+was this PR's review P0; `graph_text_index.record_armed` now delegates to
+`record_lexical.armed()`, and `tests/test_15597_index_placement.py` pins
+*"a store whose graph index is retired must have a reader that will answer"*.
 
 ---
 
@@ -180,6 +197,13 @@ isolates the index and scorer.
   returned RediSearch TF-IDF (0..~20). `rrf_fusion` discards leg scores so a fused read is
   unaffected; the single-leg arm compares a caller `threshold` (documented 0..1) against it, and a
   floor above 0 was already inert against the graph's scale.
+- **The `:Point` arm does NOT exercise `quote`.** The graph's `:Point` index is
+  `POINT_INDEX_TEXT_FIELDS` = (`content`, `search_keys`, `quote`); this harness's point population
+  is capture prose, so every measured row has an EMPTY `quote` and the `:Point` row above is a lower
+  bound on the shipped field set. The field itself is pinned where it can be seen without a corpus:
+  `record_lexical.LABEL_SERVED["point"]` names `quote`, and
+  `tests/test_13103_fault_in.py` asserts the deployed GIN expression equals it. A PARITY measurement
+  of `quote` retrieval needs a population whose quotes are non-empty — not claimed here.
 
 ---
 

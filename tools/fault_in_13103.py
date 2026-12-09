@@ -301,14 +301,25 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
     conn = psycopg2.connect(seed_dsn)  # DDL + ANALYZE: the owner, not the read door
     conn.autocommit = True
     cur = conn.cursor()
+    # ⛔ THE INDEX IS DERIVED FROM THE ONE DECLARATION, never re-spelled here
+    # (#15597 review round 2). This harness used to name `point_text_fts_13103`
+    # for both the drop and the recreate — and `#15597`'s review replaced that
+    # index with `point_text_fts_15597` over an expression that now includes
+    # `quote`, so the "no index" arm measured WITH a usable index present and the
+    # "restored" arm created one over bytes `text_statement` does not ask for
+    # (a GIN index the planner cannot use). Both numbers would have contradicted
+    # this harness's own claim. The expression comes from `LABEL_SERVED`, the same
+    # derivation `tools/pg_text_parity_15597.py` uses.
+    _table, _key, _expr, _recency, _extra = rt.LABEL_SERVED["point"]
+    _index_expr = _expr.replace("t.", "")
+    _superseded = ("point_text_fts_13103", "point_text_fts_15597")
+    _drop_all = [f"DROP INDEX IF EXISTS public.{name}" for name in _superseded]
     for arm, statements in (
         ("with_index", ["ANALYZE public.point"]),
-        ("no_index", ["DROP INDEX IF EXISTS public.point_text_fts_13103",
-                      "ANALYZE public.point"]),
+        ("no_index", [*_drop_all, "ANALYZE public.point"]),
         ("restored", [
-            "CREATE INDEX IF NOT EXISTS point_text_fts_13103 ON public.point "
-            "USING gin (to_tsvector('simple', coalesce(content, '') || ' ' "
-            "|| coalesce(search_keys, '')))",
+            "CREATE INDEX IF NOT EXISTS point_text_fts_15597 ON public.point "
+            f"USING gin (to_tsvector('simple', {_index_expr}))",
             "ANALYZE public.point"]),
     ):
         for statement in statements:

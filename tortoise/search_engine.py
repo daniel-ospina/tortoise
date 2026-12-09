@@ -3069,25 +3069,18 @@ def run_fts_query(
     On the pre-#15597 shape (a graph answering first) the record was the FAULT-IN
     TAIL: a `db.idx.fulltext` index covers the nodes the GRAPH holds, so a node
     the residency window demoted was unfindable and the index "cannot mint an id
-    for a node it does not index" (``SEARCH-ARCHITECTURE.md`` §9.1). That tail is
-    still here and still fires whenever the primary record read could not answer,
-    because the graph can hold a node the record has not projected yet.
+    for a node it does not index" (``SEARCH-ARCHITECTURE.md`` §9.1). ⛔ THE TAIL
+    IS GONE, not merely idle: with the record answering first, every path that
+    reached it had already asked the record, and re-asking the statement the
+    primary read had just issued (or just failed on) cannot return anything new.
+    Keeping a dead union body alongside a docstring that promised it fired was the
+    #15597 review P2; the empty-answer fall-through below is what keeps a
+    projection lag from becoming an invisible miss.
 
-    ⛔ ADDITIVE AND TAIL-ONLY, and both halves of that are deliberate. The graph
-    leg still runs first, unchanged, and still leads the list: the two sides are
-    scored by DIFFERENT scorers (the graph's fulltext scorer vs Postgres
-    ``ts_rank_cd``), so interleaving them by score would compare two scales and
-    silently re-rank the graph's own answer. Appending keeps each side's order
-    intact, and the caller's RRF consumes rank, not raw score — so a faulted-in
-    candidate enters the fused pool BELOW every resident one and can only ADD
-    reachability, never displace a hit the resident graph already found.
-
-    ⛔ Only asked when the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``). A
-    full graph answer means the window did not hide anything this query wanted,
-    so the statement is not issued at all — the common case (M5: 94.3 % of
-    ``:Object`` and 98.6 % of ``:Point`` queries at pro's window on a 150 MB
-    graph are fully resident) pays nothing, which is the whole reason this is
-    affordable.
+    ⛔ ONE ANSWER, NOT AN INTERLEAVING. The two sides are scored by DIFFERENT
+    scorers (the graph's fulltext scorer vs Postgres ``ts_rank_cd``), so a score
+    merge would compare two scales and silently re-rank the record's own answer.
+    Each leg answers alone, and the caller's RRF consumes rank, not raw score.
 
     ``None`` (the default) is the pre-#13103 branch, byte-identical.
     ⛔ It is resolved by the CALLER on the request's own thread —
@@ -3133,95 +3126,6 @@ def run_fts_query(
         if leg_trace is not None:
             leg_trace.append(_trace_entry("fts", ran=ran, degraded=degraded,
                                           reason=reason, count=count))
-
-    # ``asked`` marks that the RECORD's primary read was already issued this call
-    # (#15597). When it was, the graph branch must not issue the same statement a
-    # second time as the fault-in tail — the answer is known and re-asking would
-    # double the record round trip on every short read.
-    state: dict[str, bool] = {"asked": False}
-
-    def _record_text_tail(resident: list[tuple[str, float]]) -> \
-            list[tuple[str, float]]:
-        """Union the graph's lexical answer with the RECORD's — the fault-in tail.
-
-        #13103. Called on the queryNodes path only, after the graph has already
-        answered. Two conditions and both are load-bearing:
-
-        * ``pg_text is None`` — the leg is unarmed, so this is a no-op and a
-          default deployment is byte-identical;
-        * ``state["asked"]`` — the PRIMARY read already went to the record
-          (#15597). Re-asking here would issue the same statement twice, and
-          the first answer is the authoritative one;
-        * ``len(resident) >= limit`` — the graph's window was SATURATED, so
-          nothing this query wanted can be hiding behind the window. Not asking
-          is what keeps the common case free: M5 measures 5.7 % ``:Object`` /
-          1.4 % ``:Point`` fault-in at pro's window on a 150 MB graph, i.e. this
-          statement is issued for a few percent of reads, not for every one.
-
-        ⛔ AN ERROR HERE NEVER COSTS THE GRAPH'S ANSWER. ``record_lexical`` raises
-        ``RecordTextError`` when the record did not answer and
-        ``RecordTextDeclined`` when it chose not to (a label it does not serve, a
-        fold prefetch over its budget, no resolvable tenant). Both are caught
-        here and the resident rows are returned untouched: the graph branch is
-        the branch that has always answered and it must not be degraded by an
-        accelerator. The trace records the DECLINE so a measurement can tell
-        "unarmed" from "armed and refused", which is the ``#4999`` rule — a
-        fallback is named, never silent.
-
-        ⛔ NO FALLBACK REASON IS STAMPED FOR A *MISS*. ``record-not-resident``
-        (``record_serve.FALLBACK_NOT_RESIDENT``) is counted where a hit's content
-        is actually faulted in (``sdk._tortoise_fts_query`` step 7.2), because
-        THAT is the event — a candidate entering the pool is not yet an answer,
-        and counting pool entries would report a rate the customer never saw.
-        """
-        if pg_text is None or not query or state["asked"] or len(resident) >= limit:
-            return resident
-        try:
-            extra = pg_text(entity_type, query, int(limit), excluded_statuses)
-        except Exception as e:  # noqa: BLE001, RUF100 — the graph answer stands
-            logger.info(
-                "record lexical tail did not answer (%s: %s) — returning the "
-                "graph's %d row(s) unchanged", type(e).__name__, e, len(resident))
-            if leg_trace is not None:
-                leg_trace.append(_trace_entry(
-                    "fts", ran=True, degraded=False,
-                    reason="record_text_declined", count=len(resident),
-                    declined=True, provenance="record_lexical"))
-            return resident
-        if not extra:
-            return resident
-        seen = {row[0] for row in resident}
-        merged = list(resident)
-        added = 0
-        for key, score in extra:
-            if key in seen:
-                # ⛔ RESIDENT WINS, not the record's score: the row is already in
-                # the list at the graph's own rank, and re-scoring it from a
-                # different scale would move a hit the resident read found. The
-                # record's copy of it is the SAME node — there is nothing to repair.
-                continue
-            if len(merged) >= limit:
-                break
-            seen.add(key)
-            merged.append((key, score))
-            added += 1
-        if leg_trace is not None:
-            # ONE further entry for the same ``fts`` leg, the shape the BM25 arm
-            # already uses: the chain's entry above carries the graph's own rows
-            # and this one carries what the RECORD added, so a measurement can
-            # attribute the tail by PROVENANCE rather than by slot name.
-            leg_trace.append(_trace_entry(
-                "fts", ran=True, degraded=False,
-                reason="record_text", count=added,
-                # `provenance`, not `mechanism`: `mechanism` is the DENSE leg's key
-                # (`VECTOR_MECHANISM_KEY`) and the BM25 arm reuses it because it is an
-                # alternative SCORER for the same slot. This is not a scorer — it is a
-                # SECOND PASS of the same leg whose rows are APPENDED to the first
-                # pass's, which is exactly what `LEG_PROVENANCE_KEY` was added for
-                # (#2518): "which pass produced this entry, for a leg asked twice in
-                # one read".
-                provenance="record_lexical"))
-        return merged
 
     if entity_type == "operator":
         # Operators are Points with is_operator=true — match label via CONTAINS
@@ -3295,9 +3199,10 @@ def run_fts_query(
         """
         if pg_text is None or not query:
             return None
-        state["asked"] = True
         try:
-            rows = pg_text(entity_type, query, int(limit), excluded_statuses)
+            rows = pg_text(entity_type, query, int(limit), excluded_statuses,
+                           keep_numeric=keep_numeric,
+                           expansion_terms=expansion_terms)
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             logger.info(
                 "record lexical leg did not answer (%s: %s) — falling back to "
@@ -3450,7 +3355,7 @@ def run_fts_query(
         # RAN and found nothing) — distinct from ``index_missing`` below.
         _record(ran=True, degraded=False,
                 reason=("ok" if rows else "empty_results"), count=len(rows))
-        return _record_text_tail([(row[0], float(row[1])) for row in rows])
+        return [(row[0], float(row[1])) for row in rows]
     except Exception as e:
         msg = str(e).lower()
         if "index" in msg or "not found" in msg or "does not exist" in msg:

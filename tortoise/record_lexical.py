@@ -28,15 +28,15 @@ way, so the two candidate generators a window needs cannot drift apart.
 
 WHAT IT IS NOT — the contradiction test, answered in the open
 =============================================================
-* ⛔ **NOT a migration of the text index.** §6.2's decision (the text index stays
-  in the graph) is UNCHANGED and this module does not touch it: the graph's
-  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs, still
-  ranks. This read is **additive** and only reached when the graph could not
-  answer from what it holds. Moving the index is `#13082` phase 2's reopen, argued
-  on `#4051` — not a lane's call, and not this change.
-* ⛔ **NOT a second ranking authority.** The rows come back in the SHAPE the graph
-  FTS leg yields — ``[(id, score), …]``, best first — so the caller's ONE fusion
-  pass consumes both and RRF decides. This module embeds no fusion formula.
+* ⛔ **NOT A SECOND RANKING AUTHORITY, AND SINCE `#15597` NOT A TAIL EITHER.**
+  The index HAS moved: the owner's ruling on `#15597` (2026-12-07) moved text
+  search to Postgres, `tortoise/graph_text_index.py` stops building the graph's
+  ``db.idx.fulltext`` indexes on a store whose reader is armed, and
+  ``search_engine.run_fts_query`` asks THIS module first and the graph leg is
+  the FALLBACK — one answer per read, not an interleaving of two. The rows come
+  back in the SHAPE the graph leg yields — ``[(id, score), …]``, best first — so
+  whichever leg answered, the caller's single RRF pass consumes it identically;
+  this module embeds no fusion formula.
 * ⛔ **NOT a retention policy.** It deletes nothing, hides nothing, and refuses no
   write. ``#13082``/``#13989``: the record is the source of truth and the graph is
   a bounded projection of it; reading the source is the design, not an exception.
@@ -73,27 +73,39 @@ extension, no preload, no worker, no AGPL), its GIN index measured **64 KB** on 
 2,000-document corpus against ParadeDB's 3.13 MB, and on our committed corpus it
 is **within noise at the head and significantly ahead at depth**
 (+9.23 nDCG@100 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78] against the
-in-graph leg). Since this leg is a TAIL that fills what the graph could not
-answer, being ahead at depth is the relevant half — and the GIN index lives in
-Postgres, so it costs the graph nothing.
+in-graph leg). Since `#15597` this leg is the PRIMARY read (the graph is the
+fallback), so the head matters as much as the depth — and the artifact under
+``docs/research/2026-12-09-15597-text-move/`` measures exactly that, per label.
+The GIN index lives in Postgres, so it costs the graph nothing.
 
 WHICH LABELS ANSWER, AND WHICH DECLINE BY NAME
 ==============================================
-``LABEL_SERVED`` is the registry. The three labels whose record row carries the
-searchable text and whose canonical key is addressable answer: ``point``
-(``content`` ∪ ``search_keys``), ``object`` and ``subject`` (``name`` ∪ aliases).
+``LABEL_SERVED`` is the registry, and it carries **ALL FIVE** labels the graph's
+``db.idx.fulltext`` index declares (``projection._FULLTEXT_INDEX_LABEL_FIELDS``:
+``Point``, ``Event``, ``Subject``, ``Object``, ``Source``). Serving fewer than the
+index it replaces is a silent capability loss on the rest — the `#15597` review
+caught this section still describing the pre-move, three-label fault-in tail.
 
-⛔ ``source`` / ``document`` DECLINE, and this is a decision rather than an
-omission: the graph's ``:Source`` population holds BOTH a document node
-(``documentKind`` non-NULL) and a corpus/provenance Source (``documentKind``
-NULL) behind ONE fulltext index, and the discriminator is not a column — it rides
-``props``. Serving one flag off the record without that discriminator is the D10
-defect ``search_engine`` documents at its own status filter (a ``document`` search
-returning provenance Sources, and the reverse), observed filling the pool BEFORE
-``LIMIT``. Answering that needs the ``props`` read and its parity check, which is
-`#9721`'s subject; naming it here is the "declare your exclusions" rule, not a
-gap. ``event`` declines for the colder reason that it carries no indexed text on
-this leg at all.
+* ``point`` — ``content`` ∪ ``search_keys`` ∪ ``quote`` (the graph's own
+  ``sparse.POINT_INDEX_TEXT_FIELDS``, so retiring the index cannot lose the
+  verbatim source text `#11682` added);
+* ``object`` — ``name`` ∪ ``title`` ∪ ``canonical_name`` (a superset of the
+  graph's ``name``-only index);
+* ``subject`` — ``name`` (``public.subject`` has no ``canonical_name`` column);
+* ``event`` — ``subject`` ∪ ``name``, the graph's own two fields;
+* ``source`` / ``document`` — ``_search_text``, the graph's own field, split by
+  the D10 discriminator: the graph carries it as ``props.documentKind`` and the
+  record carries it as the REAL COLUMN ``document_kind``, so
+  ``document`` ⟺ ``document_kind IS NOT NULL`` and ``source`` ⟺ it IS NULL,
+  applied BEFORE ``LIMIT`` exactly as the graph branch applies it. Serving one
+  flag without that discriminator is the D10 defect ``search_engine`` documents
+  at its own status filter (a ``document`` search returning provenance Sources,
+  and the reverse).
+
+⛔ ``operator`` DECLINES, and that is a decision rather than an omission: an
+operator's rankable surface is its epistemic scalars, which the record REFUSES
+as columns (``chk_point_props_no_derived``). Its branch in ``search_engine`` is
+structural (label ``CONTAINS``), so it needs no record leg.
 """
 from __future__ import annotations
 
@@ -109,6 +121,13 @@ LOG_NAME = "tortoise.record_lexical"
 
 #: The arming surface. Default OFF — a default deployment pays no extra statement
 #: and its reads are byte-identical.
+#:
+#: ⛔ ARMING THIS IS TWO DECISIONS IN ONE, so it is named here and in
+#: ``.env.example``. It arms the READ, and ``graph_text_index.record_armed``
+#: delegates to :func:`armed` — so the same switch is what lets a store retire
+#: its graph ``db.idx.fulltext`` indexes. An unarmed leg is why the graph keeps
+#: its index: with nothing to answer from the record, retiring the index would be
+#: a silent capability loss on all five labels (the `#15597` review P0).
 ARMING_ENV = "TORTOISE_RECORD_TEXT_LEG"
 
 #: The ts_rank configuration. ONE declared setting, no per-customer tuning
@@ -142,7 +161,15 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         #: says so in as many words); ``coalesce`` is belt-and-braces for a row
         #: written before the projection filled it.
         "coalesce(t.id, t.node_key)",
-        "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')",
+        #: ⛔ ``quote`` IS LOAD-BEARING. The graph's ``:Point`` index is
+        #: ``sparse.POINT_INDEX_TEXT_FIELDS`` = (content, search_keys, quote) —
+        #: the verbatim source text `#11682` added on purpose — so a record
+        #: expression without it loses a capability the moment the graph index is
+        #: retired (the `#15597` review P1). ``public.point.quote`` is a real
+        #: column (`20261012000003_record_epistemic.sql`), so this is the same
+        #: field set on both sides.
+        "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '') "
+        "|| ' ' || coalesce(t.quote, '')",
         ("t.created_at", "t.updated_at"),
         None,
     ),
@@ -172,7 +199,23 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         "event",
         "coalesce(t.event_id, t.node_key)",
         "coalesce(t.subject, '') || ' ' || coalesce(t.name, '')",
-        ("t.captured_at", None),
+        #: ⛔ ``updated_at`` IS THE PRIMARY TIE KEY, and ``captured_at`` is its
+        #: FALLBACK — the shape ``search_engine.recency_tie_clause`` renders
+        #: (``updatedAt`` then ``createdAt``): this tuple is (created, updated), so
+        #: the tail emits `CASE WHEN coalesce(updated_at,'') = '' THEN
+        #: coalesce(captured_at,'') ELSE updated_at END`, which is the same CASE
+        #: over the record's own creation clock. This row used to name
+        #: ``captured_at`` ALONE under a comment claiming the tie order MIRRORS that
+        #: clause — so a never-updated Event (the common one: every EventRecorded is
+        #: stamped with ``createdAt``) tied differently on the two legs, at exactly
+        #: the ``LIMIT`` boundary `#13103` round 3 requirement 6 exists to protect.
+        #: ⚠️ DECLARED RESIDUAL: ``public.event`` has NO ``created_at`` column
+        #: (measured: ``captured_at`` / ``updated_at`` / ``mined_at``), so
+        #: ``captured_at`` IS the record's creation clock here — the graph falls
+        #: back to ``createdAt`` and the record to ``captured_at``, which are the
+        #: same datum from the two stores, and ``record_vector``'s event leg names
+        #: ``updated_at`` alone (no fallback).
+        ("t.captured_at", "t.updated_at"),
         None,
     ),
     # D10: document ⟺ documentKind non-NULL, source ⟺ documentKind NULL — the
@@ -212,12 +255,18 @@ class RecordTextDeclined(RuntimeError):
 
 
 def armed(record_dsn: str | None = None) -> bool:
-    """Is the lexical fault-in leg armed?
+    """Is the record-served lexical READ armed?
 
     Two conjuncts, and the second is not decoration: the flag says an operator
     asked, and a DSN says there is a record to ask. A flag with no record is a
     misconfiguration whose only honest answer is the graph branch — the branch
     that has always answered, because the payload is still in the graph.
+
+    ⛔ ONE PREDICATE, TWO READERS: ``graph_text_index.record_armed`` delegates
+    here, because the index must be retired only when THIS function says a reader
+    exists. Deriving the placement from the DSN alone retired the graph index on
+    stores whose text leg was unarmed — i.e. text search answered "no such index"
+    on all five labels (the #15597 review P0).
     """
     if not is_truthy(os.environ.get(ARMING_ENV)):
         return False
@@ -251,6 +300,8 @@ def text_statement(
     *,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
     """The lexical SELECT this module runs, as ``(sql, params)`` — ONE definition.
 
@@ -262,6 +313,13 @@ def text_statement(
     ``where``/``key_params`` let a caller pass a predicate it has already built
     (the folded-status arm's terminal-key exclusion). Omitted, the label's default
     terminal-status predicate is built here.
+
+    ⛔ ``keep_numeric``/``expansion_terms`` ARE THE CALLER'S TOKENISER POLICY and
+    they are THREADED, never decided here. The graph leg is called with
+    ``build_or_query(query, keep_numeric=…, expansion_terms=…)``, so a record
+    read using the defaults while the graph leg used the caller's would tokenise
+    ONE query two ways — and since `#15597` the record is the leg that ANSWERS,
+    i.e. the coarse policy would be the one that ships.
     """
     mapping = LABEL_SERVED.get(entity_type)
     if mapping is None:
@@ -296,14 +354,23 @@ def text_statement(
     # ``ts_rank_cd`` has NO IDF (`#8488`/`#12350`), so the union's score rewards
     # matching MORE terms — and the split halves of a `_` run are common, so an
     # OR-only ranking pushes the exact record down. MEASURED on the same
-    # population: OR-only ranks **−7.00 pts @3 (p = 0.0005, 28 lost / 7 gained)**
-    # against the graph leg. Ranking the exact tier first and the union second
-    # gives **1.0000 @3, +3.67 pts (p = 0.001, 11 gained / 0 lost)**.
+    # population, `graph->pg_naive` at k=3 on `:Object`: OR-only ranks
+    # **−6.33 pts (p = 0.0026, 28 lost / 9 gained)** against the graph leg — the
+    # arm `docs/research/2026-12-09-15597-text-move/artifact.json` records.
+    # Ranking the exact tier first and the union second — the arm that SHIPS
+    # (`graph->pg_product`) — gives **0.9933 @3, +3.00 pts (p = 0.0039, 9 gained
+    # / 0 lost)**. (The `graph->pg_native` arm reaches 1.0000 @3, +3.67 pts,
+    # p = 0.001, but it is the `plainto_tsquery(raw)` CEILING — no term list, no
+    # tiers — so it is a reference, never the shipped number.)
     #
-    # ``score = s_exact + s_union/2`` is the order key itself, so the returned
-    # score and the page order cannot disagree (a caller that re-sorts by score
-    # gets the same order it was handed).
-    terms, _degenerate = or_query_terms(query)
+    # ``score = s_exact + s_union × 0.001`` is the order key itself, so the
+    # returned score and the page order cannot disagree (a caller that re-sorts by
+    # score gets the same order it was handed). ⛔ The factor is 0.001 — ONE
+    # THOUSANDTH, not one half; a maintainer reconciling code to a "s_union/2"
+    # reading would restore the additive sum that loses the head.
+    terms, _degenerate = or_query_terms(
+        query, keep_numeric=keep_numeric,
+        expansion_terms=list(expansion_terms) if expansion_terms else None)
     tsv = f"to_tsvector('{TS_CONFIG}', {text_expr})"
     exact = f"plainto_tsquery('{TS_CONFIG}', %s)"
     if len(terms) > 1:
@@ -311,11 +378,11 @@ def text_statement(
             [f"plainto_tsquery('{TS_CONFIG}', %s)"] * len(terms))
         match = f"{tsv} @@ ({exact} || ({orq}))"
         # ⛔ THE EXACT TIER IS PACKED ABOVE THE UNION TIER, because a plain sum
-        # is NOT lexicographic and `ts_rank_cd` has no IDF: on a 12-word prose
-        # query MEASURED here, `s0 + s1/2` let a document matching 8 of 12 common
-        # terms (`s0 = 0`, `s1` high) outrank the document holding all 12
-        # (`s0` high, `s1` low) — 0.47 recall@3 where the exact-tier-first order
-        # gives ~0.93. `s1` is bounded by 1, so `0.001` is below any meaningful
+        # is NOT lexicographic and `ts_rank_cd` has no IDF: an additive sum lets a
+        # document matching MANY common terms (`s0 = 0`, `s1` high) outrank the
+        # document holding ALL of them (`s0` high, `s1` low) — which is the
+        # measured `graph->pg_naive` loss above, and the failure the packing
+        # removes. `s1` is bounded by 1, so `0.001` is below any meaningful
         # `ts_rank_cd` separation and the total still fits a 0..1 threshold
         # (max ~1.001). The SCORE IS THE ORDER KEY, so a caller that re-sorts by
         # score gets the page it was handed.
@@ -373,13 +440,17 @@ def text_search(
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     timeout_ms: int | None = None,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Lexical candidates from the record, best-first, in the graph leg's shape.
 
     ``[(id, score), …]`` — the SAME tuple the graph's ``db.idx.fulltext`` leg
-    yields, so the caller's ordering pass consumes both and the ranking cannot
-    drift between them by construction (the property ``record_vector`` protects
-    for the dense leg with the same discipline).
+    yields, so the caller's ordering pass consumes this leg's answer exactly as
+    it consumes the graph's and the ranking cannot drift between them by
+    construction (the property ``record_vector`` protects for the dense leg with
+    the same discipline). Since `#15597` only ONE of the two answers a read, and
+    each is shaped the same, the caller never sees which store it came from.
 
     ⛔ An empty list is a REAL answer ("the record matched nothing"), and the
     caller distinguishes it from "could not ask" by the exception, never by the
@@ -435,7 +506,8 @@ def text_search(
             # refuses `status` as a column); the cage comes from the record's own
             # journal fold, through the ONE home `record_vector` already uses. A
             # leg that skipped this would return exactly the rows `#689` exists
-            # to hide — on the tail that is supposed to be strictly a repair.
+            # to hide — on the leg that answers FIRST, where the leak would reach
+            # every read rather than a repair.
             fold = _rv._folded_terminal_keys(
                 conn, cur, scope, entity_type,
                 excluded_statuses if excluded_statuses is not None else None)
@@ -448,7 +520,9 @@ def text_search(
                 where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)
         statement = text_statement(entity_type, scope, query, limit,
-                                  where=where, key_params=key_params)
+                                  where=where, key_params=key_params,
+                                  keep_numeric=keep_numeric,
+                                  expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
             return []
         sql, params = statement
@@ -475,7 +549,7 @@ def text_search(
     return out
 
 
-TextSearcher = Callable[[str, str, int, "tuple | None"], list[tuple[str, float]]]
+TextSearcher = Callable[..., list[tuple[str, float]]]
 
 
 def searcher(
@@ -485,11 +559,15 @@ def searcher(
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
-    The returned callable's FOUR-argument shape
-    (``search(entity_type, query, limit, excluded_statuses)``) is deliberate and
-    is the dense leg's own contract: both candidate generators are consumed by one
-    ordering pass, and a per-call extra argument is how the two would start
-    disagreeing about the population.
+    The returned callable keeps the dense leg's FOUR-argument shape —
+    ``search(entity_type, query, limit, excluded_statuses)`` — plus the caller's
+    tokeniser policy as KEYWORD-ONLY arguments, because both candidate generators
+    are consumed by one ordering pass and a positional extra is how the two would
+    start disagreeing about the population. ``keep_numeric``/``expansion_terms``
+    are policy, not population: the graph leg already receives them from the same
+    caller (``build_or_query``), and until `#15597` this leg answered only as a
+    tail, so its coarser default tokenisation never shipped. It answers first now,
+    so the policy is threaded rather than re-decided (the #15597 review P2).
 
     ⛔ RESOLVE THIS ON THE REQUEST'S THREAD. ``record_tenant_effective`` reads a
     ContextVar, and a ``ThreadPoolExecutor`` worker does not inherit ContextVars —
@@ -506,12 +584,17 @@ def searcher(
     def _search(
         entity_type: str, query: str, limit: int,
         excluded_statuses: tuple | None = None,
+        *,
+        keep_numeric: bool = False,
+        expansion_terms: Sequence[str] | None = None,
     ) -> list[tuple[str, float]]:
         return text_search(
             scope, entity_type, query, limit,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
             timeout_ms=timeout_ms,
+            keep_numeric=keep_numeric,
+            expansion_terms=expansion_terms,
         )
 
     return _search

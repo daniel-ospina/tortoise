@@ -230,7 +230,7 @@ shows a RAM-resident index returning better answers at this scale.
 |---|---|---|
 | authoritative state (claims, entities, connections, operators, text, embeddings, turns, narrative) | **Postgres** | none — already the record |
 | **vector search** — ANN over embeddings, on EVERY served label (`Point`, `Event`, `Object`, `Source`, `Subject`, and the `Document` rows that are `:Source`'s other kind — owner 2026-11-17, `#13220`, above) | **Postgres** (`pgvector` + HNSW) | **MOVES** — was `db.idx.vector.queryNodes` (2 executing sites), and was one label's index |
-| **text search** — over 7 fields / 5 labels | **Postgres** (`tsvector` + GIN, `ts_rank_cd`, our term list) | **MOVED** — was `db.idx.fulltext` (RediSearch TF-IDF); owner ruling 2026-12-07 (`#15597`), measured per label in `docs/research/2026-12-09-15597-text-move/`; the graph keeps the index ONLY where no record is armed (§6.2) |
+| **text search** — over 7 fields / 5 labels | **Postgres** (`tsvector` + GIN, `ts_rank_cd`, our term list) | **MOVED** — was `db.idx.fulltext` (RediSearch TF-IDF); owner ruling 2026-12-07 (`#15597`), measured per label in `docs/research/2026-12-09-15597-text-move/`; the graph keeps the index ONLY where no record TEXT READER is armed — `TORTOISE_RECORD_TEXT_LEG` + a DSN (§6.2) |
 | **multi-hop traversal** (2-hop epistemic minimum: claim → operator → claim) | **FalkorDB** (Cypher) | none |
 | **writes, projections, backup/restore** | **FalkorDB** (Cypher) | none |
 | **EP state and computation** | state on graph nodes; **arithmetic in Python** | none — the EP-scalar carve-out stands (§6.3) |
@@ -313,7 +313,8 @@ fewer. A recall-only test passes while the product under-returns.
 > **STATUS — MOVED, and measured per label (2026-12-09, `#15597`).** The owner ruled: *"most likely
 > text search needs to move to postgres … generally we only want to do in FalkorDB what justifies
 > paying for FalkorDB (postgres is way way cheaper)."* The text index now lives in Postgres and the
-> graph keeps it **only where no record is armed** (`tortoise/graph_text_index.py`). Why: the index is
+> graph keeps it **only where no record text reader is armed** (`TORTOISE_RECORD_TEXT_LEG` + a DSN;
+> `tortoise/graph_text_index.py` delegates the predicate to `record_lexical.armed`). Why: the index is
 > what makes a graph-key bulk restore block the whole FalkorDB INSTANCE — `#12766` measured 1.585 s at
 > 90 k nodes, re-measured 1.412 s here, against **0.034 s** with no index, bystander `PING`
 > 1388 ms → 43 ms.
@@ -902,11 +903,11 @@ and is sized against §8's target on that basis; or every demoted answer is labe
 repaired from the record, which needs a record-served set read the record does not have.
 
 **✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
-exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over
-`public.point` / `public.object` / `public.subject`, and it is wired as the FTS leg's fault-in TAIL —
-`run_fts_query(pg_text=…)` asks the record FIRST and appends its rows only when the graph had to
-answer instead, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
-graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
+exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over all five
+fulltext labels (`public.point` / `public.object` / `public.subject` / `public.event` /
+`public.source`), and since `#15597` `run_fts_query(pg_text=…)` asks the record FIRST and treats the
+graph's `db.idx.fulltext` leg as the fallback; `sdk._fault_in_missing` reads a hit's CONTENT back from
+the record when the graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
 a node it does not index" paragraph above said was impossible without a reopen — and since `#15597`
 the graph is not even asked when the record answers, so the demotion the window causes no longer
 bounds the search at all.
@@ -914,14 +915,19 @@ bounds the search at all.
 ⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
 index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:
 `record_lexical` is now the leg's PRIMARY surface and the graph is the fallback (§6.2's STATUS block).
-What remains TRUE and load-bearing here is the FUSION property that made the tail safe — the two
-surfaces are fused by RANK, so a record candidate can only add reachability. The tail mechanism itself
-is kept because the graph can hold a node the record has not projected yet.
+What remains TRUE and load-bearing here is the FUSION property that made the tail safe — each leg
+answers in the same `[(id, score), …]` shape and the caller fuses by RANK, so whichever store answered,
+the pool is built the same way. ⛔ The TAIL itself is **gone**, not idle: with the record answering
+first, every path that reached it had already asked the record, so re-asking could only repeat an
+answer or a failure. What is kept is the FALL-THROUGH: an EMPTY record answer hands the read to the
+graph, because the graph can hold a node the record has not projected yet and a projection lag must not
+become an invisible miss.
 
 The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
 our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
-no worker and no AGPL. Being ahead at DEPTH is the relevant half for a tail.
+no worker and no AGPL. Ahead at DEPTH is the half a tail needed; since `#15597` the leg answers
+FIRST, so the head is measured too — per label, in `docs/research/2026-12-09-15597-text-move/`.
 
 **And it costs no restore.** This section's two restore prices — measured **0.03 s** index-dropped and
 **1.585 s** with the fulltext index kept, *"and that one blocks other tenants"* — are both costs of
@@ -940,10 +946,14 @@ axis, because a tail cannot out-rank the window it fills; and it does **not** sa
 ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
 `#13989`'s (and it sequences behind `#15138`), not this route's.
 
-⚠️ **`source` / `document` do not answer, by name.** The `:Source` population holds a document node and a
-provenance Source behind one index and the discriminator rides `props`, so serving one half without it
-is the D10 defect §6.2's leg already documents — `record_lexical.LABEL_NOT_SERVED` states the exclusion
-and `#9721` owns the parity work.
+⚠️ **`source` / `document` DO answer, and the D10 split is applied in SQL.** The `:Source` population
+holds a document node and a provenance Source behind one index; the graph carries the discriminator as
+`props.documentKind`, and the record carries it as the REAL COLUMN `document_kind` — so
+`entity_type="document"` ⇒ `document_kind IS NOT NULL` and `"source"` ⇒ `IS NULL`, applied BEFORE
+`LIMIT` exactly as the graph branch applies `documentKind`. Serving one half without that discriminator
+was the D10 defect §6.2's leg documents; all five fulltext labels answer on the record
+(`record_lexical.LABEL_SERVED`), and the one declared exclusion is `operator`, whose rankable surface
+the record refuses as columns (`record_lexical.LABEL_NOT_SERVED`).
 
 ### 9.2 M5 — measured: the miss rate a window produces, and where it stops paying
 

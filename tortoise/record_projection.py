@@ -365,6 +365,14 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # file is read by nobody (the reverse direction of
     # `tests/test_9231_record_migrations_trigger.py`).
     "20261209000001_record_text_search_all_labels.sql",
+    # #15597 review P1: `:Point`'s record text must hold `quote`, the third field
+    # of the graph's own index (`sparse.POINT_INDEX_TEXT_FIELDS`), or retiring the
+    # graph index loses a capability `#11682` added on purpose. A FORWARD
+    # migration (drop + recreate) because `20261206000001` has shipped and a
+    # mutated migration is one that never runs again. ⛔ Named `*_record_*.sql`
+    # for the registry reason this tuple's header states — an index-only file
+    # still has to reach the wheel and the reverse-direction pin.
+    "20261209000002_record_point_text_includes_quote.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

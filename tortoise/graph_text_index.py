@@ -25,14 +25,23 @@ routes to it first. Nothing here reads or writes a row.
 
 THE DEFAULT, AND WHY IT IS NOT A FLAG
 =====================================
-A graph that has a record armed can answer text reads from the record, so it has
-no reason to pay for an index it will not use — and every restore it runs would
-rebuild it. A graph with **no record** (the embedded FalkorDBLite lane, a
-self-hosted graph with no Postgres) has nowhere else to answer from, so it keeps
-the index. That is the whole rule:
+A graph whose TEXT READER is armed answers text search from the record, so it
+has no reason to pay for an index it will not use — and every restore it runs
+would rebuild it. A graph with **no reader** (the embedded FalkorDBLite lane, a
+self-hosted graph with no Postgres, or a record whose text leg was not armed)
+has nowhere else to answer from, so it keeps the index. That is the whole rule:
 
-    the graph keeps the text index iff there is no record to answer from,
+    the graph keeps the text index iff no reader will answer text search,
     unless an operator states otherwise with ``TORTOISE_GRAPH_FULLTEXT_INDEX``.
+
+⛔ THE PREDICATE IS THE READ'S OWN (``record_lexical.armed()``), NOT "a DSN is
+configured". Those are different conditions and using the DSN alone was a
+silent capability loss: a record with `TORTOISE_RECORD_TEXT_LEG` unset answers
+NOTHING on the text leg, so a store that retired its graph index on the
+strength of the DSN alone would answer "no such index" to every text search on
+all five labels — and the retirement is one-shot, so recovery needs an operator
+who knows to set a pin. One predicate, one home: the placement asks whether a
+reader exists, and the read asks the same question of the same function.
 
 ⛔ It is deliberately NOT "always off". Defaulting the index off everywhere would
 silently remove text search from every deployment without a record — a capability
@@ -68,16 +77,22 @@ RETIRED_MARKER_KEY = "graph_fts_retired_15597"
 def record_armed() -> bool:
     """Can the record answer a text read on this deployment?
 
-    ⛔ A malformed DSN raises in ``record_writer.record_dsn`` (a configured but
-    unusable record is a misconfiguration, not an unarmed record). That is a
-    READ failure, not a placement verdict, so it answers ``False`` here: the
-    graph keeps its index, which is the branch that can still answer search.
+    ⛔ THE READ'S OWN PREDICATE, DELEGATED — never re-derived here. The read
+    asks ``record_lexical.armed()`` (the arming flag AND a resolvable DSN), so
+    the placement asks the same function: two spellings of one condition is how
+    a store came to retire its graph index while the read declined to ask the
+    record at all (the #15597 review P0).
+
+    ⛔ A malformed DSN raises inside ``record_lexical.armed`` (a configured but
+    unusable record is a misconfiguration, not an armed reader). That is a READ
+    failure, not a placement verdict, so it answers ``False`` here: the graph
+    keeps its index, which is the branch that can still answer search.
     """
     try:
-        from .record_writer import record_dsn
+        from .record_lexical import armed
 
-        return record_dsn() is not None
-    except Exception:  # noqa: BLE001, RUF100 — no usable record ⇒ keep the index
+        return armed()
+    except Exception:  # noqa: BLE001, RUF100 — no usable reader ⇒ keep the index
         return False
 
 
@@ -96,11 +111,11 @@ def describe() -> str:
         return (f"graph fulltext index {'ENABLED' if is_truthy(raw) else 'DISABLED'}"
                 f" — pinned by {ENV}={raw}")
     if record_armed():
-        return ("graph fulltext index DISABLED — a record is armed, so text "
-                "search answers from Postgres and a restore rebuilds nothing "
-                "(#15597)")
-    return ("graph fulltext index ENABLED — no record is armed, so the graph is "
-            "the only store that can answer text search")
+        return ("graph fulltext index DISABLED — the record's text leg is armed, "
+                "so text search answers from Postgres and a restore rebuilds "
+                "nothing (#15597)")
+    return ("graph fulltext index ENABLED — no record text reader is armed, so "
+            "the graph is the store that answers text search")
 
 
 def log_placement() -> None:

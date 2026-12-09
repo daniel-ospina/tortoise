@@ -105,5 +105,186 @@ def test_retiring_the_index_is_one_shot_and_never_fails_the_store(
     proj._retire_fulltext_indexes()  # must not raise
 
 
+def test_the_graph_retires_its_index_only_for_a_reader_that_will_answer(
+        monkeypatch):
+    """ONE predicate for placement and read — the invariant, both directions.
+
+    ⛔ This is the `#15597` review P0 pinned. Placement used to ask "is a DSN
+    configured" while the read asked "is the text leg armed": on the default
+    record-armed deployment the graph retired all five indexes and the read then
+    DECLINED to ask the record, so every text search answered `no such index` —
+    silently, and one-shot (recovery needed an operator who knew the pin).
+
+    The invariant is stated directly, so any future re-derivation of placement
+    reds here instead of in production: *a store whose graph index is retired
+    must have a reader that will answer*.
+    """
+    from tortoise import record_lexical
+
+    monkeypatch.delenv(graph_text_index.ENV, raising=False)
+    for dsn in (None, "postgresql://record.example/tortoise"):
+        for arming in (None, "1", "0"):
+            if arming is None:
+                monkeypatch.delenv(record_lexical.ARMING_ENV, raising=False)
+            else:
+                monkeypatch.setenv(record_lexical.ARMING_ENV, arming)
+            monkeypatch.setattr("tortoise.record_writer.record_dsn",
+                                lambda *a, _dsn=dsn, **k: _dsn)
+            answers = arming == "1" and dsn is not None
+            assert record_lexical.armed() is answers, (
+                f"arming={arming!r} dsn={bool(dsn)}")
+            assert graph_text_index.enabled() is (not answers), (
+                "placement must follow the READ's predicate, not the DSN: "
+                f"arming={arming!r} dsn={bool(dsn)}")
+            assert graph_text_index.enabled() or record_lexical.armed(), (
+                "a store whose graph index is retired must have a reader that "
+                "will answer — otherwise every text search on all five labels "
+                "answers `no such index`")
+
+
+def test_a_procedure_refusal_tries_the_other_name_and_a_real_failure_is_loud(
+        monkeypatch, caplog):
+    """Two refusals, two verdicts (#15597 review P1).
+
+    An engine that registers only `dropIndex` answers the FIRST name with an
+    unknown-procedure error. That must reach the second name — returning early on
+    it left the index in place, minted the one-shot marker, and logged "already
+    absent". A drop NO form accepts is the opposite: it leaves the index (and the
+    `#12766` restore block) in place and must reach the operator at WARNING.
+    """
+    import logging
+
+    from tortoise.projection import _FULLTEXT_INDEX_LABEL_FIELDS, FalkorProjection
+
+    class _OnlySecondName:
+        """Registers `dropIndex` only — the build the old helper could not use."""
+
+        def __init__(self):
+            self.queries: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result([])
+            if "fulltext.drop(" in cypher:
+                raise RuntimeError("unknown procedure")
+            return _Result([])
+
+    graph = _OnlySecondName()
+    proj = object.__new__(FalkorProjection)
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+
+    wanted = [q for q, _p in graph.queries if "fulltext.dropIndex(" in q]
+    assert len(wanted) == len(_FULLTEXT_INDEX_LABEL_FIELDS), (
+        "a procedure-shaped refusal must try the NEXT name, on every label")
+    assert any(params.get("k") == RETIRED_MARKER_KEY
+               for q, params in graph.queries if "MERGE (m:Meta" in q), (
+        "the pass must still leave its marker, or every boot re-drops")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], (
+        "nothing failed here — five indexes were dropped")
+
+    # ⛔ AND THE SUBJECT DECIDES, NOT THE WORD (#15597 review round 2). The second
+    # name is `db.idx.fulltext.dropIndex` — it CONTAINS "index" — so a
+    # `Procedure … not found` refusal about it used to match the index-absent word
+    # test, answer "already absent", and mint the marker with the index still
+    # there. Both names refusing in PROCEDURE shape must therefore be a WARNING.
+    caplog.clear()
+    procedure_shaped = _RecordingGraph(drop_raises={
+        "db.idx.fulltext.drop(":
+            RuntimeError("Procedure `db.idx.fulltext.drop` not found"),
+        "db.idx.fulltext.dropIndex(":
+            RuntimeError("Procedure `db.idx.fulltext.dropIndex` not found"),
+    })
+    proj.g = procedure_shaped
+    proj._retire_fulltext_indexes()
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING], (
+        "`Procedure `db.idx.fulltext.dropIndex` not found` is a PROCEDURE "
+        "refusal: reading it as 'the index is already absent' logs INFO and "
+        "mints the marker with all five indexes still on the store")
+
+    # Now an engine that accepts NEITHER name: the index is still there, so the
+    # only outcome the operator may not lose is a WARNING that names it.
+    caplog.clear()
+    refusing = _RecordingGraph(drop_raises={
+        "db.idx.fulltext.drop": RuntimeError("unknown procedure"),
+        "db.idx.fulltext.dropIndex": RuntimeError("unknown procedure"),
+    })
+    proj.g = refusing
+    proj._retire_fulltext_indexes()
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings, (
+        "a genuine drop failure must reach the operator at WARNING: the index "
+        "is still in place and the store will not retry")
+    assert "Point" in warnings[-1].getMessage(), (
+        "the WARNING must name the labels that could not be dropped")
+
+    # An engine that has no index at all is BENIGN and stays at INFO.
+    caplog.clear()
+    absent = _RecordingGraph(drop_raises={
+        "db.idx.fulltext.drop": RuntimeError("ERR no such index"),
+    })
+    proj.g = absent
+    proj._retire_fulltext_indexes()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], (
+        "`no such index` is the benign answer, not a failure")
+
+
+def test_a_stale_retirement_marker_does_not_hide_indexes_that_came_back():
+    """The one-shot marker is RE-VALIDATED against the store (#15597 round 2).
+
+    A marker records a PAST state. An unarmed boot rebuilds all five indexes, and
+    a pre-fix deployment could mint the marker under a weaker placement predicate
+    (the P0 above) — so trusting the marker alone skipped every drop forever
+    while `describe()` said the index was DISABLED and the `#12766` restore block
+    was still paid. The probe asks the STORE: indexes present ⇒ retire anyway.
+    """
+    from tortoise.projection import _FULLTEXT_INDEX_LABEL_FIELDS, FalkorProjection
+
+    class _Marked(_RecordingGraph):
+        def __init__(self, indexes):
+            super().__init__(marker_present=True)
+            self.indexes = indexes
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result([(True,)])
+            if "CALL db.indexes()" in cypher:
+                if isinstance(self.indexes, Exception):
+                    raise self.indexes
+                return _Result(self.indexes)
+            return _Result([])
+
+    proj = object.__new__(FalkorProjection)
+
+    # `CALL db.indexes()` rows are (label, properties, types, …) — the FULLTEXT
+    # marker lives in the per-property `types` map, the shape measured on the
+    # lane's FalkorDB.
+    carrying = _Marked([["Point", ["content"], {"content": ["FULLTEXT"]}],
+                        ["Event", ["subject"], {"subject": ["FULLTEXT"]}]])
+    proj.g = carrying
+    proj._retire_fulltext_indexes()
+    assert len([q for q, _p in carrying.queries if "fulltext.drop" in q]) \
+        == len(_FULLTEXT_INDEX_LABEL_FIELDS), (
+        "a store that still carries fulltext indexes must be retired whatever "
+        "the one-shot marker says")
+
+    # Marker present and the store really carries none → nothing is issued.
+    clean = _Marked([])
+    proj.g = clean
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in clean.queries if "fulltext.drop" in q], (
+        "a genuinely retired store must not re-issue five drops")
+
+    # An engine that cannot answer the probe is NOT evidence of absence: honour
+    # the marker rather than emit five WARNINGs on every setup.
+    silent = _Marked(RuntimeError("CALL db.indexes() is not available"))
+    proj.g = silent
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in silent.queries if "fulltext.drop" in q], (
+        "an unanswerable probe must not turn into five failed drops per setup")
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
