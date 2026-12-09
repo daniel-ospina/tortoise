@@ -260,6 +260,7 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
             "list": ids,
             "tuple": tuple(ids),
             "dict keys": {oid: True for oid in ids},
+            "generator": iter(ids),
         }
         for label, payload in arms.items():
             out = mcp_server.tortoise_file_decision(
@@ -272,6 +273,35 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
                 "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
                 f"the cap refused AFTER the write for {label!r} — every one of "
                 "those 51 ids would have become a consideredIn edge")
+
+        # ⛔ AND A BARE STRING IS SIZED TOO (#15520 review, round 3): `_parse`
+        # decodes a JSON STRING, so a string still here is the un-decoded form the
+        # writer iterates one CHARACTER at a time (`labels = list(options)`) — 51
+        # WorkItems minted out of one "option", which is exactly the amplification
+        # the cap exists to stop. Exempting `str` was the earlier version's hole.
+        out = mcp_server.tortoise_file_decision(
+            options="x" * (MAX_FILE_DECISION_OPTIONS + 1), evidence=[], choice=0)
+        assert isinstance(out, dict) and out.get("code") == mcp_server.ERR_QUOTA, out
+        assert "options" in out["error"], out
+        assert _graph(sdk).ro_query(
+            "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
+            "the cap refused AFTER the write for a bare string")
+
+        # An UNDER-CAP unsized iterable is MATERIALISED, not counted-then-lost: the
+        # writer must see exactly the ids the cap measured. A generator consumed by
+        # the count would write nothing and read as success — the truncation would
+        # BE the bypass, so this arm pins that the menu survives.
+        monkeypatch.setattr(mcp_server, "_transport_mode", type(
+            "_M", (), {"get": staticmethod(lambda: "http")})())
+        gen = [sdk.create_entity("object", f"yielded option {i}",
+                                 objectKind="WorkItem")["node"]["id"]
+               for i in (1, 2)]
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=[], choice=0, option_entities=iter(gen))
+        assert out.get("option_ids") == gen, out
+        assert _graph(sdk).ro_query(
+            "MATCH (:Object)-[:consideredIn]->(e:Event) RETURN count(*)"
+        ).result_set[0][0] == 2, "the materialised menu did not reach the graph"
 
     def test_option_entities_is_weighed_on_the_same_axis(self, sdk, monkeypatch):
         """The cap bounds ONE call; the weight is what the abuse engine sees."""

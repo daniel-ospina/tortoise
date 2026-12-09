@@ -5940,10 +5940,10 @@ def tortoise_file_decision(options: Any, evidence: Any,
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
 
-    def _batch_len(value: Any) -> int:
-        """How many items the writer will iterate for this argument.
+    def _menu(value: Any) -> tuple[Any, int]:
+        """The value the writer will iterate, and how many items that is.
 
-        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, round 2).
+        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-3).
         `isinstance(value, list)` is a cap a caller steps around by wrapping the
         same ids in another container: `_parse` decodes JSON **strings** only, so
         a JSON OBJECT arrives as a `dict` and a direct caller can pass a tuple —
@@ -5952,24 +5952,38 @@ def tortoise_file_decision(options: Any, evidence: Any,
         fix: 51 ids as a list → `ERR_QUOTA`, the same 51 as a tuple or as a dict's
         keys → 51 edges written.
 
-        A NON-list value is CAPPED, never refused outright: `_tag_gate` records
-        the reason (#1934) — this door must not refuse a write the SDK accepts.
-        An UNSIZED iterable (a generator) is not reachable over this transport
-        (every JSON value has a length), so 0 is the truthful answer for it and
-        the size test covers everything that can arrive here.
-        """
-        if value is None or isinstance(value, str):
-            return 0
-        try:
-            return len(value)
-        except TypeError:  # unsized iterable — unreachable via JSON
-            return 0
+        A `str` is SIZED, not exempted: `_parse` has already decoded a real JSON
+        list/object, so a string surviving to here is the un-decoded form the
+        writer iterates one CHARACTER at a time (`labels = list(options)`,
+        `for ev in evidence`) — 51 WorkItems out of one "option", which is the
+        amplification this cap exists to stop.
 
-    if _batch_len(options) > MAX_FILE_DECISION_OPTIONS:
+        The count and the value are returned TOGETHER so they cannot disagree.
+        An unsized iterable is MATERIALISED here: `len` cannot answer, and handing
+        the writer back an iterator we had only peeked at would let it write a
+        number nobody bounded (or none at all, if counting consumed it).
+
+        A non-list value is CAPPED, never refused outright: `_tag_gate` records
+        the reason (#1934) — this door must not refuse a write the SDK accepts.
+        """
+        if value is None:
+            return None, 0
+        if not hasattr(value, "__len__") and hasattr(value, "__iter__"):
+            value = list(value)
+        return value, (len(value) if hasattr(value, "__len__") else 0)
+
+    options, n_options = _menu(options)
+    evidence, n_evidence = _menu(evidence)
+    if option_entities is not None:
+        option_entities, n_option_entities = _menu(option_entities)
+    else:
+        n_option_entities = 0
+
+    if n_options > MAX_FILE_DECISION_OPTIONS:
         return _SafeError({"error": f"file_decision options exceed the cap "
                                     f"({MAX_FILE_DECISION_OPTIONS})",
                            "code": ERR_QUOTA})
-    if _batch_len(evidence) > MAX_FILE_DECISION_EVIDENCE:
+    if n_evidence > MAX_FILE_DECISION_EVIDENCE:
         return _SafeError({"error": f"file_decision evidence exceeds the cap "
                                     f"({MAX_FILE_DECISION_EVIDENCE})",
                            "code": ERR_QUOTA})
@@ -5979,7 +5993,7 @@ def tortoise_file_decision(options: Any, evidence: Any,
     # as a kwarg the two caps above never saw: 500 ids paid one quota unit and
     # cleared a batch cap the description path respects. Counted in the weight too,
     # because the cap bounds ONE call and the weight is what the abuse engine sees.
-    if _batch_len(option_entities) > MAX_FILE_DECISION_OPTIONS:
+    if n_option_entities > MAX_FILE_DECISION_OPTIONS:
         return _SafeError({"error": f"file_decision option_entities exceed the cap "
                                     f"({MAX_FILE_DECISION_OPTIONS})",
                            "code": ERR_QUOTA})
