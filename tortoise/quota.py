@@ -1322,9 +1322,18 @@ def _count_resource(org_id: str, resource: str, sdk=None) -> int:
         redacted = redact_error(e)
         _logger.error(
             "quota count failed (fail-closed): team=%s resource=%s error=%s",
-            org_id, resource, redacted,
+            org_id, resource, redacted, exc_info=True,
         )
-        raise QuotaCheckError(f"quota count failed for {resource}: {redacted}") from e
+        # ⛔ `redacted` stays in the LOG only, never in the tenant body
+        # (#15647). `redact_error` does NOT strip this shape — measured: it
+        # returns the text byte-identical, preserving `host=…, port=5432` and
+        # the RPC path (same finding as the `_lock_status_block` comment in
+        # `hosted_api`). This message is rendered verbatim by
+        # `_raise_quota_check_failed`, so the body carries curated text.
+        raise QuotaCheckError(
+            f"the {resource} usage could not be counted for this team "
+            "- refusing rather than reading an unmeasured figure as unlimited"
+        ) from e
 
 
 def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
@@ -1363,9 +1372,14 @@ def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
         redacted = redact_error(e)
         _logger.error(
             "quota count sdk unavailable (fail-closed): team=%s resource=%s "
-            "error=%s", org_id, resource, redacted)
+            "error=%s", org_id, resource, redacted, exc_info=True)
+        # ⛔ The same curated-text rule as `_count_resource` above (#15647):
+        # `redact_error` does not strip the transport shape, and this message is
+        # rendered by `_raise_quota_check_failed` as `Quota check failed: {e}`.
+        # The prefix is load-bearing — `test_4051_gate_graph` keys on it.
         raise QuotaCheckError(
-            f"quota count sdk unavailable: {redacted}") from e
+            "quota count sdk unavailable - refusing rather than counting "
+            "through a handle that could not be made") from e
 
 
 def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
