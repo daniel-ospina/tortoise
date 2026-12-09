@@ -7707,13 +7707,22 @@ class TestAContinuityAssertionIsEvidence:
         """
         from tortoise.connection_dispatch import NLI_SUPERSEDE, writes_nand
 
+        asked: list = []
+
+        def decider(items):
+            asked.append(items)
+            return {items[0][0]: "contradiction"}, {}
+
         verdict = self._verdict(
             "The support target is 24 hours for all tiers.",
             "The support target is unchanged in substance but now also covers "
             "enterprise accounts.",
-            decider=lambda items: ({items[0][0]: "contradiction"}, {}))
+            decider=decider)
         assert verdict["verdict"] != NLI_SUPERSEDE, verdict
         assert writes_nand(verdict) is False, verdict
+        # ⛔ THE DECISIVENESS ITSELF: the refusal never consults the rung, so a rung answer
+        # can never turn this pair into a write.
+        assert asked == [], asked
 
     def test_every_declared_cue_reaches_the_leg(self) -> None:
         """⛔ A CUE DECLARED AND DEAD IS THE FAILURE THIS MODULE NAMES BY NAME, and review

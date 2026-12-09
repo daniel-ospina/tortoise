@@ -2450,9 +2450,12 @@ def _triage_one(
         #       replacement: "…hasn't changed in substance but now covers enterprise" →
         #       supersedes;
         # (vii) `no longer` is a CHANGE_MARKERS member that can never reach this leg (it
-        #       carries a negation cue), so a change spelled that way is decided by the
-        #       scope band as a contradiction — a NAND, where the SUPERSESSION the marker
-        #       was declared for is what the owner ruling would want.
+        #       carries a negation cue), so a change spelled that way is decided elsewhere:
+        #       `"…is no longer 24 hours … it is now 8 hours"` is `held` with no label when
+        #       no rung is configured and `contradiction` at the `choice` (jev) rung when
+        #       one is; a spelling whose answers LOCALISE (`"…is no longer 24 hours for all
+        #       tiers."`, remainder equal) is a `scope`-band contradiction either way. The
+        #       supersession its declaration exists for never happens.
         # ⚠️ (ii) and (iii) are NOT free: there the pre-fix leg closed the earlier claim's
         # interval CORRECTLY, and the refusal drops a true replacement — the stale value
         # stays current. For those two the product outcome is worse than main's, which is
