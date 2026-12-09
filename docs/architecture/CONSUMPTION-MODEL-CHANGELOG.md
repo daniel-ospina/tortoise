@@ -380,7 +380,9 @@ output, not its input.
 
 **Nothing.** No MCP tool is added or removed, no public SDK method is added or removed, and no existing result
 shape changes. `metering.get_capture_usage` is a module-level function in an internal module with **no** registry
-entry, **no** MCP tool, **no** SDK method and **no** route; nothing in `tortoise/hosted_api.py` calls it. Per the
+entry, **no** MCP tool, **no** SDK method and no route of its own — it has two pinned consumers, `allowance_gate.py`
+reached from `quota.enforce_org_limit` on the REST and MCP capture doors, and `hosted_api.py`'s `create_batch` on
+`POST /v1/batches`, which reads it for the acceptance estimate only and never enforces on it (§6 S1). Per the
 MCP/SDK surface rule, a *field on an existing result* would not need approval either — this change does not even do
 that.
 
