@@ -8331,6 +8331,209 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "not changed" in (only_a_denies.get("continuity_refused") or ()), \
             only_a_denies
 
+    def test_the_refusal_NAMES_a_competing_value_and_still_writes_nothing(self) -> None:
+        """⛔ Review of 57565a6d1f, P2 (MEASURED): the decisive continuity refusal fired on a
+        cue whose OWN CLAUSE states a value the earlier claim does not, and recorded *"about
+        this pair, so nothing was replaced"* — a reason that reads as AGREEMENT over two
+        statements that DISAGREE:
+
+            "Support is 24 hours for all tiers." / "Support is unchanged at 48 hours."
+            "The policy is 30 days."            / "The policy has not changed from 60 days."
+
+        ⛔ `origin/main` REFUSES THOSE PAIRS TOO — the refusal is #15630's and it is the
+        defect's home, not a difference from it. What was WRONG was the RECORD, not the
+        decision.
+
+        ⛔ AND THE DECISION STAYS (this is the part the fix's own review changed course on).
+        Releasing the refusal when the clause states another value was implemented and
+        MEASURED, and every spelling-level test of "another value" also released a
+        RESTATEMENT — *"…unchanged at 24 hours in 48 markets."*, *"…unchanged in 48
+        markets."*, *"…unchanged for all 48 tiers."*, and even two statements that AGREE
+        (*"Support is twenty-four hours."* / *"…unchanged at 24 hours."*). A released pair
+        reaches a `contradiction`-answering rung and `dispatch_connections` WRITES A NAND
+        where `origin/main` refuses and writes nothing. A refusal costs a missed conflict; a
+        release fabricates one. So the refusal is decisive, the rung is never asked, **no NAND
+        is written**, and the record now NAMES the competing value instead of implying
+        agreement.
+
+        ⛔ ASSERTED ON THE RECORD, not on the verdict: this pair is ``held`` on BOTH sides of
+        the fix, so a verdict-only row passes straight over the defect. The sentence must name
+        the value (`48` / `60`) and must say whether the two conflict is not decided here.
+
+        ⛔ DISCRIMINATING TWINS, and what each pins — the sentence is SPELLING-LEVEL, so it is
+        allowed to name a numeral that is only a count (`…in 48 markets`) and one that is the
+        SAME value in another spelling (`twenty-four`); what must never change is the DECISION.
+          · `b` states the value `a` states → NO numeral arm (nothing is novel at token level)
+          · a restatement plus an unrelated count → numeral arm, decision unchanged
+          · the value elided, count only               → numeral arm, decision unchanged
+          · a numeral in a NON-cue clause              → NOT named (the read is per cue clause)
+          · the competing numeral stated ELSEWHERE in `a` → NOT named (the novelty reference
+            set is the whole earlier statement, not its value for this attribute) — the
+            residual the docstring now states instead of denying (`#15672` attribute alignment)
+          · cross-topic, empty anchor                  → UNSCOPED sentence, never "about this pair"
+        A predicate that scanned every clause, fired on nothing, or borrowed the pair scope for
+        an empty anchor reds here.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION
+
+        asked: list = []
+
+        def decider(items, _asked=asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        disagreed = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 48 hours.",
+            decider=decider)
+        assert asked == [], disagreed
+        assert "unchanged" in (disagreed.get("continuity_refused") or ()), disagreed
+        assert disagreed["verdict"] != NLI_CONTRADICTION, disagreed
+        evidence = str(disagreed.get("evidence") or "")
+        assert "48" in evidence and "TOKENS DO NOT CARRY" in evidence, disagreed
+        # ⛔ AND THE HEDGE IS PART OF THE CONTRACT, not decoration: the sentence may name a
+        # numeral that is only a count or only the SAME value in another spelling, so the
+        # clause that says the conflict is NOT judged here is what keeps the record honest.
+        # Deleting it must red this row (measured: it did not, before this assertion).
+        assert "whether the two CONFLICT is not decided here" in evidence, disagreed
+
+        # ⛔ THE OTHER SHAPE FROM THE FINDING: `b`'s continuity is relative to a value `a`
+        # never stated (*"not changed from 60 days"* against an earlier *30 days*).
+        from_asked: list = []
+
+        def from_decider(items, _asked=from_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        from_sixty = self._verdict(
+            "The policy is 30 days.",
+            "The policy has not changed from 60 days.",
+            decider=from_decider)
+        assert from_asked == [], from_sixty
+        assert "not changed" in (from_sixty.get("continuity_refused") or ()), from_sixty
+        assert "60" in str(from_sixty.get("evidence") or ""), from_sixty
+
+        # ⛔ TWIN 1 — `b` states the value `a` states, so "unchanged" IS a restatement about
+        # this pair: refused, and the record must NOT claim a competing value.
+        restated = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours.",
+            decider=decider)
+        assert asked == [], restated
+        assert "unchanged" in (restated.get("continuity_refused") or ()), restated
+        # no novel numeral in `b`, so the plain pair-scoped sentence is chosen
+        assert "TOKENS DO NOT CARRY" not in str(restated.get("evidence") or ""), restated
+
+        # ⛔ TWIN 2 — a restatement that adds an UNRELATED COUNT. The `48` is a market count
+        # and the sentence NAMES it, because it names a NUMERAL THE EARLIER CLAIM'S TOKENS DO
+        # NOT CARRY — which is exactly what is true of it. What must not change is the
+        # DECISION: the rung is never asked and nothing is written.
+        with_count = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours in 48 markets.",
+            decider=decider)
+        assert asked == [], with_count
+        assert "unchanged" in (with_count.get("continuity_refused") or ()), with_count
+        assert with_count["verdict"] != NLI_CONTRADICTION, with_count
+        assert "TOKENS DO NOT CARRY" in str(with_count.get("evidence") or ""), with_count
+
+        # ⛔ TWIN 3 — the value ELIDED, count only. Same decision requirement AS TWIN 2 (rung
+        # never asked), and this is the shape that broke the first two cuts of the release;
+        # the sentence's own text is asserted here too, so a twin that silently stopped
+        # exercising the sentence reddens instead of passing on the verdict.
+        elided_value = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged in 48 markets.",
+            decider=decider)
+        assert asked == [], elided_value
+        assert "unchanged" in (elided_value.get("continuity_refused") or ()), elided_value
+        assert elided_value["verdict"] != NLI_CONTRADICTION, elided_value
+        assert "48" in str(elided_value.get("evidence") or ""), elided_value
+        assert "whether the two CONFLICT is not decided here" in \
+            str(elided_value.get("evidence") or ""), elided_value
+
+        # ⛔ TWIN 4 — a numeral in a NON-cue clause must NOT be named. The sentence is built
+        # from the clauses a cue MATCHED IN (`claims`), not from the statement, so an
+        # implementation that scanned every clause would name `48` here and red.
+        other_clause = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged. It also covers 48 markets.",
+            decider=decider)
+        assert asked == [], other_clause
+        assert "unchanged" in (other_clause.get("continuity_refused") or ()), other_clause
+        assert "TOKENS DO NOT CARRY" not in str(other_clause.get("evidence") or ""), \
+            other_clause
+
+        # ⛔ TWIN 5 — CROSS-TOPIC, with a numeral in the cue clause. With an EMPTY shared-answer
+        # vocabulary `_clause_carries` admits the cue through its empty-anchor fallback, so the
+        # cue is NOT shown to be about this pair; the sentence must stay the UNSCOPED one and
+        # must not borrow the numeral arm's "about this pair" claim (measured: it did, and a
+        # NAND-audit reader was told a scoped reason the read had not earned).
+        cross_topic = self._verdict(
+            "Support is no longer 24 hours.",
+            "The battery is now sealed, and the warranty is still 60 months.",
+            decider=decider)
+        assert asked == [], cross_topic
+        assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
+        assert "about this pair" not in str(cross_topic.get("evidence") or ""), cross_topic
+
+        # ⛔ TWIN 6 — THE STATEMENT'S OWN TOKENS, in a scope of THREE rows that EACH state the
+        # same value. `answer_a` is `tokens - subject_vocab - ANSWER_FILLER` and `subject_vocab`
+        # is the intersection over EVERY row of the scope, so a numeral leaves `answer_a` when
+        # ALL rows share it — here 24 is in every row, so `answer_a == {'all','tiers'}` while
+        # `a_tokens` still carries `24` (MEASURED). An `answer_a` reference would therefore NAME
+        # `24` as a value the earlier claim does not carry, though it states it — a false claim
+        # in the record. ⚠️ THIS ROW IS NOT A SEPARATE DISCRIMINATOR (review of the merge, P3):
+        # its `b` states `24` too, so the TWO-row scope already drops it and an `earlier=answer_a`
+        # mutant reds TWIN 1 first, on the same pair. What it adds is the THIRD-row case — the
+        # sentence stays the plain fallback when EVERY row shares the numeral, i.e. the scope-wide
+        # share does not open the numeral arm — so it guards the reason, not a distinct mutant.
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        wide = {"points": [
+            {"content": "Support is 24 hours for all tiers.",
+             "about_entities": ["support"]},
+            {"content": "Support is unchanged at 24 hours.",
+             "about_entities": ["support"]},
+            {"content": "Support is 24 hours for everyone.",
+             "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        wide_verdicts, _ = triage_pairs(question_scope(wide, wide["entities"]))
+        wide_refused = [v for v in wide_verdicts if v.get("continuity_refused")]
+        assert wide_refused, wide_verdicts
+        assert "TOKENS DO NOT CARRY" not in str(wide_refused[0].get("evidence") or ""), \
+            wide_refused[0]
+
+        # ⛔ TWIN 7 — THE BOUNDARY OF THE NUMERAL ARM on the EARLIER-STATEMENT reference set,
+        # and the reason the helper docstring no longer promises it unconditionally (review of
+        # 01f6557924, P2, MEASURED). `earlier` is the WHOLE earlier statement's tokens, not its
+        # value for this attribute, so a competing numeral `a` states ANYWHERE is already
+        # carried: the numeral arm does NOT fire and the record falls back to the plain
+        # pair-scoped sentence. ⛔ Pinned as the DELIBERATE residual it is (`#15672` attribute
+        # alignment) rather than left to be re-discovered as a defect, and pinned on the RECORD
+        # as well as the decision so that widening `earlier` later reds here and has to say so:
+        # in the first `a` the `48` is a MARKET COUNT, in the second it is a PRICE, and it is
+        # `b`'s duration in both — so no clause of `a` carries the value `b` states.
+        # MEASURED: narrowing `earlier` to `a`'s first clause (the shape #15672's attribute
+        # alignment would take) fires the numeral arm on both pairs and reds the fallback
+        # assertion below while TWIN 1 stays green — so this is the boundary, not a copy of it.
+        for competing in ("Support is 24 hours; we serve 48 markets.",
+                          # #15672's own verbatim example of the shape
+                          "Support is 24 hours, priced at 48 EUR."):
+            shared_numeral = self._verdict(
+                competing, "Support is unchanged at 48 hours.", decider=decider)
+            assert asked == [], shared_numeral
+            assert "unchanged" in (shared_numeral.get("continuity_refused") or ()), \
+                shared_numeral
+            assert shared_numeral["verdict"] != NLI_CONTRADICTION, shared_numeral
+            evidence = str(shared_numeral.get("evidence") or "")
+            # the FALLBACK arm, asserted POSITIVELY: the pair IS scoped (shared answer
+            # vocabulary exists), so "about this pair" is earned here — it is the absence of
+            # the numeral arm that is the boundary, and a silent third wording must red.
+            assert "about this pair, so nothing was replaced" in evidence, shared_numeral
+            assert "TOKENS DO NOT CARRY" not in evidence, shared_numeral
+
 
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
