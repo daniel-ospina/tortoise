@@ -3368,13 +3368,17 @@ def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkey
     approved = (
         f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
         f"(naming it stops a history-shaped question being routed); OMIT it for the "
-        f"default read, which still routes one in `mode='hybrid'` — the only arm where "
-        f"a ROUTED read's rows reach you. The advertised `default: {SCOPE_CURRENT}` is "
+        f"default read, which still routes one in `mode='hybrid'` — the only arm whose "
+        f"PAGE is the routed population (`entry_points` routes and then drops those "
+        f"rows; `issue_insight` can still surface one through its own relevance gate). "
+        f"The advertised `default: {SCOPE_CURRENT}` is "
         f"the schema's spelling for \"not supplied\": naming it is a CHOICE, and it "
         f"suppresses that route. `{SCOPE_HISTORY}` = the ENDED point/object/subject "
         f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
         f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
-        f"them. An unknown value is refused naming the set. On `mode='hybrid'`, a "
+        f"them — but only in `mode='hybrid'`: the other arms REFUSE `'{SCOPE_HISTORY}'` "
+        f"and `'{SCOPE_ALL}'` (they have no population to name) and serve the live graph. "
+        f"An unknown value is refused naming the set. On `mode='hybrid'`, a "
         f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
         f"`point`/`object`/`subject` family and without `include_retracted`, also "
         f"returns a one-line `scopeNote` naming the word that reaches the ended records.")
@@ -3392,6 +3396,14 @@ def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkey
             f"{SEARCH_SCOPE_HELP[max(0, at - 70):at + 70]!r} vs approved "
             f"{approved[max(0, at - 70):at + 70]!r}")
 
+    # ⛔ THE APPROVED COPY MOVED TWICE IN ROUND 10 (#15583 review, P1/P2 — measured):
+    # the arm claim said "the only arm where a ROUTED read's rows reach you", which is
+    # FALSE — `issue_insight` gates a routed row behind EP confidence or two shared
+    # tokens, so it can still reach the caller, while `entry_points` drops them; and the
+    # `all` clause read as if any arm accepted it, while all five non-`hybrid` arms
+    # REFUSE `'history'`/`'all'`. Both corrections are in the approved text, so a
+    # re-widening has to come here and say what it changed.
+    #
     # ⛔ AND IT MUST BE THE STRING A CALLER READS (#15583 review, P3 — measured):
     # grading the module constant alone left the promise UNSERVED — replacing the
     # schema's `description` with `"Which population to answer from."` kept this file
