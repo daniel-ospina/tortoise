@@ -558,22 +558,49 @@ def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
     ⛔ The blank shapes are the third case and are pinned here rather than in a test of their
     own: they name no door either, so they must stay IN the denominator. Routing them to
     `malformed` would re-create the exact `60/62` trap above for a garbled reply.
+
+    ⛔ BUT A RUN THAT ABSTAINS ON EVERYTHING IS NOT A MEASUREMENT (#15631 P1). The two halves
+    are asserted together because they are one rule, and the second half is the one the review
+    measured: with the abstention bucket kept, a transport replying doorless to every item
+    exited 0 and printed an all-zero table. Half the batch abstains below (a real reading);
+    all of it abstains in the last block (refused).
     """
     fake = tmp_path / "pi"
     fake.write_text(
         "#!/usr/bin/env python3\n"
         "import json, re, sys\n"
         "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
-        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door}, 'args': {{}}}}"
-        " for i in range(1, n + 1)]}))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door} if i % 2 else"
+        f" 'tortoise_search_knowledge', 'args': {{}}}} for i in range(1, n + 1)]}}))\n"
     )
     fake.chmod(0o755)
     proc = _run("--transport", "pi", path_prefix=tmp_path)
     assert proc.returncode == 0, (
         f"abstentions were treated as a transport gap, not answers:\n{proc.stderr}")
     assert "abstentions" in proc.stdout, proc.stdout
-    # Every trial scored a miss, and the run is still complete — that is the whole point.
-    # ⛔ Structural, not a literal denominator: `_has_condition_row` is the same primitive the
-    # other tests use, because `"/24" in stdout` is vacuous the moment the easy band grows —
-    # a regressed `long 0/25` row would keep it green.
+    # Abstentions scored misses, the answered half scored hits, and the run is still complete —
+    # that is the whole point. ⛔ Structural, not a literal denominator: `_has_condition_row` is
+    # the same primitive the other tests use, because `"/24" in stdout` is vacuous the moment
+    # the easy band grows — a regressed `long 0/25` row would keep it green.
     assert _has_condition_row(proc.stdout), proc.stdout
+
+    every = tmp_path / "every" / "pi"
+    every.parent.mkdir()
+    every.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door}, 'args': {{}}}}"
+        " for i in range(1, n + 1)]}))\n"
+    )
+    every.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=every.parent)
+    assert proc.returncode != 0, (
+        f"a run whose every trial abstained was reported as a measurement:\n{proc.stdout}")
+    assert "INCOMPLETE" in proc.stderr, proc.stderr
+    assert "every trial abstained" in proc.stderr + proc.stdout, proc.stderr
+    assert not _has_condition_row(proc.stdout), (
+        f"an all-abstention run printed a scored table:\n{proc.stdout}")
+    js = _run("--transport", "pi", "--json", path_prefix=every.parent)
+    assert json.loads(js.stdout)["complete"] is False, (
+        "an all-abstention run claimed completeness in --json")

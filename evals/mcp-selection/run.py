@@ -38,9 +38,10 @@ import cases as C  # noqa: E402
 from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
-#: The label column is 30 wide because `clusters-authored+distractors` is 29 characters: at 22
-#: the longest row's numbers shift seven columns right and land under the wrong header.
-_LABEL_W = 30
+#: One space of gutter past the longest condition label. ⛔ The width is DERIVED in `render()`
+#: (#15631 review P2), never a constant: a pasted width states arithmetic that the next renamed
+#: row invalidates, and the numbers then land under the wrong header.
+_LABEL_GUTTER = 1
 #: The default `--batch`. Named because it is the CLI default AND the size the residual in
 #: `_plan()` is stated at; `check()` takes the batch it is given, so do not re-derive the plan
 #: from this constant.
@@ -899,8 +900,24 @@ def _ours(report: dict, surface: str) -> int:
     return next(b for b in report["conditions"].values() if b["surface"] == surface)["ours_doors"]
 
 
+def _all_abstained(report: dict) -> dict[str, int]:
+    """Conditions where EVERY trial abstained — a 0%-by-construction table, not a measurement.
+
+    ⛔ Abstentions are ANSWERS and they stay in `answered` (that is the `60/62` fix). But a run
+    in which the model named no door anywhere is not a reading of the surface: it describes the
+    transport, and every band cell is 0 by construction. #15631's review measured the shape —
+    a transport replying blank to every item produced `abstentions: {…: 62}` and `exit 0` — so
+    the bucket stays (blank is `abstained`, not `malformed`, exactly as this file argues) and
+    the RUN is refused instead. One predicate, used by both `render()` and `main()`, so the
+    printed refusal and the exit code cannot disagree.
+    """
+    return {k: b["abstained"] for k, b in report["conditions"].items()
+            if b["abstained"] and b["abstained"] >= b["expected"]}
+
+
 def render(report: dict) -> str:
     merge = report.get("variants") == "clusters"
+    label_w = max(map(len, report["conditions"])) + _LABEL_GUTTER
     out = [f"transport: {report['transport']}"
            + (f" ({report['model']})" if report["model"] else
               " — deterministic proxy; under-reports in aggregate and is NOT a selection accuracy"),
@@ -909,7 +926,7 @@ def render(report: dict) -> str:
            f" · distractors: {report['distractors']} (fixed)"
            + (f" · surfaces: shipped-{_ours(report, 'shipped')} vs merged-{_ours(report, 'clusters')} (#15521)"
               if merge else ""), "",
-           f"{'condition':{_LABEL_W}s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s}"
+           f"{'condition':{label_w}s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s}"
            f" {'our tok':>8s} {'share':>6s}"]
     for key, b in report["conditions"].items():
         e, c = b["easy"], b["confusable"]
@@ -923,7 +940,7 @@ def render(report: dict) -> str:
                 else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
         bands = (f"{'—':>9s} {'—':>11s}" if blind
                  else f"{e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}")
-        out.append(f"{key:{_LABEL_W}s} {bands}"
+        out.append(f"{key:{label_w}s} {bands}"
                    f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
     if merge and not report["graded"]:
         out += ["⛔ merged rows show `—` for the bands and per cluster on this transport: the ranker",
@@ -935,10 +952,10 @@ def render(report: dict) -> str:
             "", ("confusable, per cluster (wordings — the band is one number; a cluster "
                  "collapse is not):" if not merge else
                  "confusable, per cluster (wordings — the band is one number):"),
-            f"{'condition':{_LABEL_W}s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
+            f"{'condition':{label_w}s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
     for key, b in report["conditions"].items():
         blind = not report["graded"] and b["surface"] == "clusters"
-        out.append(f"{key:{_LABEL_W}s} " + " ".join(
+        out.append(f"{key:{label_w}s} " + " ".join(
             f"{'—':>9s}" if blind else f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}"
             for n in C.CLUSTERS))
     if merge:
@@ -947,14 +964,14 @@ def render(report: dict) -> str:
         sample = next(iter(report["conditions"].values()))["levels"]
         out += ["", "the merge experiment (#15521) — did it reach the CLUSTER, then the right `op`?",
                 "⛔ never averaged: cluster can rise while op falls, and that trade IS the result.",
-                f"{'condition':{_LABEL_W}s} {'doors':>6s} {'cluster':>10s} {'op (of cluster)':>17s}"
+                f"{'condition':{label_w}s} {'doors':>6s} {'cluster':>10s} {'op (of cluster)':>17s}"
                 f" {'exact (unchanged ' + str(sample['exact']['n']) + ')':>20s}"]
         for key, b in report["conditions"].items():
             lv = b["levels"]
             # ⛔ `—`, not `0/n`: the ranker emits no arguments, so its op rate is unmeasurable.
             op = (f"{lv['op']['hits']}/{lv['op']['n']}"
                   if lv["op"]["n"] and report["graded"] else "—")
-            out.append(f"{key:{_LABEL_W}s} {b['tools_offered']:>6d} "
+            out.append(f"{key:{label_w}s} {b['tools_offered']:>6d} "
                        f"{lv['cluster']['hits']:>4d}/{lv['cluster']['n']:<5d} {op:>17s}"
                        f" {lv['exact']['hits']:>9d}/{lv['exact']['n']:<10d}"
                        + (f" off-catalogue {lv['off_catalogue']}" if lv["off_catalogue"] else ""))
@@ -968,7 +985,8 @@ def render(report: dict) -> str:
         out += ["", f"abstentions (`tool` null or blank — no door named, scored a miss): {abst}"]
     short_ = [k for k, b in report["conditions"].items()
               if b["answered"] < b["expected"] or b["malformed"]]
-    if short_:
+    all_abs = _all_abstained(report)
+    if short_ or all_abs:
         # ⛔ NO SCORED TABLE, on either shape. Round 3 measured the misaligned case still
         # printing one (`long 0/24 … 2/38`, `args ok 0/62`) with only an exit code and a line
         # at the foot distinguishing it from a measurement — and a caller that captures
@@ -976,13 +994,21 @@ def render(report: dict) -> str:
         # because the model did not answer, NOT because the surface missed.
         gaps = {k: (b["answered"], b["expected"]) for k, b in report["conditions"].items()}
         bad = {k: b["malformed"] for k, b in report["conditions"].items() if b["malformed"]}
+        footer = ("A run whose every trial abstained named no door anywhere, so its bands are 0 "
+                  "by construction — the transport is not measuring the surface. Re-run it."
+                  if all_abs else
+                  "A cell short of trials under-reports because the model did not answer, NOT "
+                  "because the surface missed. Re-run before quoting anything.")
         return "\n".join([
-            f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked, so no "
-            "scored table is printed:",
+            "\u26d4 INCOMPLETE — "
+            + (", ".join(short_) + " answered fewer trials than asked" if short_
+               else ", ".join(all_abs) + " abstained on every trial")
+            + ", so no scored table is printed:",
             f"   answered/expected: {gaps}",
             (f"   malformed answers: {bad}" if bad else "   malformed answers: none"),
-            "A cell short of trials under-reports because the model did not answer, NOT "
-            "because the surface missed. Re-run before quoting anything."])
+            *([f"   every trial abstained: {all_abs} — the model named no door anywhere, so "
+               "every band cell would be 0 by construction"] if all_abs else []),
+            footer])
     # ⛔ BAND misses only. Level misses live in a DIFFERENT label space (cluster/op), so one
     # merged list double-counted every confusable failure and buried the exact-arm ones; they
     # are printed under their own heading below instead.
@@ -1124,14 +1150,24 @@ def main() -> int:
     gaps = {k: {"answered": b["answered"], "expected": b["expected"], "malformed": b["malformed"]}
             for k, b in report["conditions"].items()
             if b["answered"] < b["expected"] or b["malformed"]}
+    # ⛔ An all-abstention condition is refused too: it parsed, it counted, and it still says
+    # nothing about the surface (#15631 P1, the reviewer's documented second option).
+    all_abs = _all_abstained(report)
+    for k in all_abs:
+        b = report["conditions"][k]
+        gaps[k] = {**gaps.get(k, {"answered": b["answered"], "expected": b["expected"],
+                                  "malformed": b["malformed"]}),
+                   "every_trial_abstained": b["abstained"]}
     # Self-describing JSON: `--json > r.json` writes the report BEFORE the exit code is decided,
     # so the file must say for itself whether it is a measurement.
     report["complete"] = not gaps
     report["gaps"] = gaps
     print(json.dumps(report, indent=2) if args.json else render(report))
     if gaps:
+        why = (" Every trial abstained in " + ", ".join(all_abs) + " — the model named no door"
+               " anywhere, so every band cell would be 0 by construction.") if all_abs else ""
         print(f"\u26d4 INCOMPLETE — unanswered or unusable trials in {gaps}. This is NOT a score: "
-              f"exit is non-zero so no caller can record it as a measurement.", file=sys.stderr)
+              f"exit is non-zero so no caller can record it as a measurement.{why}", file=sys.stderr)
         return 1
     return 0
 

@@ -119,41 +119,55 @@ did is its own finding (below).
 
 | condition | cluster (of 44) | op (of the cluster hits) | exact (of 18) | our tokens | our share | confusable (of 38) |
 |---|---|---|---|---|---|---|
-| `shipped` (28) | 39, 43, 41 | 38/39, 42/43, 40/41 | 18, 18, 18 | 4,486 | 100% | 32, 36, 34 |
-| `shipped` + distractors | 41, 40, 41 | 39/41, 40/40, 39/41 | 18, 18, 18 | 4,486 | 92% | 33, 34, 33 |
-| `clusters` (13, mechanical) | 38, 35, 36 | 35/38, 31/35, 34/36 | 18, 18, 18 | 1,800 | 100% | 29, 26, 28 |
-| `clusters` + distractors | 35, 38, 36 | 32/35, 34/38, **18/36** | 18, 18, 18 | 1,800 | 82% | 26, 29, **16** |
-| `clusters-authored` (13) | 38, 40, 38 | 37/38, 39/40, 36/38 | 18, 18, 18 | 2,329 | 100% | 31, 33, 30 |
-| `clusters-authored` + distractors | 40, 44, 42 | 39/40, 43/44, 42/42 | 18, 18, 18 | 2,329 | 86% | 33, 37, 36 |
+| `shipped` (28) | 41, 40, 41 | 40/41, 39/40, 41/41 | 18, 18, 18 | 4,486 | 100% | 34, 33, 35 |
+| `shipped` + distractors | 42, 41, 38 | 38/42, 39/41, 36/38 | 18, 18, 18 | 4,486 | 92% | 32, 33, 30 |
+| `clusters` (13, mechanical) | 37, 37, 34 | 34/37, 32/37, 30/34 | 18, 18, 18 | 1,800 | 100% | 29, 26, 25 |
+| `clusters` + distractors | 36, 36, 36 | 32/36, 33/36, 30/36 | 18, 18, 18 | 1,800 | 82% | 27, 27, 24 |
+| `clusters-authored` (13) | 40, 38, 40 | 40/40, 36/38, 39/40 | 18, 18, 18 | 2,329 | 100% | 34, 30, 33 |
+| `clusters-authored` + distractors | 41, 39, 39 | 40/41, **22/39**, 38/39 | 18, 18, 18 | 2,329 | 86% | 34, **20**, 32 |
+
+Every cell above is a complete run (`complete: true`, zero malformed replies), and the token
+columns are the committed text's: `--check` prints `7202/17946 chars projected (40%)` and
+`round(7202/4) = 1,800`, so the two figures are one measurement rather than a pasted pair. An
+earlier sweep of these conditions was taken when `CLUSTER_DESC["projected"]` was 26 characters
+longer; its scores are **not pooled here** and are quoted only where the two sweeps disagree,
+because that disagreement is the result (below).
 
 **The sentence these support:** merging the four clusters into four doors cuts our context by
 half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written manual — and
 **buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
-arm reaches fewer clusters in **all six** paired runs (−1, −8, −5 without distractors; −6, −2,
-−5 with them), and its op rate falls to 89–94% in five of six runs (the sixth 18/36) against
-95–100% shipped (97.1% pooled over the six shipped cells). With the AUTHORED text it is behind
-in four of the six paired runs (−1, −3, −3, −1) and ahead in two (+4, +1), so the aggregate
-condition — the one this eval exists to measure — is a wash: mean 42.0 cluster hits against
-40.7, 98.4% op against 96.7%. **No gain is demonstrated and
-none is excluded** at n=44 with one model; what the data does show is that the accuracy cost
-depends on the text (real under a mechanical merge, not resolvable once the merged door has a
-manual), while the nine doors the merge never touches stay perfect — 18/18 in all eighteen
-cells.
+arm reaches fewer clusters in **all six** paired runs (+4, +6 / +3, +5 / +7, +2 of 44 in the
+shipped arm's favour), and its op rate is 83–92% against 90–100% shipped (95.9% pooled over
+the six shipped cells). With the AUTHORED text it is behind in five of the six paired runs
+(+1, +1 / +2, +2 / +1, −1) and ahead in one, so the aggregate condition — the one this eval
+exists to measure — is a wash at best: mean 39.7 cluster hits against 40.3, 83.8% op against
+93.4% (that mean dragged by one run at 22/39). **No gain is demonstrated and none is excluded**
+at n=44 with one model; what the data does show is that the accuracy cost depends on the text
+(real under a mechanical merge, not resolvable once the merged door has a manual), while the
+nine doors the merge never touches stay perfect — 18/18 in all eighteen cells, with
+**off-catalogue calls 0 in all eighteen**.
+
+⛔ **The authored arm's sign moves between sweeps, and that is the honest reading.** The
+earlier sweep (26 chars more projected text) had it ahead in two of six; this one has it behind
+in five of six. The mechanical penalty reproduced in both (all six pairs each). A 44-wording
+band with one model cannot separate a wash from a small loss, so the defensible claim is the
+one above — no demonstrated gain — and not "merging costs accuracy when authored".
 
 What that does and does not say:
 
 - **It does not reproduce the premise that overlap is costing us here.** The four clusters were
   merged because four overlapping tools were measured elsewhere to cost up to 27 accuracy
   points while 22→110 *distinct* tools cost <1. On this case set, when the model reaches the
-  right cluster on the SHIPPED surface it names the right member 95–100% of the time (97.1%
-  pooled over its six cells), and the merged arms sit where the shipped one sits (behind on
-  4–6 of 6 paired runs under mechanical text, split 4/2 under authored). The overlap tax the
+  right cluster on the SHIPPED surface it names the right member 90–100% of the time (95.9%
+  pooled over its six cells), and the merged arms sit **below** the shipped one in 11 of the 12
+  paired cells (the exception: authored + distractors, run 3). The overlap tax the
   research predicts is not visible at this n with this model — a statement about this
   instrument, not about the 27-point study.
-- **It does not show the manual is worthless.** The authored text is the best merged arm on
-  every level in the aggregate condition (44/44 cluster, 43/44 op), i.e. merging is only
-  defensible with text written for the merged door — which gives back about a fifth of the
-  token saving (1,800 → 2,329: 529 of the 2,686 tokens the mechanical merge saves).
+- **It does not show the manual is worthless.** The authored text is the better merged arm on
+  the cluster level (39.7 aggregate against 36.0 mechanical) — merging is only defensible with
+  text written for the merged door, which gives back about a fifth of the token saving
+  (1,800 → 2,329: 529 of the 2,686 tokens the mechanical merge saves). It does not, on this
+  evidence, beat the shipped surface.
 - **It does not measure argument correctness or calls-to-complete.** This is a single-choice
   eval: every item is one call by construction, and `--transport pi` passes prose with no
   parameter schemas (see the limits below). "Calls to complete" is a different instrument.
@@ -174,6 +188,15 @@ a broken transport. A PRESENT-but-BLANK `tool` (`""`) is the third case: it name
 joins `abstained` and stays in the denominator rather than dropping the run to `INCOMPLETE` over
 a garbled reply — the report labels both shapes, so a blank is never described as a deliberate
 decline.
+
+⛔ **But a run in which EVERY trial abstained is refused, and that arm is the other half of the
+same rule.** Keeping the bucket in the denominator fixed the `60/62` trap; it also made a
+transport that names nothing *look complete* — measured at #15631's review head, a reply of
+`"   "` for every item produced `abstentions: {'long': 62, …}` and `exit 0`, i.e. an all-zero
+table a reader could quote. Abstentions equal to `expected` now count as a gap: no scored table,
+`complete: false` in the JSON, non-zero exit. A partial abstention is still an answer and still
+scored a miss — the two halves are one predicate (`_all_abstained()`), shared by the renderer
+and by `main()` so the printed refusal and the exit code cannot disagree.
 
 ## What each transport can and cannot conclude
 
