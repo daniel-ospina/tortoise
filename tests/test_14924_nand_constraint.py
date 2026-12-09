@@ -8576,6 +8576,20 @@ class TestAReportIsNotAClaim:
         assert resolved is not None and resolved["verdict"] == NLI_CONTRADICTION, resolved
         assert writes_nand(resolved), resolved
 
+        # ⛔ `RECORD_NOUNS` MEMBERSHIP IS A WRITE-DIRECTION DECISION (#15652 review 15): every
+        # word in the list can turn two WITNESSES into "two authoritative records", and adding
+        # one is invisible to the corpus unless a case happens to use it (measured: adding
+        # `"guideline"` back reds NO assertion of this class, only the retired-vocabulary lint).
+        # Pinned on the CLASS rather than on the list: `the guideline` is not a record noun, so
+        # a guideline against a declared policy is two DIFFERENT sources and records nothing;
+        # adding it back makes both sides records and writes a NAND between two accounts.
+        guidance = attribution_decision(
+            "The guideline says the rent is 1000.",
+            "The 2024 policy says the rent is 1200.")
+        assert guidance is not None, guidance
+        assert guidance["verdict"] == NLI_NEUTRAL, guidance
+        assert not writes_nand(guidance), guidance
+
         # ⛔ THE DECLARED KIND IS READ FIRST, and it is the route that does not depend on
         # the noun list: two sources the graph types as contracts are records even when
         # their names carry no record noun at all.
