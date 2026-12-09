@@ -6,6 +6,12 @@
 > MASTER LIST 1,512 → 1,683, pack kinds 47 → 45, EVENTS 29,381 → 29,155, carve-out 7,255 → 7,486. The table below is
 > deliberately left as measured — it is the audit of *that* render, and `learnings.md` §6 quotes these figures. For a
 > current render, write a new dated file and restate the figures there rather than overwriting this one.
+>
+> ⚠️ **The 38,766 figure is itself a past measurement as of this PR's review fixes.** Two blocking findings changed
+> the render again: the #15642 `dependsOn` gloss now RIDES the output contract
+> (`extractor_v2._relation_narrowing_sentence`, built from `pack_registry.SEMANTICS_DESCRIPTIONS`), and the MITIGATES
+> rule states the corrected `w_eff = w * m` ladder instead of the superseded formula. Re-rendered after both:
+> **39,411 chars** (flag-on default) / 29,966 (core-only). The table below remains the audit of the 38,590 render.
 
 ## Share per region (largest first)
 

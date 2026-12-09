@@ -4,8 +4,8 @@
 <!--   #15642 (relations `realises`/`serves`/`access` + the `qualifier` field + `core:outcome`), -->
 <!--   #14964 (document kinds removed from the claim menu — `dev:runbook`/`dev:architectureDoc` -->
 <!--           are STILL LISTED below). -->
-<!-- It is NOT the current render. Re-rendering now (measured): 38,766 chars, MASTER LIST -->
-<!-- 1,512 -> 1,683, pack kinds 47 -> 45, EVENTS 29,381 -> 29,155, carve-out 7,255 -> 7,486. -->
+<!-- It is NOT the current render. Re-rendering now (measured, after this PR's review fixes): 39,411 chars, -->
+<!-- MASTER LIST 1,512 -> 1,683, pack kinds 47 -> 45, EVENTS 29,381 -> 29,155, carve-out 7,255 -> 7,486. -->
 <!-- It is kept unchanged on purpose: the analysis in `learnings.md` §6 and the sibling audit -->
 <!-- file quote THESE figures, and they are the measurements of the render that produced them. -->
 <!-- Silently regenerating would move every number the audit rests on. If a current render is -->

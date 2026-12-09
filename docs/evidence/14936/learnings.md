@@ -94,6 +94,16 @@ paraphrase of the same rule. That constant is a granularity-affecting value and 
 3. ⛔ **"Thin the menu" is refuted.** Four kinds score like one kind. Fewer candidates is not better; it is the worst arm.
 4. ⛔ **"`statement` is the villain" is refuted.** Removing it gives 0/17 — the collapse moves to `architectureDoc`. The
    generic does not need deleting; the specific kinds need to be **visible and defined**.
+5. ⚠️ **WHAT THIS EXPERIMENT'S MENU IS NOT (added by review, P1-B).** All 48-kind arms offer the PACK kinds to
+   POINT items — a menu the classifier's own section rule forbids (`compile_kind_index_spec` excludes pack pointKinds
+   and keeps `points` = `{statement}`; `TYPE_SECTIONS` then restricts a point item to that section). The arms were run
+   with their own hand-built menu, so the numbers are valid for what they measured — the MODEL's choice from a wide,
+   defined menu — but they are **not** the menu the shipped classifier can offer a point, and after the P1-B fix
+   (`widen_tail` preserves the item's section) it does not: the point tail menu is `statement` (+ the equally
+   point-restricted shortlist). So `1/17 → 9/17` must NOT be read as a product delta the widening delivers. The
+   decomposition says the same: `no_statement` = 0/17 and `statement`-as-fallback = 9/17, i.e. every one of the 9
+   matches is `statement`. What survives, and is worth keeping, is finding 2 (descriptions are worth +2 rows) and
+   finding 4 (`statement` must stay on the menu) — for the kinds/sections that can legitimately be offered it.
 
 ---
 
@@ -150,7 +160,9 @@ times.**
 
 > **Snapshot provenance:** this audit describes the prompt as it rendered **before** #15642 (three new relations, the
 > `qualifier` field, `core:outcome`) and **before** #14964 (document kinds out of the claim menu). The figures below are
-> those of that render and are left unchanged — re-rendering now gives **38,766 chars** and **45** pack kinds, not 47.
+> those of that render and are left unchanged — re-rendering now gives **39,411 chars** and **45** pack kinds, not 47
+> (it gave 38,766 before this PR's review fixes: the #15642 `dependsOn` gloss now rides the output contract and the
+> MITIGATES rule states the corrected `w * m` ladder — see `s2-prompt.audit.md`).
 > Every structural finding below (kind/entity lists ≈36 % of the prompt, big prose rule blocks ≈35 %) is a finding about
 > the *shape*, and the shape did not change; only the listed kind count and the relation line moved.
 
@@ -391,8 +403,14 @@ cannot be edited here without breaking its sha256 pin, so it needs the upstream 
 
 **Issue #15642, owner ruling 2026-12-09.** The graph held what was decided and why, and almost
 nothing about **who does what for whom** — measured on a real business document, **4 operators for
-33 points (~12 % connectivity)**, because `dependsOn` had to carry both provision (*"I do this for
-you"*) and use (*"I read your data"*) and can distinguish neither.
+33 points (~12 % connectivity)** (`runs/om-probe/narrative.json`), because `dependsOn` had to carry
+both provision (*"I do this for you"*) and use (*"I read your data"*) and can distinguish neither.
+⚠️ **TWO probe runs exist and BOTH are now committed** (`runs/README.md` names the difference): the
+second, `runs/narrative.json`, prices the same structure at **7 operators for 31 points (~23 %)**. The
+ruling cites the 4/33 run because that is the observation it was taken on; quoting only that one would
+have been a single-run figure with no artifact, and swapping it for 7/31 would have dropped the
+observation behind the decision. Both are minority connectivity — that conclusion holds either way —
+but the honest record is the pair, not a choice between them.
 
 ### What changed
 
@@ -402,8 +420,23 @@ you"*) and use (*"I read your data"*) and can distinguish neither.
   **structural** — no row in `SEMANTICS_MECHANISMS` — so they are plain edges, not belief carriers,
   which is the same reason `related`/`transacts`/`ownedBy`/`managedBy` have none.
 - **`dependsOn` narrowed to PREREQUISITE** — *the target must exist, or must have happened, for this
-  to work* — and the narrowing is now in `SEMANTICS_DESCRIPTIONS` (a new one-line genus-differentia
-  gloss per value, pinned equal to `SEMANTICS_VALUES`), not only in `docs/ONTOLOGY.md` §8.
+  to work* — declared in `SEMANTICS_DESCRIPTIONS` (a one-line genus-differentia gloss per value,
+  pinned equal to `SEMANTICS_VALUES`) AND **rendered into the S2/S4 output contract**, which is the
+  channel where a meaning is actually CHOSEN (`extractor_v2._relation_narrowing_sentence`, which reads
+  the words out of that map rather than retyping them; `docs/ONTOLOGY.md` §8 is the long-form ruling).
+  ⚠️ **Corrected by review (P1-D): the first cut claimed this was done when only the map existed.**
+  The map had exactly one consumer in the tree — a test — so the narrowing reached nothing that
+  selects a relation, and the 12 %-connectivity symptom the amendment is aimed at could not move. The
+  tell was asymmetry: the ruling's OTHER half (`qualifier` REQUIRED for `access`) did reach the
+  prompt, so one half was wired and the other was not. The prompt now carries the gloss; whether that
+  moves the measure is NOT claimed here (prompt wording is not the lever — §2).
+- **A bare `access` is REFUSED by every generic door.** `link_entities` / `tortoise_create_edge` carry
+  no qualifier parameter and the structural mint has no property slot (§9.6), so they refuse `access`
+  outright (`pack_registry.bare_edge_refusal`); the qualified write is the relation RECORD, whose
+  writer reaches the private mint (`TortoiseSDK._create_edge`). Pack declarations are validated at
+  load by the same `validate_relation_qualifier`. ⚠️ **Corrected by review (P1-C): the first cut
+  added `access` to the generic predicate set and its own round-trip test asserted an UNQUALIFIED
+  `access` edge LANDED** — the write the module docstring says must not happen.
 - **Direction pinned, inverse spelling forbidden.** `serves` records **provider → consumer**
   (`SEMANTICS_DIRECTIONS["serves"] == "->"`, `RELATION_DIRECTION_RULES`), and
   `relation_write.plan_relation_edges` **refuses a stated `dependsOn` that is the inverse of a stated
