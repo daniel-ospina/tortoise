@@ -534,19 +534,36 @@ class TestThePromptIsChosenByShape:
         # the module is NOT a question id, and an over-broad text match reds on those
         # (measured on the first cut of this arm).
         tree = ast.parse(_Path(connection_dispatch.__file__).read_text(encoding="utf-8"))
+        # ⛔ EVERY `_ask` CALL MUST BE READ. A site whose id is computed (`_ask(qid, …)`,
+        # `_ask(question_id=…)`, an attribute call) would otherwise be SKIPPED silently
+        # and the arm would stay green for exactly the edit that adds a shape — the
+        # vacuity the reviewer measured (#15633 cycle-7). Count the calls, read them
+        # all, and name the line of any that cannot be read.
+        sites = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == "_ask"]
+        assert sites, "no `_ask` call found — this arm would be vacuous"
         shapes = set()
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call)
-                    and getattr(node.func, "id", None) == "_ask" and node.args):
+        unreadable = []
+        for node in sites:
+            if not node.args:
+                unreadable.append(node.lineno)
                 continue
             first = node.args[0]
             if isinstance(first, ast.JoinedStr) and first.values:
                 head = first.values[0]
                 if isinstance(head, ast.Constant) and isinstance(head.value, str):
                     shapes.add(head.value.split(":", 1)[0])
-            elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    continue
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
                 shapes.add(str(first.value).split(":", 1)[0])
-        assert shapes, "no `_ask` question id found — this arm would be vacuous"
+                continue
+            unreadable.append(node.lineno)
+        assert not unreadable, (
+            "these `_ask` call sites carry a question id this arm cannot read "
+            f"(connection_dispatch.py lines {unreadable}) — a shape added there would "
+            "go unchecked")
+        assert len(shapes) == len({s for s in shapes}), shapes
         known = llm_choice._PAIR_SHAPES | llm_choice._CHOICE_SHAPES
         assert shapes <= known, (
             f"production poses shape(s) this module has not been taught: "

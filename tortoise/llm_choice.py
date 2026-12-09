@@ -217,7 +217,7 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
 #: them in favour of the shape rule, which requires an apostrophe, and re-opened six
 #: measured fail-opens. The two mechanisms are complementary, not alternatives.
 _NEGATIONS = frozenset({
-    "not", "no", "none", "neither", "nor", "cannot", "never",
+    "not", "no", "none", "neither", "nor", "cannot", "never", "non",
     "false", "wrong", "incorrect",
     # Denials that are not contractions, each MEASURED failing open before it was added.
     "untrue", "negative", "nope", "bogus", "lie", "rejected", "disagree", "hardly",
@@ -227,7 +227,9 @@ _NEGATIONS = frozenset({
     "neednt", "aint", "darent", "shant", "mightnt", "oughtnt", "usednt",
 })
 
-#: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.)
+#: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.
+#: ⛔ Kept for the token pass below, which normalises punctuation to spaces; the
+#: CONTRACTION rule does not use it — see :data:`_CONTRACTION`.)
 _APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
 
 #: ⛔ **A MARKER, not an enumeration — and that is the whole point.** A hand-written
@@ -235,15 +237,25 @@ _APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
 #: this guard listed six, which meant fourteen standard denials — *"this wasn't a
 #: contradiction"* among them — matched the label and wrote the very edge the model had
 #: refused. Matching the ``-n't`` SHAPE closes the family in one rule, for every stem
-#: including ones nobody has listed yet. It runs on the residue BEFORE de-apostrophising,
-#: and on the residue so that a label spelling its own contraction (``"Don't Panic
-#: Ltd"``) is not eaten by its own punctuation. ``_NEGATIONS`` carries the bare stems
-#: for the apostrophe-less spellings; the two together cover both.
-_CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n['\u2018\u2019]t(?![a-z0-9_])")
+#: including ones nobody has listed yet.
+#:
+#: ⛔ **AND THE APOSTROPHE IS A CLASS TOO** (review cycle 7, measured): enumerating the
+#: glyphs (`'`, U+2018, U+2019) left `isnʼt` (U+02BC), `isn´t` (U+00B4) and the
+#: backtick spelling matching the label and returning it — the same defect one level
+#: down. `[^\sa-z0-9_]` is any character that is neither a space nor a letter/digit,
+#: which is exactly "an apostrophe-like glyph".
+#:
+#: It runs on the residue (the reply with the matched label removed) so a label that
+#: spells its own contraction (``"Don't Panic Ltd"``) is not eaten by its own
+#: punctuation. ``_NEGATIONS`` carries the bare stems for the apostrophe-less
+#: spellings; the two together cover both.
+_CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n[^\sa-z0-9_]t(?![a-z0-9_])")
 
-#: Prefixes that negate a label by being GLUED to it (``non-contradiction``). The
-#: hyphen is a word boundary, so the token scan below cannot see them as words.
-_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[-‐ ]?$")
+#: Prefixes that negate a label by being GLUED to it (``non-contradiction``,
+#: ``non–contradiction``). The separator is a CLASS for the same reason as the
+#: apostrophe above; the SPACE-separated spelling is handled by ``non`` being a
+#: ``_NEGATIONS`` token, so one rule does not have to cover both.
+_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[^\sa-z0-9_]$")
 
 
 def _unless_denied(label: str, haystack: str) -> str | None:
@@ -270,8 +282,10 @@ def _unless_denied(label: str, haystack: str) -> str | None:
     # denial, and only the shape can say so for all 21 stems.
     if _CONTRACTION.search(residue):
         return None
-    residue = residue.translate(_APOSTROPHES)
-    words = set(re.findall(r"[a-z]+", residue))
+    # ⛔ Punctuation → SPACE, as a class: the token pass must see `isnʼt`/`isn´t`/
+    # ``isn`t`` as one unnegated stem too, and only the class covers every glyph.
+    residue = re.sub(r"[^a-z0-9\s]", " ", residue)
+    words = set(re.findall(r"[a-z]+(?:[a-z]+)?", residue))
     return None if words & _NEGATIONS else label
 
 
