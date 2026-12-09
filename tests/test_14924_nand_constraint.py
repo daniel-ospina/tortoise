@@ -8181,6 +8181,24 @@ class TestAReportIsNotAClaim:
             written = decision is not None and writes_nand(decision)
             assert not written, (a, b, decision)
 
+        # ⛔ A MODAL THAT INTRODUCES A REPORT IS NOT A STOP BETWEEN SUBJECT AND PREDICATE
+        # (#15652 review 17, measured): `can confirm` / `confirms` / `confirming` were not
+        # predicate forms, so *"The manager can confirm …"* typed NO report at all — the pair
+        # then fell to the RUNG, where an armed decider wrote a NAND between two witnesses
+        # (`rung='jev' verdict='contradiction' writes_nand=True`, measured). ⛔ Pinned on the
+        # TYPING and on the leg DECIDING, because "does not write" is true either way: without
+        # the forms the leg says nothing and the rung takes over (decision `None`).
+        for opener in ("can confirm", "confirms", "is confirming"):
+            modal = claim_type(f"The manager {opener} the office is in Lisbon.")
+            assert modal.source == "the manager", (opener, modal)
+            assert modal.source_class == "voice", (opener, modal)
+            modal_pair = attribution_decision(
+                f"The manager {opener} the office is in Lisbon.",
+                f"The auditor {opener} the office is in Porto.")
+            assert modal_pair is not None, (opener, modal_pair)
+            assert modal_pair["verdict"] == NLI_NEUTRAL, (opener, modal_pair)
+            assert not writes_nand(modal_pair), (opener, modal_pair)
+
         # ⛔ …and a QUOTED PLURAL record noun is still a RECORD: a mark on the last word of
         # its run governs nothing, so the apostrophe-less owner rule must not reach it.
         # ⛔ BOTH SPELLINGS OF THE MARK (#15652 review 11, measured): the typographic row is
