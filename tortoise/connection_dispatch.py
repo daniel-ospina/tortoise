@@ -2602,9 +2602,17 @@ def _unclaimed_denials(text: object, *, claims: _CueClaims) -> frozenset[str]:
     denial, so the pair SUPERSEDES — a replacement asserted on a statement that denies it,
     against a pair `origin/main` and this branch both refuse. Token-level accounting cannot
     tell the ``no`` of ``no longer free`` from the ``no`` of ``no 24 hour tier``, and a false
-    supersession closes the earlier claim's interval, so the per-clause rule stays and the
-    cost is paid in the other direction: a refusal. Both rows are #15663's to settle, in the
-    marker's SCOPE, not here.
+    supersession closes the earlier claim's interval, so the per-clause rule stays.
+
+    ⛔ AND THE COST OF KEEPING IT IS STATED HONESTLY, because it is not "a refusal": for the
+    marker-spread row the cost is ``held`` with NO model, and on the model rungs — the only
+    shape a capture arms — ``contradiction`` with a NAND **WRITTEN** between a claim and its
+    own replacement. ⛔ THAT ROW IS NOT #15663's, and a marker-scope fix cannot change it:
+    dropping the marker match leaves the other clause's denial standing. Its root is that the
+    denial bar has NO ANCHOR SCOPE at all — :func:`_unclaimed_denials` reads the clauses and
+    the refutation cues and never :func:`_clause_carries`, so a denial in a clause sharing
+    none of the pair's vocabulary still blocks the state leg. Filed as #15665 and left to its
+    OWNER; the mis-scoped-marker row is #15663's. Neither is settled by widening this claim.
     """
     out: set[str] = set()
     for index, clause in enumerate(_clauses(text)):
