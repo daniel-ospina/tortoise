@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from tortoise.connection_dispatch import (
+    _CAUSE_SPANS_VERB,
+    _CAUSE_UNSTATED,
     NLI_CONSTRAINT,
     NLI_CONTRADICTION,
     NLI_NEUTRAL,
@@ -8214,6 +8216,44 @@ class TestAReportIsNotAClaim:
             assert modal_pair is not None, (opener, modal_pair)
             assert modal_pair["verdict"] == NLI_NEUTRAL, (opener, modal_pair)
             assert not writes_nand(modal_pair), (opener, modal_pair)
+
+        # ⛔ AN UNSTATED SUBJECT IS AN UNIDENTIFIED SOURCE, NOT A FRAME TO KEEP SCANNING
+        # (#15652 review 19, measured). *"He said the lease says the rent is 1000."* /
+        # *"She said … 1200."* wrote a NAND whose own evidence said "the SAME source": the
+        # pronoun is in `_SOURCE_STOP`, so the backward phrase came out EMPTY, the `if phrase:`
+        # guard dropped the frame, the scan moved on to the SECOND predicate and harvested
+        # `said the lease` — the earlier verb inside the identity — which typed a RECORD. The
+        # write existed with NO rung armed, on the shipped capture path.
+        # ⛔ PINNED ON THE CAUSE TOO: "does not write" is also true of a pair the leg says
+        # NOTHING about (`None`), and that is the hole the rung writes through.
+        for a, b in (
+                ("He said the lease says the rent is 1000.",
+                 "She said the lease says the rent is 1200."),
+                ("He said the office is in Lisbon.", "She said the office is in Porto."),
+                # ⛔ AND THE FORWARD FRAME SPANNED THE VERB THE SAME WAY (measured):
+                # `according to Alice said the lease` typed the source as `alice said`, so a
+                # matching pair of names would compare as ONE source.
+                ("According to Alice said the lease, the rent is 1000.",
+                 "According to Bob said the lease, the rent is 1200.")):
+            pronoun = attribution_decision(a, b)
+            assert pronoun is not None, (a, b)
+            assert pronoun["verdict"] == NLI_NEUTRAL, (a, b, pronoun)
+            assert not writes_nand(pronoun), (a, b, pronoun)
+        unstated = claim_type("He said the lease says the rent is 1000.")
+        assert unstated.anonymous and unstated.anonymous_cause == _CAUSE_UNSTATED, unstated
+        spans = claim_type("According to Alice said the lease, the rent is 1000.")
+        assert spans.anonymous and spans.anonymous_cause == _CAUSE_SPANS_VERB, spans
+        # …and the evidence names ITS OWN arm, never a sibling's (#15652 review 16's rule).
+        cause_evidence = attribution_decision(
+            "He said the lease says the rent is 1000.",
+            "She said the lease says the rent is 1200.")["evidence"]
+        assert "UNSTATED" in cause_evidence, cause_evidence
+        assert "PASSIVE" not in cause_evidence and "LONGER" not in cause_evidence, \
+            cause_evidence
+        # ⛔ THE CONTROL: a NAMED subject still types, so the guard above cannot be bought
+        # by silencing every report — the same predicate with a name is a source.
+        assert claim_type("Alice said the rent is 1000.").source == "alice"
+        assert claim_type("The lease says the rent is 1000.").source_class == "record"
 
         # ⛔ …and a QUOTED PLURAL record noun is still a RECORD: a mark on the last word of
         # its run governs nothing, so the apostrophe-less owner rule must not reach it.

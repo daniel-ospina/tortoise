@@ -316,7 +316,23 @@ FLAG, not a missing capability.
      dropping the key would read every compound noun (`the audit report`) as an owner;
   4. the 2-character minimum in the tokenisers drops a one-digit IDENTIFIER, so two DIFFERENT
      sections/documents normalise to ONE source identity and the slot-swap arm then calls the
-     result a self-contradiction (measured):
+     result a self-contradiction (measured), and — the direction that matters on this issue —
+     two different WITNESSES whose identifier is one character collapse the same way:
+
+     ```text
+     "Tenant 1 said the rent is 1000." / "Tenant 2 said the rent is 1200."
+       → contradiction, writes_nand=True     (source `tenant` / `tenant`, no rung armed)
+     "J. Smith said the rent is 1000." / "K. Smith said the rent is 1200."
+       → contradiction, writes_nand=True     (source `smith` / `smith`)
+     ```
+
+     ⚠️ The WITNESS spelling is the one this issue exists to stop, and it is declared here
+     rather than fixed because the minimum lives in the shared tokenisers (`_TOKEN_RE`), not
+     in this leg: widening it re-identifies every source in the corpus, and every location a
+     `1`/`2` is significant. A pronoun subject is NOT in this class — it was typed as
+     `said the lease` and is closed in #15652 review 19 by the
+     `_CAUSE_UNSTATED` / `_CAUSE_SPANS_VERB` anonymous arms in
+     `tortoise/connection_dispatch.py`.
 
      ```text
      "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1200."
