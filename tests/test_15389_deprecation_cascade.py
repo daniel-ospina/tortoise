@@ -618,7 +618,13 @@ def test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound_cut(lane
     cut = lane.preview(acme, max_depth=1)
 
     reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
-    assert reasons[mid] == "still used by product:gamma (live)"
+    # ⛔ the row must not say `mid` itself is "still used by" `gamma`: `mid` is
+    # ALREADY ENDED and `gamma` holds `leaf`, not `mid` — the reason names a holder
+    # of a PART BELOW it, and a relation that does not exist would be a false claim
+    # in the surface a human confirms.
+    assert reasons[mid] == "already ended; a part below it is still used by " \
+        "product:gamma (live)"
+    assert reasons[mid] != "still used by product:gamma (live)"
     assert "the walk stopped at the depth bound" not in cut["receipt"]
     assert cut["bounded"] is False
 
@@ -732,6 +738,14 @@ def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_c
     root, bee = lane.feature("root"), lane.feature("bee")
     lane.link(root, bee)
     lane.link(bee, root)
+    # ⛔ a LIVE part under the root is what makes this test discriminate the
+    # `part not in expanded` guard: without it, `_live_below(root)` is empty either
+    # way and the row is suppressed by the empty-descent arm rather than by the
+    # "its parts were already walked" rule, so deleting that guard changed nothing
+    # in the suite. With it, a guard-less walk claims the bound cut
+    # `orphan` — an ended root's parts it enumerated at depth 0.
+    orphan = lane.feature("orphan under the cycle")
+    lane.link(root, orphan)
     for node in (root, bee):
         lane.sdk.update_knowledge(node, status="deprecated")
 
@@ -739,6 +753,7 @@ def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_c
 
     assert cyclic["bounded"] is False
     assert cyclic["would_not"] == []
+    assert orphan in _ids(cyclic["would_end"])
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):

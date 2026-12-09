@@ -293,12 +293,15 @@ def _set_parents(states: list[SetState], part: str) -> list[str]:
 def _has_parts(proj, states: list[SetState], part: str) -> bool:
     """Does ``part`` have parts of its OWN — a `hasPart` set or a bare edge?
 
-    Used by the bound's disclosure: a bound can only truncate the HEAL through a
-    node that has something below it. An ended LEAF beyond the bound was cut by
-    nothing, so sparing it as “stopped … before its parts” (and setting
-    `bounded`) names a cut that did not happen and promises a retry that can end
-    nothing new. Cheap by construction: the set half is in memory, and the bare
-    half is one query for one id.
+    ⛔ AN EARLY EXIT, NOT A RULE. Correctness does not rest on it: `_live_below`
+    returns ``[]`` for a leaf and both the row and `bounded` are gated on `below`, so
+    an ended leaf is refused either way (measured — deleting this call changes no
+    verdict, only one wasted query per boundary candidate). It is kept because a
+    leaf is the common case and the check is one query where the descent may be
+    many. ⛔ An earlier comment here claimed it PREVENTED the ended-leaf over-claim;
+    that was true of the version before the descent and is false now, and a comment
+    that names a guard as load-bearing when it is inert sends the next lane to the
+    wrong place.
     """
     return bool(_set_parts(states, part)) or bool(_bare_children(proj, [part]))
 
@@ -629,7 +632,13 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                         # descended and judged by the SAME predicate:
                         #   * something below is endable  -> the truncation is real
                         #   * nothing is                   -> name the live whole that
-                        #                                    holds it, and do not bound
+                        #                                    holds a PART BELOW IT (never
+                        #                                    "still used by X": the spared
+                        #                                    node is itself already ended
+                        #                                    and X does not hold it — X holds
+                        #                                    something under it, so the row
+                        #                                    would state a relation that
+                        #                                    does not exist), and do not bound
                         below = _live_below(proj, has_part, nodes, load, part)
                         verdicts = [_bounds_live_whole(proj, has_part, nodes, load,
                                                        planned, b) for b in below]
@@ -643,8 +652,8 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                             holding = next(h for _e, h in verdicts if h)
                             spared[part] = (
                                 _rendered(node, part),
-                                f"still used by {_rendered(nodes.get(holding), holding)} "
-                                "(live)")
+                                "already ended; a part below it is still used by "
+                                f"{_rendered(nodes.get(holding), holding)} (live)")
                 else:
                     next_frontier.append(part)
                 continue
