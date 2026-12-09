@@ -40,16 +40,20 @@ and the gold was wrong** (see §5). So the true accuracy is above the reported f
 Seven S1 variants — deleting the drop rule, a word swap, a keep-bias, a completeness floor, a pointer-only strip, a
 positive-kinds list, and a full rewrite of the reject rule — over the same document and gold:
 
-| variant | A/B lost evidence |
-|---|---|
-| baseline (main's wording), **measured 6 times** | **0.08, 0.16, 0.16, 0.20, 0.20, 0.24** |
-| every other variant | 0.08 – 0.28 |
-| **the rewrite of the reject rule** | **0.52** — worse than every baseline run |
+| variant | A/B lost evidence | committed artifact |
+|---|---|---|
+| baseline, cap 1500 — FIVE runs of the same prompt | **0.08** (run 5) / **0.16, 0.16** (runs 2, 3) / **0.20** (run 1) / **0.24** (run 4) | ⛔ only 0.08 (`baseline.json`) — the other four's provenance is issue comment **7515904551** |
+| baseline at cap 3000 (`baseline@cap3000.json`) | **0.16** — a different CAP ARM, not a repeat | ✅ |
+| every other committed variant | 0.08 – 0.28 | ✅ |
+| **the rewrite of the reject rule** | **0.52** — worse than every baseline run | ⛔ none — provenance is issue comment **7515253218**, which also holds its "3,272 vs 8,413 chars" (and is where run 4's 0.24 BEFORE-row comes from) |
+
+⛔ **Read the coverage column before quoting a number.** Only the files in `runs/` are re-derivable here: **four of the five**
+baseline runs and the rewrite arm are not. `runs/README.md` lists the same gap from the artifacts' side.
 
 **Learnings:**
 
-1. **The baseline alone swings 3× on an unchanged prompt.** A single-run A/B is worthless here; every future comparison
-   needs **≥3 repeats and a median** (or per-item pairing).
+1. **The baseline alone swings 3× on an unchanged prompt** (0.08 → 0.24; only the 0.08 end is committed). A single-run
+   A/B is worthless here; every future comparison needs **≥3 repeats and a median** (or per-item pairing).
 2. **No reworded keep/discard rule beats the baseline.** The rewrite was the only variant outside the noise band, and it
    was **worse** — it added a longer, louder drop list, and the model compressed 61 % harder (3,272 vs 8,413 chars).
 3. **Deleting the drop instruction entirely does not help** (0.24, inside noise). So the drop rule is *not* what costs us
@@ -150,9 +154,12 @@ times.**
 
 > **Snapshot provenance:** this audit describes the prompt as it rendered **before** #15642 (three new relations, the
 > `qualifier` field, `core:outcome`) and **before** #14964 (document kinds out of the claim menu). The figures below are
-> those of that render and are left unchanged — re-rendering now gives **38,766 chars** and **45** pack kinds, not 47.
+> those of that render and are left unchanged. ⛔ The prompt has been edited again since (#14936's graded mitigation
+> ladder, then the #15642 relation-narrowing sentence), so any "current render" figure is a moving target and is
+> deliberately **not** restated here — re-measure before quoting one. What did not move with those edits is the SHAPE of
+> the finding, and the kind count in the render (**45** pack kinds, not 47).
 > Every structural finding below (kind/entity lists ≈36 % of the prompt, big prose rule blocks ≈35 %) is a finding about
-> the *shape*, and the shape did not change; only the listed kind count and the relation line moved.
+> the *shape*, and the shape did not change.
 
 | what | chars | share |
 |---|---|---|
@@ -277,8 +284,9 @@ code under test). `tests/test_pack_brief_hints_4894.py::test_a_pack_may_not_be_n
 **Left alone, deliberately:** the kind index (`compile_kind_index_spec`) still maps document kinds into its `objects`
 section, so the classifier can still assign one to an *entity* it is restricting to entity kinds. The ruling names the
 claim chooser, the index's per-type restriction already kept the POINT lane free of them, and narrowing the entity lane is
-a separate product question (with the `#14936` lane's `widen_tail` arm — which crosses the per-type boundary generally —
-the place to argue it).
+a separate product question (the `#14936` lane's `widen_tail` arm is **no longer** the place to argue it: since #15666's
+P1-B it filters its widened menu by the same `_restrict(item["type"])` the retrieval uses, so it no longer crosses the
+per-type boundary. ⚠️ `runs/kind-arm-fixed.json` therefore measures the PRE-fix crossing menu, not the shipping one).
 
 ---
 

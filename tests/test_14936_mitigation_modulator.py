@@ -316,6 +316,25 @@ class TestTheAbsentCellIsRefused:
             TortoiseSDK._mitigate_operator(
                 object(), "op-1", "why", charge="decrease", magnitude="a bit")
 
+    def test_an_unknown_CHARGE_is_named_as_the_fault(self):
+        """⛔ #15666 review P2-5: name the field that is actually wrong.
+
+        Both `KeyError`s used to funnel into the `increase × decisive` message,
+        so `charge='up' × 'slight'` told the caller to change a MAGNITUDE that
+        was valid. The two faults need two answers or the correction sends the
+        caller round a second round trip.
+        """
+        with pytest.raises(ValueError) as exc:
+            mitigation_multiplier("up", "slight")
+        msg = str(exc.value)
+        assert "not a declared charge" in msg, msg
+        assert "decrease, increase" in msg, msg
+        assert "no valid cell" not in msg, msg
+        # …and the genuine hole still says WHAT to change.
+        with pytest.raises(ValueError) as hole:
+            mitigation_multiplier(MITIGATION_CHARGE_INCREASE, "decisive")
+        assert "no valid cell" in str(hole.value), hole.value
+
     def test_a_stored_hole_never_resolves_to_a_down_shift(self):
         """Only a raw graph write can create the pair; the READ must not invert it.
 
@@ -461,12 +480,50 @@ def test_stacking_is_max_DISPLACEMENT_not_a_product():
         _weight(mitigations=[_row(MITIGATION_CHARGE_DECREASE, "decisive")]))
 
 
+def test_a_symmetric_pair_ties_DOWN_in_both_row_orders():
+    """The tie-break must fire for EVERY grade in BOTH row orders.
+
+    ⛔ #15666 review P2-A: `strong` is the only symmetric pair whose log
+    magnitudes are exact reciprocals. At `slight`/`moderate` the two `|ln m|`
+    differ in the last digit (5.6e-17), so an `==` tie-break let the BOOST win —
+    the opposite of the documented "doubt beats enthusiasm" (measured on the
+    reviewed head: ×1.25 and ×1.60 were returned for both orders).
+    """
+    for magnitude in ("slight", "moderate", "strong"):
+        down_only = _weight(mitigations=[
+            _row(MITIGATION_CHARGE_DECREASE, magnitude)])
+        for rows in ([_row(MITIGATION_CHARGE_DECREASE, magnitude),
+                      _row(MITIGATION_CHARGE_INCREASE, magnitude)],
+                     [_row(MITIGATION_CHARGE_INCREASE, magnitude),
+                      _row(MITIGATION_CHARGE_DECREASE, magnitude)]):
+            assert _weight(mitigations=rows) == pytest.approx(down_only), (
+                f"a symmetric {magnitude} pair did not tie DOWN (rows: "
+                f"{[r[1] for r in rows]}): the tie-break is not firing, so the "
+                "governing modulator depends on which row the graph returns "
+                "first")
+
+
 def test_an_operator_with_no_mitigation_is_untouched():
     assert _weight() == pytest.approx(1.0)
     # A mitigation row that declares nothing reads as the documented default,
     # never as neutral — neutral is expressed by the mitigation being ABSENT.
     assert _weight(mitigations=[_row()]) == pytest.approx(
         mitigation_factor_for_strength(None))
+
+
+def test_an_operator_that_is_not_in_the_graph_reads_as_neutral():
+    """⛔ #15666 review P2-4: the totality guard `if not rows: return 1.0`.
+
+    `_fake_proj` always returns a rating row, so nothing above covers an id the
+    graph does not hold. This stub returns `[]` for EVERY query, which also
+    proves the return is EARLY (a code path that went on to read `rows[0]`
+    would raise instead of pricing 1.0).
+    """
+    proj = types.SimpleNamespace(g=types.SimpleNamespace(
+        query=lambda _q, params=None: types.SimpleNamespace(result_set=[])))
+    assert compute_operator_weight(proj, "not-a-real-operator") == 1.0, (
+        "an unknown operator id must read as the NEUTRAL weight, not raise and "
+        "not inherit a modulator")
 
 
 def test_the_annotation_factor_is_still_neutral_by_default():

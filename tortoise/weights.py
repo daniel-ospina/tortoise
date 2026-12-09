@@ -64,14 +64,18 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
   (see ``compute_operator_weight``). Applied inside the structural product it
   was a SILENT NO-OP at the top of the range: ``NAND_BASE_WEIGHT × 2.0 = 16.0``
   already exceeds ``OPERATOR_WEIGHT_MAX`` (10.0), so every boost became
-  ``16 × 2.0 = 32 → 10`` and even a ``strong`` decrease landed on 10.0. That
+  ``16 × 2.0 = 32 → 10`` and every dampener down to ×0.625 (``slight``:
+  ``16 × 0.80 = 12.8``; ``moderate``: ``16 × 0.625 = 10.0``) landed on 10.0
+  too — only ``strong`` (``16 × 0.50 = 8.0``) moved at all. That
   is the defect the placement exists to close, pinned by
   ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
 * STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
   modulators never multiply together, which preserves the #2315 no-stacking
-  ruling in a world where "strongest" is no longer a scalar order. On an
-  exact |ln m| tie the DOWN side governs (doubt beats enthusiasm) so the
-  choice cannot depend on the graph's row order. See ``_strongest_modulator``.
+  ruling in a world where "strongest" is no longer a scalar order. On a tie —
+  meaning within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT an exact
+  ``==``, which resolved a symmetric ``slight``/``moderate`` pair UP — the DOWN
+  side governs (doubt beats enthusiasm), so the choice cannot depend on the
+  graph's row order. See ``_strongest_modulator``.
 * LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
   still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
   ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and
@@ -159,6 +163,15 @@ MITIGATION_MODULATOR_MAX = MITIGATION_MODULATOR_LADDER["strong"]["increase"]
 MITIGATION_CONFIDENCE_NEUTRAL = 0.5
 MITIGATION_CONFIDENCE_SCALE = 2.0
 
+#: How close two ``|ln m|`` magnitudes must be to count as a TIE in the
+#: stacking rule (``_strongest_modulator``). Adjacent grades differ by ≥0.22 in
+#: log space (``ln 1.25 = 0.223``), so this tolerance cannot absorb a real
+#: ordering — and it is what the documented "doubt beats enthusiasm" tie-break
+#: needs, because a symmetric pair is only an EXACT reciprocal for ``strong``:
+#: ``ln 0.80`` and ``ln 1.25`` differ in the last digit (measured 5.6e-17), so
+#: an exact comparison silently resolved ``slight``/``moderate`` ties UP.
+MITIGATION_TIE_TOLERANCE = 1e-9
+
 #: Legacy-strength → ladder grade. The thresholds are the GEOMETRIC MIDPOINTS
 #: of the adjacent ``decrease`` multipliers, expressed on the #2315 strength
 #: scale ``s = 1 - factor``: sqrt(0.80 × 0.625) = 0.70711 → s = 0.29289, and
@@ -224,8 +237,18 @@ def mitigation_multiplier(charge: str, magnitude: str) -> float:
     try:
         return row[charge]
     except (KeyError, TypeError):
-        # The hole. Named explicitly so the message states the RULING rather
-        # than "key error".
+        # TWO different faults funnel through the same missing cell, and naming
+        # the wrong one sends the caller to change the field that is correct
+        # (#15666 review P2-5: `charge='up' × 'slight'` answered "change your
+        # MAGNITUDE" when the fault was the charge spelling).
+        if charge not in MITIGATION_CHARGES:
+            raise ValueError(
+                f"mitigation charge {charge!r} is not a declared charge — the "
+                f"vocabulary is {', '.join(MITIGATION_CHARGES)}. Magnitude "
+                f"'{magnitude}' is a valid grade; resubmit with one of those "
+                "two charges.") from None
+        # The genuine hole (a DECLARED charge with no cell). Named explicitly so
+        # the message states the RULING rather than "key error".
         raise ValueError(
             f"mitigation charge {charge!r} × magnitude {magnitude!r} has no "
             "valid cell: 'increase' stops at 'strong' (×2.00) because "
@@ -797,10 +820,15 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     first out of the graph would make the operator's weight depend on row
     order.
 
-    THE TIE-BREAK: on an exact ``|ln m|`` tie the DOWN side governs. Doubt
-    beats enthusiasm — the conservative reading, and the one consistent with
-    this module's asymmetry at the extremes (relevance has a floor and no
-    ceiling). It is deterministic, which is the property that matters.
+    THE TIE-BREAK: on an ``|ln m|`` tie the DOWN side governs. Doubt beats
+    enthusiasm — the conservative reading, and the one consistent with this
+    module's asymmetry at the extremes (relevance has a floor and no ceiling).
+    "Tie" means within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT
+    ``==``: a symmetric pair is an exact reciprocal only for ``strong``, so an
+    exact comparison made a ``slight``/``moderate`` tie resolve UP (measured:
+    ``|ln 0.80|`` and ``|ln 1.25|`` differ by 5.6e-17, and the boost won), which
+    is the opposite of the ruling. Adjacent grades are ≥0.22 apart in log
+    space, so the tolerance cannot absorb a real ordering.
 
     Returns ``None`` when the operator carries no live mitigation at all, so
     the caller applies no multiplier — a mitigation that is absent is the ONLY
@@ -813,4 +841,7 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     """
     if not factors:
         return None
-    return min(factors, key=lambda m: (-abs(math.log(m)), m))
+    strongest = max(abs(math.log(m)) for m in factors)
+    tied = [m for m in factors
+            if abs(abs(math.log(m)) - strongest) <= MITIGATION_TIE_TOLERANCE]
+    return min(tied)

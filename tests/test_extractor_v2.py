@@ -6635,14 +6635,29 @@ class TestOperatorSemantics2552:
         """op_03: a risk/concern claim is its OWN durable point (never fused
         into the action that closes it) and a mitigation is a graded
         dampener ON AN OPERATOR edge (src = action content, target_edge =
-        the dampened edge, strength 0.10-0.50, w*(1-strength) never a
-        refutation) — the shared rule block reaches both mapping stages."""
+        the dampened edge, strength 0.10-0.50 graded onto the `decrease`
+        ladder, never a refutation) — the shared rule block reaches both
+        mapping stages.
+
+        ⛔ #15666 review P2-3 — the pin FLIPPED. It used to assert the prompt
+        contained `w_eff = w * (1 - strength)`, which is #2315's arithmetic and
+        no longer the engine's (#14936 replaced it with the closed ladder: 0.30
+        prices ×0.625, not the 0.70 that formula predicts). A pin that requires
+        the stale formula keeps the prompt teaching a weight the engine does not
+        compute, so the assertion now runs the other way.
+        """
         for prompt in (v2.render_s2_prompt(), v2.render_s4_prompt("S", {}, {}),
                        v2.render_s2_prompt(core_only=True),
                        v2.render_s4_prompt("S", {}, {}, core_only=True)):
             assert "RISK/RELEVANCE CLAIMS ARE DURABLE POINTS" in prompt
             assert "MITIGATES = graded relevance dampener ON AN OPERATOR edge" in prompt
-            assert "w_eff = w * (1 - strength)" in prompt
+            assert "the engine GRADES that number" in prompt
+            assert "0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50" in prompt
+            assert "1 - strength" not in prompt, (
+                "the prompt still hands the model #2315's `1 - strength` "
+                "arithmetic; the engine grades the number onto the closed "
+                "ladder, so a reader who copies it writes a weight that no "
+                "longer exists")
 
     def test_s4_prompt_carries_decision_reversal_rule_and_contract_key(self):
         """op_04: the S4 rules carry the DECISION/CLAIM REVERSAL recipe

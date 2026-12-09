@@ -30127,8 +30127,12 @@ class TortoiseSDK:
         """
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
         # kind — a mitigation damps the operator bridge it attacks
-        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
-        # w_eff = w × (1 − strength), weights.py::compute_operator_weight). It
+        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point); the
+        # `strength` it carries is the LEGACY #2315 number, GRADED onto the
+        # closed `decrease` ladder of the signed modulator (#14936): 0.10 ⇒
+        # ×0.80, 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the
+        # superseded `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 /
+        # 0.50, so it is not the arithmetic to reason from). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.

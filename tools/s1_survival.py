@@ -212,10 +212,14 @@ def render_markdown(result: dict, source_label: str) -> str:
 #: The S1 reject rule as it reads BEFORE #14936's rewording. Kept here so the
 #: before/after comparison is a FLAG on one instrument rather than a file swap:
 #: two runs against two checkouts measure the checkout as much as the prompt.
-#: The reworded text is what lives in ``S1_TMPL``; this is the text it replaced.
-LEGACY_REJECT_RULE = """De-emphasize process -- no commit hashes, no test counts, no PR numbers, no
-review findings, no tool calls, no build steps -- unless they DIRECTLY change
+#: ⛔ #15666 review P2-2 — this is the template's text BYTE FOR BYTE, including
+#: the em dashes and the trailing blank line. It used to spell them `--`, so a
+#: `in S1_TMPL` test could never match (the template uses `—`) and, once the
+#: reword lands, the flag would have restored a prompt that never existed.
+LEGACY_REJECT_RULE = """De-emphasize process — no commit hashes, no test counts, no PR numbers, no
+review findings, no tool calls, no build steps — unless they DIRECTLY change
 state or reveal durable belief.
+
 """
 
 #: markers that bracket the reworded block inside ``S1_TMPL``
@@ -226,11 +230,28 @@ _REWORDED_END = 'or "process".'
 def legacy_s1_template() -> str:
     """``S1_TMPL`` with the OLD reject rule restored, in memory only.
 
-    Refuses loudly if the reworded block cannot be located: a silent fallback
-    would make a before/after comparison measure nothing.
+    ⛔ #15666 review P2-2 — the flag can only work once the REWORD IS SHIPPED,
+    and it is not: the #14936 reject-rule reword was never merged (issue comment
+    7515253218, *"The ``S1_TMPL`` reword — NOT shipped"*), so ``S1_TMPL`` still
+    carries :data:`LEGACY_REJECT_RULE` verbatim and there is nothing to revert.
+    The old diagnostic said *"the template has moved; update the markers"*,
+    which sent the reader to re-pin two markers against a template that never
+    moved — the wrong correction, for a state this function can DETECT rather
+    than guess at.
+
+    Refuses loudly in every case: a silent fallback would make a before/after
+    comparison measure a prompt against itself.
     """
     from tortoise.extractor_v2 import S1_TMPL  # noqa: PLC0415
 
+    if LEGACY_REJECT_RULE in S1_TMPL:
+        raise SystemExit(
+            "cannot build the legacy prompt: S1_TMPL still carries the OLD "
+            "reject rule verbatim — the #14936 reword was NEVER SHIPPED "
+            "(issue comment 7515253218), so there is nothing to revert and "
+            "`--legacy-prompt` would compare the live template to itself. "
+            "Drop the flag; it becomes usable once the reword has landed."
+        )
     start = S1_TMPL.find(_REWORDED_START)
     if start < 0:
         raise SystemExit(

@@ -4,8 +4,12 @@
 <!--   #15642 (relations `realises`/`serves`/`access` + the `qualifier` field + `core:outcome`), -->
 <!--   #14964 (document kinds removed from the claim menu — `dev:runbook`/`dev:architectureDoc` -->
 <!--           are STILL LISTED below). -->
-<!-- It is NOT the current render. Re-rendering now (measured): 38,766 chars, MASTER LIST -->
-<!-- 1,512 -> 1,683, pack kinds 47 -> 45, EVENTS 29,381 -> 29,155, carve-out 7,255 -> 7,486. -->
+<!-- It is NOT the current render. The prompt has moved THREE times since this snapshot (#15642, #14964, and then -->
+<!-- #14936's graded mitigation ladder + the #15642 relation-narrowing sentence), so a "current render" character count -->
+<!-- is a moving target and is deliberately NOT re-pinned here — re-measure it if you need it (#15666 review). -->
+<!-- What did NOT move: MASTER LIST 1,512 -> 1,683 and pack kinds 47 -> 45 (post-#14964). ⛔ The per-region sizes -->
+<!-- below (EVENTS, carve-out) DID move with those last two edits — both regions are edited by them — so every figure -->
+<!-- below is a figure of the AUDITED render, never of today's. -->
 <!-- It is kept unchanged on purpose: the analysis in `learnings.md` §6 and the sibling audit -->
 <!-- file quote THESE figures, and they are the measurements of the render that produced them. -->
 <!-- Silently regenerating would move every number the audit rests on. If a current render is -->

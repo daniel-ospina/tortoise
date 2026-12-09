@@ -350,8 +350,31 @@ class KindClassifier:
                 # offer the full declared menu, not the shortlist: a kind the kNN never
                 # proposed must still be choosable by the tail. Similarity is the kNN
                 # score where known, else 0.0 -- the model chooses by KIND FIT.
+                #
+                # ⛔ #15666 review P1-B — "the full menu" means the full menu for
+                # THIS item's SECTION, not every declared kind. Replacing `top`
+                # with the whole description map discarded the per-type
+                # restriction the kNN had just applied (`_restrict` above), so a
+                # POINT item was offered the object and event kinds too and could
+                # be assigned one — the section boundary the index exists to
+                # enforce, re-opened on the one path that bypasses the index.
+                #
+                # ⛔ And the kNN's own candidates are UNIONED back, not replaced
+                # (#15666 review B pass-2): `descriptions` carries the PACK and
+                # POINT kinds only — the core object/subject kinds live in
+                # `master["objects"]` and never reach it — so replacing `top`
+                # silently DROPPED every core kind the retrieval had proposed
+                # (measured on the real spec: an entity's top-5 lost
+                # `core:Project`/`core:Problem`/…, i.e. the likeliest answer).
+                # The menu therefore only ever WIDENS, which is what this step is
+                # supposed to do.
                 known = {k: s for k, s in top}
-                top = [(k, known.get(k, 0.0)) for k in self._descriptions]
+                allow = self._restrict(item.get("type"))
+                widened = [(k, known.get(k, 0.0)) for k in self._descriptions
+                           if allow is None or k in allow]
+                offered = {k for k, _s in widened}
+                widened.extend((k, s) for k, s in top if k not in offered)
+                top = widened
             try:
                 reranked = self._near_miss_rerank(top)
             except Exception as e:  # fail-open: a raising rerank must not
@@ -389,6 +412,18 @@ class KindClassifier:
                     # the classification batch must not abort on a raising
                     # seam — fail-open, mirroring the rerank path
                     pass
+                continue
+            if len({k for k, _s in top}) <= 1:
+                # ⛔ #15666 review (B, pass 2) — ONE candidate is not a decision.
+                # The per-type section restriction can leave a single kind (a
+                # POINT's menu is `statement` alone), and a tail call over a
+                # one-item menu cannot change the answer: it bills an
+                # adjudication call per batch whose only possible reply is the
+                # kind already chosen, and it reports tail work that provably
+                # cannot affect the result. Resolve it deterministically.
+                stats["assigned_knn"] += 1
+                assignments[iid] = {"kind": top[0][0], "margin": top[0][1],
+                                    "mode": "knn"}
                 continue
             stats["adjudication_tail"] += 1
             tail.append((iid, item, top))

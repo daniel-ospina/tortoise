@@ -494,9 +494,16 @@ VALUE_FIDELITY_RULE = (
 #
 # What is DECIDED, and must not be re-litigated (these are the adopted
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
-# #2315 product decision of 2026-09-07): a mitigation attacks the OPERATOR
-# (the connection) as a graded dampener (w_eff = w * (1 - strength)), never a
-# refutation; a same-session decision reversal is state/validity semantics;
+# #2315 product decision of 2026-09-07, AMENDED by the #14936 owner ruling of
+# 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a signed
+# graded modulator — neutral exactly ×1.00, and the legacy numeric ``strength``
+# is GRADED onto the ``decrease`` arm of the closed ladder (0.10 ⇒ ×0.80,
+# 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence), never a
+# refutation. ⛔ The old ``w_eff = w * (1 - strength)`` arithmetic is NOT the
+# engine's any more: it is exact only at 0.20 / 0.375 / 0.50 of the legacy
+# scale, so a stated 0.30 prices ×0.625 and not the 0.70 that formula predicts
+# (#15666 review P2-3). It is a graded dampener; a same-session decision
+# reversal is state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -537,7 +544,10 @@ OPERATOR_SEMANTICS_RULE = (
     "  its OWN point and emit MITIGATES with src = the action point's exact\n"
     "  content, dst = the risk point's exact content, target_edge = the\n"
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
-    "  (w_eff = w * (1 - strength) — a graded dampener, NEVER a refutation.\n"
+    "  — the engine GRADES that number to the `decrease` ladder's nearest step,\n"
+    "  which prices 0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50 at full premise\n"
+    "  confidence (a graded dampener, NEVER a refutation, and no boost is\n"
+    "  expressible through this number).\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -1855,6 +1865,67 @@ def compile_stories(stories: list[str]) -> str:
 
 # ── S2: MAP TO EMBED — the draft prompt (owner-in-the-loop v1) ─────────────
 
+# ── #15642: the NARROWED relations, at the door that CHOOSES one ──────
+#
+# ⛔ WHY THIS EXISTS. ``pack_registry.SEMANTICS_DESCRIPTIONS`` holds the owner's
+# narrowing — ``dependsOn`` is a PREREQUISITE, not a generic "needs" — and a map
+# with no product consumer is a comment: a reviewer measured that nothing the
+# model reads carried the distinction, so the vocabulary change could not move
+# a single emission (#15666 review P1-D). This sentence is BUILT FROM that map,
+# so the prompt and the vocabulary cannot drift, and it rides BOTH contract
+# variants because ``OUTPUT_CONTRACT_CORE_ONLY`` is derived from this constant by
+# ``.replace``. It sits AFTER the JSON block on purpose: it is guidance for
+# choosing ``semantics``, not a field.
+#
+# Fail-OPEN on an unreadable registry (the same direction the qualifier import
+# below documents): an import failure leaves the prompt as it was rather than
+# aborting extractor import over a sentence.
+try:
+    from tortoise import pack_registry as _pack_registry
+except Exception:
+    _pack_registry = None
+
+
+#: The meanings the sentence names, and therefore the ones it must be able to
+#: read. A missing one degrades the whole sentence rather than raising: this runs
+#: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
+#: out every importer of this module over a prompt sentence.
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+
+
+def _relation_narrowing_sentence() -> str:
+    """The three #15642 meanings a chooser actually confuses, in their own words.
+
+    Built from ``pack_registry.SEMANTICS_DESCRIPTIONS`` *and*
+    ``RELATION_QUALIFIER_VALUES`` / ``RELATION_QUALIFIER_REQUIRED`` rather than
+    retyped: a gloss or a qualifier list duplicated here would drift from the one
+    the writer validates against, which is the failure this sentence exists to
+    close (#15666 review C).
+    """
+    if _pack_registry is None:
+        return ""
+    gloss = getattr(_pack_registry, "SEMANTICS_DESCRIPTIONS", None) or {}
+    if not gloss or any(not gloss.get(k) for k in _NARROWED_MEANINGS):
+        return ""
+    values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
+    required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    qualifier_note = ""
+    if values and required:
+        qualifier_note = (
+            f" — and {', '.join(required)} REQUIRES a qualifier ({values}): an "
+            "unqualified one is a different fact, not a weaker one.\n"
+        )
+    else:
+        qualifier_note = "\n"
+    return (
+        "\nRELATION CHOICE — pick the meaning by its own definition, not by "
+        "what sounds closest (#15642):\n"
+        f"  dependsOn = {gloss['dependsOn']}\n"
+        f"  serves = {gloss['serves']}\n"
+        f"  access = {gloss['access']}{qualifier_note}"
+    )
+
+
 OUTPUT_CONTRACT = """{
   "entities": [{"name": str, "kind": str, "lifecycle": "created|changed|unchanged|superseded", "supersedes": "existing-id|null", "note": str|null}],
   "events": [{"content": str, "eventKind": str, "about_entities": [str], "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],
@@ -1880,7 +1951,7 @@ OUTPUT_CONTRACT = """{
   "chain_notes": [{"chain": str, "finding": str, "action": "repaired|warned", "note": str}],
   "link_before_create": [{"searched_for": str, "found": bool, "note": str}],
   "retractions": [{"content": str}|"id": str]  # E7: explicit withdrawals — emit when the conversation RETRACTS a previously-stated fact (additive; omit when nothing is withdrawn)
-}"""
+}""" + _relation_narrowing_sentence()
 
 
 # #1695 Task 5: the flag-on OUTPUT_CONTRACT — the base contract plus the

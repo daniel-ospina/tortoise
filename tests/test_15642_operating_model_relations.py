@@ -473,3 +473,40 @@ def test_a_pack_may_subclass_outcome(tmp_path):
     assert registry.load_all() == 1, registry.errors
     assert not registry.errors, registry.errors
     assert "om:serviceOutcome" in registry.expand_kind("outcome")
+
+
+# ── 6. the narrowing REACHES the chooser (not just the registry map) ───────
+
+def test_the_narrowing_rides_the_prompt_on_every_variant():
+    """⛔ #15666 review P1-D — a gloss no chooser reads is a comment.
+
+    `SEMANTICS_DESCRIPTIONS["dependsOn"]` carries the owner's narrowing
+    (PREREQUISITE, not a generic "needs"), and nothing the model READ carried it,
+    so the vocabulary change could not move a single emission. The sentence is
+    built FROM the registry, rendered into the output contract, and the contract
+    is the same on all four S2/S4 variants (core-only is derived by `.replace`).
+
+    ⚠️ This asserts the gloss REACHES the chooser. It does NOT claim the prompt
+    *works* — that is an experiment, not a test.
+    """
+    from tortoise import extractor_v2 as v2
+
+    gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
+    for label, prompt in (
+        ("s2", v2.render_s2_prompt()),
+        ("s4", v2.render_s4_prompt("S", {}, {})),
+        ("s2-core", v2.render_s2_prompt(core_only=True)),
+        ("s4-core", v2.render_s4_prompt("S", {}, {}, core_only=True)),
+    ):
+        assert gloss in prompt, (
+            f"{label}: the narrowed `dependsOn` gloss never reaches the prompt — "
+            "the model cannot choose it over `serves`/`access`")
+        assert "PREREQUISITE" in prompt, label
+        # The two neighbours it must be distinguished FROM are named in their own
+        # words, so the choice is between three DEFINITIONS, not three labels.
+        assert SEMANTICS_DESCRIPTIONS["serves"] in prompt, label
+        assert SEMANTICS_DESCRIPTIONS["access"] in prompt, label
+    # The contract itself carries it in both variants — the injection point the
+    # render reads, so a future re-render cannot silently drop it.
+    assert gloss in v2.OUTPUT_CONTRACT
+    assert gloss in v2.OUTPUT_CONTRACT_CORE_ONLY
