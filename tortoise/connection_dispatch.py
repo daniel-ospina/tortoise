@@ -2296,9 +2296,46 @@ def _states_a_value(token: str) -> bool:
     return not (len(text) == 4 and 1900 <= int(text) <= 2199)
 
 
+#: Tokens that GOVERN a quantity as a QUALIFIER of an answer rather than as the predicate's
+#: VALUE: a horizon, a notice period, a trial length. A numeral they govern is not a competing
+#: answer, however close it sits to the pair's unit.
+#:
+#: ⛔ THIS SET EXISTS BECAUSE ADJACENCY ALONE WAS NOT ENOUGH (measured, and it shipped a NAND).
+#: The anchor token IS the answer's own unit (`days`, `hours`, `minutes`, `percent`), so a
+#: qualifier expressed IN THE SAME UNIT is adjacent to the anchor BY CONSTRUCTION —
+#: *"The trial is 14 days."* / *"…unchanged at 14 days for the first 30 days."* released the
+#: decisive arms and wrote a NAND between a statement and its own restatement, exactly as the
+#: numeral-only test did. The adjacency test only repaired the DIFFERING-unit shape.
+_QUALIFIER_GOVERNORS = frozenset({
+    "for", "with", "over", "during", "within", "plus", "per",
+    "after", "before", "until", "beyond", "across", "throughout",
+})
+
+#: Tokens a qualifier's governor may be hidden behind when walking back from the numeral:
+#: *"for **the first** 30 days"* — the governor is two fillers back, not adjacent.
+_QUALIFIER_FILLERS = frozenset({
+    "the", "a", "an", "first", "next", "last", "following", "subsequent",
+    "initial", "each", "every", "its", "their", "our", "this", "that", "of",
+})
+
+
+def _quantities_governing_token(clause: Sequence[str], position: int) -> str:
+    """The token that GOVERNS the numeral at ``position``, skipping the qualifier's fillers.
+
+    ``"for the first 30 days"`` → ``"for"``; ``"at 48 hours"`` → ``"at"`` (a value
+    position, not a qualifier); ``"from 60 days"`` → ``"from"``. Walking back rather than
+    reading the immediate neighbour is the whole point: an ordinal or a determiner sits
+    between the preposition and the number.
+    """
+    index = position - 1
+    while index >= 0 and clause[index] in _QUALIFIER_FILLERS:
+        index -= 1
+    return clause[index] if index >= 0 else ""
+
+
 def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
                                      earlier: frozenset[str],
-                                     anchor: frozenset[str] = frozenset(),
+                                     anchor: frozenset[str],
                                      ) -> bool:
     """Whether a clause that MATCHED a continuity cue states a value the EARLIER claim does not.
 
@@ -2355,14 +2392,27 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     So the numeral must sit NEXT TO a token of the pair's own ``anchor`` — the vocabulary the
     two answers were computed against. That selects the substitutions the release exists for
     (``unchanged at 48 hours``, ``not changed from 60 days``: the numeral is adjacent to
-    ``hours`` / ``days``) and rejects the qualifiers (``for the first 30 days``,
-    ``with 30 days notice``, ``for 30 days``: adjacent to ``first`` / ``days`` / ``notice``,
-    none of which is this pair's anchor).
+    ``hours`` / ``days``) and rejects the qualifiers whose unit differs (``for the first
+    30 days``, ``with 30 days notice``, ``for 30 days``).
 
-    ⚠️ Stated trade, and it is the safe direction: a substitution whose value is NOT adjacent
-    to an anchor token (*"Support is unchanged: 48."*) keeps the refusal. That is a RECALL
-    loss — the conflict is recorded as agreement — never a fabrication. Do not 'fix' it by
-    dropping the adjacency test: that is the shape that wrote the NAND.
+    ⛔ BUT ADJACENCY ALONE WAS STILL NOT ENOUGH, and this is the second half (measured, a
+    review cycle after the first): the anchor token IS the answer's own unit, so a qualifier
+    expressed IN THAT UNIT is adjacent by construction and released the arms anyway —
+    *"The trial is 14 days."* / *"…unchanged at 14 days for the first 30 days."* wrote a NAND,
+    as did `minutes`-over-`minutes`, `hours`-over-`hours`, and 15/15 rows of a same-unit
+    family. So a numeral must ALSO not be governed by a QUALIFIER PARTICLE
+    (:data:`_QUALIFIER_GOVERNORS`, read through :func:`_quantities_governing_token`):
+    ``for / with / over / during / within / plus / per / after / before / until …`` introduce a
+    horizon or a notice period, while ``at`` / ``from`` are the predicate's own VALUE position.
+
+    ⚠️ Stated trade, and it is the safe direction: a substitution whose value is neither
+    adjacent to an anchor token nor in the predicate's value position keeps the refusal. That
+    is a RECALL loss — the conflict is recorded as agreement — never a fabrication. Measured
+    cases that keep the refusal: *"Support is unchanged: 48."* (no adjacent unit),
+    *"The budget is 60%."* / *"…unchanged at 70%."* and *"The limit is $100."* /
+    *"…unchanged at $200."* (symbol units), *"Support is 24h."* / *"…unchanged at 48h."*
+    (abbreviated unit). ⛔ Do not 'fix' that by dropping either test: the numeral-only read is
+    the shape that wrote the NAND between a statement and its own restatement.
     """
     clauses = _clauses(text)
     for index in claims:
@@ -2375,8 +2425,11 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
                 neighbours.add(clause[position - 1])
             if position + 1 < len(clause):
                 neighbours.add(clause[position + 1])
-            if neighbours & anchor:
-                return True
+            if not neighbours & anchor:
+                continue
+            if _quantities_governing_token(clause, position) in _QUALIFIER_GOVERNORS:
+                continue
+            return True
     return False
 
 

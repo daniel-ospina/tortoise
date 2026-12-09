@@ -8034,19 +8034,46 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         ordered pairs moved from `decisive refusal, rung never asked` to `rung asked`.
 
         A fabrication is strictly worse than the recall loss this read is allowed to take, so
-        the numeral must now sit next to a token of the pair's own anchor. These rows must be
-        REFUSED with the rung never asked — the decider records every call it receives and
-        the assertion is on that record, so a re-broadening reds here rather than in the wild.
+        the numeral must now sit next to a token of the pair's own anchor **and** must not be
+        governed by a qualifier particle (`for` / `with` / `over` / `during` / `within` /
+        `plus` / `per` / `after` / `before` / `until` / …).
+
+        ⛔ ADJACENCY ALONE WAS NOT ENOUGH, and the rows below are chosen to say so. The anchor
+        token IS the answer's own unit, so a qualifier expressed IN THAT UNIT is adjacent by
+        construction: *"The trial is 14 days."* / *"…unchanged at 14 days for the first 30
+        days."* released the arms and wrote the NAND anyway — a whole same-unit family
+        (5 units x 3 phrasings, 15/15 fabricated). An earlier cut of this test pinned only the
+        DIFFERING-unit shape (an `hours` answer against a `days` qualifier), which is the one
+        shape adjacency does repair, so it pinned the example rather than the class.
+
+        These rows must be REFUSED with the rung never asked — the decider records every call
+        it receives and the assertion is on that record. ⛔ `asked == []` is the stronger
+        form and is decider-INDEPENDENT: a rung that is never asked cannot write a NAND, so no
+        choice of rung answer can turn these pairs into a write.
         """
         from tortoise.connection_dispatch import NLI_CONTRADICTION, writes_nand
 
-        old = "Support is 24 hours."
-        restatements = (
-            "Support is unchanged at 24 hours for the first 30 days.",
-            "Support is still 24 hours with 30 days notice.",
-            "Support remains 24 hours for 30 days.",
+        pairs = (
+            # differing unit (this is the shape adjacency alone repaired)
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for the first 30 days."),
+            ("Support is 24 hours.",
+             "Support is still 24 hours with 30 days notice."),
+            ("Support is 24 hours.", "Support remains 24 hours for 30 days."),
+            # ⛔ SAME unit — the family adjacency does NOT repair, and the reason this row
+            # set exists. Each restates the value and qualifies it in the answer's own unit.
+            ("The trial is 14 days.",
+             "The trial is unchanged at 14 days for the first 30 days."),
+            ("The notice period is 30 days.",
+             "The notice period is unchanged at 30 days for the first 60 days of the "
+             "contract."),
+            ("The session timeout is 15 minutes.",
+             "The session timeout is unchanged at 15 minutes for the first 60 minutes after "
+             "login."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for 30 hours a week."),
         )
-        for new in restatements:
+        for old, new in pairs:
             asked: list = []
 
             def decider(items, _asked=asked):
@@ -8054,11 +8081,11 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
                 return {items[0][0]: NLI_CONTRADICTION}, {}
 
             armed = self._verdict(old, new, decider=decider)
-            assert armed["verdict"] != NLI_CONTRADICTION, (new, armed)
-            assert writes_nand(armed) is False, (new, armed)
+            assert armed["verdict"] != NLI_CONTRADICTION, (old, new, armed)
+            assert writes_nand(armed) is False, (old, new, armed)
             assert asked == [], (
-                f"{new!r} restates the SAME value and only qualifies it — the decisive "
-                f"refusal must stand and the rung must never be asked; got {armed}")
+                f"{old!r} / {new!r} restates the SAME value and only qualifies it — the "
+                f"decisive refusal must stand and the rung must never be asked; got {armed}")
 
     def test_a_cue_clause_SUBSTITUTED_value_still_releases_the_refusal(self) -> None:
         """The OTHER direction, so the fix above cannot be "satisfied" by disabling the
@@ -8075,6 +8102,10 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         pairs = (
             ("Support is 24 hours.", "Support is unchanged at 48 hours."),
             ("The policy is 30 days.", "The policy has not changed from 60 days."),
+            # ⛔ SAME unit: `14 days` -> `30 days`. The anchor is `days` here, so this row
+            # fails if the qualifier-particle test is ever widened into a unit test — the
+            # value sits in the predicate's own slot (`at`), not behind a qualifier.
+            ("The trial is 14 days.", "The trial is unchanged at 30 days."),
         )
         for old, new in pairs:
             asked: list = []
