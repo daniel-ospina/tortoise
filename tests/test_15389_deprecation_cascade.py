@@ -157,7 +157,8 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     features = [lane.feature("vector recall"), lane.feature("hybrid ranking")]
     rivals = [lane.point("Primitive"), lane.point("Mem0")]
     lane.set_write(operation="add", word="hasPart", source=acme, members=features)
-    lane.set_write(operation="add", word="competesWith", source=acme, members=rivals)
+    rivals_set_id = lane.set_write(operation="add", word="competesWith",
+                                   source=acme, members=rivals)["set_id"]
     damped = lane.operator_ids("hasPart")[0]
     lane.dampen(damped)
 
@@ -197,6 +198,12 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert len(preview["sets"]) == 2
     assert sum(entry["couplings"] for entry in preview["sets"]) == 5
     assert all(entry["arm"] == "source" for entry in preview["sets"])
+    # ⛔ a source arm closes the set's MEMBERSHIPS; on a set whose members are not
+    # parts (the competitors) the members themselves stay live (§6.1), so the line
+    # must not tell the human they ended.
+    rivals_line = next(row for row in preview["lines"] if rivals_set_id in row)
+    assert "read as ended" not in rivals_line
+    assert f"{len(rivals)} memberships close" in rivals_line
 
     # ── 4. the confirmation performs EXACTLY that ─────────────────────────
     applied = lane.apply(acme, confirmation=preview["confirmation"])
@@ -583,6 +590,33 @@ def test_an_interrupted_cascade_is_completed_by_the_next_run(lane):
     assert preview["would_end"][0]["reason"] == "no live whole is left"
     lane.apply(acme, confirmation=preview["confirmation"])
     assert lane.status(feature) == "deprecated"
+
+
+def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane):
+    """The headline states only what is KNOWN: when the root is already ended but
+    a part below it is held up by another live whole, that part is SPARED — and
+    the reply must say so rather than claim no live part is left, which the
+    `WOULD NOT DEPRECATE` row a few lines below would contradict."""
+    root = lane.product("acme memory")
+    other = lane.product("beta memory")
+    endpoint = lane.api("auth endpoint")
+    lane.set_write(operation="add", word="hasPart", source=root, members=[endpoint])
+    lane.link(other, endpoint)                     # a second, live whole
+    lane.sdk.update_knowledge(root, status="deprecated")
+
+    preview = lane.preview(root)
+
+    assert preview["would_end"] == []
+    assert [row["id"] for row in preview["would_not"]] == [endpoint]
+    assert "no live part below it is left" not in preview["receipt"]
+    assert "1 live entity below it is NOT ended" in preview["receipt"]
+
+    # the same headline when the walk was cut by the bound
+    bounded = lane.preview(root, max_depth=0)
+
+    assert bounded["would_end"] == []
+    assert bounded["bounded"] is True
+    assert "the walk stopped at the depth bound" in bounded["receipt"]
 
 
 # ══════════════════════════════════════════════════════════════════════════

@@ -174,7 +174,10 @@ class SetImpact:
     word: str
     charge: str
     arm: str                      # "source" | "member"
-    members: tuple[str, ...]      # the memberships this arm ends
+    members: tuple[str, ...]      # the memberships this arm CLOSES: the set's live
+                                  # members for a source arm (they stay live —
+                                  # §6.1: a non-current source does not bucket
+                                  # them), the ending members for a member arm
     operators: tuple[str, ...]    # the pair operators the projection will delete
 
 
@@ -664,9 +667,19 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
     """The three-part tree the issue pins: would / would-not / arguments."""
     lines: list[str] = []
     if plan.empty:
-        lines.append(
-            f"nothing to cascade — {plan.root_rendered} is already "
-            "ended and no live part below it is left to prune")
+        # ⛔ State only what is KNOWN. "no live part below it is left to prune" is
+        # false the moment a part is merely SPARED (held up by another live whole,
+        # an argument, or the depth bound), and the same reply prints that row a
+        # few lines down — a headline the body contradicts.
+        lines.append(f"nothing to cascade — {plan.root_rendered} is already ended")
+        if plan.spared:
+            cut = (" (the walk stopped at the depth bound)"
+                   if plan.bounded else "")
+            lines.append(
+                f"{len(plan.spared)} "
+                f"{_plural(len(plan.spared), 'live entity', 'live entities')} "
+                f"below it {_plural(len(plan.spared), 'is', 'are')} NOT ended"
+                f"{cut} — see below")
     else:
         label = "superseding" if plan.root_word == "superseded" else "deprecating"
         lines.append(
@@ -695,10 +708,16 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
         for impact in plan.impacts:
             clauses = [f"{impact.set_id} · {impact.word} ({impact.charge})"]
             if impact.arm == "source":
+                # ⛔ The set's MEMBERSHIPS close; the MEMBERS do not end here. On
+                # a non-`hasPart` set (competitors, options, participants) they
+                # are the surviving alternatives, and CHOICE-SETS §6.1 says they
+                # stay live because they themselves are current — so claiming
+                # they "read as ended" over-states the blast radius on the one
+                # line a human reads before confirming.
                 clauses.append(
                     "source ending — the whole set stops pricing "
                     f"({len(impact.members)} "
-                    f"{_plural(len(impact.members), 'membership')} read as ended)")
+                    f"{_plural(len(impact.members), 'membership')} close)")
             else:
                 clauses.append(f"member ending — {', '.join(impact.members)}")
             clauses.append(
