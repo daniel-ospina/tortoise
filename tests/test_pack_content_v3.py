@@ -280,7 +280,7 @@ class TestDevManifest:
         } <= rels
 
     def test_problem_family_kind_axis(self, registry):
-        # `bug` moved pointKind -> objectKind (a Problem subclass). #14936 (owner
+        # `bug` moved pointKind -> objectKind (a Problem subclass). #15683 (owner
         # ruling 2026-12-09) moved `risk` the same way, for the same reason
         # #7848 moved `requirement`: it is a hazard that is MANAGED, not a belief
         # that is weighed — its likelihood is the EP confidence, not a declared
@@ -324,8 +324,9 @@ class TestDevManifest:
     def test_problem_family_enforcement(self, registry):
         dev = registry.get_pack("dev")
         assert dev.enforcement_for("incident") == "retry"
-        # risk stays a point kind → FIX P keeps point kinds out of the
-        # kind index → `risk: retry` would be dead config → default warn.
+        # no `risk` rule is declared, and none is implied by the axis move: the
+        # retry policy for an index-reachable `risk` is a separate decision, so
+        # the default `warn` stands (#15683).
         assert dev.enforcement_for("risk") == "warn"
         # default-warn probes: unrelated kinds are not swept into retry
         assert dev.enforcement_for("bug") == "warn"

@@ -4131,7 +4131,7 @@ class TestClassifyStage:
         points = {k for k, md in spec.items()
                   if md.get("section") == "points"}
         assert points == {"statement"}
-        # #14936 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
+        # #15683 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
         # — it is a hazard that is MANAGED, not a belief that is weighed — so it
         # is classifiable now. `dev:technicalDebt` stays a point kind and so stays
         # absent from the spec, which keeps the "point-only kinds are not

@@ -91,11 +91,7 @@ class TestKindIndexBuild:
         # kindDef ride through with the derived section
         assert spec["pm:cardCreated"]["section"] == "events"
         assert spec["dev:apiSpec"]["section"] == "objects"
-        # point-only kinds are absent (never classifiable) — pin a kind that
-        # still exists on the point axis (`dev:requirement` is no longer a
-        # declared point kind: #7848 made `requirement` an Object kind declared
-        # by product-strategy, so asserting its absence would be vacuous)
-        # `dev:risk` used to be the absence example here. #14936 (owner ruling
+        # `dev:risk` used to be the absence example here. #15683 (owner ruling
         # 2026-12-09) moved it pointKind → objectKind for the same reason #7848
         # moved `requirement`: it is a hazard that is MANAGED, not a belief that
         # is weighed (likelihood is the EP confidence, not a field). So it is
@@ -103,8 +99,11 @@ class TestKindIndexBuild:
         # requirement it threatens) instead of sitting inert. While it was a
         # pointKind it was never offered at all: extraction's points section is
         # `statement` only, so nothing could emit or read it.
-        assert "dev:technicalDebt" not in spec
         assert spec["dev:risk"]["section"] == "objects"
+        # point-only kinds are absent (never classifiable) — pin a kind that
+        # still exists on the point axis (`dev:requirement` is no longer a
+        # declared point kind: #7848 made `requirement` an Object kind declared
+        # by product-strategy, so asserting its absence would be vacuous)
         # #15147 S11 MOVED the pin: `product-strategy:jobToBeDone` used to be
         # the absence example here, and it is now a declared OBJECT kind — so it
         # is CLASSIFIABLE, which is the whole point of the promotion. Pinned

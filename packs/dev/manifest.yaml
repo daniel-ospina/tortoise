@@ -42,7 +42,7 @@ ontology:
   # `requirement` is NOT a point kind (#7848 owner ruling): it is an Object kind,
   # declared ONCE by product-strategy. A claim about a requirement is a separate
   # Point, linked to it — the Object carries the lifecycle/satisfaction state.
-  # `risk` moved to objectKinds for the same reason (#14936, owner ruling
+  # `risk` moved to objectKinds for the same reason (#15683, owner ruling
   # 2026-12-09): it is a thing that is MANAGED, not a belief that is weighed.
   # Likelihood needs no field — that is the EP confidence the Point layer already
   # carries. While it was a pointKind it was inert: extraction offers exactly one
@@ -335,7 +335,7 @@ extraction:
     kinds:
       # incident is an OBJECT kind → index-reachable (extraction retry fires on
       # incident near-misses; #2030 decision note). `risk` is an OBJECT kind too
-      # since #14936 (2026-12-09), so unlike the old `pointKind` it is now
+      # since #15683 (2026-12-09), so unlike the old `pointKind` it is now
       # index-reachable and a `risk: retry` rule would be LIVE config, not the
       # dead config this comment used to warn about (FIX P keeps point kinds out
       # of the index — that no longer applies to `risk`). No rule is added here:
