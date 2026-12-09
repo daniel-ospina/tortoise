@@ -7015,10 +7015,22 @@ def tortoise_delete_knowledge(id: str, dry_run: bool = False,
         receipt["edges"] = preview.get("edges", [])
         return receipt
     _deletion.verify(confirmation, target=id)
+    # ⛔ #15195: a delete is not BELIEF-NEUTRAL, and the caller must be told. A
+    # member or a source carries choice-set memberships, and removing one deletes
+    # the couplings (pair operators) that set recorded for it, plus any mitigation
+    # history hanging off them — both irreversible. The SDK cannot see this: its
+    # `delete_knowledge` returns a bool by contract, so the cascade publishes its
+    # receipt on the instance and this door attaches it. Additive: the two keys
+    # that were always here are unchanged, and `choice_sets` appears only when a
+    # cascade actually removed something.
     result = _safe(delete, id)
     if isinstance(result, _SafeError):
         return result
-    return {"deleted": bool(result), "id": id}
+    reply: dict = {"deleted": bool(result), "id": id}
+    _cascade = getattr(sdk, "last_choice_set_receipt", None)
+    if _cascade:
+        reply["choice_sets"] = _cascade
+    return reply
 
 
 def tortoise_delete(id: str, dry_run: bool = False,

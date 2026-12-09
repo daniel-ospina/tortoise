@@ -23988,6 +23988,11 @@ class TortoiseSDK:
         # operators, the edges and the journal rows must go while the node that
         # identifies them still exists.
         try:
+            # ⛔ RESET FIRST: a delete that removes no set membership must report NO
+            # receipt, never the previous delete's. (Measured shape: the attribute
+            # is the seam the MCP door reads, so a stale value would attribute one
+            # entity's destroyed couplings to another's delete.)
+            self.last_choice_set_receipt = None
             _cascade_receipt = self._choice_set_delete_cascade(id)
         except Exception:  # noqa: BLE001, RUF100 — best-effort, like every
             # journal half: a set bookkeeping failure must not turn a requested
@@ -23998,12 +24003,10 @@ class TortoiseSDK:
         else:
             if _cascade_receipt:
                 # ⛔ THE RECEIPT IS PUBLISHED, NOT ONLY LOGGED (§6.3/§9 want it in the
-                # REPLY). `delete_knowledge` returns a BOOL, so putting text in its
-                # reply is a surface change this lane has no approval for. The
-                # additive seam is an instance attribute the MCP/REST layer reads
-                # and attaches once that approval exists — so the count is
-                # reachable by a caller today instead of living in a log line
-                # nobody sees.
+                # REPLY). The SDK's `delete_knowledge` contract is a bool, so the
+                # MCP door attaches this attribute as an ADDITIVE `choice_sets` key
+                # (owner-approved 2026-12-08) — the loss is reported, and the two
+                # keys the reply always had are unchanged.
                 self.last_choice_set_receipt = _cascade_receipt
                 _logger.info("delete %r: choice sets — %s", id, _cascade_receipt)
         if resolved[0]["label"] == "Point":
