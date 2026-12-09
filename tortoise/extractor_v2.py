@@ -10223,18 +10223,18 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
 #: `attachments`, `below_noop_band`, instead of `NOOP`).
 #:
 #: ⚠️ ONE rung is reported, not the whole chain: `no_entity`, `no_attribute`,
-#: `not_later` and `band` are UPDATE-rung refusals, and on those pairs the NOOP
-#: rung refused too — unreported. A reader must therefore not read `not_later`
-#: as "only the date blocked it": moving the date promotes nothing on a pair
-#: whose overlap sits below `NOOP_MIN_OVERLAP` (measured — a 0.167-overlap pair
-#: reads `not_later` with the prior dated later, `band` with it dated earlier,
-#: and is `ADD` both ways). Reporting which rung was operative is a follow-up,
-#: not a claim this record can support today.
+#: `identity`, `not_later` and `band` are UPDATE-rung refusals, and on those
+#: pairs the NOOP rung refused too — unreported. A reader must therefore not read
+#: `not_later` as "only the date blocked it": moving the date promotes nothing on
+#: a pair whose overlap sits below `NOOP_MIN_OVERLAP` (measured — a 0.167-overlap
+#: pair reads `not_later` with the prior dated later, `band` with it dated
+#: earlier, and is `ADD` both ways). Reporting which rung was operative is a
+#: follow-up, not a claim this record can support today.
 #:
-#: It is a diagnostic, never a decision: no branch of the
-#: classifier reads it, and it exists so a silent contradiction pair is
-#: answerable from the receipt (#15628's own measurement could not tell "the
-#: comparison saw 190 rows it declined" from "the comparison saw nothing").
+#: It is a diagnostic, never a decision: no branch of the classifier BRANCHES on
+#: it (the ADD return only publishes it), and it exists so a silent contradiction
+#: pair is answerable from the receipt (#15628's own measurement could not tell
+#: "the comparison saw 190 rows it declined" from "the comparison saw nothing").
 #:
 #: ⛔ NO `value_same`: a prior whose value did not differ is not REFUSED by that
 #: fact — it is a FOLD candidate, so what refused it is the NOOP rung (the #5006
@@ -10296,10 +10296,11 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
 
     ⚠️ Neither is free of repetition, and both are stated rather than denied:
     the 'band' arm calls `_fact_value_contradiction` for a row the caller's own
-    UPDATE rung calls it for again in the same iteration, and the NOOP rung
-    calls `_attachments_preserved` for a row the caller calls it for again at
-    its paraphrase fold — so a band row and an attachments row each pay for
-    their gate twice.
+    UPDATE rung calls it for again in the same iteration — TWO calls for a band
+    row. `_attachments_preserved` is paid for more often: the caller's step-1
+    exact-content arm calls it before this helper is reached at all, so the
+    attachments refusal the #5006 case pins pays THREE times (step-1 arm, this
+    NOOP rung, then the paraphrase fold) — measured, not inferred.
     """
     # ── the UPDATE rung's guards, in the ladder's order ──
     if not entity_ok:
@@ -10481,7 +10482,9 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # #15628 turns on: was the conflicting prior ABSENT from the set
         # (retrieval — the S3 leg's problem) or PRESENT and refused (decision —
         # this ladder's)? Keep the best-overlapping prior's number and the code
-        # of the gate that refused it. Nothing below reads these values.
+        # of the gate that refused it. Nothing below DECIDES on these values:
+        # the ADD return publishes them (`evidence` and `near_miss`) and nothing
+        # else reads them, so recording them cannot move the outcome.
         if near_ov is None or ov > near_ov:
             near_ov = ov
             near_code = _near_miss_code(
