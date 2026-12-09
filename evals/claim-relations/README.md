@@ -428,8 +428,8 @@ FLAG, not a missing capability.
      ⚠️ THIS COSTS THE SIBLING SPELLINGS TOO, where the adjunct belongs to the PARTICIPLE
      rather than to a noun: `Recorded for the board, the minutes say the rent is 1000.` /
      `… 1200.` and `Recorded as annex 4, the report says …` / `… 1200.` answer `neutral` here,
-     where `origin/main` contradicted — it typed `recorded for the board the minutes` on both
-     sides, and `annex the report` for the second (the `4` is dropped by the two-character
+     where the tree BEFORE #15679 contradicted — it typed `recorded for the board the minutes` on
+     both sides, and `annex the report` for the second (the `4` is dropped by the two-character
      minimum). ⛔ AND (a) ALONE CARRIES THEM: drop the preposition half of the heading set and
      the COMMA-FREE spelling — `Recorded for the board the minutes say the rent is 1000.` /
      `… 1200.`, `neutral` here too — goes back to `contradiction` with a NAND between the two

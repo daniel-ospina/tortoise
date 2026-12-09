@@ -9154,8 +9154,8 @@ class TestAReportIsNotAClaim:
             assert pp_subject is not None, (a, b)
             assert pp_subject["verdict"] == NLI_CONTRADICTION, (a, b, pp_subject)
         # ⛔ AND A PREPOSITIONAL ADJUNCT THE PARTICIPLE CARRIES *ITSELF* IS THE DECLARED MISS
-        # (#15652 review 24, measured on this tree AND on `origin/main`): `Recorded for the
-        # board, the minutes say …` / `… 1200.` answers `neutral` where main typed
+        # (#15679 review round 1, measured): `Recorded for the board, the minutes say …` /
+        # `… 1200.` answers `neutral` here, where the tree BEFORE #15679 typed
         # `recorded for the board the minutes` on BOTH sides and contradicted. ⛔ (a) ALONE
         # CARRIES IT, and the comma-free spelling shows why: with the preposition half of the
         # heading set removed, `Recorded for the board the minutes say …` / `… 1200.` — `neutral`
@@ -9171,7 +9171,7 @@ class TestAReportIsNotAClaim:
         # the structural read of the participle's own clause (#15667). Pinned in the MISS
         # direction, both spellings, so a flip to `contradiction` or a NAND reds instead of
         # surprising the next editor.
-        for a, b in (
+        own_adjunct_pairs = (
                 ("Recorded in March, the lease says the rent is 1000.",
                  "Recorded in March, the lease says the rent is 1200."),
                 ("Recorded for the board, the minutes say the rent is 1000.",
@@ -9181,14 +9181,18 @@ class TestAReportIsNotAClaim:
                 ("Recorded in March the lease says the rent is 1000.",
                  "Recorded in March the lease says the rent is 1200."),
                 ("Recorded for the board the minutes say the rent is 1000.",
-                 "Recorded for the board the minutes say the rent is 1200.")):
+                 "Recorded for the board the minutes say the rent is 1200."))
+        for a, b in own_adjunct_pairs:
             own_adjunct = attribution_decision(a, b)
             assert own_adjunct is not None, (a, b)
             assert own_adjunct["verdict"] == NLI_NEUTRAL, (a, b, own_adjunct)
             assert not writes_nand(own_adjunct), (a, b, own_adjunct)
-        for own_adjunct_text in (
-                "Recorded for the board, the minutes say the rent is 1000.",
-                "Recorded for the board the minutes say the rent is 1000."):
+        # ⚠️ And EVERY spelling's cause is pinned, not one shape's twice: the two `for the board`
+        # texts reach signal (a) through the SAME first token, comma or not, so pinning only those
+        # two would let `in March` and `as annex 4` drift to another anonymous arm
+        # (`_CAUSE_TOO_LONG`, `_CAUSE_PASSIVE`) while still answering `neutral` — green, but no
+        # longer the arm the README declares.
+        for own_adjunct_text, _ in own_adjunct_pairs:
             assert claim_type(own_adjunct_text).anonymous_cause == _CAUSE_UNSTATED, (
                 own_adjunct_text)
         # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
