@@ -4496,8 +4496,8 @@ def _triage_one(
         #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
         #          property this ordering establishes or protects;
         #      (ii) a change is barred by a REFUTATION CUE on either side — read on PRESENCE
-        #          from `_refutation_cues_in`, so a cue inside a non-refuting construction
-        #          (`rather than`) is already dropped, and NOT as the claim-subtracted denial
+        #          from `_refutation_cues_in`, so a cue inside a non-refuting collocation
+        #          (`not only`) is already dropped, and NOT as the claim-subtracted denial
         #          the state leg's own bar uses, so a marker's own `no longer` bars here too —
         #          AND the pair is framed by NOTHING: no source on either side and no
         #          anonymous report either. Here framing DOES decide: where a source frames a

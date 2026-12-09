@@ -113,7 +113,7 @@ mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   
 none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
 jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
 llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-52 s
-llm-escalate  14-16/17  10/10       2/56     7-19  12-24     ~0.0005   priced   12-19 s
+llm-escalate  14-16/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
 jev+llm       16/17     10/10       2/56       7     72          -  unpriced   19-31 s
 ```
 
@@ -140,7 +140,8 @@ provenance is stated, because the difference between a re-measured row and a CAR
 the whole rule.**
 An earlier cut carried them with a `‡` ("no credential resolves on this box"). They were then
 re-run where the Jev and chat-model keys DO resolve — on the authoring lane's box, at the head
-this table ships from — and the figures above are that run's. ⚠️ **There is NO committed run
+this table ships from — and the figures above are those runs': more than one run per row, which
+is why several cells are RANGES (the `llm-escalate` row below says so outright). ⚠️ **There is NO committed run
 artifact and the record names no host**, so this paragraph is not evidence a reader can check
 from here: what makes the difference mechanical is re-running the one command
 (`uv run python evals/claim-relations/run.py --all`) on a box whose keys resolve, and a box
