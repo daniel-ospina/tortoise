@@ -582,7 +582,18 @@ _SOURCE_INTERNAL_PREPOSITIONS: frozenset[str] = frozenset({
 _DETERMINERS: frozenset[str] = frozenset({
     "the", "a", "an", "its", "their", "our", "his", "her", "this", "those", "these",
 })
-_SOURCE_FORWARD_STOP: frozenset[str] = _SOURCE_STOP | _SOURCE_INTERNAL_PREPOSITIONS | _DETERMINERS
+#: ⛔ A POSSESSIVE PRONOUN IS ITSELF AN ATTRIBUTION, NOT AN ARTICLE TO SKIP (#15652 review
+#: 19, measured): the forward frame skipped it, so *"According to his lawyer, the rent is
+#: 1000."* / *"… her lawyer … 1200."* both typed the source `lawyer` — ONE identity for two
+#: different people — and the same-source arm wrote a NAND between two witnesses. Keeping the
+#: possessor in the phrase separates them (`his lawyer` / `her lawyer`), which is the identity
+#: the sentence actually states.
+_POSSESSIVE_DETERMINERS: frozenset[str] = frozenset({
+    "its", "their", "our", "his", "her", "my", "your",
+})
+_SOURCE_FORWARD_STOP: frozenset[str] = (
+    _SOURCE_STOP | _SOURCE_INTERNAL_PREPOSITIONS
+    | (_DETERMINERS - _POSSESSIVE_DETERMINERS))
 
 #: The source nouns that name an authoritative RECORD — a document that speaks for the
 #: fact it records — as opposed to a VOICE (a person, an utterance). ⛔ This is the one
@@ -2955,13 +2966,13 @@ class ClaimType:
     #: with another report either. FOUR causes set it: a PASSIVE with no stated source
     #: (*"the office is said to be in Lisbon"*), a source phrase LONGER than
     #: :data:`_SOURCE_MAX_TOKENS`, which is not typed at all rather than compared from a
-    #: truncated identity (#15652 review 12), an UNSTATED subject (a pronoun —
-    #: *"he said the lease says …"*), and a candidate identity that would SPAN a reporting
-    #: predicate (#15652 review 19).
+    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, whose own
+    #: account the leg cannot name (#15652 review 19) — and a candidate identity that SPANS
+    #: a reporting predicate on the FORWARD frame (#15652 review 19/21).
     anonymous: bool = False
     #: Which arm produced :attr:`anonymous` — :data:`_CAUSE_PASSIVE`, :data:`_CAUSE_TOO_LONG`,
-    #: :data:`_CAUSE_UNSTATED` or :data:`_CAUSE_SPANS_VERB` — so the verdict's evidence can name
-    #: it (#15652 review 16). Empty on a typed source.
+    #: :data:`_CAUSE_UNSTATED` or :data:`_CAUSE_SPANS_VERB` — so the verdict's evidence can
+    #: name it (#15652 review 16). Empty on a typed source.
     anonymous_cause: str = ""
 
     def as_record(self) -> dict:
@@ -3083,7 +3094,7 @@ _SOURCE_MAX_TOKENS = 6
 #: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
 #: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
 #: is deliberately not typed rather than compared from a truncation), a statement whose subject
-#: is UNSTATED (a pronoun), and a candidate identity that would SPAN a reporting predicate.
+#: is UNSTATED (a pronoun), and a FORWARD identity that spans a reporting predicate.
 _CAUSE_PASSIVE = "passive"
 _CAUSE_TOO_LONG = "source-too-long"
 _CAUSE_UNSTATED = "source-unstated"
@@ -3138,7 +3149,8 @@ def _attribution_frame(words: Sequence[str],
             if tuple(words[i:i + width]) != frame:
                 continue
             start = i + width
-            while start < len(words) and words[start] in _DETERMINERS:
+            while start < len(words) and words[start] in _DETERMINERS \
+                    and words[start] not in _POSSESSIVE_DETERMINERS:
                 start += 1
             stop = start
             while stop < len(words) and stop - start < _SOURCE_MAX_TOKENS \
@@ -3155,6 +3167,14 @@ def _attribution_frame(words: Sequence[str],
                     and words[stop] not in _SOURCE_FORWARD_STOP \
                     and not (breaks[stop] if stop < len(breaks) else False):
                 return "", stop, _CAUSE_TOO_LONG
+            # ⛔ A SPANNED VERB IS NOT AN IDENTITY — kept on the FORWARD frame only. It is
+            # measured there (`according to Alice said the lease` typed the source
+            # `alice said`), and it is NOT applied backward: a BACKWARD candidate longer
+            # than a bare determiner pair carries the post-modification that IS the source
+            # (*"the report, recorded in March says …"*, measured: refusing it turned a
+            # record's contradiction into a neutral), while the backward crossing this arm
+            # was added for cannot be reached at all — the empty-phrase arm below consumes
+            # the statement at the FIRST predicate, so no later one ever scans across it.
             if _names_a_predicate(words[start:stop]):
                 return "", stop, _CAUSE_SPANS_VERB
             phrase = " ".join(words[start:stop])
@@ -3193,16 +3213,21 @@ def _attribution_frame(words: Sequence[str],
             if not phrase:
                 # ⛔ AN UNSTATED SUBJECT IS AN UNIDENTIFIED SOURCE (#15652 review 19, measured):
                 # *"He said the lease says the rent is 1000."* / *"She said … 1200."* — the
-                # pronoun is in `_SOURCE_STOP`, so the phrase came out EMPTY, the `if phrase:`
-                # guard after this comment DROPPED the frame, the scan continued to the
-                # SECOND predicate and harvested *"said the lease"* — the earlier verb
-                # included — typed it a RECORD and wrote a NAND between two witnesses whose
-                # own evidence said "the SAME source". The empty phrase is the ANONYMOUS
-                # report (the same answer the cut and over-long arms give), so the pair is
-                # never handed to a rung that an armed decider can answer with a write.
+                # pronoun is in `_SOURCE_STOP`, so the phrase came out EMPTY, the old
+                # `if phrase:` guard DROPPED the frame, the scan continued to the SECOND
+                # predicate and harvested *"said the lease"* — the earlier verb included —
+                # typed it a RECORD and wrote a NAND between two witnesses whose own evidence
+                # said "the SAME source". The empty phrase is the ANONYMOUS report (the answer
+                # the cut and over-long arms give), so the pair is never handed to a rung that
+                # an armed decider can answer with a write.
+                # ⛔ ONLY WHEN THE PREDICATE HAS A PRECEDING TOKEN: a SENTENCE-INITIAL
+                # participle is ATTRIBUTIVE, not a frame — *"Recorded minutes say …"* IS a
+                # record's statement, and consuming its `recorded` as an unattributable frame
+                # turned a RECORD-vs-RECORD contradiction into a neutral (measured). There the
+                # scan continues, which is the pre-existing arm that reads the real predicate.
+                if not i:
+                    continue
                 return "", i + 1, _CAUSE_UNSTATED
-            if _names_a_predicate(phrase.split()):
-                return "", i + 1, _CAUSE_SPANS_VERB
             return phrase, i + 1, ""
     return None
 
@@ -3720,17 +3745,17 @@ def attribution_decision(text_a: object, text_b: object, *,
             detail = ('one side names its source in a phrase LONGER than the identity window, '
                       'so that identity is not typed at all rather than compared from a '
                       'truncation')
+        elif causes == {_CAUSE_SPANS_VERB}:
+            detail = ('one side\'s source phrase runs past a reporting predicate ('
+                      '"according to Alice said the lease …"), so the noun phrase was cut in '
+                      'the wrong place and no identity is typed from it')
         elif causes == {_CAUSE_UNSTATED}:
             detail = ('one side\'s subject is UNSTATED (a pronoun: "he said …"), so the '
                       'report names no source identity at all')
-        elif causes == {_CAUSE_SPANS_VERB}:
-            detail = ('one side\'s source phrase would SPAN a reporting predicate ('
-                      '"according to Alice said the lease …"), so it is a noun phrase cut '
-                      'in the wrong place rather than an identity')
         else:
             detail = ('one side reports an UNIDENTIFIED source — a passive, a phrase longer '
-                      'than the identity window, an unstated subject, or an identity that '
-                      'spans a reporting predicate')
+                      'than the identity window, an unstated subject, or a forward identity '
+                      'that spans a reporting predicate')
         return decided(
             NLI_NEUTRAL,
             detail + ": it reports reported content, so the world cannot contradict it, "

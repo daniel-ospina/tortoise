@@ -8764,29 +8764,22 @@ class TestAReportIsNotAClaim:
         # ⛔ AN UNSTATED SUBJECT IS AN UNIDENTIFIED SOURCE, NOT A FRAME TO KEEP SCANNING
         # (#15652 review 19, measured). *"He said the lease says the rent is 1000."* /
         # *"She said … 1200."* wrote a NAND whose own evidence said "the SAME source": the
-        # pronoun is in `_SOURCE_STOP`, so the backward phrase came out EMPTY, the `if phrase:`
-        # guard dropped the frame, the scan moved on to the SECOND predicate and harvested
-        # `said the lease` — the earlier verb inside the identity — which typed a RECORD. The
-        # write existed with NO rung armed, on the shipped capture path.
+        # pronoun is in `_SOURCE_STOP`, so the backward phrase came out EMPTY, the old
+        # `if phrase:` guard dropped the frame, the scan moved on to the SECOND predicate and
+        # harvested `said the lease` — the earlier verb inside the identity — which typed a
+        # RECORD. The write existed with NO rung armed, on the shipped capture path.
         # ⛔ PINNED ON THE CAUSE TOO: "does not write" is also true of a pair the leg says
         # NOTHING about (`None`), and that is the hole the rung writes through.
         for a, b in (
                 ("He said the lease says the rent is 1000.",
                  "She said the lease says the rent is 1200."),
-                ("He said the office is in Lisbon.", "She said the office is in Porto."),
-                # ⛔ AND THE FORWARD FRAME SPANNED THE VERB THE SAME WAY (measured):
-                # `according to Alice said the lease` typed the source as `alice said`, so a
-                # matching pair of names would compare as ONE source.
-                ("According to Alice said the lease, the rent is 1000.",
-                 "According to Bob said the lease, the rent is 1200.")):
+                ("He said the office is in Lisbon.", "She said the office is in Porto.")):
             pronoun = attribution_decision(a, b)
             assert pronoun is not None, (a, b)
             assert pronoun["verdict"] == NLI_NEUTRAL, (a, b, pronoun)
             assert not writes_nand(pronoun), (a, b, pronoun)
         unstated = claim_type("He said the lease says the rent is 1000.")
         assert unstated.anonymous and unstated.anonymous_cause == _CAUSE_UNSTATED, unstated
-        spans = claim_type("According to Alice said the lease, the rent is 1000.")
-        assert spans.anonymous and spans.anonymous_cause == _CAUSE_SPANS_VERB, spans
         # …and the evidence names ITS OWN arm, never a sibling's (#15652 review 16's rule).
         cause_evidence = attribution_decision(
             "He said the lease says the rent is 1000.",
@@ -8794,6 +8787,53 @@ class TestAReportIsNotAClaim:
         assert "UNSTATED" in cause_evidence, cause_evidence
         assert "PASSIVE" not in cause_evidence and "LONGER" not in cause_evidence, \
             cause_evidence
+        # ⛔ THE ARMS THAT MUST NOT REGRESS TO BUY IT (all measured on the pre-change tree,
+        # and all WERE lost by a first cut that refused any identity containing a reporting
+        # predicate, or that consumed a sentence-initial participle as a frame):
+        #   · an ATTRIBUTIVE participle inside a source noun phrase is part of the identity;
+        #   · a SENTENCE-INITIAL participle opens the subject, so the real predicate is read;
+        #   · a POSSESSIVE pronoun is itself an attribution — `his lawyer` and `her lawyer`
+        #     are two witnesses, and skipping the possessor typed both as `lawyer` and wrote
+        #     the NAND this leg exists to stop.
+        for a, b, want_verdict in (
+                ("According to the recorded lease, the rent is 1000.",
+                 "According to the recorded lease, the rent is 1200.", NLI_CONTRADICTION),
+                ("Recorded minutes say the rent is 1000.",
+                 "Recorded minutes say the rent is 1200.", NLI_CONTRADICTION),
+                ("According to his lawyer, the rent is 1000.",
+                 "According to her lawyer, the rent is 1200.", NLI_NEUTRAL)):
+            kept = attribution_decision(a, b)
+            assert kept is not None, (a, b)
+            assert kept["verdict"] == want_verdict, (a, b, kept)
+        assert claim_type(
+            "According to the recorded lease, the rent is 1000.").source_class == "record"
+        assert claim_type("According to his lawyer, the rent is 1000.").source == "his lawyer"
+        assert claim_type("According to her lawyer, the rent is 1000.").source == "her lawyer"
+        # …and ONE possessor is still one source, so the same-owner conflict still writes.
+        same_possessor = attribution_decision(
+            "According to his lawyer, the rent is 1000.",
+            "According to his lawyer, the rent is 1200.")
+        assert same_possessor is not None, same_possessor
+        assert same_possessor["verdict"] == NLI_CONTRADICTION, same_possessor
+        # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
+        # forward scan can run past a reporting verb (`according to Alice said the lease`
+        # typed the source `alice said`, so a matching pair of names would compare as ONE
+        # source), while a BACKWARD candidate that carries a post-modification is the
+        # source itself. Applying the arm backward lost a real record contradiction
+        # (measured), so it is pinned in the direction it must NOT fire.
+        spanned = attribution_decision(
+            "According to Alice said the lease, the rent is 1000.",
+            "According to Alice said the lease, the rent is 1200.")
+        assert spanned is not None and spanned["verdict"] == NLI_NEUTRAL, spanned
+        assert claim_type(
+            "According to Alice said the lease, the rent is 1000."
+        ).anonymous_cause == _CAUSE_SPANS_VERB
+        postmodified = attribution_decision(
+            "The report, recorded in March says the rent is 1000.",
+            "The report, recorded in March says the rent is 1200.")
+        assert postmodified is not None, postmodified
+        assert postmodified["verdict"] == NLI_CONTRADICTION, postmodified
+
         # ⛔ THE CONTROL: a NAMED subject still types, so the guard above cannot be bought
         # by silencing every report — the same predicate with a name is a source.
         assert claim_type("Alice said the rent is 1000.").source == "alice"

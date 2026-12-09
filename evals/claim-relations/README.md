@@ -344,9 +344,13 @@ FLAG, not a missing capability.
      rather than fixed because the minimum lives in the shared tokenisers (`_TOKEN_RE`), not
      in this leg: widening it re-identifies every source in the corpus, and every location a
      `1`/`2` is significant. A pronoun subject is NOT in this class — it was typed as
-     `said the lease` and is closed in #15652 review 19 by the
-     `_CAUSE_UNSTATED` / `_CAUSE_SPANS_VERB` anonymous arms in
-     `tortoise/connection_dispatch.py`.
+     `said the lease` (the earlier verb carried INTO the identity) and is closed in
+     #15652 review 19 by the `_CAUSE_UNSTATED` anonymous arm in
+     `tortoise/connection_dispatch.py`: an unstated subject is an UNIDENTIFIED source,
+     never a frame to keep scanning past. A POSSESSIVE pronoun is closed by the same
+     review from the other side — the forward frame used to skip it as an article, so
+     *"According to his lawyer …"* / *"… her lawyer …"* typed ONE identity (`lawyer`) and
+     wrote a NAND between two witnesses; the possessor now stays in the phrase.
 
      ```text
      "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1200."
@@ -370,7 +374,8 @@ FLAG, not a missing capability.
      handed the pair to the rung for the same reason — and it is filed as **#15667** rather
      than folded in: reading a frame whose reported content PRECEDES it changes what the typer treats
      as `core`, which is the one edit that can turn a typed assertion into a report. The
-     `none` arm cannot see it (`held`, no write), which is why `0/48` does not cover it;
+     `none` arm cannot see it (`held`, no write), which is why the `none` row does not
+     cover it;
      `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
      behaviour that SHOULD hold.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
