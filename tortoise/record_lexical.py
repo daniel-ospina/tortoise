@@ -199,7 +199,7 @@ def armed(record_dsn: str | None = None) -> bool:
         return False
 
 
-def set_read_route(g):
+def set_read_route(g, out: dict | None = None):
     """The RESIDENCY route for ONE SET read — the search door's decision (#15546).
 
     ⛔ **This leg's tail was never a residency decision, and that is the defect.**
@@ -252,7 +252,11 @@ def set_read_route(g):
 
     1. an explicit ``:Meta`` declaration (``source == "meta:residency"``) WINS,
        both ways — a COMPLETE one says nothing is cold and turns the leg back
-       off, which is why this returns a ROUTE rather than a boolean;
+       off, which is why this returns a ROUTE rather than a boolean. ⚠️ ONLY WHEN
+       ``TORTOISE_RESIDENCY`` IS ARMED: with the marker off no declaration is read
+       ANYWHERE in the product (``residency``'s own contract, §2.0), and this leg
+       is not an exception — so in that position the off-switch is
+       ``TORTOISE_RECORD_TEXT_LEG=0``, not the declaration;
     2. otherwise the arming flag's partial declaration answers;
     3. otherwise (no explicit declaration AND the leg unarmed — a caller that
        skipped the precondition) ``marker=None``: NOT ASSESSED, which the router
@@ -269,6 +273,18 @@ def set_read_route(g):
     (:func:`armed`), which is what supplies the `DSN` half of that statement.
     The door checks it first; a caller that skips it asks the router a question
     it has not been given the evidence for.
+
+    ``out`` is a CALLER-OWNED SINK (:meth:`ResidencyRoute` carries the reason,
+    never the provenance) that receives ``{"declaration_source": …}`` — the same
+    caller-owned-sink shape ``tortoise_fts_query`` already uses for
+    ``read_status_out`` / ``leg_trace`` / ``served_out`` (#3862/#8447/#12941), so
+    this adds no method and changes no caller. It exists because the two facts are
+    different: ``route.reason == "residency-miss"`` says WHAT was decided, and
+    ``declaration_source`` says WHICH declaration decided it — an operator's
+    explicit ``:Meta`` node (``meta:residency``) or this leg's own arming
+    (``arming:TORTOISE_RECORD_TEXT_LEG``). Without it a measurement cannot tell
+    *"the cache was declared partial"* from *"the leg was armed"*, and on an armed
+    deployment with no ``:Meta`` node it would read ~100 % miss by construction.
     """
     from .residency import (
         COVERAGE_PARTIAL,
@@ -289,7 +305,11 @@ def set_read_route(g):
     else:
         # NOT ASSESSED — never a verdict. The router routes `serve` for
         # `marker=None`, which is the pre-existing behaviour.
+        if out is not None:
+            out["declaration_source"] = None
         return route_residency(marker=None, coordinate=None)
+    if out is not None:
+        out["declaration_source"] = declaration.source
     # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
     # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
     # read that NAMED a key; a set read names none, and a non-empty answer proves

@@ -520,7 +520,8 @@ def main(argv: list[str] | None = None) -> int:
 
     #: The ROUTER's answer for a SET read — the decision that replaces the row
     #: count (`record_lexical.set_read_route`, called by the search door).
-    route = record_lexical.set_read_route(graph)
+    route_provenance: dict = {}
+    route = record_lexical.set_read_route(graph, route_provenance)
 
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
     tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit)
@@ -603,6 +604,11 @@ def main(argv: list[str] | None = None) -> int:
         "seed": {**record, **seeded},
         "route": {"route": route.route, "reason": route.reason,
                   "marker": route.marker, "coordinate": route.coordinate,
+                  # WHICH declaration produced the marker: an operator's `:Meta`
+                  # node or this leg's own arming. The reason alone cannot tell
+                  # them apart, and on an armed deployment the second reads
+                  # ~100 % miss by construction (#15546 review).
+                  "declaration_source": route_provenance.get("declaration_source"),
                   # ⛔ WHY the marker says what it says. With
                   # `TORTOISE_RESIDENCY` off no declaration is read and the
                   # operator's arming IS the declaration (`arming:<flag>`), so a

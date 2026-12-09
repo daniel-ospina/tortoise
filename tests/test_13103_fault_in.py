@@ -200,9 +200,22 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
         "otherwise the declaration that turned the leg off is ignored")
 
     # 3. A PARTIAL declaration is a residency miss for a SET read, whatever it
-    #    enumerates: it covers exactly the keys it lists.
+    #    enumerates: it covers exactly the keys it lists — and the DOOR's
+    #    POSITIVE arm must hand back a searcher that knows WHY it was asked.
     _declare(monkeypatch, _declaration(residency.COVERAGE_PARTIAL, META))
     assert rl.set_read_route(object()).fetches_record
+
+    class _Sdk:
+        _record_tenant = ("org1", "graph1")
+
+    routed = _record_lexical_searcher(_Sdk(), projection=_Projection())
+    assert routed is not None, (
+        "a `fetch-record` route MUST leave a searcher — a door that returned "
+        "None here would silently restore the defect this change exists to fix")
+    assert routed.residency_reason == "residency-miss"
+    assert routed.residency_source == META, (
+        "the provenance rides beside the reason, so a measurement can tell an "
+        "operator's declaration from this leg's own arming")
 
     # 4. Neither signal — NOT ASSESSED, never a verdict. The router's own rule:
     #    `marker=None` means nobody measured, so no claim is stamped.
@@ -214,12 +227,16 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
 
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():
-    """The tail is ADDITIVE: it may add reachability, never re-rank a found hit.
+    """The record's SCORE never replaces a resident hit's — on either arm.
 
     The two sides are scored by different scorers (the graph's fulltext scorer vs
-    Postgres `ts_rank_cd`), so letting the record's score replace a resident hit's
-    would move a node the resident read already found — on a scale the caller
-    never saw.
+    Postgres `ts_rank_cd`), so letting the record's score stand in for a resident
+    hit's would re-value a node the resident read found, on a scale the caller
+    never saw. ⚠️ That is the only sense in which this tail is still "additive":
+    on a SATURATED answer it rank-fuses and therefore DOES move a resident hit's
+    RANK (up to `FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave
+    the pool) — see `test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_so`.
+    This arm is the SHORT answer, where the record only fills a gap.
     """
 
     class _One(_GraphHoldingNothing):
@@ -230,8 +247,16 @@ def test_a_resident_hit_wins_over_the_records_copy_of_it():
         _One(), "dhow charter", entity_type="point", limit=3,
         pg_text=_searcher([("p1", 0.01), ("pNEEDLE", 0.42)]))
     assert rows == [("p1", 7.0), ("pNEEDLE", 0.42)], (
-        "the resident row keeps the graph's own score and its rank; the record "
-        "only appends what the graph did not have")
+        "the resident row keeps the graph's own SCORE (and, on a short answer, "
+        "its rank); the record supplies only what the graph did not have")
+    # ⛔ A REPEATED ID IN THE RECORD'S ANSWER IS DROPPED, not fused twice: two
+    # terms would let it out-rank a row it ties with. `record_lexical` cannot emit
+    # one today, but `pg_text` is an exported parameter of `run_fts_query` and the
+    # pre-#15546 code defended the contract.
+    dupes = run_fts_query(
+        _One(), "dhow charter", entity_type="point", limit=5,
+        pg_text=_searcher([("pNEEDLE", 0.42), ("pNEEDLE", 0.11)]))
+    assert [r[0] for r in dupes] == ["p1", "pNEEDLE"]
 
 
 def test_a_failing_record_leg_never_costs_the_graphs_answer():

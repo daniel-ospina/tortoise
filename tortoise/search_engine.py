@@ -2377,7 +2377,8 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  mechanism: str | None = None,
                  declined: bool = False,
                  provenance: str | None = None,
-                 residency: str | None = None) -> dict:
+                 residency: str | None = None,
+                 residency_source: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2395,6 +2396,13 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # measurement sees "the record answered" and cannot tell WHICH event
         # routed it there; the two have different repairs (§17.3).
         entry["residency"] = residency
+    if residency_source is not None:
+        # WHICH DECLARATION produced that reason: a `:Meta` node
+        # (`meta:residency`) or this leg's own arming (`arming:<flag>`). The
+        # reason alone cannot separate "the cache was declared partial" from "the
+        # leg was armed", and the second reads ~100 % miss on an armed deployment
+        # by construction.
+        entry["residencySource"] = residency_source
     return entry
 
 
@@ -3211,9 +3219,12 @@ def run_fts_query(
           division on this path — ``record_vector.record_statement_ms`` is the
           DENSE leg's — so the bound is the read's whole per-leg budget
           (``VECTOR_LEG_BUDGET_MS``, 500 ms) applied PER STATEMENT, and a folded
-          ``object``/``subject`` read issues two of them. Two statements can
-          therefore spend ≈2× that budget. Named here because understating it is
-          how the bound gets lost;
+          ``object``/``subject`` read issues THREE of them: the fold's row
+          prefetch, the fold's event prefetch, then the text statement
+          (``record_vector`` states the same count — *"these two labels spend
+          their three statement shares on (rows, events, kNN)"*). Three statements
+          can therefore spend ≈3× that budget. Named here because understating it
+          is how the bound gets lost;
         * the record's share of a SATURATED pool is capped
           (``FAULT_IN_TAIL_MAX_ROWS``), which is what stops a cold population
           taking the pool over.
@@ -3249,6 +3260,7 @@ def run_fts_query(
         #: Absent when no route was asked (a caller supplying ``pg_text``
         #: directly, e.g. a tool), which is why every use below is a getattr.
         _why = getattr(pg_text, "residency_reason", None)
+        _why_from = getattr(pg_text, "residency_source", None)
         if pg_text is None or not query:
             return resident
         try:
@@ -3261,7 +3273,8 @@ def run_fts_query(
                 leg_trace.append(_trace_entry(
                     "fts", ran=True, degraded=False,
                     reason="record_text_declined", count=len(resident),
-                    declined=True, provenance="record_lexical", residency=_why))
+                    declined=True, provenance="record_lexical", residency=_why,
+                    residency_source=_why_from))
             return resident
         if not extra:
             return resident
@@ -3334,7 +3347,8 @@ def run_fts_query(
                 leg_trace.append(_trace_entry(
                     "fts", ran=True, degraded=False,
                     reason="record_text", count=len(fresh),
-                    declined=False, provenance="record_lexical", residency=_why))
+                    declined=False, provenance="record_lexical", residency=_why,
+                    residency_source=_why_from))
             return [(key, score_of[key]) for key in ordered[:limit]]
         merged = list(resident)
         added = 0
@@ -3357,7 +3371,8 @@ def run_fts_query(
                 # SECOND PASS of the same leg whose rows join the first pass's, which
                 # is exactly what `LEG_PROVENANCE_KEY` was added for (#2518): "which
                 # pass produced this entry, for a leg asked twice in one read".
-                provenance="record_lexical", residency=_why))
+                provenance="record_lexical", residency=_why,
+                    residency_source=_why_from))
         return merged
 
     if entity_type == "operator":

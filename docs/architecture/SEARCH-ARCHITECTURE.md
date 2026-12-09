@@ -867,7 +867,9 @@ SET read can honestly state — `ResidencyDeclaration.covers(None)`, because a s
 `label:key` coordinate and *"we hold a subset"* is not a claim about any node the query wants. ⛔
 Arming `TORTOISE_RECORD_TEXT_LEG` IS this leg's declaration: with no `:Meta` node the marker's
 fail-safe is `complete`, and reading the operator's own arming as `hot` would leave the leg built,
-deployed, armed and inert (the `#13610` failure mode). A COMPLETE declaration still turns it off.
+deployed, armed and inert (the `#13610` failure mode). A COMPLETE declaration still turns it off — but
+only with `TORTOISE_RESIDENCY` ARMED: with the marker off no declaration is read anywhere in the product,
+so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
 
 ⛔ **It is not a reopen and it moves nothing.** §6.2's decision (the text index stays in the graph) is
 unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still ranks. This is a

@@ -1377,15 +1377,35 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
         # ⛔ WITH NO GRAPH HANDLE THERE IS NO DECLARATION TO READ, so the route is
         # this leg's own default (the `:Meta` question is unaskable) — and the
         # leg still answers, because arming it IS the partial-cache statement.
-        # A caller that does pass a projection gets the refinement: a COMPLETE
-        # declaration turns the record statement off.
-        route = set_read_route(projection.g) if projection is not None else None
+        # ⚠️ WITH `TORTOISE_RESIDENCY` UNARMED (the default) THE DECLARATION IS
+        # NOT READ AT ALL, so a COMPLETE `:Meta` node does NOT turn this leg off;
+        # the off-switch in that position is `TORTOISE_RECORD_TEXT_LEG=0`. That is
+        # deliberate and it is the marker seam's own contract (`residency`: with
+        # the flag off no declaration is read anywhere, and this leg is not an
+        # exception) — stated here because three paragraphs used to promise an
+        # unconditional override that only exists in one of the two flag positions.
+        route = None
+        provenance: dict = {}
+        if projection is not None:
+            route = set_read_route(projection.g, provenance)
+            # ⛔ WHICH DECLARATION PRODUCED THE VERDICT (#15546 review). The route
+            # carries the REASON, not the provenance, and the two are not the
+            # same fact: on an armed deployment with no `:Meta` node the marker
+            # comes from the operator's arming (`arming:<flag>`) rather than from
+            # a declaration anyone wrote, so a measurement keyed only on
+            # `residency-miss` cannot separate *"the cache was declared partial"*
+            # from *"the leg was armed"* — and would read ~100 % miss on every
+            # armed deployment by construction. The source is carried beside it
+            # for the same reason the reason is: a fallback is named, never
+            # silent (#4999).
+            declared_by = provenance.get("declaration_source")
         if route is not None and not route.fetches_record:
             return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
+            reader.residency_source = declared_by
         return reader
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record lexical searcher unavailable — using the graph",
