@@ -2297,7 +2297,9 @@ def _states_a_value(token: str) -> bool:
 
 
 def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
-                                     earlier: frozenset[str]) -> bool:
+                                     earlier: frozenset[str],
+                                     anchor: frozenset[str] = frozenset(),
+                                     ) -> bool:
     """Whether a clause that MATCHED a continuity cue states a value the EARLIER claim does not.
 
     ``claims`` is :func:`_continuity_cues_in`'s per-clause map, so only the clauses a cue
@@ -2330,16 +2332,52 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ⛔ AND IT ONLY *RELEASES* THE DECISIVE ARMS, IT DOES NOT ASSERT A CONTRADICTION. A pair
     the refusal no longer covers is neither refused nor superseded — it falls through to the
     band and then to the rung, which is where it was decided before #15630; with nothing
-    armed it is still ``held``. The recall this can cost is stated in the caller: a cue clause
-    carrying a NON-value numeral is read as another value, and the refusal is lost in the
-    direction this read is allowed to lose.
+    armed it is still ``held``.
+
+    ⛔ THE VALUE MUST BE THE **SUBSTITUTED** ONE, NOT MERELY A NUMERAL IN THE CLAUSE (a P1
+    this file shipped until it was measured, and the reason ``anchor`` exists). Asking only
+    "is there a numeral here that ``earlier`` does not have" cannot tell a SUBSTITUTED VALUE
+    from a QUALIFIER OF THE SAME ANSWER — a horizon, a notice period, a trial length:
+
+        "Support is 24 hours." / "Support is unchanged at 24 hours for the first 30 days."
+        "Support is 24 hours." / "Support is still 24 hours with 30 days notice."
+        "Support is 24 hours." / "Support remains 24 hours for 30 days."
+
+    Each restates the SAME value; the only novel numeral qualifies it. Under the numeral-only
+    test the decisive arms stood aside, the rung was asked, and a decider answering
+    `contradiction` **wrote a NAND between a statement and its own restatement** — a
+    fabrication, which is strictly worse than the recall loss this read is allowed to take
+    and is the exact harm #15645 exists to close. Measured across 13,110 ordered pairs over
+    115 statements: 1,501 pairs moved from `decisive refusal, rung never asked` to `rung
+    asked`, 249 of them about the same subject — and NO test or pack row pinned the
+    incidental-numeral shape in either direction.
+
+    So the numeral must sit NEXT TO a token of the pair's own ``anchor`` — the vocabulary the
+    two answers were computed against. That selects the substitutions the release exists for
+    (``unchanged at 48 hours``, ``not changed from 60 days``: the numeral is adjacent to
+    ``hours`` / ``days``) and rejects the qualifiers (``for the first 30 days``,
+    ``with 30 days notice``, ``for 30 days``: adjacent to ``first`` / ``days`` / ``notice``,
+    none of which is this pair's anchor).
+
+    ⚠️ Stated trade, and it is the safe direction: a substitution whose value is NOT adjacent
+    to an anchor token (*"Support is unchanged: 48."*) keeps the refusal. That is a RECALL
+    loss — the conflict is recorded as agreement — never a fabrication. Do not 'fix' it by
+    dropping the adjacency test: that is the shape that wrote the NAND.
     """
     clauses = _clauses(text)
-    return any(
-        _states_a_value(token)
-        for index in claims
-        for token in clauses[index]
-        if token not in earlier)
+    for index in claims:
+        clause = clauses[index]
+        for position, token in enumerate(clause):
+            if token in earlier or not _states_a_value(token):
+                continue
+            neighbours = set()
+            if position:
+                neighbours.add(clause[position - 1])
+            if position + 1 < len(clause):
+                neighbours.add(clause[position + 1])
+            if neighbours & anchor:
+                return True
+    return False
 
 
 def _subject_elided(clause: Sequence[str], *, ignore: Iterable[str] = ()) -> bool:
@@ -3064,7 +3102,8 @@ def _triage_one(
     # refusal would record a conflict as agreement. Read only when a cue matched (~13 of 108
     # eval statements carry one), so the extra clause read rides on the rare path.
     another_value_in_b = bool(continuity) and _cue_clause_states_another_value(
-        b.get("content"), claims=continuity_claims, earlier=a_tokens)
+        b.get("content"), claims=continuity_claims, earlier=a_tokens,
+        anchor=frozenset(shared_answer_vocab))
     same_source = (bool(change_marker) or bool(continuity)) and _same_source(a, b, scope)
     # ⛔ AND THAT PAIR IS NEITHER REFUSED NOR SUPERSEDED — IT GOES TO THE RUNG (measured: the
     # release alone let `"The policy is 30 days."` / `"…has not changed from 60 days."`

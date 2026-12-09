@@ -8022,6 +8022,72 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
             assert plain["verdict"] != NLI_SUPERSEDE, (new, plain)
             assert writes_nand(plain) is False, (new, plain)
 
+    def test_a_cue_clause_QUALIFIER_numeral_does_not_release_the_refusal(self) -> None:
+        """A P1 this branch shipped until it was measured, pinned in the direction that
+        matters: a numeral that QUALIFIES the same answer is not a competing answer.
+
+        `_cue_clause_states_another_value` asks whether the cue's own clause states a value
+        the earlier claim does not. Asked only "is there a novel numeral", it cannot tell a
+        SUBSTITUTED VALUE from a QUALIFIER — and on these three row the decisive continuity
+        refusal stood aside, the rung was asked, and a decider answering `contradiction`
+        WROTE A NAND between a statement and its own restatement. Measured: 1,501 of 13,110
+        ordered pairs moved from `decisive refusal, rung never asked` to `rung asked`.
+
+        A fabrication is strictly worse than the recall loss this read is allowed to take, so
+        the numeral must now sit next to a token of the pair's own anchor. These rows must be
+        REFUSED with the rung never asked — the decider records every call it receives and
+        the assertion is on that record, so a re-broadening reds here rather than in the wild.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION, writes_nand
+
+        old = "Support is 24 hours."
+        restatements = (
+            "Support is unchanged at 24 hours for the first 30 days.",
+            "Support is still 24 hours with 30 days notice.",
+            "Support remains 24 hours for 30 days.",
+        )
+        for new in restatements:
+            asked: list = []
+
+            def decider(items, _asked=asked):
+                _asked.append(items)
+                return {items[0][0]: NLI_CONTRADICTION}, {}
+
+            armed = self._verdict(old, new, decider=decider)
+            assert armed["verdict"] != NLI_CONTRADICTION, (new, armed)
+            assert writes_nand(armed) is False, (new, armed)
+            assert asked == [], (
+                f"{new!r} restates the SAME value and only qualifies it — the decisive "
+                f"refusal must stand and the rung must never be asked; got {armed}")
+
+    def test_a_cue_clause_SUBSTITUTED_value_still_releases_the_refusal(self) -> None:
+        """The OTHER direction, so the fix above cannot be "satisfied" by disabling the
+        release. #15645's release exists for a real case: a continuity cue whose clause
+        states a DIFFERENT value for the same attribute (`unchanged at 48 hours`,
+        `has not changed from 60 days`) must not be refused — the conflict would be recorded
+        as agreement, which is the harm the release was added for.
+
+        Both rows must still reach the rung. If a later change narrows the release to nothing,
+        this reds.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION
+
+        pairs = (
+            ("Support is 24 hours.", "Support is unchanged at 48 hours."),
+            ("The policy is 30 days.", "The policy has not changed from 60 days."),
+        )
+        for old, new in pairs:
+            asked: list = []
+
+            def decider(items, _asked=asked):
+                _asked.append(items)
+                return {items[0][0]: NLI_CONTRADICTION}, {}
+
+            armed = self._verdict(old, new, decider=decider)
+            assert asked, (
+                f"{old!r} / {new!r} states a DIFFERENT value — the refusal must stand "
+                f"aside and let the rung decide; got {armed}")
+
     def test_class_vi_a_CONTRACTION_is_expanded_before_any_cue_reads_it(self) -> None:
         """Measured before: ``supersedes`` — the REPORTED HARM, still occurring.
 
