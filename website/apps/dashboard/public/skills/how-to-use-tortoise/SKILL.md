@@ -37,8 +37,6 @@ The write operations appear once in this skill (by operation name). Invoke them 
 |---|---|---|
 | Create point | `tortoise_create_point` | `sdk.create_point(kind, content)` |
 | Create operator (IMPL/NAND edge) | `tortoise_create_operator` | `sdk.create_operator(op_type, src, [targets])` |
-| Record a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=…, source=…, word=…, members=[…])` | `sdk._choice_set_write(…)` (private — use the MCP tool) |
-| Read choice sets | `tortoise_graph_overview(section="choices", read=…)` | `sdk._choice_set_read(…)` (private — use the MCP tool) |
 | Mitigate operator | `tortoise_mitigate_operator` | `sdk.mitigate_operator(id, reason, strength)` |
 | Annotate operator | `tortoise_annotate_operator` | `sdk.annotate_operator(id, bias, precision, …)` |
 | Supersede point | `tortoise_supersede` | `sdk.supersede_point(old, new)` |
@@ -54,7 +52,7 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 
 ## Hard Gate
 
-**Any graph write** (create_point, create_operator, mitigate_operator, supersede_point, delete_point, annotate_point, invalidate_point, **and every choice-set membership via `tortoise_choices`**) **MUST** go through this skill. Bypassing it risks:
+**Any graph write** (create_point, create_operator, mitigate_operator, supersede_point, delete_point, annotate_point, invalidate_point) **MUST** go through this skill. Bypassing it risks:
 
 - EP weights nuked by batch-connected mitigations
 - Orphaned NAND edges with no cleanup
@@ -448,6 +446,7 @@ direction** — the model's chain step that used to have no way to run (#7852 W1
 | **supports** | IMPL | unidirectional (A→B) | Evidence bears on a claim |
 | **refutes** | NAND | unidirectional (A→B) | The directed attack — attacker's truth penalizes the target, no back-pressure |
 | **mutuallySupportive** | IMPL | bidirectional (A↔B) | Each reinforces the other |
+| **mutuallyExclusive** | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
 | **hasPart** | IMPL | bidirectional (parts↔whole) | Composition — "Epic hasPart Issue", "Product hasPart Feature" |
 | **related** / **transacts** | — | `-` in the model; the runtime records the caller/default direction | Neutral association. The model says no confidence transfers — but the runtime stores no `-` value yet, so the write path falls through and records `bidirectional` (unless you pass `direction=`). The four-value **storage** migration is the open half of #7852; for a genuinely transfer-free association use the plain (operator-less) `related` edge. |
 
@@ -459,27 +458,6 @@ Layer-3 predicate (the domain verb: `fixes`, `deploysTo`, `bearsOn`) — and it 
 direction. An unknown word **warns and the write proceeds** (warn-not-block, never refuses); a retired
 word (e.g. `opposes`) resolves to its canonical replacement. (Hosted: `tortoise_create_operator`;
 self-hosted: `sdk.create_operator`.)
-
-### Choice sets — when several things stand in the SAME relationship
-
-`hasPart` and `addresses` describe **one** thing. When several things are alternatives, collaborators, or
-members of one arena, record the **SET**, not a pair: one source entity (your product, the market, the
-decision) plus its members. **The word you pass derives the set's charge.**
-
-| a choice set | charge | how it reads |
-|---|---|---|
-| competitors | NAND | "these are alternatives for the same choice." Record the SET, not a pair: one source entity (your product, the market, the decision) plus its members. |
-| collaborators | none | "these are used together." A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
-| mutuallyExclusive between two entities | no | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |
-| mutuallyExclusive — claims only | NAND | "A and B can't both hold"; "Issue blocks Issue", "finding opposes option" stay CLAIM pairs, which keep the pair form. Never two entities. The retired spelling opposes resolves here and warns. |
-
-**Three words, one per belief:** `mutuallyExclusive` (NAND) · `hasPart` (IMPL) · `hasMember` (no charge).
-
-- **Write with `tortoise_choices`** — `operation: "add" | "retire" | "merge"`. ⛔ `tortoise_link_entities(relation="hasMember")` is REFUSED: a bare edge carries no set record, so the fold that computes membership would never see it.
-- **Read with `tortoise_graph_overview(section="choices", read=…)`** — `browse` (every set, with the id you pass as `set`), `competitors`, `participants` (candidates in an arena — NOT competitors), `decision` (a decision's options and what it settled).
-- **Older spellings are synonyms, not errors** — `competesWith` / `options` → `mutuallyExclusive`, `participants` / `partner` → `hasMember`. The reply echoes both (`word_echo: {asked, stored}`), so you can confirm what was actually stored.
-- **`chosen` is not a word, it is a redirect** — recording a choice is `tortoise_link_entities(relation="selectedIn")` from the option to the decision.
-- **Belief cost is per set, and grows quadratically** — a NAND set of n live members has `n + C(n,2)` couplings; IMPL has `n`; `hasMember` has `0`. A `draft` member counts in `N members` but prices no pairs until promoted.
 
 **Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
 

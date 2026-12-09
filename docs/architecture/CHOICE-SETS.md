@@ -472,7 +472,8 @@ would refuse it; the grammar exists so the refusal is never reached, and the eng
 
 The read selector is an enumerated parameter — `read: ["browse", "competitors", "participants", "decision"]` — not a
 set of optional arguments, because two of the reads are otherwise selected by the same `source` and would be
-indistinguishable. Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`) · `participants`
+indistinguishable. **Omitting `read` is not an error: it defaults to `browse`** (pinned by
+`test_the_choices_read_defaults_to_browse`), which is the only read that needs no argument. Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`) · `participants`
 (`read`, `source` = the market — **required unless `set` is given**) · `decision` (`read`, `decision` — **required unless `set` is given**). ⛔ **`competitors`, `participants` and `decision` each
 accept the optional `set`; `browse` takes none** (it lists every set, so a set filter would return one line). **`competitors`
 with `source` omitted resolves the seeded **organisation** anchor**; an **absent** or **ambiguous** anchor fires §7.6's first two states.
@@ -783,14 +784,45 @@ Any other row presenting **two entities** as a NAND pair (`competesWith`, `oppos
 the grep in §9 is the check, and it must run against both paths. ⛔ **Claim-pair rows stay**: `finding opposes option` and
 `issue blocks issue` are claims, not market facts, and §7.2/§7.3 keep that form.
 
-**Inserted** (a valid table — header, delimiter, one row per line):
+**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This block is the text that SHIPPED**
+(`tortoise-skills-and-integrations#16`, mirrored into `website/apps/dashboard/public/skills/`); it differs from
+this Appendix's first draft in three places, each a defect the first draft carried — see the note below it:
 
-> `| a choice set | charge | how it reads |`
+> `A single thing gets a predicate (\`hasPart\`, \`addresses\`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:`
+>
+> `| a choice set | charge | what it says |`
 > `|---|---|---|`
-> `| competitors | NAND | "these are alternatives for the same choice." Record the SET, not a pair: one source entity (your product, the market, the decision) plus its members. |`
-> `| collaborators | none | "these are used together." A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |`
-> `| mutuallyExclusive between two entities | no | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |`
-> `| mutuallyExclusive — claims only | NAND | "A and B can't both hold"; "Issue blocks Issue", "finding opposes option" stay CLAIM pairs, which keep the pair form. Never two entities. The retired spelling opposes resolves here and warns. |`
+> `| competitors | \`NAND\` | These are alternatives for the same choice. Record the set, not a pair. |`
+> `| collaborators | \`none\` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |`
+> `| \`mutuallyExclusive\` between two entities | \`none\` | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |`
+> `| \`mutuallyExclusive\` — claims only | \`NAND\` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling \`opposes\` resolves here and warns. |`
+>
+> `**Three words, one per belief:** \`mutuallyExclusive\` (\`NAND\`) · \`hasPart\` (\`IMPL\`) · \`hasMember\` (\`none\`).`
+>
+> `- **Write with \`tortoise_choices\`** — \`operation: "add" | "retire" | "merge"\`. On the SDK the same write is the underscore-private \`_choice_set_write\` (not a public door yet), so use the MCP tool rather than a private method. ⛔ A bare \`hasMember\` EDGE is refused: a membership needs its set record, so the fold that computes membership would never see a bare edge.`
+> `- **Read with \`tortoise_graph_overview(section="choices", read=…)\`** — \`browse\` (the default: every set, with the id you pass as \`set\`), \`competitors\`, \`participants\` (candidates in an arena — NOT competitors), \`decision\` (a decision's options and what it settled).`
+> `- **Older spellings are synonyms, not errors** — \`competesWith\` / \`options\` → \`mutuallyExclusive\`, \`participants\` / \`partner\` → \`hasMember\`. The reply echoes both (\`word_echo: {asked, stored}\`) so you can confirm what was actually stored.`
+> `- **\`chosen\` is not a word, it is a redirect** — recording a choice is an \`selectedIn\` edge from the option to the decision.`
+> `- **Belief cost is per set, and grows quadratically** — a \`NAND\` set of n live members has \`n + C(n,2)\` couplings; \`IMPL\` has \`n\`; \`hasMember\` has \`0\`. A \`draft\` member counts in \`N members\` but prices no pairs until promoted.`
+
+**Why the draft was wrong — three defects, all found by an independent review of the artifact:**
+
+1. **The charge column said `no`, which is not a charge.** The engine's value is `none` (`WORD_CHARGES`), so a
+   reader told "charge: no" would have to guess which of "no charge" and "no, not a set" was meant. Two cells
+   corrected.
+2. **The prose repeated the `competitors` row verbatim** above a table that already said it. The intro now states
+   the rule (one thing → predicate, several → set) and lets the table carry the rows.
+3. **It named no default for `read`.** The served surface defaults to `browse` (pinned by
+   `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission, which is
+   the case a caller actually hits.
+
+⚠️ **And the draft's instruction to edit both served copies by hand was wrong for one of them.**
+`website/apps/dashboard/public/skills/` is not an authored file: it is a **byte-derived mirror** of
+`daniel-ospina/tortoise-skills-and-integrations`, pinned in `config/served-skills-upstream.yml` (#4643). Editing it
+in place reds `tests/test_served_skills_parity.py` and `served_skills_parity.py --sync` would revert it. The route
+is: edit the MIT repo, merge, then `uv run python tools/served_skills_parity.py --sync`, which re-derives the mirror,
+the pin and the `website/skills/*.skill` archives **in one commit**. The other copy — `skills/how-to-use-tortoise/`
+in agent-infra — is hand-maintained there and gets the same text directly.
 
 ## Appendix B — the served description (surface 1), verbatim
 
