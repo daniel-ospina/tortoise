@@ -114,17 +114,22 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free     2.0s
-jev            9/11      3/3        4/27       0     87          -  unpriced    23.6s
-llm            8/11      3/3        3/27       0     87    0.00179    priced    64.3s
-llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced    22.1s
-jev+llm        9/11      3/3        4/27       0     87          -  unpriced    21.9s
+none           5/11      3/3        0/27      29      0          -      free    <1 s
+jev            9/11      3/3        4/27       0     87          -  unpriced   18-24 s
+llm            8/11      3/3        3/27       0     87    0.00179    priced   64-140 s
+llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced   21-49 s
+jev+llm        9/11      3/3        4/27       0     87          -  unpriced   18-24 s
 ```
 
 ⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured: `llm` 8/11 and
 9/11 across runs, `llm-escalate` 8/11 and 9/11, false alarms 3/27 in both; the provider
 is not deterministic at temperature 0). Quote the range, never one digit as if it were
 a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/11).
+⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
+run measured 64 s and 140 s on this box without any code change, so the column above
+gives the range across runs rather than a single figure that reads as a property of the
+mechanism. The CALL COUNTS, the token counts and the priced cost were stable across every
+run; quote those.
 
 ⛔ **These numbers REPLACE the ones this file carried before `#15629`, and the
 reason is the issue: the old harness called its own controller.** It ran
