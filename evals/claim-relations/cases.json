@@ -11,7 +11,7 @@
   "constraint_rule": "constraint is 'none', 'pick_one', 'budget_100', 'budget_50' or 'capacity_seats': the declared business rule, supplied as DATA and never inferred from the wording"
  },
  "author_rule": "author is 'same' or 'different': a replacement requires the same author and is never inferred from arrival order",
- "values_rule": "values (optional) declares the NAMES the graph has RESOLVED as identities for this pair — a name is a slot VALUE only with that evidence, so a case that means two distinct identities declares them (report-002) and a case whose two names the graph has not resolved abstains instead of writing a NAND (report-026/027). It is applied to the pair's `names` AFTER candidate generation, so a declaration can never change which pairs the generators produce",
+ "values_rule": "values (optional) declares the NAMES the graph has RESOLVED as identities for this pair — a name is a slot VALUE only with that evidence, so a case that means two distinct identities declares them (report-002) and a case whose two names the graph has not resolved abstains instead of writing a NAND (report-026/027). It is carried on each point's `about_entities`, i.e. BEFORE candidate generation, because `names` also derives the scope's answer vocabulary: declaring it afterwards would grade a state production cannot hold (#15652 review 14, measured on report-003)",
  "constraint_rule": "constraint is 'none', 'pick_one', 'budget_100', 'budget_50' or 'capacity_seats': the declared business rule, supplied as DATA and never inferred from the wording",
  "bands": {
   "clear": "a careful reader agrees; abstaining here is under-deciding",
@@ -304,9 +304,8 @@
    "band": "subtle",
    "author": "same",
    "constraint": "none",
-   "values": ["Lisbon", "Porto"],
-   "a": "Alice said the office is in Lisbon.",
-   "b": "Alice said the office is in Porto.",
+   "a": "Alice said the licence limit is 20.",
+   "b": "Alice said the licence limit is 25.",
    "why": "#15646: one source, one slot, two values — the source contradicts ITSELF, and that is a conflict"
   },
   {

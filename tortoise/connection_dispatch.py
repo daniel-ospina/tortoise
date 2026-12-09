@@ -395,6 +395,14 @@ NON_REFUTING_COLLOCATIONS: dict[str, frozenset[str]] = {
 REPORT_PREDICATES: frozenset[str] = frozenset({
     "said", "say", "says", "saying", "told", "tells", "stated", "states",
     "reported", "claimed", "wrote", "writes", "mentioned", "confirmed",
+    # ⛔ THE OTHER FORMS OF `confirm` (#15652 review 14): `confirmed` was in and
+    # `confirm`/`confirms` were NOT, so the auxiliary arm's own comment — *"the manager can
+    # confirm …"* is a report of a named source — was false. The predicate set is read on
+    # the token after the source, so a statement that fell through here was typed as NO
+    # report at all and reached the rung, which an armed decider can answer
+    # ``contradiction`` and write: the write direction, in the arm whose comment says it is
+    # closed. (`confirming` is the same tense family and unambiguous.)
+    "confirm", "confirms", "confirming",
     "indicated", "indicates", "recorded", "declared", "declares", "asserted",
     "asserts", "testified", "testifies", "estimated", "argued",
     "argues", "warned", "warns", "specified", "specifies", "believed", "believes",
@@ -2885,8 +2893,10 @@ def _slot_swap(a: ClaimType, b: ClaimType,
     3. a NAME must be introduced by a locative preposition (:data:`_LOCATIVE_FRAMES`) —
        *"in Lisbon"* / *"in Porto"* is one slot, while *"pays Alice"* / *"pays Bob"* and
        *"was Alice"* / *"was Bob"* are an object or a role that can hold twice. A QUANTITY
-       needs no frame: it is a value wherever it sits (*"covers 20 seats"* / *"… 25
-       seats"*, where a unit follows it).
+       needs no frame: it is a value wherever it sits — as long as it is the clause's TAIL
+       (``"the rent is 1000"`` / ``"… is 1200"``); a quantity followed by a shared unit
+       (``"covers 20 seats"`` / ``"… 25 seats"``) is NOT recognised and abstains, which is
+       condition 1's tail rule, stated again where the unit case is met.
 
     ⚠️ Residuals, in the SAFE direction: a MULTI-token value (``third floor`` / ``second
     floor``) shifts the clause and abstains; a lower-case value is not typed; a value that is

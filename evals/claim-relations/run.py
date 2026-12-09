@@ -249,11 +249,29 @@ def batch_for(case: dict) -> dict:
     """
     entity = entity_for(case)
     same_author = str(case.get("author") or "same") != "different"
+    # ⛔ A CASE THAT MEANS TWO DISTINCT IDENTITIES DECLARES THEM (``values``), and the
+    # declaration is carried the way a CAPTURE BATCH carries it — on each point's
+    # ``about_entities``, which ``connection_dispatch._assertion_rows`` folds into
+    # ``row["names"]`` and ``_attribution_decides`` reads as the pair's ``known_names``.
+    # *"the office is in Lisbon"* / *"… in Porto"* is a CONFLICT only with that evidence:
+    # capitalisation is not evidence of two distinct identities, which is why an
+    # unresolved value abstains (and why *"… in Lisbon"* / *"… in Portugal"* no longer
+    # writes a NAND — measured in review).
+    #
+    # ⛔ ASSERTED BEFORE CANDIDATE GENERATION, not after it (#15652 review 14, measured):
+    # ``names`` also DERIVES the scope's answer vocabulary
+    # (``subject_vocab = ∪ _content_set(name)``, subtracted from each side's tokens), so a
+    # declaration written onto the rows afterwards graded a state production cannot hold —
+    # it made ``report-003`` report ``contradiction/attribution`` here while the same
+    # declaration in ``about_entities`` makes production answer ``neutral/scope``. A
+    # declaration that changes the state must be present when the state is built, so the
+    # eval grades what ships.
+    resolved = [str(v) for v in (case.get("values") or ())]
     return {
         "points": [
-            {"content": case["a"], "about_entities": [entity["name"]],
+            {"content": case["a"], "about_entities": [entity["name"], *resolved],
              "source_ref": "capture" if same_author else "capture-a"},
-            {"content": case["b"], "about_entities": [entity["name"]],
+            {"content": case["b"], "about_entities": [entity["name"], *resolved],
              "source_ref": "capture" if same_author else "capture-b"},
         ],
         "events": [], "entities": [entity], "operators": [], "relations": [],
@@ -275,29 +293,8 @@ def scopes_for(case: dict) -> list[dict]:
     """
     batch = batch_for(case)
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
-    scopes = connection_dispatch.nand_candidates(
+    return connection_dispatch.nand_candidates(
         batch, batch["entities"], constraints=constraints)
-    # ⛔ A CASE THAT MEANS TWO DISTINCT IDENTITIES DECLARES THEM (``values``), and the
-    # declaration lands on the pair's ``names`` — the field ``_attribution_decides``
-    # reads as ``known_names``, i.e. the identities the graph has RESOLVED. *"the office
-    # is in Lisbon"* / *"… in Porto"* is a CONFLICT only with that evidence: capitalisation
-    # is not evidence of two distinct identities, which is why an unresolved value
-    # abstains (and why *"… in Lisbon"* / *"… in Portugal"* no longer writes a NAND —
-    # measured in review).
-    #
-    # ON THE ROW, NOT ON ``about_entities``: the declaration is applied AFTER candidate
-    # generation on purpose, so a case's LABEL can never change which pairs the
-    # generators produce (a declaration that silently re-scoped the pair — measured: it
-    # made the scope band answer "the same answer" for `report-003` — would grade the
-    # declaration instead of the leg).
-    declared = frozenset(
-        connection_dispatch._fold(name) for name in (case.get("values") or ())
-        if connection_dispatch._fold(name))
-    if declared:
-        for scope in scopes:
-            for row in scope.get("assertions") or ():
-                row["names"] = frozenset(row.get("names") or ()) | declared
-    return scopes
 
 
 def build_mechanism(name: str, meter: _Meter | None = None):
