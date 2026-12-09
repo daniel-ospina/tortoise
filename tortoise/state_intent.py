@@ -237,7 +237,7 @@ INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
     f"served there and reads the live graph). Kept for a deprecation window.")
 
 
-def history_with_query_refusal() -> str:
+def history_with_query_refusal(include_retracted: bool = False) -> str:
     """The three-part refusal for ``scope='history'`` carried with a `query`.
 
     ⛔ THE REFUSAL IS THE HONEST ANSWER, not a defect (#15563 review, P1 measured
@@ -252,15 +252,27 @@ def history_with_query_refusal() -> str:
     ⛔ ONE home, so the door and the SDK cannot word it differently. Without it the
     caller met the SDK's internal `ended_scope` sentence, which names a parameter
     this door does not expose and never mentions `scope`.
+
+    ⛔ AND THE ENUMERATION REMEDY NAMES A KNOB AND AN ALIAS THAT MAY BE IN THE WAY
+    (#15583 review, P2 — measured): "keep `scope='history'` and OMIT `query`" is
+    refused for a caller who ALSO carries a ranking knob, and for a caller who also
+    carried the deprecated `include_retracted=True` it lands in the conflict sentence
+    (that alias and a named `history` ask for two populations at once). Following a
+    remedy must not lead to another refusal — the rule this whole family of sentences
+    exists for.
     """
+    # ⛔ NAMES WHAT ELSE IS IN THE WAY, not only `query` (#15583 review, P2 — measured):
+    # a caller who also carries the alias is sent to the conflict sentence by the
+    # "keep `history`" remedy, i.e. into a second refusal.
+    drop = ("OMIT `query`, any ranking knob and `include_retracted`"
+            if include_retracted else "OMIT `query` and any ranking knob")
     return (
         f"`scope='{SCOPE_HISTORY}'` was refused: it is an ENUMERATION of the "
         f"ended records, so it cannot apply a text `query` — there is no "
         f"relevance leg over that population. To search text across both "
         f"populations pass `scope='{SCOPE_ALL}'`; to page the ended records "
-        f"themselves, keep `scope='{SCOPE_HISTORY}'` and OMIT `query` (and any "
-        f"ranking knob — that read is not ranked; narrow with "
-        f"`entity_type=`/`kind=`, bound with `limit=`).")
+        f"themselves, keep `scope='{SCOPE_HISTORY}'` and {drop} (that read "
+        f"is not ranked; narrow with `entity_type=`/`kind=`, bound with `limit=`).")
 
 
 def history_with_family_refusal(entity_type: object,

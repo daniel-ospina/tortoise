@@ -3289,7 +3289,7 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
          "the door description's pointer"),
         (SEARCH_SCOPE_HELP, "still routes one in `mode='hybrid'`",
          "the `scope` help's OMIT clause"),
-        (SEARCH_SCOPE_HELP, "the only arm where a ROUTED read's rows reach you",
+        (SEARCH_SCOPE_HELP, "the only arm whose PAGE is the routed population",
          "the `scope` help's arm claim"),
     ):
         assert clause in served_text, (
@@ -3304,6 +3304,24 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
     assert "scopeNote" in SEARCH_SCOPE_HELP, (
         f"the routing note defers to the `scope` help for the one-line notice and that "
         f"help never mentions it: {SEARCH_SCOPE_HELP!r}")
+    # ⛔ AND ITS THREE GATES, not just the key's presence (#15583 review, P2 —
+    # measured): reverting the sentence to "a history-shaped question also returns a
+    # one-line `scopeNote`" reddened nothing, so the served promise could silently
+    # outgrow the code again. The gates are the arm, the SPELLING (omitted or
+    # `current`), the FAMILY, and `include_retracted` — each asserted here.
+    for gate, why in (
+        ("with `scope` omitted or `'current'`",
+         "the note fires only for an omitted or explicitly-`current` word — "
+         "`scope='all'` gets none"),
+        ("`point`/`object`/`subject` family",
+         "the note is gated on a family the ended read serves"),
+        ("without `include_retracted`",
+         "the note is suppressed beside the deprecated alias, whose read is `all`"),
+    ):
+        assert gate in SEARCH_SCOPE_HELP, (
+            f"the `scope` help promises the one-line notice without its "
+            f"{why!r} gate, so the sentence promises a key the code withholds: "
+            f"{SEARCH_SCOPE_HELP!r}")
 
 
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
@@ -4144,6 +4162,17 @@ def test_the_history_remedies_name_every_constraint_they_need(monkeypatch):
             f"must go too, and that call is refused WITH them: {line!r}")
     assert "ranking knob" in history_with_query_refusal(), (
         f"the `query` refusal keeps a ranking knob alive in its remedy: "
+        f"{history_with_query_refusal()!r}")
+    # ⛔ AND THE ALIAS, WHEN THE CALLER CARRIED IT (#15583 review, P2 — measured):
+    # "keep `scope='history'` and OMIT `query`" lands in the CONFLICT sentence for a
+    # caller who also sent `include_retracted=True` — the alias and a named `history`
+    # ask for two populations at once — so the remedy must name it too.
+    assert "`include_retracted`" in history_with_query_refusal(
+        include_retracted=True), (
+        f"the `query` refusal's remedy keeps the deprecated alias alive: "
+        f"{history_with_query_refusal(include_retracted=True)!r}")
+    assert "`include_retracted`" not in history_with_query_refusal(), (
+        f"the remedy names an alias a caller who did not send it never carried: "
         f"{history_with_query_refusal()!r}")
     assert "`query` and any ranking knob omitted" in history_with_family_refusal(
         "event", ["point"]), (

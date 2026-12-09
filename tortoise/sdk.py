@@ -32729,7 +32729,8 @@ class TortoiseSDK:
                 and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
                 and isinstance(entity_type, str)
                 and entity_type in _ENDED_FAMILIES):
-            raise ValueError(history_with_query_refusal())
+            raise ValueError(history_with_query_refusal(
+                include_retracted=bool(include_retracted)))
         # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
         # schema help says so (owner decision 2026-12-07, condition 2). It stays
         # honoured for the deprecation window, so an existing call keeps its read.

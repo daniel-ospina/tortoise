@@ -8297,8 +8297,9 @@ def _with_scope_note(payload: Any, note: str) -> Any:
     ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
     `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
     `_row_section_envelope` turns every LIST arm into a `ToolResult` — so `hybrid`,
-    the only arm the state router runs on, never carried the note while the
-    dict-shaped `issue_insight` arm (no router) did. A reviewer measured it end to
+    the only arm whose PAGE is the routed population, never carried the note while the
+    dict-shaped `issue_insight` arm (which runs its own search behind a relevance
+    gate) did. A reviewer measured it end to
     end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
     absent from the surface it was written for.
 
@@ -8603,7 +8604,8 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     _history_served = isinstance(entity_type, str) and entity_type in _ENDED_FAMILIES
     if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
             and query is not None):
-        return _SafeError({"error": history_with_query_refusal()})
+        return _SafeError({"error": history_with_query_refusal(
+            include_retracted=bool(include_retracted))})
     # ⛔ ARM-GATED LIKE ITS SIBLING ABOVE (#15563 review, P2 — measured). Without
     # `_scope_applies`, `mode='sessions'` + `include_retracted=True` + a CONFLICTING
     # scope (`history`) was answered with "Pass `scope='all'` for both" — a call that arm
@@ -8704,10 +8706,11 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # is FALSE here, and a wrong cause is worse than no note.
     #
     # ⛔ AND ONLY ON AN ARM THAT APPLIES `scope` (#15563 review, P1 — measured).
-    # `scope` is in ONE arm's argument set (`TortoiseSDK.SEARCH_ARM_ARGUMENTS`), so
-    # on `sessions`/`entry_points`/`issue_insight` nothing was routed, there is no
-    # ambiguity to report — and the note's own prescription (`scope='all'`) is
-    # REFUSED there, so the reply that told a caller to act handed them an error.
+    # `scope` is in ONE arm's argument set (`TortoiseSDK.SEARCH_ARM_ARGUMENTS`), so the
+    # note's own prescription (`scope='all'`) is REFUSED on the other five — the reply
+    # that told a caller to act would hand them an error. (Not "nothing routes there":
+    # `entry_points` and `issue_insight` do reach the router; they just do not apply a
+    # population, which is why their replies cannot be prescribed one.)
     # The table is READ, not re-typed: a second literal would be a second home, and
     # the note would outlive the set it describes.
     # ⛔ AND NOT BESIDE `include_retracted` (#15583 review, P1 — measured). The
