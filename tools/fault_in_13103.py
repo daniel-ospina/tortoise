@@ -324,11 +324,13 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
             "min_ms": round(min(times), 2),
             "samples": [round(t, 2) for t in times],
         }
-    cur.execute("EXPLAIN SELECT coalesce(t.id, t.node_key) FROM public.point t WHERE "
-                "to_tsvector('simple', coalesce(t.content,'') || ' ' || "
-                "coalesce(t.search_keys,'')) @@ plainto_tsquery('simple', %s)",
-                (query,))
-    results["plan"] = [row[0] for row in cur.fetchall()][:6]
+    # ⛔ PLAN **THE MODULE'S OWN STATEMENT**, never a re-spelled one: an EXPLAIN of
+    # a harness's own spelling can only prove something about that spelling, and
+    # since #15597 the read is a UNION with a two-tier ranking (so a hand-copied
+    # predicate would also be stale). `text_statement` is the single definition.
+    statement, params = rt.text_statement("point", scope, query, limit)
+    cur.execute("EXPLAIN " + statement, params)
+    results["plan"] = [row[0] for row in cur.fetchall()][:8]
     cur.close()
     conn.close()
     return results

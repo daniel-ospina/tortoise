@@ -170,6 +170,12 @@ MIGRATIONS = [
     # or a sequential scan over the tenant's whole population. The graph's
     # `db.idx.fulltext` leg stays primary either way; this index is Postgres-side only.
     "20261206000001_record_text_search_index.sql",
+    # #15597 — the two fulltext GIN indexes the TEXT MOVE needed (`:Event`,
+    # `:Source`). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and since
+    # #15597 this index IS the primary lexical surface — the graph answers only
+    # when the record could not.
+    "20261209000001_record_text_search_all_labels.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

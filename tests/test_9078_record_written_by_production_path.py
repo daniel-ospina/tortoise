@@ -430,6 +430,15 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     #     whose first pass ran the older file.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261201000001_record_graph_event.sql", None),
+    # #15597 — the two fulltext GIN indexes the text MOVE needed (`:Event`,
+    # `:Source`), ships after the base shape. Re-apply safe by construction:
+    # `CREATE INDEX IF NOT EXISTS` on an IMMUTABLE expression, plus `ANALYZE`
+    # (idempotent statistics, and the one statement the index needs to avoid the
+    # planner preferring the tenant key — measured in `#13103`: 146.8 ms without
+    # statistics against 0.7 ms with). It adds no column, no policy and no grant,
+    # so a container that already ran it takes it as a no-op.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261209000001_record_text_search_all_labels.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
