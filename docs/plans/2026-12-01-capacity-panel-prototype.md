@@ -296,6 +296,10 @@ breath, which neither of the alternatives did.
 **Extraction is the exception in the other direction:** its percentage needs a cap to exist at all, which is
 why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 of `USAGE-AND-OVERAGE.md`).
 
+**`{capacity}` is the contracted capacity** — the included amount plus any cap the customer has set. That is the
+denominator `USAGE-AND-OVERAGE.md` §5.3 rule 1 requires (*"`tier + cap` for RAM and storage … never the tier
+alone"*), so all three subjects name it: §5 lists a bare percentage among the things we never show.
+
 #### Ingest
 
 > **Subject:** `[44] Processing is at {n}% of your {cap} processing capacity`
@@ -306,19 +310,21 @@ why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 o
 
 #### Store
 
-> **Subject:** `[42] Your storage is at {n}%`
+> **Subject:** `[42] Your storage is at {n}% of your {capacity} storage capacity`
 >
-> **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. Once it reaches a cap you
-> have set, new data stops being accepted. If you have not set a cap, storage past your allowance is billed at your
+> **Body:** `[43] Your stored data is at {n}% of the {capacity} of storage your plan and your caps cover this cycle.
+> Once it reaches a cap you have set, new data stops being accepted. If you have not set a cap, storage past your
+> allowance is billed at your
 > per-GB rate until your balance runs out — after that nothing new is stored until you add credits.`
 > **`[47] → Raise the storage cap`**
 
 #### Speed
 
-> **Subject:** `[40] Your graph is at {n}% — nothing is lost`
+> **Subject:** `[40] Your graph is at {n}% of your {capacity} graph capacity — nothing is lost`
 >
-> **Body:** `[41] The part of your memory kept in the graph for faster search is {n}% full. Search keeps working across
-> everything; items outside the graph are fetched when you search, so they can take a moment longer.` **`[48] → Add graph capacity`**
+> **Body:** `[41] The part of your memory kept in the graph for faster search is {n}% of your {capacity} graph
+> capacity. Search keeps working across everything; items outside the graph are fetched when you search, so they can
+> take a moment longer.` **`[48] → Add graph capacity`**
 
 **State C, D and E each have a one-line notice of their own** (panel + email), because they ask for different
 actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is at D with an empty balance needs both.
@@ -352,6 +358,10 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 | **S7** | 70–78 | the pricing-page block |
 
 Numbers are **per screen**, so `S4-32` and `S3-32` are different strings. Reply `S3-25 yes`, `S2-17 change to …`.
+
+**`S3` carries no `24`.** The number is unused — no string in this document carries it, so a reply naming `S3-24`
+resolves to nothing. The index above is the complete set of numbers that exist; a number absent from it has no
+string to approve.
 
 ## What is decided vs what is still a placeholder
 
