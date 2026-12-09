@@ -9181,7 +9181,9 @@ class TestAReportIsNotAClaim:
                 ("Recorded in March the lease says the rent is 1000.",
                  "Recorded in March the lease says the rent is 1200."),
                 ("Recorded for the board the minutes say the rent is 1000.",
-                 "Recorded for the board the minutes say the rent is 1200."))
+                 "Recorded for the board the minutes say the rent is 1200."),
+                ("Recorded as annex 4 the report says the rent is 1000.",
+                 "Recorded as annex 4 the report says the rent is 1200."))
         for a, b in own_adjunct_pairs:
             own_adjunct = attribution_decision(a, b)
             assert own_adjunct is not None, (a, b)
