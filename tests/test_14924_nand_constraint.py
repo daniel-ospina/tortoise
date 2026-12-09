@@ -8424,6 +8424,31 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
         assert "about this pair" not in str(cross_topic.get("evidence") or ""), cross_topic
 
+        # ⛔ TWIN 6 — THE STATEMENT'S OWN TOKENS, in a scope of THREE rows that EACH state the
+        # same value. `answer_a` is `tokens - subject_vocab - ANSWER_FILLER` and `subject_vocab`
+        # is the intersection over EVERY row of the scope, so a numeral leaves `answer_a` when
+        # ALL rows share it — here 24 is in every row, so `answer_a == {'all','tiers'}` while
+        # `a_tokens` still carries `24` (MEASURED). An `answer_a` reference would therefore NAME
+        # `24` as a value the earlier claim does not carry, though it states it — a false claim
+        # in the record. TWIN 1 already sees the two-row repeat case; THIS row pins the
+        # SCOPE-wide share, where a third row makes the drop happen without `b` being the cause.
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        wide = {"points": [
+            {"content": "Support is 24 hours for all tiers.",
+             "about_entities": ["support"]},
+            {"content": "Support is unchanged at 24 hours.",
+             "about_entities": ["support"]},
+            {"content": "Support is 24 hours for everyone.",
+             "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        wide_verdicts, _ = triage_pairs(question_scope(wide, wide["entities"]))
+        wide_refused = [v for v in wide_verdicts if v.get("continuity_refused")]
+        assert wide_refused, wide_verdicts
+        assert "TOKENS DO NOT CARRY" not in str(wide_refused[0].get("evidence") or ""), \
+            wide_refused[0]
+
 
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
