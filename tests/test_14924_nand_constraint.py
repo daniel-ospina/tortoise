@@ -9522,14 +9522,16 @@ class TestTheTwoGuardsCompose:
         attribution (#15646) → continuity refusal (#15645) → state leg → rung
 
     Three rows. The first two prove the legs still coexist, in opposite directions, because
-    the merge can fail in two directions:
+    the merge can fail in two directions. ⛔ THEIR VERDICTS ARE NOT NEW — both pairs are
+    already pinned by the classes named above — so what they add here is the ``rung``
+    assertion: WHICH leg decided, stated as the contrast the third row is read against.
 
     * **the continuity side** — a declared change marker whose own ``no`` must not bar it
-      (``no longer``) must still reach its leg. A ``neutral`` here writes nothing, so this
-      failure is a silent MISS rather than a false NAND — which is exactly why it needs its
-      own row instead of relying on the false-alarm count.
-    * **the attribution side** — two authoritative RECORDS disagreeing. Attribution answers,
-      nothing else is consulted, and the verdict is a conflict.
+      (``no longer``) must still reach its leg (``rung == "change"``). A ``neutral`` here
+      writes nothing, so this failure is a silent MISS rather than a false NAND — which is
+      exactly why it needs its own row instead of relying on the false-alarm count.
+    * **the attribution side** — two authoritative RECORDS disagreeing. Attribution answers
+      (``rung == "attribution"``), nothing else is consulted, and the verdict is a conflict.
 
     ⛔ ...and the third is the one that pins the ORDER rather than coexistence: a pair BOTH
     legs could take (a report of the same source that also carries a continuity cue). Reversing

@@ -145,8 +145,8 @@ is why several cells are RANGES (the `llm-escalate` row below says so outright).
 artifact and the record names no host**, so this paragraph is not evidence a reader can check
 from here: what makes the difference mechanical is re-running the one command
 (`uv run python evals/claim-relations/run.py --all`) on a box whose keys resolve, and a box
-where they do not — the reviewer's and the verification lane's both returned `False` from
-`s2_decision_seam.is_available()` and `llm_choice.is_available()` — can neither confirm nor
+where they do not — one whose `s2_decision_seam.is_available()` and
+`llm_choice.is_available()` both return `False` — can neither confirm nor
 contradict an armed figure. Quote an armed row with that caveat attached, and never quote a
 carried one as a run. `calls` fell with the corpus arithmetic (90 → **72** on the 3-round
 decider, 30 → **24** on the single-shot escalate) because a pair the attribution leg decides
@@ -350,10 +350,11 @@ FLAG, not a missing capability.
   either; `may` is not a hedge word because it is also the month; and the hedge read is
   LEXICAL and anywhere in the statement, so `"the report says the vendor could not deliver"`
   loses its denial to the word `could`; and the CHANGE-MARKER DEFERRAL reads BOTH sides,
-  not only `b` (`report-021` pins the earlier-side ordering: with no refutation cue a marker
-  on the EARLIER side does not defer — it is answered by the earlier-side arm, `neutral`),
-  which is the state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new
-  read.
+  not only `b` (`report-021` pins the earlier-side ordering: with no refutation cue AND no
+  marker on `b`, a marker on the EARLIER side does not defer — it is answered by the
+  earlier-side arm, `neutral`; where `b` carries a marker too the pair still defers, and that
+  is the ordinary temporal update, not a hole in this rule), which is the state leg's own
+  pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
   ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
 
   1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
