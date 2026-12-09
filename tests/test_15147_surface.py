@@ -8,8 +8,9 @@ graph rather than against the code's own claims:
 
   * **S6** `tortoise_write_question` wrote `pointKind: "option"` Points and a
     decision Point. It now writes the decision **Event**, one option ENTITY per
-    description (a draft `WorkItem`), `consideredIn` participation edges, and the
-    ``outcome`` slot — with the evidence statements IMPL'd to the CHOSEN OPTION,
+    description (a draft `WorkItem`), `consideredIn` participation edges, and a
+    ``selectedIn`` selection edge (#15195) — with the evidence statements IMPL'd to
+    the CHOSEN OPTION,
     because reasons never hang off the decision (`ONTOLOGY.md` §2).
   * **S7** `tortoise_record_decision` minted a decision Point beside its approval
     Event; `_belief_timeline` served Decision **Points**. The Point is gone, and
@@ -89,16 +90,36 @@ def _menu(sdk, decision_id) -> dict:
     return roles
 
 
-def _concluded_decision(sdk, name, ended_at, outcome=None, topic=None,
-                        status="live"):
-    props = {"eventKind": "decision", "startedAt": ended_at,
+def _selected(sdk, decision_id):
+    """The decision's SELECTION, read from its `selectedIn` edges (#15195)."""
+    return [r[0] for r in _graph(sdk).ro_query(
+        "MATCH (s)-[:selectedIn]->(e:Event) WHERE e.id = $d OR e.eventId = $d "
+        "RETURN coalesce(s.id, s.eventId)",
+        params={"d": decision_id}).result_set]
+
+
+def _concluded_decision(sdk, name, ended_at, selected=True, topic=None,
+                        status="live", kind="decision"):
+    """A decision Event plus the `selectedIn` edge that CONCLUDES it (#15195).
+
+    ⛔ The selection is an EDGE, not an `outcome` field. A record carrying
+    `endedAt` and NO selection edge is FINISHED but NOT CONCLUDED, which is
+    exactly the population "called off" / "ended without choosing" needs — so
+    `selected=False` writes no edge and the record is excluded from the chain.
+    `kind` lets a decoy carry a non-decision `eventKind` while still looking
+    concluded (the window test needs that).
+    """
+    props = {"eventKind": kind, "startedAt": ended_at,
              "endedAt": ended_at, "status": status}
-    if outcome is not None:
-        props["outcome"] = outcome
     if topic is not None:
         props["aboutObject"] = topic
     node = sdk.create_entity("event", name, **props)["node"]
-    return node.get("eventId") or node.get("id")
+    did = node.get("eventId") or node.get("id")
+    if selected:
+        option = sdk._create_object(f"{name}: chosen",
+                                    objectKind="WorkItem", status="live")["id"]
+        sdk._create_edge("selectedIn", option, did)
+    return did
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -120,12 +141,18 @@ class TestWriteQuestionWritesEntities:
         assert len(out["option_ids"]) == 2 and len(out["evidence_ids"]) == 1, out
 
         # 1. the decision is an EVENT, concluded at the chosen option — row 3 of
-        #    the state table (`endedAt` set, an outcome recorded, the word).
+        #    the state table (`endedAt` set, the word, and its selection EDGE).
         event = _decision_event(sdk, out["decision_id"])
         assert event["eventKind"] == "decision", event
         assert event["status"] == "live", event
         assert event.get("endedAt"), event
-        assert event.get("outcome") == out["outcome"] == out["option_ids"][0], event
+        # ⛔ #15195 retired the single-valued `outcome` field: the record's
+        #    selection is a `selectedIn` edge, so `outcome` survives only as the
+        #    reply ECHO of which one was chosen.
+        assert "outcome" not in event, (
+            f"the retired `outcome` field was written: {event}")
+        assert out["outcome"] == out["option_ids"][0], out
+        assert _selected(sdk, out["decision_id"]) == [out["option_ids"][0]], event
 
         # 2. the options are ENTITIES — `WorkItem` objects — and their ids are
         #    what the reply reports.
@@ -143,7 +170,7 @@ class TestWriteQuestionWritesEntities:
         assert "statement" in _point_kinds(sdk), _point_kinds(sdk)
 
         # 4. the menu is participation edges, and the derived roles agree with
-        #    the outcome slot.
+        #    the `selectedIn` selection.
         roles = _menu(sdk, out["decision_id"])
         assert roles[out["option_ids"][0]] == "selected", roles
         assert roles[out["option_ids"][1]] == "rejected", roles
@@ -193,7 +220,8 @@ class TestWriteQuestionWritesEntities:
         assert out["outcome"] == b["id"], out
 
         event = _decision_event(sdk, out["decision_id"])
-        assert event["eventKind"] == "decision" and event["outcome"] == b["id"]
+        assert event["eventKind"] == "decision"
+        assert _selected(sdk, out["decision_id"]) == [b["id"]], event
         assert _menu(sdk, out["decision_id"]) == {
             a["id"]: "rejected", b["id"]: "selected"}
 
@@ -223,7 +251,7 @@ class TestWriteQuestionWritesEntities:
         event = _decision_event(sdk, out["decision_id"])
         assert names_a_decision(event["eventKind"])
         assert decision_state_violation(
-            event.get("endedAt"), event.get("outcome"), event["status"]) is None
+            event.get("endedAt"), event["status"]) is None
 
 
 class _SequenceOnly:
@@ -569,32 +597,34 @@ class TestRecordDecisionWritesNoDecisionPoint:
 
 class TestBeliefTimelineServesDecisionEvents:
     def test_only_concluded_decisions_are_served_oldest_first(self, sdk):
-        """Population = `endedAt` set AND an outcome recorded; order = `endedAt`.
+        """Population = `endedAt` set AND a `selectedIn` edge; order = `endedAt`.
 
-        A decision that ended WITHOUT an outcome (called off, or replaced before
+        A decision that ended WITHOUT a selection (called off, or replaced before
         concluding) did not conclude and is not in the chain — and an OPEN one is
-        not either. The predicate keys on the fields, never on the word, because
+        not either. The predicate keys on the EDGE, never on the word, because
         the word cannot tell a concluded decision from an open one (both `live`).
         """
         topic = sdk._create_object("pricing", objectKind="topic")["id"]
         first = _concluded_decision(sdk, "Decision: seats", "2026-12-01T00:00:00Z",
-                                    outcome="none", topic=topic)
+                                    selected=True, topic=topic)
         second = _concluded_decision(sdk, "Decision: tiers", "2026-12-02T00:00:00Z",
-                                     outcome="none", topic=topic)
-        # open: no endedAt, no outcome
+                                     selected=True, topic=topic)
+        # open: no endedAt, and no selection edge
         sdk.create_entity("event", "Decision: open", eventKind="decision",
                           startedAt="2026-12-03T00:00:00Z", aboutObject=topic)
         # called off: endedAt, no outcome, `deprecated`
         _concluded_decision(sdk, "Decision: called off",
-                            "2026-12-04T00:00:00Z", outcome=None, topic=topic,
+                            "2026-12-04T00:00:00Z", selected=False, topic=topic,
                             status="deprecated")
 
         rows = sdk._belief_timeline("pricing")
         assert [r["decision_id"] for r in rows] == [first, second], rows
         assert [r["content"] for r in rows] == ["Decision: seats",
                                                 "Decision: tiers"], rows
+        # ⛔ `selected` is a LIST and `outcome` is gone (#15195): the selection is
+        #   one edge per chosen option, so a ratified POOL is representable.
         assert set(rows[0]) == {"decision_id", "content", "eventKind", "endedAt",
-                                "outcome", "status"}, rows[0]
+                                "selected", "status"}, rows[0]
 
     def test_a_replaced_decision_stays_readable_as_replaced(self, sdk):
         """`superseded` still appears — §8.8: hiding is the caller's option.
@@ -605,9 +635,9 @@ class TestBeliefTimelineServesDecisionEvents:
         """
         topic = sdk._create_object("pricing", objectKind="topic")["id"]
         prior = _concluded_decision(sdk, "Decision: A", "2026-12-01T00:00:00Z",
-                                    outcome="none", topic=topic)
+                                    selected=True, topic=topic)
         later = _concluded_decision(sdk, "Decision: B", "2026-12-02T00:00:00Z",
-                                    outcome="none", topic=topic,
+                                    selected=True, topic=topic,
                                     status="superseded")
 
         rows = sdk._belief_timeline(topic, limit=50)
@@ -630,14 +660,15 @@ class TestBeliefTimelineServesDecisionEvents:
         topic = sdk._create_object("pricing", objectKind="topic")["id"]
         ids = [_concluded_decision(sdk, f"Decision: {i}",
                                    f"2026-12-0{i + 1}T00:00:00Z",
-                                   outcome="none", topic=topic)
+                                   selected=True, topic=topic)
                for i in range(3)]
         for i, kind in enumerate(("indecision", "decision_x")):
-            sdk.create_entity(
-                "event", f"Not a decision: {kind}", eventKind=kind,
-                startedAt=f"2026-12-0{4 + i}T00:00:00Z",
-                endedAt=f"2026-12-0{4 + i}T00:00:00Z", outcome="none",
-                aboutObject=topic)
+            # A decoy that WOULD satisfy the concluded test (it carries a
+            # `selectedIn` edge) and fails only the KIND predicate — otherwise the
+            # window-consumption hazard this test exists for is not exercised.
+            _concluded_decision(sdk, f"Not a decision: {kind}",
+                                f"2026-12-0{4 + i}T00:00:00Z",
+                                topic=topic, kind=kind)
 
         one = sdk._belief_timeline(topic, limit=1)
         assert [r["decision_id"] for r in one] == [ids[-1]], one
@@ -658,7 +689,7 @@ class TestBeliefTimelineServesDecisionEvents:
         topic = sdk._create_object("pricing", objectKind="topic")["id"]
         decision = _concluded_decision(sdk, "Decision: tiers",
                                        "2026-12-02T00:00:00Z",
-                                       outcome="none", topic=topic)
+                                       selected=True, topic=topic)
         monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
         monkeypatch.setattr(mcp_server, "_transport_mode", type(
             "_M", (), {"get": staticmethod(lambda: "http")})())
@@ -711,7 +742,7 @@ class TestRankOptions:
         ranked = sdk._rank_options(out["decision_id"])
 
         assert ranked["decision_id"] == out["decision_id"], ranked
-        assert ranked["outcome"] == out["option_ids"][0], ranked
+        assert ranked["selected"] == [out["option_ids"][0]], ranked
         assert {row["option_id"] for row in ranked["options"]} == set(
             out["option_ids"]), ranked["options"]
 

@@ -2232,7 +2232,13 @@ class TestCommittedRepoMcpJson:
 
 # The ChatGPT card's SELECTOR: without it the connect step has no ChatGPT branch
 # and a ChatGPT user gets no card at all, so it is pinned (the journey test below).
-_CHATGPT_SELECTOR = "wizardConnectHarness === 'chatgpt' ? ("
+#
+# #14907 was 3 (multi-select) SUPERSEDES the single-`wizardHarness` model: the
+# connect step renders one card PER SELECTED LEAF (`renderHarnessGroup(leaf)`),
+# so the arm opens on the per-group leaf rather than on the page's single
+# `wizardConnectHarness`. The PIN is the same fact as before — "a ChatGPT user
+# reaches a ChatGPT card" — only the selector the design spells it with moved.
+_CHATGPT_SELECTOR = "{leaf === 'chatgpt' ? ("
 
 # The card's END: the key-less Claude branch that terminates the same ternary chain.
 _KEYLESS_BRANCH = "wizardKeyless ? ("
@@ -2252,15 +2258,40 @@ _KEYLESS_BRANCH = "wizardKeyless ? ("
 _CHATGPT_BLOCKS = ("Add the Tortoise connector", "Install the Tortoise skills",
                    "Give it its first job")
 
-# Any harness selector in the connect ternary. `_chatgpt_block` requires exactly ONE
-# of these between the card's own selector and the end of each block: a unique title
+# Any harness ARM OPENER in the connect chain — the condition AND the `? (`; see
+# `_arm_openers` for why the `? (` matters and why the position alternatives are
+# spelled `(?:\{|[)}]\s*:)`.
+# `_chatgpt_block` requires exactly ONE of these between the card's own selector and
+# the end of each block: a unique title
 # proves where a block STARTS, never that it belongs to this arm, so a sibling arm
 # inserted between two titles would otherwise be swallowed by the slice — and its
 # copy would satisfy the pins for a card that lost them (#9895 review). It is a
 # SECOND net, overlapping `_ARM_BOUNDARY` but not identical to it: it sees a sibling
 # arm written INLINE whose condition is a harness selector, and it sees one whose
 # branch is parenthesised (`) : (`, no `?`).
-_ARM_SELECTOR = "wizardConnectHarness ==="
+#
+# `leaf === '<name>'` is this model's spelling of a harness arm (#14907 wave 3,
+# multi-select): the single `wizardConnectHarness` is the PAGE's choice, and each
+# selected leaf renders its own card from `renderHarnessGroup(leaf)`.
+_ARM_SELECTOR = re.compile(
+    r"(?:\{|[)}]\s*:)\s*leaf === '[A-Za-z][A-Za-z-]*' \? \(", re.MULTILINE)
+
+
+def _arm_openers(text: str) -> int:
+    """How many harness ARM OPENERS `text` holds.
+
+    An opener is the condition AND its `? (` — the first arm's `{leaf === 'x' ? (`
+    or a continuation's `) : leaf === 'x' ? (` / `} : leaf === 'x' ? (`. Requiring the
+    `? (` is what keeps a card's own internal branch (`{leaf === 'x' && …}`, and a
+    nested `{leaf === 'x' ? … : null}`) from reading as a sibling arm.
+
+    ⛔ The FIRST version of this was the bare `leaf === '`, which matched those
+    internal branches; the SECOND required a `}`/`)` immediately before `:`, which
+    missed the codebase's real spelling `) : leaf` — one space, so only one of the
+    two real arms matched and a hyphenated id (`claude-web`) matched none. This
+    third form is the verified one (code-review, seventh round).
+    """
+    return len(list(_ARM_SELECTOR.finditer(text)))
 
 # An arm-boundary CONTINUATION token, read BY POSITION and never by the shape of a
 # condition. Two shapes count:
@@ -2475,18 +2506,19 @@ def _chatgpt_block(main: str, index: int) -> str:
     # Exactly one harness selector — the card's own — may precede the end of this
     # block. Two means a SIBLING arm was inserted between the card's start and the
     # block's end, and the slice spans it.
-    assert main.count(_ARM_SELECTOR, arm_at, end_pos) == 1, (
+    arm_openers = _arm_openers(main[arm_at:end_pos])
+    assert arm_openers == 1, (
         "another harness arm sits between the chatgpt card's start and the end of "
-        f"block {index + 1} ({main.count(_ARM_SELECTOR, arm_at, end_pos)} harness "
-        "selectors before that bound): this slice spans a sibling arm, so the copy "
-        "pinned inside it could be satisfied by the wrong card")
+        f"block {index + 1} ({arm_openers} arm openers before that bound): this slice "
+        "spans a sibling arm, so the copy pinned inside it could be satisfied by the "
+        "wrong card")
     return main[start_pos:end_pos]
 
 
 def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     """The slices red on every way the card's own boundaries can move."""
     good = (
-        "{wizardConnectHarness === 'chatgpt' ? (\n"
+        "{leaf === 'chatgpt' ? (\n"
         "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
         "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
         "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
@@ -2508,7 +2540,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
         # titles and then restored them by source index, which cancelled out and
         # left the loop a no-op that tested nothing (found in review)
         shuffled = (
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             + "".join(
                 f'  <WizardBlock title="{_CHATGPT_BLOCKS[slot]}">{slot}</WizardBlock>\n'
                 for slot in order)
@@ -2522,11 +2554,11 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # satisfied by the wrong card.
     with pytest.raises(AssertionError, match="an arm boundary sits inside block 3"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
-            ") : wizardConnectHarness === 'codex' ? (\n  <p>sibling</p>\n"
+            ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
             ") : wizardKeyless ? (\n  <p>keyless</p>\n", 2)
 
     # …and the SAME is required of the earlier blocks, whose only bound is the next
@@ -2542,9 +2574,9 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
                 AssertionError,
                 match="an arm boundary sits inside block"):
             _chatgpt_block(
-                "{wizardConnectHarness === 'chatgpt' ? (\n"
+                "{leaf === 'chatgpt' ? (\n"
                 + titles[:split_at]
-                + ") : wizardConnectHarness === 'codex' ? (\n  <p>sibling</p>\n"
+                + ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
                 "  <p>sibling copy: wizardPromptText('chatgpt', 1)</p>\n"
                 + titles[split_at:]
                 + ") : wizardKeyless ? (\n  <p>keyless</p>\n", gap)
@@ -2560,7 +2592,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # quoted copy of it is refused rather than truncating the slice.
     with pytest.raises(AssertionError, match="no longer terminated"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n", 2)
@@ -2592,7 +2624,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
     # conditional copy remains this guard's blind spot rather than a false claim.
     with pytest.raises(AssertionError, match="an arm boundary sits inside block"):
         _chatgpt_block(
-            "{wizardConnectHarness === 'chatgpt' ? (\n"
+            "{leaf === 'chatgpt' ? (\n"
             "  <WizardBlock title=\"Add the Tortoise connector\">{a ? (\n"
             "    <p>x</p>\n  ) : (\n    <p>y</p>\n  )}</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
@@ -2683,9 +2715,18 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     assert "Object.freeze({ id: 'chatgpt', name: 'ChatGPT', surfaces: Object.freeze([]) })" in harnesses, (
         "the ChatGPT family must be in HARNESS_FAMILIES — without it the connect "
         "step has no ChatGPT option and the flow dead-ends in the docs page")
-    assert "HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt']" in (
-        root / "website" / "apps" / "dashboard" / "scripts" / "gen-wizard-prompts-snapshot.mjs"
-    ).read_text(encoding="utf-8"), (
+    # ⛔ Assert the LIST MEMBERSHIP, not the whole literal: this pins the fact
+    # the ruling needs (the generator covers chatgpt, so its prompts can change
+    # with no pinned diff and no failing test — #4880) without pinning the list's
+    # exact contents, which reds on every legitimate family addition (#15545 and
+    # #9660 both had to extend it, and a literal here is a second, worse copy of
+    # the design the repo's test rule forbids).
+    generator = (root / "website" / "apps" / "dashboard" / "scripts"
+                 / "gen-wizard-prompts-snapshot.mjs").read_text(encoding="utf-8")
+    gen_list = re.search(r"^const HARNESSES = \[([^\]]*)\]", generator, re.M)
+    assert gen_list, "the snapshot generator's HARNESSES list vanished"
+    gen_harnesses = re.findall(r"'([\w-]+)'", gen_list.group(1))
+    assert "chatgpt" in gen_harnesses, (
         "the snapshot generator must cover chatgpt, or its prompts can change "
         "with no pinned diff and no failing test (#4880)")
 
@@ -2732,8 +2773,8 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     last_at = main.index(_CHATGPT_BLOCKS[2])
     last_end = last_at + len(first_job)
     card = main[card_from:last_end]
-    assert "wizardConnectHarness ===" not in main[card_from:first_at], (
-        "another harness selector sits between the plan note and the chatgpt card's "
+    assert _arm_openers(main[card_from:first_at]) == 0, (
+        "another harness arm opener sits between the plan note and the chatgpt card's "
         "blocks — the note has moved into a sibling arm")
 
     def in_block(block: str, marker: str) -> int:
@@ -2753,9 +2794,10 @@ def test_9660_chatgpt_is_a_live_onboarding_journey_not_a_docs_dead_end():
     # 3. The connector block carries the four acts the live UI requires, in the
     #    order a user performs them: View details → Connect → the consent dialog's
     #    **Connect Tortoise** → Authorize. Anchored to the MARKUP a user reads, not
-    #    to bare words: `Connect` alone matches the identifier
-    #    `wizardConnectHarness` on the branch line itself, so it would survive the
-    #    deletion of the OAuth-grant step it protects (found in review, #9660).
+    #    to bare words: `Connect` alone also matches the surrounding identifiers
+    #    (`wizardConnect*` names the connect seam throughout the file), so a bare
+    #    word survives the deletion of the OAuth-grant step it protects (found in
+    #    review, #9660).
     #    An earlier card folded all three into "Connect, sign in … Authorize" and
     #    left a user staring at a dialog no step had told them to expect.
     for fact in ("chatgpt.com/plugins", "Add custom MCP server",
@@ -2962,7 +3004,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
         ("wizard step", step_line(harnesses, "confirm Connect Tortoise in the dialog")),
         ("docs row", span(docs, "chatgpt.com/settings/plugins-settings", "</li>")),
         ("served document",
-         span(skill, "#1701 — ChatGPT is a 7th harness",
+         span(skill, "#1701 — ChatGPT is an 8th harness",
               "installing the three reusable skills")),
     ]
     for label, block in blocks:

@@ -1,0 +1,754 @@
+"""Score `evals/mcp-selection/cases.py`. See this directory's README for what each
+transport can and cannot conclude — the short version:
+
+* `--transport scripted` (default) — BM25 over the shipped descriptions. No model, no
+  cost. A **deterministic proxy that under-reports in aggregate**, not a selection
+  accuracy: it cannot follow a synonym.
+* `--transport pi` — a real model, our DESCRIPTIONS pasted into the prompt (no parameter
+  schemas), tool names out, every call made with `-nt -nc -ns -ne` in a scratch cwd so it
+  sees ONLY that text. The graded number.
+
+    python3 evals/mcp-selection/run.py                    # fast, no cost
+    python3 evals/mcp-selection/run.py --transport pi     # graded
+    python3 evals/mcp-selection/run.py --check            # self-checks only
+    python3 evals/mcp-selection/run.py --json > r.json
+
+⛔ Adds no tool, no resource, no framework: it reads `TOOL_REGISTRY` (as
+`evals/mcp-surface/` does) and its only new artifacts are the table and this scorer.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE.parents[1]))       # repo root, for `tortoise.`
+sys.path.insert(0, str(_HERE))                  # sibling `cases`
+
+import cases as C  # noqa: E402
+
+from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
+
+CHARS_PER_TOKEN = 4.0
+#: The default `--batch`. Named because it is the CLI default AND the size the residual in
+#: `_plan()` is stated at; `check()` takes the batch it is given, so do not re-derive the plan
+#: from this constant.
+DEFAULT_BATCH = 24
+
+
+def live_descriptions() -> dict[str, str]:
+    """The shipped surface, as the agent receives it: name -> description."""
+    return {t.name: (t.description or "") for t in TOOL_REGISTRY}
+
+
+# --- the SHORT variant ---------------------------------------------------------
+# Text earns context if omitting it would cause a WRONG TOOL CHOICE or a REFUSED
+# CALL. Keep the identity sentence (what the tool IS) plus any sentence that carries
+# a dispatch value; drop the rest, the `⛔` how-to block and the declared response
+# shape. Deliberately blunt: a door already reduced to one such sentence is
+# unchanged, so the variant moves only where prose exists — the honest shape of
+# "are the how-to tokens load-bearing for SELECTION".
+#
+# ⛔ THE PROJECTION MOVED WITH THE PRODUCT (#15563). It used to be "keep the lead
+# paragraph, drop the `⛔` block", which worked only while the shipped surface
+# CARRIED manuals: after the trim, 26 of 28 doors have none, so the split removed
+# 4.7% of the corpus and the self-check below correctly refused the table as
+# `long` measured against itself. The contrast is now the one the trimmed surface
+# still supports — everything after the identity sentence — and the guard is NOT
+# unchanged: #15595 (`9060ebe661`) replaced the whole-corpus ratio with non-vacuity
+# anchored on the doors the variant TREATS, which still refuses to measure a
+# projection that stops shrinking. Naming the replacement rather than calling the
+# guard unchanged is the #15583 review's P2: the two claims below CANNOT both be
+# true, and a comment that says the guard never moved sends the next reader looking
+# for the corpus ratio that is no longer there.
+#
+# ⛔ NOT the final wording: lane E1 owns the authored short descriptions, and
+# `--short-file` takes its `{tool: description}` output in place of this projection.
+_MANUAL = re.compile(r"\n?\s*⛔")
+_RETURN_SHAPE = re.compile(r"\s*Returns \{[^}]*\}")
+#: A sentence boundary, minus the abbreviations this prose actually uses — a split
+#: after `e.g.` would leave a variant reading `… (e.g.` , which is a ruin.
+#:
+#: ⛔ THE LOOKBEHIND MUST INCLUDE THE ABBREVIATION'S FINAL DOT (#15563 review, P2 —
+#: measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` —
+#: satisfied by that trailing `g.` — could NEVER fire: all three guards were dead code,
+#: and the shipped corpus really did serve `… runs the other way, i.e. Both are returned
+#: …` — the clause behind the abbreviation cut. The probes in `check()` now redden on a
+#: regex without the dots, which is the only way a lookbehind can be shown to work.
+_SENTENCE = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<!etc\.)(?<=[.!?])\s+")
+#: What must SURVIVE a projection: a named argument/value pair (`operation=a|b`,
+#: `kind=`, `mode=`, a property filter). A variant that cuts one is a ruin, not a
+#: short description — the self-check's probe pins exactly this.
+#:
+#: ⛔ `name=value` IS ONLY ONE OF THE THREE SPELLINGS THE SHIPPED SURFACE USES (#15563
+#: review, P2 — measured). Requiring it dropped `tortoise_search_knowledge` to its
+#: identity sentence, losing the whole `mode` enumeration — the one dispatch axis that
+#: decides whether to call that door at all — and cost `tortoise_list_knowledge` its
+#: `kind` arms and `tortoise_graph_overview` its 15 `section` values. The other two
+#: spellings are pinned below.
+_DISPATCH_VALUE = re.compile(r"\b[a-z_]+=[^\s,.;)]+")
+#: Spelling 2 — an ALTERNATIVE LIST: two or more `|`-separated names, e.g.
+#: `section: taxonomy|structure|…`, `type` `(point | entity | operator)`,
+#: `file_type`: `auto | agent_session | meeting | doc`.
+#:
+#: ⛔ NO `.` IN THE NAME CLASSES (#15583 review, P2 — measured): `.` is in the SENTENCE
+#: terminator set, so allowing it inside a name made the match swallow the sentence's
+#: own final period (`['add | retire | merge.']`), and it made the pattern quadratic on
+#: a text with no pipe at all (`'a.'*50_000` took 204 s, because every name start became
+#: a valid `\b` that backtracked the whole run). 7 ms on the longest shipped sentence,
+#: so it was a shape to fix rather than a live break — but a projection that runs on
+#: every door in the corpus must not degrade like that on one description edit. No live
+#: value set uses a dotted name, so nothing is lost.
+_ALTERNATIVES = re.compile(r"\b[\w`][\w`-]*(?:\s*\|\s*[\w`][\w`-]*)+")
+#: Spelling 3 — an ENUMERATION, `name [= (default)] = what it does` repeated per value:
+#: `hybrid (default) = meaning-ranked …; full_text = exact …`. TWO OR MORE such pairs in
+#: one sentence is an enumeration; a SINGLE pair is prose in this corpus — the one shipped
+#: instance is `… unique corpus_name (default = directory basename) …` in
+#: `tortoise_index_sources_from_directory`, which is a parenthetical, not a value set.
+#:
+#: ⛔ `.` IS NOT A NAME CHARACTER HERE EITHER (#15583 review, P2 — measured). The same
+#: class that made `_ALTERNATIVES` quadratic lives in this pattern: on `'a.'*20_000` it
+#: took 19.6 s, because every `.` re-opens a name start that then has to backtrack to
+#: fail on `=`. No shipped enumeration name contains a dot (checked against the whole
+#: corpus), so dropping it costs nothing.
+_ENUMERATION = re.compile(r"\b[\w`][\w`-]*(?:\s+\([^)]*\))?\s*=\s")
+
+
+def _carries_a_dispatch_value(sentence: str) -> bool:
+    """Does this sentence name a dispatch AXIS — an argument, or its value set?
+
+    ONE predicate for the three spellings above, so `shorten()` and its probes cannot
+    disagree about what "carries a dispatch value" means. A sentence that names an
+    argument's alternatives is selection material: cutting it removes the reason to
+    choose this door over its neighbour, which is the opposite of a short description.
+    """
+    return bool(_DISPATCH_VALUE.search(sentence)
+                or _ALTERNATIVES.search(sentence)
+                or len(_ENUMERATION.findall(sentence)) >= 2)
+
+
+def shorten(desc: str) -> str:
+    head = _MANUAL.split(desc.strip(), maxsplit=1)[0]
+    head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".").strip()
+    parts = [p for p in _SENTENCE.split(head) if p.strip()]
+    if len(parts) < 2:
+        return head
+    kept = [parts[0]] + [p for p in parts[1:] if _carries_a_dispatch_value(p)]
+    return " ".join(k.strip() for k in kept)
+
+
+def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str]) -> list[tuple[str, str]]:
+    long = live_descriptions()
+    # `n in short`, not `short.get(n) or …`: an authored EMPTY description is the extreme of
+    # the claim under test ("delete this door's text") and must not fall through silently.
+    cat = ([(n, short[n] if n in short else shorten(d)) for n, d in long.items()] if variant == "short"
+           else list(long.items()))
+    return cat + (list(C.DISTRACTORS) if with_distractors else [])
+
+
+def _variant_reach(short: dict[str, str] | None = None
+                   ) -> tuple[list[tuple[str, str, str]], list[str], int, int]:
+    """What the SHORT projection reaches: moved doors, manual-bearing doors, char totals.
+
+    ONE derivation, taken from `build_catalogue` itself, so the reach line and the self-check
+    share one implementation and cannot DRIFT apart.
+
+    ⛔ A `short` MAP EXCLUDES THE DOORS IT AUTHORS — and that is the REACH LINE's convention,
+    not the function's invariant: `check()` passes NO map, so its arms see every door
+    `shorten()` can cut (the projection's integrity does not depend on what the file authored —
+    scoping them there made a PARTIAL file refuse a projection it had not replaced, #15595).
+    The exclusion exists for the reach line, which reports what THIS RUN leaves to the
+    projection: `build_catalogue` resolves a door through `shorten()` only when `--short-file`
+    does not name it, and an authored EMPTY description is the EXTREME OF THE CLAIM UNDER TEST
+    — not a projection defect (the same reason `build_catalogue` uses `n in short` rather than
+    `short.get(n) or …`).
+    """
+    authored = short or {}
+    long_pairs = [(n, d) for n, d in build_catalogue("long", False, {}) if n not in authored]
+    short_map = dict(build_catalogue("short", False, authored))
+    moved = [(n, d, short_map[n]) for n, d in long_pairs if short_map[n] != d]
+    manuals = [n for n, d in long_pairs if _MANUAL.search(d)]
+    return moved, manuals, sum(len(d) for _, d, _ in moved), sum(len(s) for _, _, s in moved)
+
+
+def tokens(text: str) -> int:
+    return round(len(text) / CHARS_PER_TOKEN)
+
+
+# --- transport 1: the deterministic ranker -------------------------------------
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _toks(text: str) -> list[str]:
+    words = _WORD.findall(text.lower())
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words]
+
+
+def _rank(query: str, catalogue: list[tuple[str, str]]) -> str:
+    """BM25 (`k1=1.2`, `b=0.75`) over `name name name + description`.
+
+    The name is repeated because it is part of what a model reads; a server's own
+    prefix (`tortoise_`) has near-zero idf, so it separates nothing.
+    """
+    docs = {n: _toks(n.replace("_", " ")) * 3 + _toks(d) for n, d in catalogue}
+    avg = sum(len(v) for v in docs.values()) / max(len(docs), 1)
+    df = Counter(w for v in docs.values() for w in set(v))
+    best, best_name = -1.0, ""
+    for name, doc in docs.items():
+        tf = Counter(doc)
+        score = sum(math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
+                    * (tf[t] * 2.2) / (tf[t] + 1.2 * (1 - 0.75 + 0.75 * len(doc) / avg))
+                    for t in set(_toks(query)) if t in tf)
+        if score > best:
+            best, best_name = score, name
+    return best_name
+
+
+# --- transport 2: real model calls ---------------------------------------------
+_PROMPT = """You are a tool-selection function. The catalogue below is the COMPLETE set
+of tools available for these requests; choose only from it.
+
+CATALOGUE
+{catalogue}
+
+REQUESTS
+{requests}
+
+For each request, name the single tool that should be called, and the argument(s)
+that make it that tool rather than a neighbour. Answer with JSON only — no prose,
+no code fence:
+{{"answers": [{{"i": <request number>, "tool": "<tool name>", "args": {{...}}}}]}}"""
+
+_PI = ["pi", "-p", "--no-session", "-nt", "-nc", "-ns", "-ne",
+       "--system-prompt", "You are a deterministic tool-selection function. JSON only."]
+
+
+class TransportFailed(RuntimeError):
+    """The model call produced no answer. Not a zero score — an unmeasured trial.
+
+    Raising here is load-bearing: an unanswered trial rendered as a miss is
+    indistinguishable from a real miss, and this eval's whole output is a defect list.
+    """
+
+
+def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) -> list[dict]:
+    prompt = _PROMPT.format(catalogue="\n".join(f"{n} :: {d}" for n, d in catalogue),
+                            requests="\n".join(f"{i}. {q}" for i, q in enumerate(queries, 1)))
+    last = ""
+    for attempt in range(2):
+        ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
+        try:
+            proc = subprocess.run([*_PI, "--model", model, ask], capture_output=True, text=True,
+                                  timeout=900, cwd=tempfile.mkdtemp(prefix="mcp-selection-"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            # A missing `pi` (a lane with PATH stripped) is the most likely real failure, and it
+            # used to escape as a traceback instead of the named refusal below.
+            raise TransportFailed(f"the model call could not start: {exc}") from exc
+        if proc.returncode != 0:
+            raise TransportFailed(f"the model call exited {proc.returncode}: "
+                                  f"{(proc.stderr or proc.stdout).strip()[:400]}")
+        out = proc.stdout
+        body = out[out.find("{"): out.rfind("}") + 1] if "{" in out else ""
+        try:
+            answers = json.loads(body).get("answers", [])
+            if not isinstance(answers, list):
+                raise ValueError(f"'answers' is {type(answers).__name__}, not a list")
+            return answers
+        except (ValueError, AttributeError) as exc:
+            last = f"{exc}: {out.strip()[:400]}"
+            continue
+    raise TransportFailed(f"no parseable JSON after 2 attempts — {last}")
+
+
+def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
+              batch: int = DEFAULT_BATCH) -> tuple[dict[int, dict], int]:
+    """Answer in batches, renumbered per batch and mapped back to the global index.
+
+    Returns `(answers_by_global_index, malformed)`. A malformed answer is COUNTED, never
+    dropped: an index that is out of range is how a 0-based reply (a plausible off-by-one)
+    disappears entirely and renders as 0% accuracy, and an entry missing `tool` is how a
+    schema-drifted reply does the same.
+    """
+    got: dict[int, dict] = {}
+    malformed = 0
+    for start in range(0, len(queries), batch):
+        chunk = queries[start:start + batch]
+        for a in _one_call(chunk, catalogue, model):
+            i = a.get("i") if isinstance(a, dict) else None
+            # BOTH halves are required. Validating `i` alone accepts a schema-drifted reply —
+            # `{"i": 3, "tool_name": ...}` from the function-calling convention every other
+            # model speaks — keyed into `got` with no `tool`, which then scores every trial a
+            # miss while `answered == expected` lets the completeness leg pass. That is the
+            # exact false measurement this guard exists to prevent, one key along.
+            tool = a.get("tool") if isinstance(a, dict) else None
+            if isinstance(i, int) and 1 <= i <= len(chunk) and isinstance(tool, str) and tool.strip():
+                got[start + i] = a
+            else:
+                malformed += 1
+    return got, malformed
+
+
+# --- scoring -------------------------------------------------------------------
+def trials(cases: list[dict]) -> list[tuple[dict, str]]:
+    """One trial per WORDING; `arguable` items are excluded (both answers stated in the table)."""
+    return [(c, q) for c in cases if not c.get("arguable") for q in c["queries"]]
+
+
+def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
+    hits = arg_hits = 0
+    misses = []
+    for i, (case, query) in enumerate(items, 1):
+        got = answers.get(i) or {}
+        if got.get("tool") == case["tool"]:
+            hits += 1
+            want = case.get("args") or {}
+            # ⛔ `args` must be an OBJECT. A model that echoes the call as prose or a list
+            # (`"args": "limit=10"`) would otherwise satisfy `k in got_args` by SUBSTRING and
+            # be credited as an argument hit — inflating the one column that is already a
+            # name-recall proxy rather than argument correctness.
+            got_args = got.get("args")
+            if not isinstance(got_args, dict):
+                got_args = {}
+            if not want or all(k in got_args for k in want):
+                arg_hits += 1
+        else:
+            misses.append({"query": query, "want": case["tool"], "got": got.get("tool"),
+                           "why": case.get("why", "")})
+    return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
+
+
+def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> list[str]:
+    """Self-checks, run on EVERY invocation — no model, no cost.
+
+    `short` is the `--short-file` map. It is an ON/OFF test only: the three projection arms
+    run when the projection resolves at least one door, and are skipped when it resolves none.
+    They are NOT scoped to the residual doors — `shorten()`'s integrity does not depend on what
+    the file authored (#15595).
+
+    The scorer check is load-bearing: an instrument that cannot report a miss is not a
+    measurement, so the scorer is driven with an answer that picks a sibling.
+    """
+    bad: list[str] = []
+    if batch < 1:
+        # `--batch 0` would make the call-plan slice below divide by zero; a refusal names it.
+        return [f"--batch must be >= 1 (got {batch}) — a call plan of zero queries is not a plan"]
+    live = live_descriptions()
+    items = C.EASY + C.CONFUSABLE
+    stale = sorted({c["tool"] for c in items} - set(live))
+    if stale:
+        bad.append(f"labels name tools that are not live: {stale}")
+    for c in items:
+        if len(c["queries"]) < 2 or len(set(c["queries"])) != len(c["queries"]):
+            bad.append(f"{c['tool']}: needs >=2 distinct wordings")
+        if not c.get("why"):
+            bad.append(f"{c['tool']}: no `why` — nothing states what separates it")
+        if not c.get("arguable") and not c.get("args"):
+            bad.append(f"{c['tool']}: no discriminating arg")
+    names = [n for n, _ in C.DISTRACTORS]
+    if len(names) != 30 or len(set(names)) != 30 or set(names) & set(live):
+        bad.append(f"distractors must be 30 distinct non-Tortoise names, got {len(names)}")
+    if len(C.EASY) < 8 or len(C.CONFUSABLE) < 12:
+        bad.append("both bands must be populated — an empty confusable band makes the headline an easy-set accuracy")
+    conf = trials(C.CONFUSABLE)
+    if score(conf, {i: {"tool": "tortoise_choices"} for i in range(1, len(conf) + 1)})["hits"] >= len(conf):
+        bad.append("the scorer reported every case correct — it cannot fail, so it measures nothing")
+    labelled = {c["tool"] for c in items}
+    unlabelled = sorted(set(live) - labelled)
+    if unlabelled:
+        bad.append(f"live tools with no labelled case: {unlabelled} — a door nothing asks for is untested")
+    # The projection is checked as a PROPERTY of the function, never against a live door's
+    # current wording: asserting on `tortoise_search_knowledge`'s text reds every run — including
+    # the paid one — on an unrelated copy edit, and a guard keyed to a phrase that is later
+    # removed becomes a no-op that passes on a `shorten()` which removes nothing.
+    probe = "Lead sentence, stating what the tool is.\n\n\u26d4 DO NOT do the thing.\nReturns {\"ok\": true}"
+    if shorten(probe) != "Lead sentence, stating what the tool is.":
+        bad.append(f"shorten() did not reduce a synthetic manual to its lead paragraph: {shorten(probe)!r}")
+    # ⛔ The three probes below are separate ON PURPOSE: the one above puts `Returns` AFTER the
+    # ⛔ block, so `_MANUAL.split` removes it first and `_RETURN_SHAPE` is never exercised there.
+    # A guard that cannot fail on a property it claims is not a guard for that property.
+    if shorten('Lead. Returns {"ok": true}') != "Lead.":
+        bad.append("shorten() kept the declared response shape — the variant measures nothing")
+    if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
+        bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
+    # ⛔ THE OTHER TWO SPELLINGS, EACH ITS OWN PROBE (#15563 review, P2 — measured on the
+    # shipped corpus). A rule that claims to keep "a sentence that carries a dispatch value"
+    # while only recognising `name=value` silently cut `mode selects: hybrid = …; full_text
+    # = …` and `section: taxonomy|structure|…` from the very doors the projection exists to
+    # compare. Each spelling gets a probe that FAILS when its branch is removed.
+    if "a | b | c" not in shorten("Lead. mode selects: a | b | c. Trailing prose with nothing to dispatch."):
+        bad.append("shorten() cut a `|` alternative list — the variant is a ruin")
+    # ⛔ THE ALTERNATIVE-LIST MATCH MUST STOP AT THE SENTENCE'S OWN PERIOD (#15583 review,
+    # P2 — measured). `.` is a SENTENCE terminator, and allowing it inside a name made the
+    # match swallow the full stop (`['add | retire | merge.']`) — and made the pattern
+    # quadratic on a text with no pipe at all (`'a.'*50_000` took 204 s). This probe
+    # reddens if `.` returns to either name class.
+    _alt = _ALTERNATIVES.search("Lead. kind: add | retire | merge. Trailing prose.")
+    if _alt is None or _alt.group(0).endswith("."):
+        bad.append(f"the alternative-list match swallowed the sentence's final period: "
+                   f"{None if _alt is None else _alt.group(0)!r} — `.` must not be a "
+                   f"name character")
+    # ⛔ AND THE ENUMERATION PATTERN IS BOUNDED TOO (#15583 review, P2 — measured): the
+    # same `.`-in-a-name-class shape made it quadratic (19.6 s on `'a.'*20_000`). A
+    # dotted run is the pathological input; it must complete in milliseconds.
+    _t0 = time.monotonic()
+    _ENUMERATION.search("a." * 20_000)
+    if time.monotonic() - _t0 > 0.5:
+        bad.append(f"_ENUMERATION is quadratic on a dotted run "
+                   f"({time.monotonic() - _t0:.1f} s) — `.` must not be a name character")
+    if "full_text = exact" not in shorten("Lead. mode: hybrid = ranked; full_text = exact. Trailing prose."):
+        bad.append("shorten() cut a `name = what it does` enumeration — the variant is a ruin")
+    # ⛔ THE ABBREVIATION GUARD IS A LOOKBEHIND ON THE FINAL DOT (#15563 review, P2 —
+    # measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` was
+    # satisfied by that trailing `g.` and could never fire — the shipped corpus served
+    # `… runs the other way, i.e. Both are returned …`, the clause behind the abbreviation
+    # cut. The clause here carries no dispatch value, so ONLY the lookbehind can save it.
+    for _abbrev in ("e.g.", "i.e.", "etc."):
+        _cut = shorten(f"Lead. Pass operation=x, {_abbrev} a clause that must survive.")
+        if "must survive" not in _cut:
+            bad.append(f"shorten() split after {_abbrev!r} — the clause behind the "
+                       f"abbreviation was cut: {_cut!r}")
+    # ⛔ NON-VACUITY IS MEASURED ON THE DOORS THE VARIANT TREATS, NOT ON THE WHOLE CORPUS
+    # (#15595). `shorten()` is a PROVISIONAL projection — lane E1 owns the authored short
+    # descriptions and `--short-file` supersedes it — so this guard is about the PLACEHOLDER
+    # measuring something, not a product decision about the surface.
+    #
+    # The denominator is the doors the projection TREATS, not the whole corpus. #15563 moved the
+    # how-to out of the descriptions into `docs/ax/state-question-routing.md` — the very operation
+    # `shorten()` performs — which took corpus removals from 18.00% (3,784/21,025 at the merge
+    # base 9d7017730d, where the old guard passed) to 4.65% (834/17,942, where it reds), so a
+    # corpus ratio reds MONOTONICALLY as that rewrite reaches more doors. The manual-bearing door
+    # COUNT was 2 either side of the merge (`ROUTING_NOTE` pre, `ROUTING_POINTER` post, both
+    # begin with `⛔`); what moved was the manual's SIZE on one door.
+    #
+    # Three invariants, each failing differently:
+    #   * a ⛔ manual exists at all — asserted, not assumed: derived from the SHORTENED text it
+    #     is empty by construction (that text has no `⛔` left) and the `uncut` arm dies silently;
+    #   * every door carrying one IS moved, PER DOOR — the exact regression this projection
+    #     exists to catch, and it hides behind any aggregate because the other doors carry it;
+    #   * the doors it moves are moved materially — the SAME 95% bound, applied to the
+    #     AGGREGATE over every door the projection can cut (`moved_short < moved_long * 0.95`,
+    #     just below). ⛔ NO FIGURE IS GATED HERE — the only bound is that live arithmetic, and
+    #     the reach line PRINTS the live keep-ratios, so this bullet must not become a second
+    #     source for them: an earlier cut claimed 95.5% per door and 2802/3636 = 77.1% aggregate
+    #     while `--check` printed 53.1% on its own `self-checks OK — …` line, derived from the
+    #     SAME `_variant_reach` arithmetic described here (#15583 review, P2; an earlier cut of
+    #     this sentence cited a line DISTANCE between the two — ~285 when written, never the
+    #     "two dozen" it claimed — and a distance is exactly what its own edits move: cite the
+    #     site, never a distance). It carries ONE DATED RECORD, clearly labelled as such and
+    #     never as current output — measured at `e92080bda9` when this bullet was corrected:
+    #     9077/17108 = 53.1% aggregate, `tortoise_create_entity` 570/868 = 65.7% per door. The
+    #     corpus share is REPORTED, never gated: it falls as the surface gets leaner, which is
+    #     the direction the product chose.
+    #
+    # ⛔ The arms measure the projection UNSCOPED — every door `shorten()` can cut — and are
+    # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`
+    # never calls `shorten()`). Scoping them to the residual doors made a PARTIAL file refuse a
+    # projection it had not replaced, with a false "no door carries a ⛔ manual" (#15595).
+    projection_used = any(n not in (short or {}) for n in live)
+    if projection_used:
+        moved, manuals, moved_long, moved_short = _variant_reach()
+        if not manuals:
+            bad.append("no door on the shipped surface carries a ⛔ manual, so the 'left the "
+                       "manual in place' arm is vacuously empty — it cannot report a miss and "
+                       "therefore measures nothing. ⛔ `check()` gates the whole run, so this "
+                       "refuses to PRODUCE a table (the paid transport included), not just one "
+                       "column: the projection must be re-anchored on whatever the surface now "
+                       "carries")
+        uncut = sorted(set(manuals) - {n for n, _, _ in moved})
+        if uncut:
+            bad.append(f"`shorten()` left the ⛔ manual in place on {uncut} — those doors would "
+                       f"be measuring `long` against itself")
+        if not moved:
+            bad.append("the short variant removes nothing from any door — it would be measuring "
+                       "`long` against itself")
+        elif not 0 < moved_short < moved_long * 0.95:
+            bad.append(f"the short variant barely shrinks the doors it treats "
+                       f"({moved_short}/{moved_long}) — it would be measuring `long` against "
+                       f"itself")
+    # The per-cluster table may neither drop nor double a case.
+    listed = sorted(id(c) for cluster in C.CLUSTERS.values() for c in cluster)
+    if listed != sorted(id(c) for c in C.CONFUSABLE):
+        bad.append("CLUSTERS do not tile CONFUSABLE exactly — the per-cluster table would "
+                   "drop or double a case")
+    # ⛔ No cluster may sit wholly inside ONE model call, or a per-call effect is read as a
+    # cluster effect — the confound that made the concatenated-band table wrong, one level down.
+    plan = _plan()
+    # ⛔ The plan is graded at the batch the RUN will use, not at the default: `--batch 62`
+    # puts all four clusters in ONE call, and a check that reasons about 24 would report the
+    # plan fair while the run restored the exact confound this guard exists to refuse.
+    calls = [plan[i:i + batch] for i in range(0, len(plan), batch)]
+    totals = {n: sum(1 for _, cl, _ in plan if cl == n) for n in C.CLUSTERS}
+    for name, total in totals.items():
+        widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
+        if total and widest == total:
+            # ⛔ Name a remedy that CAN work for what the guard actually observed. "Round-robin
+            # ACROSS clusters" is a NO-OP wherever this fires on the shipped plan: `_plan()`
+            # already deals clusters round-robin, and a batch of 48 still swallows `source`
+            # whole — all six of its trials sit below index 48. (Measured index sets, 0-based:
+            # write 1 9 17 25 33 41 48 51 54 57 60 61 · find 3 11 19 27 35 43 49 52 55 58 ·
+            # relate 5 13 21 29 37 45 50 53 56 59 · source 7 15 23 31 39 47.) Lowering the
+            # batch below the cluster's total is the knob that always works.
+            bad.append(f"cluster {name!r} sits entirely inside one model call at --batch {batch}"
+                       f" — lower --batch below {total} so the round-robin must span calls (and if"
+                       f" `_plan()` has concatenated the clusters, re-round-robin it)")
+    return bad
+
+
+def _plan() -> list[tuple[str, str | None, tuple[dict, str]]]:
+    """Every trial, tagged with its band and — for a confusable one — its cluster.
+
+    ⛔ INTERLEAVED on purpose. `--batch` defaults to 24 and the easy band is exactly 24
+    wordings, so `easy + confusable` would make batch 1 all-easy and every later batch
+    all-confusable: every per-call effect (first-call care, a call short of trials) would
+    land 1:1 on the band comparison the table reports as two separate columns.
+
+    ⛔ RESIDUAL, measured rather than claimed away: round-robin cannot mix the LAST batch,
+    because 24 easy against 38 confusable trials exhausts the easy band first. At the
+    default `--batch` the three calls measure 12 easy + 12 confusable, 12 easy + 12
+    confusable, and 0 easy + 14 confusable. A call that fails there therefore costs the
+    confusable band only. The long↔short comparison (the headline) is unaffected, since
+    both arms are batched identically, and a short call is reported by `answered`/`expected`
+    and never read as accuracy — which is the guard that matters.
+
+    ⛔ SECOND RESIDUAL, and it is why the guard below is a REFUSAL OF ONE SHAPE and not a
+    fairness bound: at the default batch the last call is UNEVEN ACROSS CLUSTERS too, since
+    the round-robin deals the same per-cluster order three times and only the first two calls
+    consume all four. Measured: call 3 is `write 6, find 4, relate 4, source 0` — so `source`
+    has no trials in the call that carries half of `write`'s confusable band, and a single
+    bad call would land on `write` at 6/12 weight and on `source` at 0/6. The per-cluster row
+    is this eval's delivered finding, so the concentration is stated here and beside the
+    table rather than papered over: a cluster at 0 in one call means the first-call/last-call
+    effect is spread across clusters, NOT that it is eliminated. Any fairness bound tight
+    enough to forbid it (`widest <= ceil(total/n_calls) + 1` gives `6 <= 5` for `write`) would
+    refuse the plan this eval actually ships, so the guard refuses the strictly-degenerate
+    shape — one cluster wholly inside one call — and the residual is disclosed.
+
+    ⛔ The CONFUSABLE band is round-robined ACROSS CLUSTERS as well as against `easy`, for the
+    same reason one level down. Concatenating clusters (write 12, find 10, relate 10, source 6)
+    puts the ENTIRE write cluster in call 1 and the ENTIRE source cluster in the last call at
+    the default batch — and the per-cluster row is this eval's delivered finding, so a
+    first-call/last-call effect of the same ~3-wording magnitude the batch order was shown to
+    move would have been read as "the write cluster is undifferentiated". `check()` refuses a
+    plan in which any cluster sits wholly inside one call.
+    """
+    easy: list[tuple[str, str | None, tuple[dict, str]]] = [
+        ("easy", None, t) for t in trials(C.EASY)]
+    by_cluster = [[("confusable", name, t) for t in trials(cluster)]
+                  for name, cluster in C.CLUSTERS.items()]
+    conf: list[tuple[str, str | None, tuple[dict, str]]] = [
+        group[k] for k in range(max(map(len, by_cluster), default=0))
+        for group in by_cluster if k < len(group)]
+    out: list[tuple[str, str | None, tuple[dict, str]]] = []
+    for k in range(max(len(easy), len(conf))):
+        if k < len(easy):
+            out.append(easy[k])
+        if k < len(conf):
+            out.append(conf[k])
+    return out
+
+
+def _answers_for(plan: list[tuple[str, str | None, tuple[dict, str]]],
+                 answers: dict[int, dict], keep) -> dict[int, dict]:
+    """One subset of the plan, re-numbered onto 1..n so `score` sees a normal trial list."""
+    idx = [i for i, entry in enumerate(plan, 1) if keep(entry)]
+    return {n: answers[i] for n, i in enumerate(idx, 1) if i in answers}
+
+
+def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
+    graded = transport == "pi"
+    plan = _plan()
+    queries = [q for _, _, (_, q) in plan]
+    report: dict = {"transport": transport, "graded": graded,
+                    "model": model if graded else None, "batch": batch,
+                    "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE),
+                              "easy_wordings": sum(len(c["queries"]) for c in C.EASY),
+                              "confusable_wordings": sum(len(c["queries"]) for c in C.CONFUSABLE)},
+                    "distractors": len(C.DISTRACTORS), "conditions": {}}
+    for variant in ("long", "short"):
+        for with_d in (False, True):
+            cat = build_catalogue(variant, with_d, short)
+            ours = tokens("".join(d for n, d in cat if n.startswith("tortoise_")))
+            other = tokens("".join(d for n, d in cat if not n.startswith("tortoise_")))
+            if not graded:
+                answers, malformed = {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}, 0
+            else:
+                answers, malformed = ask_model(queries, cat, model, batch)
+            report["conditions"][f"{variant}{'+distractors' if with_d else ''}"] = {
+                "graded": graded,
+                "answered": len(answers), "expected": len(queries), "malformed": malformed,
+                "tools_offered": len(cat),
+                "tokens": {"ours": ours, "others": other,
+                           "our_share": round(ours / max(ours + other, 1), 3)},
+                "easy": score([t for b, _, t in plan if b == "easy"],
+                              _answers_for(plan, answers, lambda e: e[0] == "easy")),
+                "confusable": score([t for b, _, t in plan if b == "confusable"],
+                                    _answers_for(plan, answers, lambda e: e[0] == "confusable")),
+                "clusters": {
+                    name: score([t for _, c, t in plan if c == name],
+                                _answers_for(plan, answers, lambda e, _n=name: e[1] == _n))
+                    for name in C.CLUSTERS},
+            }
+    return report
+
+
+def render(report: dict) -> str:
+    out = [f"transport: {report['transport']}"
+           + (f" ({report['model']})" if report["model"] else
+              " — deterministic proxy; under-reports in aggregate and is NOT a selection accuracy"),
+           f"items: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable"
+           f" ({report['bands']['easy_wordings']} + {report['bands']['confusable_wordings']} wordings)"
+           f" · distractors: {report['distractors']} (fixed)", "",
+           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
+    for key, b in report["conditions"].items():
+        e, c = b["easy"], b["confusable"]
+        # ⛔ The scripted transport measures no arguments at all, so a `0/62` there reads as
+        # total argument failure instead of "not measured by this ranker".
+        args = (f"{'—':^9s}" if not report["graded"]
+                else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
+        out.append(f"{key:22s} {e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}"
+                   f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
+    out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
+            "A `long` row minus its `short` twin is what the description tokens bought.", "",
+            "confusable, per cluster (wordings — the band is one number; a cluster collapse is not):",
+            f"{'condition':22s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
+    for key, b in report["conditions"].items():
+        out.append(f"{key:22s} " + " ".join(
+            f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}" for n in C.CLUSTERS))
+    short_ = [k for k, b in report["conditions"].items()
+              if b["answered"] < b["expected"] or b["malformed"]]
+    if short_:
+        # ⛔ NO SCORED TABLE, on either shape. Round 3 measured the misaligned case still
+        # printing one (`long 0/24 … 2/38`, `args ok 0/62`) with only an exit code and a line
+        # at the foot distinguishing it from a measurement — and a caller that captures
+        # stdout quotes the table, not the exit code. A cell short of trials under-reports
+        # because the model did not answer, NOT because the surface missed.
+        gaps = {k: (b["answered"], b["expected"]) for k, b in report["conditions"].items()}
+        bad = {k: b["malformed"] for k, b in report["conditions"].items() if b["malformed"]}
+        return "\n".join([
+            f"\u26d4 INCOMPLETE — {', '.join(short_)} answered fewer trials than asked, so no "
+            "scored table is printed:",
+            f"   answered/expected: {gaps}",
+            (f"   malformed answers: {bad}" if bad else "   malformed answers: none"),
+            "A cell short of trials under-reports because the model did not answer, NOT "
+            "because the surface missed. Re-run before quoting anything."])
+    seen, misses = set(), []
+    for b in report["conditions"].values():
+        for band in ("easy", "confusable"):
+            for m in b[band]["misses"]:
+                if (m["want"], m["got"], m["query"]) not in seen:
+                    seen.add((m["want"], m["got"], m["query"]))
+                    misses.append(m)
+    if misses:
+        # A list that states a total and prints a prefix must SAY it is short, or a reader
+        # quotes 16 as the count.
+        shown = misses[:16]
+        more = "" if len(shown) == len(misses) else f", showing the first {len(shown)}"
+        out += ["", f"misses ({len(misses)} distinct, deduped across conditions{more}):"]
+        out += [f"  want {m['want']:38s} got {m['got']!s:38s} <- {m['query'][:56]}" for m in shown]
+    return "\n".join(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--transport", choices=("scripted", "pi"), default="scripted")
+    ap.add_argument("--model", default="deepseek-flash")
+    ap.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="queries per model call")
+    ap.add_argument("--short-file", help="{tool: description} replacing the projection rule")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
+    args = ap.parse_args()
+    # ⛔ THE AUTHORED ARM IS LOADED BEFORE THE SELF-CHECKS, not after. `check()` needs to know
+    # whether the projection resolves ANY door (an all-authored file means it resolves none, and
+    # its arms are skipped) — and an unreadable file is a refusal either way, so validating it
+    # here fails closed instead of letting `--check` report OK for a file it never opened.
+    try:
+        short = json.loads(Path(args.short_file).read_text()) if args.short_file else {}
+    except (OSError, ValueError) as exc:
+        print(f"--short-file unreadable or not JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(short, dict):
+        print("--short-file must hold a {tool: description} object", file=sys.stderr)
+        return 2
+    unknown = sorted(set(short) - set(live_descriptions()))
+    if unknown:
+        print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
+        return 2
+    bad = check(args.batch, short)
+    if bad:
+        print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
+        for b in bad:
+            print(f"  - {b}")
+        return 1
+    if args.check:
+        # The projection's REACH is printed beside the pass, so a reader can see how much of the
+        # surface the long↔short comparison still covers instead of inferring it from a pass.
+        # ⛔ It is the PROVISIONAL projection's reach over the doors IT resolves — the ones
+        # `--short-file` did not author — and it is labelled that way, so a reader who supplied
+        # a file is not told about an arm the run will not use (#15595 review).
+        moved, manuals, moved_long, moved_short = _variant_reach(short)
+        corpus_pairs = build_catalogue("long", False, {})
+        corpus = sum(len(d) for _, d in corpus_pairs)
+        projected = len(corpus_pairs) - len(short)
+        # ⛔ TWO SCOPE-DEPENDENT FACTS PLUS THE CORPUS SHARE, and no two of them are the same
+        # quantity. `moved_*` is over the doors THIS RUN leaves to the projection; the 95% bound
+        # is evaluated over EVERY door `shorten()` can cut (the arms are unscoped), so with a
+        # `--short-file` those are different numbers — calling the first "the ratio the 95% bound
+        # compares" named a figure the gate never used, measured 74.6% vs 77.1%. Third time this
+        # class appeared here, so both are now printed and each is named. When they coincide the
+        # second clause is omitted. And when the projection resolves no door there is no ratio at
+        # all: `0.0% — the ratio the 95% bound compares` was a plausible-looking wrong number in
+        # the eval's own stated end state (#15595).
+        if not projected:
+            reach = (f"the built-in projection resolves NO door — all {len(corpus_pairs)} are "
+                     f"authored by `--short-file`, so its arms are skipped and there is no "
+                     f"reach to report")
+        else:
+            _bm, _bmn, bound_long, bound_short = _variant_reach()
+            scoped = round(moved_short / moved_long * 100, 1) if moved_long else None
+            bound = round(bound_short / bound_long * 100, 1) if bound_long else None
+            share = (f"{scoped}% of the doors this run leaves to the projection"
+                     if scoped is not None else "no door it resolves is moved")
+            # Only when the two genuinely differ — otherwise the clause is noise on every run.
+            gated_clause = (f"; the 95% bound compares {bound}% over every door it can cut"
+                            if bound is not None and bound != scoped else "")
+            corpus_share = round((corpus - moved_long + moved_short) / max(corpus, 1) * 100, 1)
+            reach = (
+                f"the built-in projection resolves {projected}/{len(corpus_pairs)} doors and "
+                f"moves {len(moved)} of them, leaving {moved_short} of those {moved_long} chars "
+                f"({share}{gated_clause}); {corpus_share}% of the {corpus}-char corpus is left, "
+                f"{len(manuals)} door(s) it resolves carrying a ⛔ manual"
+                + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
+        print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
+              f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
+        return 0
+    try:
+        report = run(args.transport, args.model, short, args.batch)
+    except TransportFailed as exc:
+        print(f"\u26d4 TRANSPORT FAILED — {exc}\n"
+              f"No table was produced. This is not a 0% score: nothing was measured.", file=sys.stderr)
+        return 1
+    gaps = {k: {"answered": b["answered"], "expected": b["expected"], "malformed": b["malformed"]}
+            for k, b in report["conditions"].items()
+            if b["answered"] < b["expected"] or b["malformed"]}
+    # Self-describing JSON: `--json > r.json` writes the report BEFORE the exit code is decided,
+    # so the file must say for itself whether it is a measurement.
+    report["complete"] = not gaps
+    report["gaps"] = gaps
+    print(json.dumps(report, indent=2) if args.json else render(report))
+    if gaps:
+        print(f"\u26d4 INCOMPLETE — unanswered or unusable trials in {gaps}. This is NOT a score: "
+              f"exit is non-zero so no caller can record it as a measurement.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

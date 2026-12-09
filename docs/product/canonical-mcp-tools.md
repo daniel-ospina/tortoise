@@ -19,7 +19,7 @@ related:
   - "#4114"
 ---
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 28 as of the 2026-12-04 #15147 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
+# Canonical MCP tool list — 23 proposed tools (the beta target is 29 since the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both
@@ -78,8 +78,7 @@ daniel-ospina · PR #8563 · date: 2026-10-14.
 
 **Amended 2026-10-17** (owner ruling on **#3540**, **PR #8863**): **one tool is added and two
 are retired — a net REDUCTION of one**, which is the ruling's own requirement. The TARGET count
-moves the other way: the **MCP target count was 27** at that ruling (26 before it; 28 since
-**#15147**, see the 2026-12-04 amendment below), because the two retired
+moved the other way **at that ruling**: it **became 27** (from 26) — and it stands at **29** today, after the 2026-12-04 **#15147** amendment and the 2026-12-07 **#15195** amendment below each added a door with no retirement, because the two retired
 switches were never ON this target list: the
 merged list gains `tortoise_manage_sources` while the SERVED surface loses one net (**82 → 81**).
 Both pairs are stated because they move in opposite directions, and a generated table that prints
@@ -245,9 +244,10 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28**, and then
 > **#14919 BUILT the destination the batch's THIRD door needed
 > (`POST /v1/graphs/{graph_id}/ingest`), moved its only caller onto it and ARCHIVED
-> `tortoise_ingest`, so it took it 28 → 27** — **which is the live advertised count at this
-> head, and the owner's approved target** (`uv run python tools/surface_manifest.py check` is
-> the live count). ⛔ That third door is the one case in this whole chain where the archive
+> `tortoise_ingest`, so it took it 28 → 27**, and then **#15540 registered the choice-set door
+> the owner approved on 2026-12-07 (`tortoise_choices`), so it took it 27 → 28** — **which is
+> the live advertised count at this head, and the owner's approved target**
+> (`uv run python tools/surface_manifest.py check` is the live count). ⛔ That third door is the one case in this whole chain where the archive
 > could not be a deletion: the destination had to be BUILT first, because the approved SDK row
 > needs a DATABASE HANDLE the calling CLI does not hold — which is why the door existed at all.
 > An archive is the third movement shape and the
@@ -278,7 +278,7 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > none (the ruling above: no warning that names nothing). Their capabilities survive on
 > SDK/REST where one exists — `GET /v1/packs` and `POST /v1/packs/manifests` for the two pack
 > tools — and the live surface is **68** MCP tools after this batch (`surface_manifest.py
-> check` is the live count; the target is 27, and batches 2+ are the containers).
+> check` is the live count; the target was 27 at that ruling, and batches 2+ are the containers).
 
 **What this does NOT authorise — stated because the answer was broader than the question.** The
 **18** existing `RETIRED_USE_INSTEAD` forward entries are a *different population*: every one of them
@@ -289,7 +289,8 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 `RETIRED_USE_INSTEAD` (#3883), not deleted — a caller still resolves them and is handed the
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
-is not done here. The end state of the epic is still **27 advertised tools**, but that is reached by
+is not done here. The end state of the epic was then **27 advertised tools** (28 since the
+2026-12-07 amendment below), but that is reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.
@@ -477,10 +478,13 @@ surface follows the design of record for the decision process and its options
 (`docs/plans/2026-12-03-decision-process-and-options.md`) — a decision **is** an event with a
 lifecycle, its options are **entities**, and ranking is a **read-only scenario**. **One tool is
 ADDED and three are RESHAPED in place; no name is retired**, so the retired population is unchanged
-at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 28** (it was 27).
-This change moved the live surface 27 → 28 and left the served population at 110 rows.
+at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 29** (it was 27 at
+this amendment, 28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
+competing with it). On its own base this change added the one door and left the served population at
+110 rows; merged ON TOP of the 2026-12-07 choice-set door the live surface took it 28 → 29, and the
+tree derives **29 live / 111 served**.
 
-`tortoise_rank_options(decision)` is the 28th and the only addition, and it is its own tool rather
+`tortoise_rank_options(decision)` is the 29th and the only addition, and it is its own tool rather
 than a mode of `tortoise_check_confidence` for one reason: **that tool persists** (`recompute=True`
 writes posteriors) and this one **writes nothing** — no posterior, no edge message, no journal
 record, no dirty flag — so a non-writing contract cannot live on a writing tool. It refuses anything
@@ -516,7 +520,7 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **29 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -528,12 +532,11 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15147-surface wave's +1
-  (the only term in this chain that ADDS a row rather than retiring one) = 28, and
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15540-choice-set wave's +1 with no container row arriving = 28, then the 15147-surface wave's +1 (a SEPARATE approval landing on top of the choice-set door rather than a term competing with it) = 29, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
+  SERVED population of **111** rows (29 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (111 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 111` — and `surface_manifest.py check` re-derives the 29/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -545,15 +548,18 @@ name — so the composed surface is:
   MORE TIME, and the LAST: `tortoise_ingest` was archived — not forwarded — after the REST
   destination it needed (`POST /v1/graphs/{graph_id}/ingest`) was BUILT and its only caller
   (`tools/curate_graph.py`'s `IngestWriter`) moved onto it, so the served total fell 110 → 109
-  and the advertised 28 → the approved **27**. That is the target reached: the migration the
-  rest of this amendment describes is COMPLETE.
+  and the advertised 28 → the approved **27**. ⚠️ **#15540 moved it back up by one, by the
+  owner's own ruling**: the 2026-12-07 amendment above approved a 28th door (`tortoise_choices`),
+  so the advertised half is **28** again and the served total **110** (28 live + 82 shims). The
+  target moved WITH the surface — the migration's shape (one door per question, every served name
+  with exactly one destination) is what is COMPLETE, not the count.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
+  sum to the **advertised 29**, not the served 111, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
@@ -808,26 +814,43 @@ folded into the list above; two were filed as issues: **#4113** (surface guards 
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
 
-**Amended 2026-12-07** (owner ruling, granted in session; relayed here by **PR #15496**) —
-**`graph_overview(section="choices")` is approved**, adding one section value and four addressing
-parameters (`read`, `source`, `set`, `decision`) to an existing approved door. `read` **defaults to
-`browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers it
-instead of failing the call.
+**Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
+**the target grows 27 → 28.** Two approvals:
 
-**The same ruling approved a 28th door, `tortoise_choices`** (`operation` defaulting to the additive
-`add`, `word` six-closed, `members`, `retire`, optional `set`) for the choice-set write path of
-**#15195** — but it is **NOT yet in the baseline**: the served path's eval line is not green, and a
-28th tool may not arrive unmeasured (`evals/mcp-surface/cases.py`). It therefore lands in its own
-change, which re-cuts with `high_water_counts.tools` raised 27 -> 28 and this paragraph extended.
-⛔ Recording the approval is not the same as executing it: the target stays **27 served** until that
-change lands, and the `tortoise_choices` row is absent from the baseline on purpose.
+1. **`tortoise_choices`** — the ONE write door for the choice-set primitive of **#15195**:
+   `operation` (`add`/`retire`/`merge`, **defaulting to the additive `add`**), `word` (six, closed),
+   `members`, `retire`, optional `set`. A 28th tool may not arrive unmeasured
+   (`evals/mcp-surface/cases.py`), so its served path is measured in the change that lands it.
+   So **the merged list gains `tortoise_choices`** — the sentence `tools/mcp_surface_approval.py`
+   reads to take an amendment's added name, so the approved NAME and the stated count move
+   together rather than one stepping ahead of the other.
+2. **`graph_overview(section="choices")`** — one section value plus four addressing parameters
+   (`read`, `source`, `set`, `decision`) on an existing approved door. `read` **defaults to
+   `browse`**: "show me the choices" *is* the orientation question, so an omitted selector answers
+   it rather than failing the call.
 
-**Why a door rather than an arm of an existing one** (the alternative was evaluated and rejected):
-`hasMember` sits in the structural write vocabulary, so `tortoise_link_entities` could already mint a
-membership edge — with **no journal record**, producing a set that has edges, prices nothing and
-never appears in `browse`. That door now **refuses** `hasMember` with AX rule 2's three parts and
-names the choice-set door, so membership has exactly one writer. Overloading `tortoise_link_entities`
-was rejected on the recorded #4282 shape (one door per question) and because that tool is recorded in
+**The approved surface landed in PR #15519; the 28th door lands in its own change**, and that change
+is what raises `high_water_counts.tools` 27 → 28. ⛔ Recording the approval is not the same as
+executing it: the target stayed **27 served** until that change, and the `tortoise_choices` row was
+absent from the baseline on purpose until it.
+
+**Why a door rather than an arm of an existing one** (evaluated, then rejected): `hasMember` sits in
+the structural write vocabulary, so `tortoise_link_entities` could already mint a membership edge —
+with **no journal record**. The fold cannot see it, so the result was a set that has edges, prices
+nothing and never appears in `browse`. That door now **refuses** `hasMember` with AX rule 2's three
+parts and names this one, so membership has exactly ONE writer. Overloading `tortoise_link_entities`
+was rejected on the recorded #4282 shape (one door per question) and because it is recorded in
 `docs/product/mcp-sdk-surface.md` as **never called** by agents — the least-discoverable door is the
 wrong home for a primitive that needs teaching. `tortoise_write_question` keeps its own meaning (IMPL
-support edges) and is named in the new door's description so the two are not confused.
+support edges) and is named in the new door's description so the two are not confused: it records
+*support*, this records *pick-one belief*.
+
+**Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once
+#15147's approved `tortoise_rank_options` merged on top, so the **MCP target count is 29**; SDK public
+methods unchanged at **39** (the door is served by the SDK's private `_choice_set_write` seam, so no
+40th public method is minted);
+retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
+change that lands this door, and 28 → 29 in the change that lands #15147's ranking door on top of it,
+with the reason recorded in the manifest, because a re-cut cannot raise that pin silently.
+`approved: 2026-09-18` / `approval_pr: 4120` above stay the original ruling's; this paragraph
+records the amendment.

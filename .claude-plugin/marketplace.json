@@ -1,0 +1,15 @@
+{
+  "name": "premise-labs",
+  "description": "Premise Labs plugins: Tortoise (persistent, epistemically-weighted memory).",
+  "owner": {
+    "name": "Premise Labs",
+    "url": "https://premiselabs.co"
+  },
+  "plugins": [
+    {
+      "name": "tortoise",
+      "source": "./plugins/tortoise",
+      "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server, the three Tortoise skills, and the session-capture hooks in one installable unit."
+    }
+  ]
+}

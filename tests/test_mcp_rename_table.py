@@ -621,11 +621,17 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
     # #15147 S9: the owner approved ONE more (`rank_options`, the read-only
-    # decision-scoped ranking), so the target moved 27 -> 28 — this time with the
-    # advertised surface RISING as well, because the tool is genuinely new rather
-    # than a container for doors that already existed.
-    assert n_targets == 28, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28"
+    # decision-scoped ranking), so the target moved 27 -> 28 at THIS PR's head.
+    # #15195 (owner-approved 2026-12-07, recorded as the amendment in
+    # `docs/product/canonical-mcp-tools.md` and relayed by PR #15519) approved a
+    # DIFFERENT door, `choices`, taking main 27 -> 28 independently. ⛔ The merged
+    # target is therefore 29, not 28: two separately approved additions, each with
+    # its own amendment, stack. Neither amendment is re-derived here, and a target
+    # added WITHOUT one still reds this row.
+    assert n_targets == 29, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 29 "
+        "(27 at #3540 + `choices` at the #15195 amendment + `rank_options` at the "
+        "#15147 S9 approval)"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 

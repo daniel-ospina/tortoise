@@ -20,6 +20,13 @@
       "[]",
       "[{ id: 'a' }]"
     ],
+    "onboarding": [
+      "null",
+      "{ install_probe_claude: true }"
+    ],
+    "leaf": [
+      "'claude'"
+    ],
     "h": [
       "\"claude\"",
       "\"claude-desktop\"",
@@ -27,6 +34,7 @@
       "\"codex\"",
       "\"cursor\"",
       "\"pi\"",
+      "\"hermes\"",
       "\"chatgpt\""
     ],
     "wizardHarness": [
@@ -36,12 +44,9 @@
       "\"codex\"",
       "\"cursor\"",
       "\"pi\"",
+      "\"hermes\"",
       "\"chatgpt\"",
       "null"
-    ],
-    "doneHarnessName": [
-      "\"Claude Code\"",
-      "\"your agent\""
     ],
     "harnessKey": [
       "\"tk_snapshot\""
@@ -54,65 +59,6 @@
     ]
   },
   "nodes": [
-    {
-      "family": "wizard-note",
-      "kind": "expression",
-      "renders": [
-        {
-          "label": "team=null,keys=[]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team=null,keys=[{ id: 'a' }]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team={ max_api_keys: 1 },keys=[]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
-          "tags": []
-        },
-        {
-          "label": "team={ max_api_keys: 1 },keys=[{ id: 'a' }]",
-          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key needs a free slot, and your plan's 1 are all in use — revoke one or upgrade first. Need more? Contact support@premiselabs.co.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-note",
-      "kind": "inline",
-      "renders": [
-        {
-          "label": "",
-          "text": "We don't create a key until we can read the keys your organization already has — creating one now could spend a plan slot on a key you already hold.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-note",
-      "kind": "local-const",
-      "renders": [
-        {
-          "label": "",
-          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "snippet",
-      "kind": "expression",
-      "renders": [
-        {
-          "label": "harnessKey=\"tk_snapshot\"",
-          "text": "curl https://api.premiselabs.co/v1/points \\\n  -H \"Authorization: Bearer tk_snapshot\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"content\":\"my first application is set up\"}'",
-          "tags": []
-        }
-      ]
-    },
     {
       "family": "wizard-caption",
       "kind": "data",
@@ -195,6 +141,20 @@
           "text": "The tortoise_* tools appear once you authorize. The authorization belongs to your Tortoise account — remove the Tortoise connector any time in claude.ai → Settings → Connectors. Claude connects from Anthropic’s cloud — nothing is stored on a local machine.",
           "tags": [
             "code"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace daniel-ospina/tortoise and install Tortoise. The three skills arrive with it, and the Tortoise connector is then listed on the plugin's page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.",
+          "tags": [
+            "code",
+            "strong"
           ]
         }
       ]
@@ -359,11 +319,75 @@
     },
     {
       "family": "wizard-caption",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='claude'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='claude'",
+          "text": "Success. Pi just called Tortoise.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "team=null,keys=[]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team=null,keys=[{ id: 'a' }]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team={ max_api_keys: 1 },keys=[]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key here spends another of your plan's key slots.",
+          "tags": []
+        },
+        {
+          "label": "team={ max_api_keys: 1 },keys=[{ id: 'a' }]",
+          "text": "Rotate the existing key in the API Keys tab to get a value you can use — rotating replaces it without adding a key. Creating a new key needs a free slot, and your plan's 1 are all in use — revoke one or upgrade first. Need more? Contact support@premiselabs.co.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
       "kind": "inline",
       "renders": [
         {
           "label": "",
-          "text": "Success. Your agent called Tortoise.",
+          "text": "We don't create a key until we can read the keys your organization already has — creating one now could spend a plan slot on a key you already hold.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "local-const",
+      "renders": [
+        {
+          "label": "",
+          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "snippet",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "harnessKey=\"tk_snapshot\"",
+          "text": "curl https://api.premiselabs.co/v1/points \\\n  -H \"Authorization: Bearer tk_snapshot\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"content\":\"my first application is set up\"}'",
           "tags": []
         }
       ]
@@ -400,6 +424,11 @@
         {
           "label": "wizardHarness=\"pi\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
           "text": "Set up Tortoise for this project:\n1. Add TORTOISE_API_KEY=tk_snapshot to my shell profile (~/.zshrc or ~/.bashrc).\n2. Create or merge .mcp.json in this project with:\n{\n  \"mcpServers\": {\n    \"tortoise\": {\n      \"url\": \"https://api.premiselabs.co/mcp/\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TORTOISE_API_KEY}\"\n      }\n    }\n  }\n}\n3. Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness pi\n   (Onboarding is NOT a skill — it is not installed. Your agent follows the\n   instructions at https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md.)\n\n# Session capture for Pi (#1727 T1, #3575) — install the in-repo capture extension\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The extension probes on load (harness + timestamp only, no content) and files\n# each session on exit. Install it with your Tortoise checkout's CLI:\n# The installer copies tortoise/pi-hooks/tortoise-capture.ts and\n# tortoise/pi-hooks/tortoise-volunteer.ts into ~/.pi/agent/extensions/,\n# then retires the producers that would double-capture.\n# The SUPPORTED install — the product's own seam installer, which VERIFIES the\n# end state and refuses (naming what it found) rather than reporting success\n# while two producers stay registered. It copies the extensions, THEN retires\n# the legacy entry point, THEN the second producer's — that order is the safety\n# property, so no failure can leave the box with no producer at all.\n# ⛔ A hand-copied duplicate of it shipped here until #14342 round 9, and it was\n# REMOVED rather than patched: it renamed a reflect-hook.ts DIRECTORY to a name\n# Pi still loads, edited THROUGH a symlinked .tortoise-capture.disabled into a\n# foreign checkout, and unlinked the legacy producer symlink BEFORE the copies.\n# The installer is the surface with the tests; a shell copy of its shape\n# analysis is a second implementation that drifts silently.\ntortoise install pi\n# Backfill past Pi sessions with (the EXTENSION files automatically; this\n# import command is a separate, consent-gated path — it needs TORTOISE_CAPTURE=1):\ntortoise sessions import --harness pi --file <session.jsonl>\n\n4. Restart Pi from a NEW terminal — quit Pi fully, open a new terminal\n   window, and start Pi there. A \"/reload\" is NOT enough: Pi reads the key\n   from the environment of the shell that LAUNCHED it, so a reload (or a\n   restart in the same old terminal) silently keeps the stale or empty\n   value. You get a 401, or connect to a previous organization with no\n   warning at all. ('/reload' re-scans configs, skills, and MCP\n   registrations, and tortoise connects eagerly at startup — the config\n   doesn't mark it lazy — so no separate connect step is needed.)\n   Then call tortoise_health — when it passes, tell me \"Tortoise is\n   connected\". The first time you write a memory or file a decision,\n   onboarding auto-completes (no separate ceremony needed).",
+          "tags": []
+        },
+        {
+          "label": "wizardHarness=\"hermes\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
+          "text": "tortoise install hermes --api-key tk_snapshot\n\n# Session capture for Hermes (#15545)\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The plugin registers pre_llm_call (recall) and on_session_end plus\n# on_session_finalize (capture). Hermes documents both session hooks as\n# firing at the end of a conversation and at CLI/gateway teardown; neither\n# carries the conversation, so the plugin reads the turns from\n# $HERMES_HOME/state.db (the same store tortoise sessions import reads).\n# The seam is the plugin entry module, tortoise/hermes-plugin/__init__.py, which\n# the installer copies beside plugin.yaml into\n# $HERMES_HOME/plugins/tortoise-volunteer/.\n# Install it with the product's own seam installer (it writes the plugin,\n# merges the mcp_servers.tortoise entry and refuses a directory it cannot\n# prove it wrote):\ntortoise record on --harness hermes\n# Stop recording later without disconnecting the tools:\ntortoise record off --harness hermes\n# Backfill past Hermes sessions with (a separate, consent-gated path):\ntortoise sessions import --harness hermes --file <state.db>\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
           "tags": []
         },
         {

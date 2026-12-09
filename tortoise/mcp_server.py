@@ -53,6 +53,20 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
+# #4282 owner decision 2026-12-07: `scope=` names the population on the search door.
+# The vocabulary and the three-part refusal live in `state_intent` (stdlib-only, so
+# no cycle) and are imported at module level rather than inline so the DOOR and the
+# SDK cannot word the same refusal differently.
+from tortoise.state_intent import (
+    SCOPES,
+    SCOPE_CURRENT,
+    SCOPE_CURRENT_LINE,
+    SCOPE_HISTORY,
+    SCOPE_OMITTED_LINE,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
+    unknown_scope_refusal,
+)
 # ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
 # its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
 # CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
@@ -3898,10 +3912,10 @@ def _carry_allowances(limits: dict | None, resource: str) -> dict | None:
     except Exception as e:  # mapped below, never an unmapped 500
         logging.getLogger("tortoise.allowance_gate").error(
             "allowance gate unavailable on the MCP write lane (fail-closed): "
-            "resource=%s error=%r", resource, e)
+            "resource=%s error=%r", resource, e, exc_info=True)
         raise QuotaCheckError(
             f"the allowance gate is unavailable on the MCP {resource!r} lane "
-            f"({type(e).__name__}: {e})") from e
+            "- refusing rather than checking a limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         # No declared dimension gates this resource (api_keys/users/graphs), so
         # there is nothing to fill and no control-plane read to pay.
@@ -8084,17 +8098,26 @@ _OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
 
 #: Sections that REQUIRE an argument, so the no-`section` combined summary cannot
 #: call them. `topics` was the only one; #4282 added `validate_domain` (needs
-#: `domain`). `audit` and `dream_health` take no argument but are ALSO kept out of
-#: the default summary on purpose: the summary a caller gets with no `section` must
-#: stay byte-identical to what `tortoise_overview` returned before this
+#: `domain`). `audit`, `dream_health` and #15195's `choices` take no argument but are
+#: ALSO kept out of the default summary on purpose: the summary a caller gets with no
+#: `section` must stay byte-identical to what `tortoise_overview` returned before this
 #: consolidation, and adding keys to it is a behaviour change nobody asked for.
 #: Pass the section explicitly for any of them.
+#:
+#: ⛔ `choices` was approved as a SECTION (#15519, owner ruling 2026-12-07) — it is
+#: dispatchable and named by the refusal like every other value. It is NOT part of the
+#: default envelope: the approval covered the read, not a twelfth key on the summary
+#: that every no-argument `tortoise_graph_overview()` call returns. Adding it there
+#: would have changed what the door answers without anyone asking, which is the one
+#: thing this set exists to prevent — so it is listed here and the eleven-key envelope
+#: below is untouched.
 #:
 #: PINNED LITERALLY, not derived: `_OVERVIEW_DEFAULT_SUMMARY_KEYS` below is the
 #: assertable form of "the default envelope did not move", and a test compares it to
 #: the pinned tuple — a derivation from these two constants would agree with any
 #: edit to them and could never fail.
-_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health"})
+_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health",
+                                  "choices"})
 
 #: The exact keys (in dispatch order) the no-`section` summary returns. 11 before
 #: #4282 and 11 after it — that equality is the claim this constant makes testable.
@@ -8290,6 +8313,40 @@ def _overview_section(section: str, entity_id: str | None,
                   f"Valid sections: {', '.join(_OVERVIEW_SECTIONS)}"})
 
 
+def tortoise_choices(operation: str = "add",
+                     word: str | None = None,
+                     source: str | None = None,
+                     members: list[str] | None = None,
+                     retire: list[str] | None = None,
+                     set: str | None = None) -> Any:
+    """Record and edit a SET of things that are alternatives or collaborators.
+
+    #15195. One door, selected by `operation` (#4282's shape): a set has a SOURCE
+    and a WORD, and the word alone decides how much belief the set carries.
+
+    ⛔ `operation` DEFAULTS to `add` — the additive arm — so an omitted operation
+    cannot retire anything.
+
+    The reply is a receipt (§6.3) or a refusal (§7.6); a refusal is a VALUE,
+    not an exception, because the fifteen states each carry a third part saying
+    what to do next.
+    """
+    try:
+        # ⛔ The seam's parameter is `set` (the door's own spelling), NOT `set_id`:
+        # `read_choices` takes `set_id`, so the two differ on purpose and a
+        # copy-paste between them is a TypeError the caller sees as `{"error": ...}`
+        # instead of a receipt. Measured: it answered exactly that on the first
+        # served call.
+        return _get_org_sdk()._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+    except Exception as exc:
+        # A SCHEMA usage error is not one of the fifteen states (§7.1 pins those as
+        # emitting no refusal text), so it is surfaced verbatim rather than dressed
+        # as a receipt a caller could mistake for guidance.
+        return _SafeError({"error": str(exc)})
+
+
 def _row_section_envelope(result: Any) -> Any:
     """Give a LIST-returning arm the wire shape its retired alias ships.
 
@@ -8350,6 +8407,45 @@ def _row_section_envelope(result: Any) -> Any:
     )
 
 
+def _with_scope_note(payload: Any, note: str) -> Any:
+    """Add the ONE-LINE `scope` notice to the shape the arm returned (#15563).
+
+    ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
+    `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
+    `_row_section_envelope` turns every LIST arm into a `ToolResult` — so `hybrid`,
+    the only arm whose PAGE is the routed population, never carried the note while the
+    dict-shaped `issue_insight` arm (which runs its own search behind a relevance
+    gate) did. A reviewer measured it end to
+    end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
+    absent from the surface it was written for.
+
+    ⛔ SO THE MAPPING BRANCH IS GONE (#15583 review, P2 — measured): every call site is
+    gated on the arm applying `scope`, and the ONE arm that does (`hybrid`) calls
+    `_tortoise_fts_query`, which returns rows — so a successful payload is ALWAYS a
+    ``ToolResult``, and a ``dict`` here is always a refusal (returned untouched).
+    Keeping `{**payload, "scopeNote": note}` alive as a second branch would be a path
+    no call can reach, which is exactly what a reader would take as evidence that some
+    arm still answers a mapping.
+
+    The note rides ``structured_content``, next to the ``result`` rows
+    ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows' JSON and
+    stays a LIST: making it an object to carry a notice would change the wire shape of
+    every search reply, which is the kind of collateral a notice does not get to cause.
+
+    A refusal (``_SafeError``) is returned untouched — it already carries the reason.
+    """
+    if isinstance(payload, dict):
+        return payload
+    structured = getattr(payload, "structured_content", None)
+    # ⛔ NO `"error"` TEST HERE (#15583 review, P2): a refusal is a `_SafeError`, which IS
+    # a dict and returns above, and `_row_section_envelope` builds this dict as
+    # `{"result": rows}` — so an error key can never be on this path.
+    if isinstance(structured, dict):
+        return payload.model_copy(
+            update={"structured_content": {**structured, "scopeNote": note}})
+    return payload
+
+
 def tortoise_overview(section: str | None = None,
                       entity_id: str | None = None,
                       days: int = 30,
@@ -8366,13 +8462,13 @@ def tortoise_overview(section: str | None = None,
     section selects one orient surface. The full set is `_OVERVIEW_SECTIONS`:
       taxonomy | structure | structure_check | pointkinds | tags | sources |
       namespaces | graphs | topics | health | status | stale | validate_domain |
-      audit | dream_health
+      audit | dream_health | choices
     Each section returns exactly what the legacy tool returned.
 
     Omit section → compact combined summary: {section: result} for every section NOT in
-    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id) and the three #4282 additions
-    are excluded, so the default envelope stays the eleven keys it has always had
-    (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
+    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id), the three #4282 additions
+    and #15195's `choices` are excluded, so the default envelope stays the eleven keys
+    it has always had (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
     whose size grows with the graph's ROWS rather than its shape (a fixed
     vocabulary) are reported as bounded counts, never as rows, so the summary
     stays compact as the graph grows (#3510). Each number in a section's
@@ -8533,6 +8629,7 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
                               limit: int | None = None,
                               offset: int = 0,
                               include_retracted: bool = False,
+                              scope: str | None = None,
                               min_confidence: float = 0.0,
                               order_by: str = "relevance",
                               threshold: float = 0.0,
@@ -8548,9 +8645,108 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     """Find things by text — full-text and hybrid (#4282 row 3).
 
     One search door; `mode` selects the question (hybrid | full_text | tag |
-    sessions | entry_points | issue_insight). Every arm answers with the rows its
-    own read returned, and an unknown mode refuses naming the valid set.
+    sessions | entry_points | issue_insight). `scope` names the POPULATION
+    (current | history | all). Every arm answers with the rows its own read
+    returned, and an unknown mode or scope refuses naming the valid set.
     """
+    # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+    #
+    # ⛔ `scope: str | None = None` in the SIGNATURE, with `default: "current"`
+    # advertised by `_with_search_scope_help` (tool_registry). `None` is what makes
+    # "the caller never named a word" OBSERVABLE, which is the precondition for the
+    # one-line notice below — with a `"current"` literal in the signature, an
+    # explicit `scope='current'` would be indistinguishable from an omission and the
+    # notice would fire on a caller who had already said exactly what they meant.
+    # The SERVED schema is still the approved `scope="current"` (see the helper),
+    # so a caller reading the tool sees the default the decision specified.
+    scope_omitted = scope is None or (isinstance(scope, str) and not scope.strip())
+    # ⛔ VALIDATED HERE *AND* IN THE SDK, deliberately: this door refuses before the
+    # read so the sentence a caller sees is the `scope` one rather than an arm-guard
+    # sentence about a different argument, and the SDK keeps its own guard for
+    # non-MCP callers. Both render the SAME functions, so they cannot disagree.
+    if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
+        return _SafeError({"error": unknown_scope_refusal(scope)})
+    _scope_word = SCOPE_CURRENT if scope_omitted else scope.strip().lower()
+    # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review, P1).
+    # Refused at the DOOR, through the shared sentence, so the caller is told about
+    # the word they passed — reaching the SDK instead produces a sentence about
+    # `ended_scope`, a parameter this door does not expose.
+    # ⛔ `query is not None`, NOT truthiness: `""` was SENT, and it is counted as
+    # sent by the very list the arm refuses by (`_retrieval_knobs` reads
+    # `query is not None`), so a truthy gate let `query=""` slip past this sentence
+    # and reach `ended_scope`'s — the "parameter this door does not expose" sentence
+    # this guard exists to prevent (#15563 review, P2).
+    # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured): on the arms
+    # that refuse `scope`, this sentence's own remedy is refused as well, so firing it
+    # there costs a second round trip where the arm's sentence names the mode. Read
+    # from the SDK's table, never a literal, so the two cannot drift.
+    #
+    # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured).
+    # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle
+    # (`event`/`operator`/`source` — `tortoise/ended.py`), and the router gates on the
+    # same table. Firing this sentence for `entity_type='event'` therefore prescribes
+    # "keep `scope='history'`, omit `query`" — a call that arm REFUSES — which is the
+    # two-hop repair this sentence exists to remove. The table is READ, not re-typed.
+    #
+    # ⛔ THE LOOKUP IS TYPED BEFORE IT NORMALISES (#15563 review, P2 — measured).
+    # `(mode or "hybrid").strip().lower()` is the SDK's own expression and there it runs
+    # INSIDE `_safe`, which converts a truthy non-str `mode` into an error payload; the
+    # same expression here ran OUTSIDE `_safe`, so `mode=5` raised `AttributeError` out of
+    # the tool body — a new un-funnelled crash path for a value the served schema cannot
+    # describe (it types `mode` as a string, so only an in-process caller reaches it).
+    # ⛔ IT MIRRORS `(mode or "hybrid")`, FALSY SPELLINGS INCLUDED (#15583 review, P2 —
+    # measured): a plain `isinstance(mode, str)` guard dropped `mode=0`/`False`/`[]` from
+    # the arm lookup, where the SDK reads every falsy value as `hybrid` and routes — so a
+    # history-shaped question with `mode=0` lost its notice, condition 1's silence for a
+    # spelling the SDK accepts. A TRUTHY non-str names no arm, so no `scope` guard fires
+    # and the caller gets the funnelled `_safe` payload — as `main` did.
+    _mode_or_default = mode or "hybrid"
+    _arm_mode = (_mode_or_default.strip().lower()
+                 if isinstance(_mode_or_default, str) else None)
+    if _arm_mode is None:
+        _scope_applies = False
+    else:
+        _scope_applies = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(
+            _arm_mode, frozenset())
+    # The families `enumerate_ended`, the state router and `scope='history'` all serve —
+    # one table (`tortoise/ended.FAMILIES`), read here so a sentence cannot prescribe a
+    # value the read refuses on this `entity_type` (#15583 review, P2 — measured).
+    from tortoise.ended import FAMILIES as _ENDED_FAMILIES
+    # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `entity_type in <dict>`
+    # raises `TypeError: unhashable type: 'list'` for a list/dict, OUTSIDE `_safe` — the
+    # same escape round 2 closed for `mode`. A non-str `entity_type` is served by no arm,
+    # so no `scope` guard fires and the SDK's own `entity_type` sentence answers from
+    # inside `_safe`, which is where `main` put it.
+    _history_served = isinstance(entity_type, str) and entity_type in _ENDED_FAMILIES
+    if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
+            and query is not None):
+        return _SafeError({"error": history_with_query_refusal(
+            include_retracted=bool(include_retracted))})
+    # ⛔ ARM-GATED LIKE ITS SIBLING ABOVE (#15563 review, P2 — measured). Without
+    # `_scope_applies`, `mode='sessions'` + `include_retracted=True` + a CONFLICTING
+    # scope (`history`) was answered with "Pass `scope='all'` for both" — a call that arm
+    # REFUSES — while the arm's own "cannot be applied on mode" sentence (the one-hop
+    # repair) never got to speak.
+    #
+    # ⛔ AND `current` IS NOT A CONFLICT (#15563 review, P1 — measured). `current` is the
+    # schema's advertised `default`, so a client that MATERIALISES that default sent
+    # `scope='current'` beside `include_retracted=True` — a call `main` SERVED (resolved to
+    # `all`) and that the first cut refused, against the owner decision's condition 2 ("the
+    # deprecated spelling keeps an existing call's read"). The advertised default is read
+    # as "the caller named no DIFFERENT population", and the deprecation resolves it to
+    # `all` as before. `history` still conflicts: no client can restate it by materialising
+    # a default, and it means a population `include_retracted` cannot widen.
+    # ⛔ `history` IS THE ONLY REACHABLE CONFLICT (#15583 review, P2): an OMITTED word
+    # IS `SCOPE_CURRENT` and `all` agrees with the alias, so `not in (all, current)`
+    # was two conjuncts saying what this one value says.
+    if (_scope_applies and include_retracted and _scope_word == SCOPE_HISTORY):
+        return _SafeError({"error": include_retracted_conflict_refusal(
+            scope, history_served=_history_served)})
+    # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
+    # distinguishes the two (an explicit `current` suppresses the ENDED route, an
+    # omission keeps today's behaviour), and collapsing them here would make the
+    # served help false for one of the two spellings (#15563 review, P2).
+    _scope_fwd = None if scope_omitted else _scope_word
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
     # can never MATCH: the accessor builds an equality against a string property, so
@@ -8581,14 +8777,87 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
     # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
     # `issue_insight`) and any `_SafeError` refusal pass through untouched.
-    return _row_section_envelope(_safe(
+    payload = _row_section_envelope(_safe(
         _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
         entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, min_confidence=min_confidence,
+        include_retracted=include_retracted, scope=_scope_fwd,
+        min_confidence=min_confidence,
         order_by=order_by, threshold=threshold,
         relationship_filter=relationship_filter,
         traversal_path=traversal_path, agent=agent, topics=topics, after=after,
         before=before, title=title, body=body, repo=repo))
+    # ── THE UNCERTAINTY LINE (owner decision 2026-12-07, condition 1) ──
+    #
+    # "Omitting it must never be wrong silently." When the caller never named a
+    # `scope` and the question LOOKS like a history question, say so in one line and
+    # name the word — the caller learns the explicit spelling from the reply that
+    # used the implicit one.
+    #
+    # ⛔ IT CLAIMS ONLY WHAT IS CERTAIN. The SDK's router fires only for a PLAIN
+    # question (a retrieval knob at a non-default value suppresses it), and this note
+    # does not know that gate's outcome — so it says the question LOOKS like a
+    # history question and names the word. It must NOT claim "it was answered from
+    # the ended population": with `threshold=0.3` that sentence would be false, and a
+    # wrong cause is worse than no note.
+    #
+    # ⛔ IT MUST REACH THE SHAPE THE ARM ACTUALLY RETURNS (#15563 review, P1). The
+    # first cut gated on `isinstance(payload, dict)`, and `_row_section_envelope`
+    # turns every LIST arm into a `ToolResult` — so `hybrid` (the only arm whose PAGE
+    # is the routed population; `entry_points`/`issue_insight` also reach the router,
+    # then drop or gate its rows) never carried the note, while the dict-shaped
+    # `issue_insight` arm, which the gate let through, did. Measured by a reviewer end
+    # to end: `hybrid: type=ToolResult note=None`. The note now goes into
+    # `structured_content` for a `ToolResult`; a mapping on this path is a REFUSAL and
+    # is returned untouched (`_with_scope_note`), so there is no second shape.
+    #
+    # ⛔ ADDITIVE AND ONLY ON A WORD THAT DOES NOT ROUTE: a caller who named `history` or
+    # `all` has nothing to be told — they already chose a population. `_SafeError` payloads
+    # carry the refusal instead, and a non-`scope` arm has no population to report.
+    #
+    # ⛔ AND AN EXPLICIT `current` GETS ITS OWN LINE (#15563 review, P1 — measured).
+    # `current` is the schema's advertised `default`, and NAMING it suppresses the ENDED
+    # route (the LIVE commitments population still routes)
+    # — so the client that materialises the advertised default holds a DIFFERENT read from
+    # the one an omission gets, and the first cut said nothing at all about it
+    # (`explicit current -> scopeNote: None`). That is condition 1's silence one spelling
+    # over. `SCOPE_OMITTED_LINE` cannot be reused: it begins "`scope` was not given", which
+    # is FALSE here, and a wrong cause is worse than no note.
+    #
+    # ⛔ AND ONLY ON AN ARM THAT APPLIES `scope` (#15563 review, P1 — measured).
+    # `scope` is in ONE arm's argument set (`TortoiseSDK.SEARCH_ARM_ARGUMENTS`), so the
+    # note's own prescription (`scope='all'`) is REFUSED on the other five — the reply
+    # that told a caller to act would hand them an error. (Not "nothing routes there":
+    # `entry_points` and `issue_insight` do reach the router; they just do not apply a
+    # population, which is why their replies cannot be prescribed one.)
+    # The table is READ, not re-typed: a second literal would be a second home, and
+    # the note would outlive the set it describes.
+    # ⛔ AND NOT BESIDE `include_retracted` (#15583 review, P1 — measured). The
+    # deprecated flag resolves the read to `all` (`sdk.py` floors `scope_word` to
+    # `SCOPE_ALL`), so on that path BOTH notes would be false: the omitted one tells a
+    # caller holding both populations to pass `scope='all'`, and the explicit one says
+    # the live graph was named while the read carried the ended rows too. A wrong cause
+    # is worse than no note — and here the caller's read was never live-only, so there
+    # is no silence to close either.
+    # ⛔ AND ONLY FOR A FAMILY `scope='history'` SERVES (#15583 review, P2 — measured):
+    # both notes name that value as one of the two ways out, and `enumerate_ended`
+    # refuses a family with no lifecycle, so for `entity_type='event'` the note would
+    # prescribe a call the read rejects. There is no silence to close on that path
+    # either — the population does not exist for the family, so the relevance read is
+    # the only answer. (The router's `missed_route` report exists but this door has no
+    # sink for it, so there is no remedy a note could offer that the read accepts.)
+    # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
+    # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
+    # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and
+    # serve the ended rows — and an un-normalised lookup here dropped the note, which
+    # is condition 1's silence for a spelling the SDK accepts.
+    if (_scope_applies and _history_served and query and not include_retracted
+            and _scope_word == SCOPE_CURRENT):
+        from tortoise.state_intent import ENDED, detect_state_question
+        if detect_state_question(query).population == ENDED:
+            payload = _with_scope_note(
+                payload,
+                SCOPE_OMITTED_LINE if scope_omitted else SCOPE_CURRENT_LINE)
+    return payload
 
 
 def tortoise_list_knowledge(kind: str = "claim",
@@ -9361,14 +9630,15 @@ def tortoise_rank_options(decision: str) -> dict:
     the number came from a `scenario`, which per-node basis it stood on, and the
     `ep_version` it stood on, so a what-if number can never be read as this
     graph's belief. `role` (considered / selected / rejected) is DERIVED from the
-    decision's `outcome` slot, never stored.
+    decision's `selectedIn` edges, never stored.
 
     `decision` takes a decision Event's id (or eventId). Anything that is not
     `eventKind: decision` is refused — including a retired `pointKind: decision`
     Point, which is named as such rather than silently ranked.
 
-    Returns {decision_id, outcome, options, menu, basis, boundary, scope,
-    non_participating, unresolved}.
+    Returns {decision_id, selected, options, menu, basis, boundary, scope,
+    non_participating, unresolved}. `selected` is a LIST: a decision may ratify
+    more than one option (#15195), so a single value could not report it.
     """
     return _safe(_get_org_sdk()._rank_options, decision)
 
@@ -9516,7 +9786,14 @@ def tortoise_mine_conversations(transcript: str | None = None,
         api = EventAPI(log, initiated_by="extractor", agent_id="mcp",
                        projection=sdk._get_proj())
     except Exception as exc:
-        return _SafeError({"error": f"mine setup failed: {exc}"})
+        # This `try` builds a `tempfile.mkdtemp()` path and opens an `EventLog`,
+        # so an `OSError` here stringifies with an absolute server path.
+        # `_scrub_error` removes hosts, NOT paths — so the fault is logged with
+        # its traceback and the caller gets the curated refusal (#15356).
+        _log.error("mine setup failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "mine setup failed - the miner could not be initialised; "
+                     "the cause is in the server log"})
     return _safe(mine_conversation, transcript, source_id, api,
                  extract_entities=extract_entities,
                  content_dedup=content_dedup,
@@ -9588,14 +9865,16 @@ def tortoise_promote_point(point_id: str) -> dict:
 def tortoise_belief_timeline(topic: str, limit: int = 50) -> dict:
     """Dated, ordered chain of DECISIONS about a topic (J-4, #786/#787).
 
-    Concluded decision Events (`eventKind: decision`, `endedAt` set and an outcome
-    recorded) aboutObject-connected to the topic entity, oldest first, each with
-    {decision_id, content, eventKind, endedAt, outcome, status}. Since #15147 S7
-    the population is decision EVENTS, not Decision Points — a decision is an
-    Event now, so a Point-shaped read silently stopped matching new decisions.
+    Concluded decision Events (`eventKind: decision`, `endedAt` set and at least
+    one `selectedIn` edge) aboutObject-connected to the topic entity, oldest first,
+    each with {decision_id, content, eventKind, endedAt, status, selected}. Since
+    #15147 S7 the population is decision EVENTS, not Decision Points — a decision is
+    an Event now, so a Point-shaped read silently stopped matching new decisions.
+    `selected` is a list, because a decision may choose more than one option
+    (#15195 retired the single-valued `outcome`).
     `status` lets a concluded-then-replaced decision read as replaced, which is
-    how "which superseded which" is answered; a decision that ended WITHOUT an
-    outcome (called off, or replaced before concluding) did not conclude and is
+    how "which superseded which" is answered; a decision that ended WITHOUT a
+    selection (called off, or replaced before concluding) did not conclude and is
     not in the chain. `limit` is a newest-end window.
 
     ⛔ The rows are returned INSIDE ``{"result": [...]}``, and the annotation
@@ -9900,7 +10179,14 @@ def tortoise_onboarding_seed(org_name: str | None = None,
         return _SafeError(_detail_envelope(
             getattr(exc, "status_code", 500), exc.detail))
     except Exception as exc:  # pragma: no cover - defensive
-        return _SafeError({"error": f"seed failed: {exc}"})
+        # Not surface-reachable today (see the note above), converted anyway:
+        # leaving one raw `str()` beside the renderer is how a re-registration
+        # reintroduces the defect (#15356). `_scrub_error` removes hosts, not
+        # paths, so the curated refusal is what the caller gets.
+        _log.error("seed failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "seed failed - the seed could not be applied; the "
+                     "cause is in the server log"})
 
 
 def tortoise_onboarding_session_recording(enabled: bool) -> dict:
@@ -10836,32 +11122,13 @@ def tortoise_session_capture(conversation: list[dict],
     # kill, and it would make MCP capture succeed where REST 500s).
     if "max_sessions" in limits:
         org["max_sessions"] = limits["max_sessions"]
-    # #9567 D11/D12: carry the RULED-dimension allowance keys through the SAME
-    # bridge. Enumerated from `ALLOWANCE_KEYS` (declared in `allowance_gate`),
-    # not hand-listed: a hand-list is how the MCP capture lane would keep
-    # spending past a configured token allowance while REST refused — the gate
-    # reads the dict it is GIVEN, so a key this bridge drops reads as UNLIMITED.
-    # Only keys the resolver actually produced are carried (absent = unlimited,
-    # which is the gate's own declared default).
-    # ⚠️ The import is GUARDED, for the reason `quota.enforce_org_limit` states
-    # in-line about the SAME import: the gate's own drift check is deliberately
-    # LOUD at import (a renamed/removed declared dimension raises there), and an
-    # unguarded import would let that loudness escape this tool as an unmapped
-    # 500/ImportError instead of the documented fail-closed refusal (#4051). A
-    # capture whose allowance gate cannot be loaded is REFUSED, never served —
-    # serving is what a dropped key would do.
-    try:
-        from tortoise.allowance_gate import (
-            carry_allowance_keys as _carry_allowance_keys,
-        )
-    except Exception as e:  # mapped to the refusal below, never an unmapped 500
-        logging.getLogger("tortoise.allowance_gate").error(
-            "capture allowance gate unavailable (fail-closed, capture "
-            "refused): team=%s error=%r", org_id, e)
-        return _SafeError({
-            "error": f"capture allowance gate unavailable: {e}",
-            "status": 500})
-    _carry_allowance_keys(org, limits)
+    # #9567 D11/D12: the ruled-dimension keys ride the SAME bridge, and its
+    # import is guarded — see `_carry_capture_allowance_keys` for why a capture
+    # whose gate cannot be loaded is REFUSED rather than served, and why the
+    # import fault is never interpolated into the agent-visible text.
+    _allowance_refusal = _carry_capture_allowance_keys(org, limits, org_id)
+    if _allowance_refusal is not None:
+        return _SafeError(_allowance_refusal)
     try:
         body = SessionRequest(conversation=conversation, harness=harness,
                               session_id=session_id,
@@ -12912,6 +13179,69 @@ def _spend_on_meted_raise_13829(org_id, truth_carried: bool):
 
             _discard_published_cache_fold_denial()
         raise
+
+
+def _carry_capture_allowance_keys(
+        org: dict, limits: dict, org_id: str | None) -> dict | None:
+    """The CAPTURE bridge for #9567 D11/D12, and its guarded import.
+
+    Carries the RULED-dimension allowance keys through the SAME bridge as the
+    write lane. Enumerated from ``ALLOWANCE_KEYS`` (declared in
+    ``allowance_gate``), not hand-listed: a hand-list is how the MCP capture
+    lane would keep spending past a configured token allowance while REST
+    refused — the gate reads the dict it is GIVEN, so a key this bridge drops
+    reads as UNLIMITED. Only keys the resolver actually produced are carried
+    (absent = unlimited, which is the gate's own declared default).
+
+    ⚠️ The import is GUARDED, for the reason ``quota.enforce_org_limit`` states
+    in-line about the SAME import: the gate's own drift check is deliberately
+    LOUD at import (a renamed/removed declared dimension raises there), and an
+    unguarded import would let that loudness escape the tool as an unmapped
+    500/ImportError instead of the documented fail-closed refusal (#4051). A
+    capture whose allowance gate cannot be loaded is REFUSED, never served —
+    serving is what a dropped key would do.
+
+    Returns ``None`` when the keys were carried, or the refusal payload the
+    caller must return.
+
+    ⛔ DEFINED HERE, at the END of the module, for the LINE-COUNT reason stated
+    at the ``_scrub_error`` block above: docs cite ``mcp_server.py:<line>`` by
+    absolute address (the highest is ``:8137``), so a helper placed beside its
+    caller at ~``:3920`` moves every one of them. Nothing mechanically checks
+    that count — the placement IS the control. A module-level helper rather than
+    an inline block inside ``tortoise_session_capture`` makes the refusal's SHAPE
+    reachable from a test without an org/auth context, which is why the fifth
+    arm of this seam sat both unfixed and unpinned (#15559 review cycle 2).
+
+    ⛔ THE SEAM'S RULE, for every arm of it (#15356): the ALLOWANCE-GATE IMPORT
+    FAULT IS NEVER INTERPOLATED into caller-facing text. There are four arms, all
+    pinned by ``tests/test_allowance_gate.py::test_a_missing_allowance_gate_module
+    _is_the_documented_500`` — ``quota.enforce_org_limit``,
+    ``hosted_api._carry_allowances``, ``mcp_server._carry_allowances`` (the write
+    lane) and this capture bridge. Re-adding ``({type(e).__name__}: {e})`` to any
+    one of them reds that test: an import-time ``OSError``/``SyntaxError``
+    carries an absolute server path, and the cause is already logged at ERROR
+    with its traceback.
+    """
+    try:
+        from tortoise.allowance_gate import (
+            carry_allowance_keys as _carry_allowance_keys,
+        )
+    except Exception as e:  # mapped to the refusal, never an unmapped 500
+        logging.getLogger("tortoise.allowance_gate").error(
+            "capture allowance gate unavailable (fail-closed, capture "
+            "refused): team=%s error=%r", org_id, e, exc_info=True)
+        return {
+            # ⛔ NEVER interpolate the import fault (#15356): this text is
+            # returned to the calling agent as the tool's `error`, and an
+            # import-time `OSError`/`SyntaxError` carries an absolute server
+            # path in its message. The cause is already logged at ERROR above.
+            "error": "capture allowance gate unavailable - refusing rather "
+                     "than serving a capture whose guard cannot be imported",
+            "status": 500,
+        }
+    _carry_allowance_keys(org, limits)
+    return None
 
 
 if __name__ == "__main__":

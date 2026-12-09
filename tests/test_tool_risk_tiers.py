@@ -115,75 +115,50 @@ class TestTheRiskAxis:
         unknown = {e.name: e.risk for e in entries if e.risk not in RISK_TIERS}
         assert unknown == {}, f"entries with an unknown risk tier: {unknown}"
 
-    def test_every_tier_is_enumerated(self):
-        """Every tier has an enumerated census — no tier can quietly widen.
+    def test_the_tiers_partition_the_served_set(self):
+        """Every served entry lands in exactly ONE half, and every tier is exercised.
 
-        `write`, `destructive`, `admin` and `maintenance` are pinned BY NAME (the
-        three tests above/below); the reading tiers are pinned by COUNT here, so a
-        new `read` tool is a deliberate act rather than a line that just appears.
-        Written as explicit numbers, not as a re-derived `len(x) == len(x)`: the
-        only thing this test may assert is a figure no code path can recompute.
+        ⛔ Deliberately NOT a census, and HONEST about what that costs. This arm used to
+        pin `len(reading) == 55` and `len(served()) == 109`, behind ~53 lines of "N -> M"
+        re-cut archaeology; every approved act that touched the registry demanded a hand
+        retype of both numbers (#15540's 28th door is the live case, reds `test (f)` on
+        `main`). What that census bought was one thing only — a red when a door ARRIVES —
+        and it bought it at the price of a hand edit on every approved door.
+
+        So be precise about which assertions here have teeth, because they are not equal:
+
+        * the partition (`| == all_names`, disjointness) is a CONSEQUENCE of `RISK_TIERS`
+          + `WRITE_RISK_TIERS` and `ToolDefinition.__post_init__`'s tier check. It can
+          only red by editing those constants — it does NOT notice a new or retiered
+          entry. Kept because it is free and it catches a constant that stops partitioning
+          (an unreachable-tier edit), not because it grades the registry;
+        * the non-vacuity pair only fires on a wholesale tier flip, same reason;
+        * `{e.risk} == set(RISK_TIERS)` is the ONE content-sensitive assertion left here: a
+          declared tier with nothing filed under it is a classification that never
+          happened;
+        * ARRIVAL is graded, by name against a frozen artifact rather than by a retyped
+          total: a new LIVE door reds `tests/test_surface_manifest.py` (`live == counts`)
+          and `surface-guard.py`'s growth pin, and a new RETIRED shim reds
+          `test_the_retired_block_matches_the_declaration` — so an arrival is not
+          ungraded, it is graded where it actually lands instead of in a total here.
+
+        What is genuinely no longer graded anywhere is the read population's SIZE as a
+        number. Stating it needs a name list (strictly worse than a count) or the count
+        again, so it is stated here instead of being implied: the tier JUDGMENTS stay
+        pinned by name (write / destructive / admin / maintenance) because a tier is a
+        claim about what a CALLER perceives, and that is the thing worth reviewing.
         """
         reading = {e.name for e in served() if e.risk in ("read", MAINTENANCE_TIER)}
-        # Two recorded moves land on this pin together, and the merged figure is the
-        # only one both of them imply:
-        #   #4282 (this change) — `tortoise_graph_overview` joins as a `read` (+1) while
-        #   the FIVE names it absorbed retire, so the SERVED set (live + retired shims)
-        #   grows by exactly the one new entry: 99 -> 100, reading-eligible 51 -> 52.
-        #   #4282 Phase 3.2 (main) — removed TWO reading tools (`tortoise_onboarding_state`
-        #   and `tortoise_onboarding_github_status`, the tenant-visible reads the owner's
-        #   2026-09-22 ruling rehomed) without adding a name: 100 -> 95 served, 52 -> 50.
-        # Neither side's own figure is the answer: 95 and 50 is.
-        #   #11609 batch 1 — FOUR names left the SERVED registry (not retired-forward:
-        #   `tortoise_analyze` (read), `tortoise_packs_list` (maintenance),
-        #   `tortoise_backfill_v25` (destructive) and `tortoise_pack_install` (admin) were
-        #   ARCHIVED), so 95 -> 91 served and the reading-eligible population 50 -> 48
-        #   (47 read + 3 maintenance -> 46 read + 2 maintenance). The other two left the
-        #   writing side: `tortoise_backfill_v25` (destructive) and `tortoise_pack_install`
-        #   (admin).
-
-        #   #4282 Phase 2, lane B (this change) — retires FOURTEEN doors into SIX
-        #   containers. That does NOT shrink the SERVED census: a retired door stays SERVED as a shim
-        #   (`RETIRED_TOOL_REGISTRY`), and `served()` is live + retired by definition. What
-        #   moves the figure is the net of the two populations: live 68 -> 60
-        #   (68 - 14 retired + 6 containers) and retired 23 -> 37 (23 + 14), so
-        #   91 -> 97 = 91 + 6 — exactly the six containers, which is the arithmetic a
-        #   reader can check against the two registry lengths.
-        #   The READING population is 48 after lane B (46 read + 2 maintenance): none of
-        #   lane B's six containers reads — four are `destructive` and two are `write` — so
-        #   that batch redistributed the WRITING census only.
-        #   #11609 lane C then added ONE reading-eligible container, `tortoise_check_connection`
-        #   (tier `read`), and five writing ones, so 48 -> 49 at ITS head.
-        #   THIS re-cut composes all four batches, so the reading census is the COMPOSITION,
-        #   not lane C's number: this PR's five READ/QUERY container doors are all
-        #   reading-tier (`tortoise_search_knowledge`, `tortoise_list_knowledge`,
-        #   `tortoise_check_confidence`, `tortoise_explore_connections`,
-        #   `tortoise_review_link_candidates`; `tortoise_graph_overview` was already live),
-        #   so 49 + 5 = 54 here, and the served census is 48 live + 60 retired = 108 (the
-        #   retired doors stay SERVED as shims and keep their tier, so a retirement MOVES a
-        #   row between these two halves and leaves the TOTAL unchanged — which is why the
-        #   total cannot notice a stale split, and this line has to state both halves).
-        # #11609 lane P7: the served census is 112 (39 live + 73 shims), and the READING
-        # half 56 — `tortoise_poll_events` replaces `tortoise_events_poll` one-for-one and
-        # `tortoise_get_historical_knowledge` adds one read, while `tortoise_link_entities`
-        # (write) and `tortoise_delete_knowledge` (destructive) join the writing half. The
-        # RETIRED declarations keep their tiers, so a retirement moves a row between the
-        # halves and leaves the total unchanged — except that P7 ADDS four rows: 108 + 4 = 112.
-        # #11609 lane P12 ARCHIVES its doors instead of retiring them FORWARD, and that is
-        # the one departure: an archived name leaves the SERVED census entirely (no shim,
-        # no tier). `tortoise_org_create` (tier `admin`, writing half) took the served total
-        # 112 -> 111 and left the reading half at 56; then `tortoise_query` (tier `read`)
-        # took it 111 -> 110 AND the reading half 56 -> 55. The reading half moves for the
-        # first time in this chain, which is exactly why both halves are stated: a
-        # retirement MOVES a row between halves, an ARCHIVE REMOVES one.
-        # ⛔ #14919: 110 -> 109 — `tortoise_ingest` (tier `write`) ARCHIVED, so it leaves the
-        # SERVED census and the WRITING half; the READING half is untouched at 55. Same
-        # arithmetic as the two archives above, third time.
-        # ⛔ #15147 S9: 109 -> 110 — the FIRST entry in this chain that ADDS a row rather
-        # than removing one. `tortoise_rank_options` is tier `read` (it returns an ordering
-        # and writes nothing), so BOTH halves move: served +1, reading 55 -> 56.
-        assert len(reading) == 56, sorted(reading)
-        assert len(served()) == 110, sorted(e.name for e in served())
+        writing = {e.name for e in served() if e.risk in WRITE_RISK_TIERS}
+        all_names = {e.name for e in served()}
+        assert reading, "the reading half is empty — the partition would be vacuous"
+        assert writing, "the writing half is empty — the partition would be vacuous"
+        assert reading | writing == all_names, sorted(all_names - (reading | writing))
+        assert not (reading & writing), sorted(reading & writing)
+        # …and no declared tier is a dead letter: a tier nothing is filed under is either
+        # a tier the axis no longer needs or a classification that never happened.
+        assert {e.risk for e in served()} == set(RISK_TIERS), (
+            sorted(set(RISK_TIERS) - {e.risk for e in served()}))
 
     def test_the_destructive_set_is_pinned_by_name(self):
         """`destructive` means "removes or overwrites user-authored state".
@@ -253,6 +228,16 @@ class TestTheRiskAxis:
             "tortoise_mine_knowledge_from_directory",
             "tortoise_mine_knowledge_from_session",
             "tortoise_manage_source_trust",
+            # #15195/#15540: the choice-set door. Registered `destructive` — its `retire`
+            # arm ends memberships and DELETES the operator Points it recorded, reporting
+            # the distinct mitigations they carried as lost (`_retire` -> `_delete_operators`
+            # -> `sdk._delete_point`), so `destructiveHint: false` would have been a false
+            # hint on a deleting operation. `add`/`merge` are additive; the tool's tier is
+            # its strongest arm.
+            # It SHIPPED `write` in #15540 and this pin's sibling
+            # (`test_the_write_set_is_additive_only`) is what caught it — recorded here
+            # because a tier is a judgment, not a census move.
+            "tortoise_choices",
         }, sorted(destructive)
 
     def test_the_admin_set_is_pinned_by_name(self):
@@ -523,46 +508,20 @@ class TestHintsCannotDrift:
         # NOTE: `WRITE_TOOL_NAMES` IS `get_write_tool_names()` and `expected` is the
         # same comprehension, so this chain is one assertion said three ways — it
         # catches a broken derivation, never an independent disagreement. The
-        # INDEPENDENT pins are the literal count below, the gate's own refusals
+        # INDEPENDENT pins are the gate's own refusals
         # (`tests/test_tool_registry.py::test_gate_refuses_read_scope_…`, which
         # calls `_enforce_mcp_tool_scope` per name) and the served-vs-registry
         # comparison in `TestTheReadThroughToolsRegressionPin`.
+        #
+        # ⛔ The `assert len(expected) == 54` that used to close this test is GONE, along
+        # with the seven recorded re-cuts above it. It was a count over a set whose
+        # membership the line above already asserts, so it could not catch a WRONG
+        # classification — only an approved registry change nobody had retyped it for
+        # (#15540's 28th door is the live case). The writing POPULATION's size is still
+        # graded, from the other direction and by name, in `tests/test_tool_registry.py`
+        # (`len(WRITE_TOOL_NAMES) == 55` / `len(live) == 18`) — which is where #15540
+        # raised it.
         assert get_write_tool_names() == expected == WRITE_TOOL_NAMES
-        # 48 -> 45: #4282 Phase 3.2 removed three writing tools from the served
-        # registry (`tortoise_onboarding_github_connect` (admin),
-        # `tortoise_onboarding_seed` and `tortoise_onboarding_demo_create`).
-        # 45 -> 43: #11609 batch 1 removed two more writing tools, both ARCHIVED rather
-        # than retired-forward (`tortoise_backfill_v25` (destructive) and
-        # `tortoise_pack_install` (admin)).
-
-        # 43 -> 49: #11609 Phase 2 +6 — the six containers are all writing-tier, and the
-        # fourteen doors they absorb are NOT subtracted because a retired door stays
-        # SERVED and keeps its tier: destructive 24 -> 28 (+4: `update_knowledge`,
-        # `supersede_knowledge`, `adjust_relationship`, `refresh_confidence`), write
-        # 15 -> 17 (+2: `write_question`, `record_decision`), admin unchanged at 4.
-        # 28 + 17 + 4 = 49, which is the measured `len(expected)` at that head.
-        # 49 -> 54 for lane C: its six containers are ONE read (`check_connection`) and
-        # FIVE writing — `register_source` (write), `manage_source_trust`,
-        # `index_sources_from_directory`, `mine_knowledge_from_session`,
-        # `mine_knowledge_from_directory` (destructive) — and the seven doors it retires are
-        # NOT subtracted, because a retired door stays SERVED and keeps its tier. Measured:
-        # destructive 28 -> 32, write 17 -> 18, admin 4. 32 + 18 + 4 = 54.
-        # 54 -> 56 (#11609 lane P7): `tortoise_link_entities` (write) and
-        # `tortoise_delete_knowledge` (destructive, the kept entry under the target
-        # spelling, beside the retired `tortoise_delete` shim). `tortoise_poll_events`
-        # replaces `tortoise_events_poll` one-for-one and `get_historical_knowledge` is a
-        # read, so neither moves this census.
-        # 56 -> 55 (#11609 lane P12): `tortoise_org_create` (`admin`, writing half) was
-        # ARCHIVED — an archived door is not a shim, so it leaves the served census rather
-        # than moving between halves. `tortoise_query`, archived in the same lane, was
-        # `read`, so it left the READING half (see `test_every_tier_is_enumerated`) and is
-        # absent from this census — this number is unchanged by it, and saying so is the
-        # point: an archive removes a row from exactly one half.
-        # ⛔ #14919: 55 -> 54 — `tortoise_ingest` (`write`) ARCHIVED. Stated separately from
-        # the pin above because these are two different populations (this one is the
-        # WRITING half of `served()`, that one is read+maintenance); the archive is the
-        # only event that moves both, and only ever by one.
-        assert len(expected) == 54, sorted(expected)  # census, hard-coded
 
 
 class TestTheMitigationWriteIsNeverAdvertisedAsRepeatable:

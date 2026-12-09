@@ -1330,14 +1330,16 @@ def test_cross_surface_harness_vocab_contract():
     # 1. server-side subset contract (analytics ⊆ SessionRequest Literal).
     assert _HARNESS_ANALYTICS_VALUES <= _SESSION_HARNESS_VALUES
     # The analytics vocabulary is the DASHBOARD copy-attribution beacon's set —
-    # it must stay exactly the wizard's leaf population (asserted below), so it
-    # is unchanged.  The SessionRequest vocabulary is a SUPERSET: #2120 added
-    # OpenClaw and #2121 added Hermes, neither of which ships a live dashboard
-    # copy row (both install through `tortoise sessions import`, and no
-    # HARNESS_INSTALL entry is rendered for them), so there is no copy to
-    # attribute and no leaf to add.
+    # it must stay exactly the wizard's leaf population (asserted below).  The
+    # SessionRequest vocabulary is a SUPERSET: #2120 added OpenClaw (which ships
+    # no live dashboard copy row — it installs through `tortoise sessions
+    # import`, and no HARNESS_INSTALL entry is rendered for it), and #2121 added
+    # Hermes.  #15545 stage 3 then made Hermes a LIVE chooser leaf, so it gained
+    # a copy row and joined the analytics set too — the analytics enum is not
+    # the receipt-key set, and `hermes` was already a session member.
     assert set(_HARNESS_ANALYTICS_VALUES) == {
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+        "hermes",
     }
     assert frozenset({
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
@@ -1374,7 +1376,7 @@ def test_cross_surface_harness_vocab_contract():
     # EXCLUSION, not the #1701 vocabulary decision (see 2b, unchanged).
     assert chooser_leaves == {
         "claude", "claude-desktop", "claude-web", "codex", "codexDesktop",
-        "cursor", "pi", "chatgpt",
+        "cursor", "pi", "hermes", "chatgpt",
     }, ("the chooser leaf population moved — re-check the analytics bridge "
         "(HARNESS_ANALYTICS_ALIASES) for the new leaf; #2936")
 

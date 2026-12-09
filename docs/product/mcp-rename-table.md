@@ -18,118 +18,119 @@ not something to reconcile silently.
 
 | # | Current tool | Source | Call instead today | Destination (target surface) | Retirement |
 |---|---|---|---|---|---|
-| 1 | `tortoise_adjust_relationship` | `tool_registry.py:1859` | **no replacement** | `adjust_relationship` | absent |
-| 2 | `tortoise_annotate_operator` | `tool_registry.py:745` | `tortoise_adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` | `adjust_relationship` | warning shim |
-| 3 | `tortoise_approve_merge` | `tool_registry.py:577` | **no replacement** | `approve_merge` | absent |
-| 4 | `tortoise_assess_source` | `tool_registry.py:1343` | `tortoise_manage_source_trust(url, score=..., assessor=..., rationale=...)` | `manage_source_trust` | warning shim |
-| 5 | `tortoise_audit` | `tool_registry.py:356` | `tortoise_graph_overview(section="audit", point_kinds=...)` | `graph_overview` | warning shim |
-| 6 | `tortoise_belief_timeline` | `tool_registry.py:609` | `tortoise_check_confidence(topic=...)` | `check_confidence` | warning shim |
-| 7 | `tortoise_calibrate_summary` | `tool_registry.py:668` | `tortoise_check_confidence(calibrate=True)` | `check_confidence` | warning shim |
-| 8 | `tortoise_check_confidence` | `tool_registry.py:1685` | **no replacement** | `check_confidence` | absent |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2145` | **no replacement** | `check_connection` | absent |
-| 10 | `tortoise_check_structure` | `tool_registry.py:323` | `tortoise_graph_overview(section="structure_check")` | `graph_overview` | warning shim |
-| 11 | `tortoise_checkpoint` | `tool_registry.py:948` | `tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)` | `mine_knowledge_from_session` | warning shim |
-| 12 | `tortoise_compute_confidence` | `tool_registry.py:626` | `tortoise_check_confidence(recompute=True, factors=..., evidence=..., anchors=...)` | `check_confidence` | warning shim |
-| 13 | `tortoise_create_document` | `tool_registry.py:1290` | `tortoise_create_entity(type="document", name=<title>, props={"documentKind": ..., ...})` | `create_entity` | warning shim |
-| 14 | `tortoise_create_edge` | `tool_registry.py:1522` | `tortoise_link_entities(relation=<predicate>, from_id=..., to_id=...)` | `link_entities` | warning shim |
-| 15 | `tortoise_create_entity` | `tool_registry.py:1399` | **no replacement** | `create_entity` | absent |
-| 16 | `tortoise_create_event` | `tool_registry.py:1226` | `tortoise_create_entity(type="event", name=..., props={"eventKind": ...})` | `create_entity` | warning shim |
-| 17 | `tortoise_create_object` | `tool_registry.py:1214` | `tortoise_create_entity(type="object", name=..., props={"objectKind": ...})` | `create_entity` | warning shim |
-| 18 | `tortoise_create_operator` | `tool_registry.py:721` | `tortoise_link_entities(relation=<op_type>, from_id=..., target_ids=..., direction=..., semantics=...)` | `link_entities` | warning shim |
-| 19 | `tortoise_create_point` | `tool_registry.py:273` | `tortoise_create_entity(type="point", name=<content>, props={"pointKind": ..., ...})  (a repeat folds by content, as this door did)` | `create_entity` | warning shim |
-| 20 | `tortoise_create_source` | `tool_registry.py:1308` | `tortoise_register_source(url, sourceKind, tier=...)` | `register_source` | warning shim |
-| 21 | `tortoise_create_subject` | `tool_registry.py:1201` | `tortoise_create_entity(type="subject", name=..., props={"subjectKind": ...})` | `create_entity` | warning shim |
-| 22 | `tortoise_delete` | `tool_registry.py:1499` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
-| 23 | `tortoise_delete_entity` | `tool_registry.py:1389` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
-| 24 | `tortoise_delete_knowledge` | `tool_registry.py:1463` | **no replacement** | `delete_knowledge` | absent |
-| 25 | `tortoise_delete_point` | `tool_registry.py:804` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
-| 26 | `tortoise_diary_read` | `tool_registry.py:967` | `tortoise_list_knowledge(kind="diary", agent=..., limit=10, wing=...)` | `list_knowledge` | warning shim |
-| 27 | `tortoise_diary_write` | `tool_registry.py:958` | `tortoise_create_entity(type="diary", name=<entry>, props={"authoredBy": ..., "topic": ..., "wing": ...})` | `create_entity` | warning shim |
-| 28 | `tortoise_dream` | `tool_registry.py:676` | `tortoise_refresh_confidence(scope="dirty"\|"full", ...)` | `refresh_confidence` | warning shim |
-| 29 | `tortoise_dream_health` | `tool_registry.py:692` | `tortoise_graph_overview(section="dream_health")` | `graph_overview` | warning shim |
-| 30 | `tortoise_entity_profile` | `tool_registry.py:922` | `tortoise_explore_connections(node_id, hops=...)` | `explore_connections` | warning shim |
-| 31 | `tortoise_events_poll` | `tool_registry.py:900` | `tortoise_poll_events(after=..., types=..., limit=...)` | `poll_events` | warning shim |
-| 32 | `tortoise_expand_relationships` | `tool_registry.py:514` | `tortoise_explore_connections(node_id, include_content=True, hops=...)` | `explore_connections` | warning shim |
-| 33 | `tortoise_explore_connections` | `tool_registry.py:1729` | **no replacement** | `explore_connections` | absent |
-| 34 | `tortoise_file_decision` | `tool_registry.py:783` | `tortoise_write_question(options, evidence, choice)` | `write_question` | warning shim |
-| 35 | `tortoise_file_human_approval` | `tool_registry.py:792` | `tortoise_record_decision(approver_id, artifact_id, point_ids, decision_content=...)` | `record_decision` | warning shim |
-| 36 | `tortoise_find_cross_lens_candidates` | `tool_registry.py:1153` | `tortoise_review_link_candidates(kind="cross_lens", limit=..., threshold=...)` | `review_link_candidates` | warning shim |
-| 37 | `tortoise_get` | `tool_registry.py:1777` | `tortoise_get_entity(id, type=...)` | `get_entity` | warning shim |
-| 38 | `tortoise_get_confidence` | `tool_registry.py:657` | `tortoise_check_confidence(claim_id=...)` | `check_confidence` | warning shim |
-| 39 | `tortoise_get_entity` | `tool_registry.py:1362` | **no replacement** | `get_entity` | absent |
-| 40 | `tortoise_get_events` | `tool_registry.py:1234` | `tortoise_get_entity(None, type="events")` | `get_entity` | warning shim |
-| 41 | `tortoise_get_governance` | `tool_registry.py:1541` | `tortoise_get_entity(id, type="governance")` | `get_entity` | warning shim |
-| 42 | `tortoise_get_historical_knowledge` | `tool_registry.py:1558` | **no replacement** | `get_historical_knowledge` | absent |
-| 43 | `tortoise_get_operator` | `tool_registry.py:754` | `tortoise_get_entity(id, type="operator")` | `get_entity` | warning shim |
-| 44 | `tortoise_get_point` | `tool_registry.py:454` | `tortoise_get_entity(id, type="point")` | `get_entity` | warning shim |
-| 45 | `tortoise_get_session` | `tool_registry.py:1242` | `tortoise_get_entity(id, type="session")` | `get_entity` | warning shim |
-| 46 | `tortoise_get_source_reliability` | `tool_registry.py:1320` | `tortoise_list_knowledge(kind="source_reliability", url=...)` | `list_knowledge` | warning shim |
-| 47 | `tortoise_graph_overview` | `tool_registry.py:1597` | **no replacement** | `graph_overview` | absent |
-| 48 | `tortoise_graph_set_recording` | `tool_registry.py:1039` | **no replacement** | `graph_set_recording` | absent |
-| 49 | `tortoise_health` | `tool_registry.py:992` | `tortoise_graph_overview(section="health")` | `graph_overview` | warning shim |
-| 50 | `tortoise_index_files` | `tool_registry.py:1263` | `tortoise_index_sources_from_directory(directory, file_type=..., progress_file=...)` | `index_sources_from_directory` | warning shim |
-| 51 | `tortoise_index_sessions` | `tool_registry.py:1250` | `tortoise_index_sources_from_directory(directory, file_type="agent_session")` | `index_sources_from_directory` | warning shim |
-| 52 | `tortoise_index_sources_from_directory` | `tool_registry.py:2084` | **no replacement** | `index_sources_from_directory` | absent |
-| 53 | `tortoise_ingest_corpus` | `tool_registry.py:1071` | `tortoise_index_sources_from_directory(directory, file_type="doc")` | `index_sources_from_directory` | warning shim |
-| 54 | `tortoise_invalidate` | `tool_registry.py:814` | `tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)` | `supersede_knowledge` | warning shim |
-| 55 | `tortoise_issue_insight` | `tool_registry.py:1057` | `tortoise_search_knowledge(title=..., body=..., repo=..., mode="issue_insight")` | `search_knowledge` | warning shim |
-| 56 | `tortoise_link_entities` | `tool_registry.py:1578` | **no replacement** | `link_entities` | absent |
-| 57 | `tortoise_list_batch` | `tool_registry.py:400` | `tortoise_list_knowledge(kind="batch", id=...)` | `list_knowledge` | warning shim |
-| 58 | `tortoise_list_batches` | `tool_registry.py:412` | `tortoise_list_knowledge(kind="batch", limit=...)` | `list_knowledge` | warning shim |
-| 59 | `tortoise_list_dedup_candidates` | `tool_registry.py:566` | `tortoise_review_link_candidates(kind="dedup", candidate_type=...)` | `review_link_candidates` | warning shim |
-| 60 | `tortoise_list_graphs` | `tool_registry.py:975` | `tortoise_graph_overview(section="graphs")` | `graph_overview` | warning shim |
-| 61 | `tortoise_list_knowledge` | `tool_registry.py:1660` | **no replacement** | `list_knowledge` | absent |
-| 62 | `tortoise_list_namespaces` | `tool_registry.py:391` | `tortoise_list_knowledge(kind="namespace")` | `list_knowledge` | warning shim |
-| 63 | `tortoise_list_pointkinds` | `tool_registry.py:375` | `tortoise_graph_overview(section="pointkinds")` | `graph_overview` | warning shim |
-| 64 | `tortoise_list_sources` | `tool_registry.py:383` | `tortoise_graph_overview(section="sources")` | `graph_overview` | warning shim |
-| 65 | `tortoise_list_tags` | `tool_registry.py:432` | `tortoise_graph_overview(section="tags")` | `graph_overview` | warning shim |
-| 66 | `tortoise_list_topics` | `tool_registry.py:1095` | `tortoise_list_knowledge(kind="topic", entity_id=...)` | `list_knowledge` | warning shim |
-| 67 | `tortoise_manage_source_trust` | `tool_registry.py:2070` | **no replacement** | `manage_source_trust` | absent |
-| 68 | `tortoise_manage_sources` | `tool_registry.py:1992` | **no replacement** | `manage_sources` | absent |
-| 69 | `tortoise_mine_conversations` | `tool_registry.py:553` | `tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...) for a corpus — the single-transcript arm is tortoise_mine_knowledge_from_session(conversation=<transcript>, source_id=...)` | `mine_knowledge_from_directory` | warning shim |
-| 70 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2132` | **no replacement** | `mine_knowledge_from_directory` | absent |
-| 71 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2106` | **no replacement** | `mine_knowledge_from_session` | absent |
-| 72 | `tortoise_mitigate_operator` | `tool_registry.py:763` | `tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)` | `adjust_relationship` | warning shim |
-| 73 | `tortoise_onboarding_github_index` | `tool_registry.py:2033` | `tortoise_manage_sources(action="enable", source="github_issues") (no per-repo scope: it indexes every connected repo)` | `manage_sources` | warning shim |
-| 74 | `tortoise_onboarding_session_recording` | `tool_registry.py:2024` | `tortoise_manage_sources(action="enable" or "disable", source="agent_sessions")` | `manage_sources` | warning shim |
-| 75 | `tortoise_operator_action` | `tool_registry.py:1511` | `tortoise_adjust_relationship(id, action="mitigate"\|"annotate", ...)` | `adjust_relationship` | warning shim |
-| 76 | `tortoise_overview` | `tool_registry.py:1766` | `tortoise_graph_overview(section=...)` | `graph_overview` | warning shim |
-| 77 | `tortoise_paginated_query` | `tool_registry.py:313` | `tortoise_search_knowledge(mode="full_text", offset=..., limit=...)` | `search_knowledge` | warning shim |
-| 78 | `tortoise_poll_events` | `tool_registry.py:845` | **no replacement** | `poll_events` | absent |
-| 79 | `tortoise_promote_point` | `tool_registry.py:598` | `tortoise_refresh_confidence(scope="promote", point_id=...)` | `refresh_confidence` | warning shim |
-| 80 | `tortoise_provenance` | `tool_registry.py:1171` | `tortoise_check_confidence(claim_id, include_provenance=True)` | `check_confidence` | warning shim |
-| 81 | `tortoise_query_points_by_tag` | `tool_registry.py:440` | `tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)` | `search_knowledge` | warning shim |
-| 82 | `tortoise_rank_options` | `tool_registry.py:1942` | **no replacement** | `rank_options` | absent |
-| 83 | `tortoise_recall` | `tool_registry.py:525` | `tortoise_check_confidence(recall=True, query=..., mode="state", min_confidence=..., limit=...)` | `check_confidence` | warning shim |
-| 84 | `tortoise_record_decision` | `tool_registry.py:1930` | **no replacement** | `record_decision` | absent |
-| 85 | `tortoise_refresh_confidence` | `tool_registry.py:1885` | **no replacement** | `refresh_confidence` | absent |
-| 86 | `tortoise_register_source` | `tool_registry.py:2057` | **no replacement** | `register_source` | absent |
-| 87 | `tortoise_retract_point` | `tool_registry.py:910` | `tortoise_update_knowledge(id, invalid_at=...)` | `update_knowledge` | warning shim |
-| 88 | `tortoise_review_connections` | `tool_registry.py:1130` | `tortoise_review_link_candidates(kind="connections", mode=...)` | `review_link_candidates` | warning shim |
-| 89 | `tortoise_review_link_candidates` | `tool_registry.py:1751` | **no replacement** | `review_link_candidates` | absent |
-| 90 | `tortoise_search` | `tool_registry.py:495` | `tortoise_search_knowledge(query=..., kind=..., limit=..., entity_type=..., order_by=..., min_confidence=..., threshold=..., relationship_filter=..., traversal_path=...)` | `search_knowledge` | warning shim |
-| 91 | `tortoise_search_knowledge` | `tool_registry.py:1619` | **no replacement** | `search_knowledge` | absent |
-| 92 | `tortoise_search_sessions` | `tool_registry.py:1279` | `tortoise_search_knowledge(mode="sessions", query=..., agent=..., topics=..., after=..., before=..., limit=..., offset=...)` | `search_knowledge` | warning shim |
-| 93 | `tortoise_session_capture` | `tool_registry.py:1010` | `tortoise_mine_knowledge_from_session(conversation=..., harness=..., session_id=..., machine_id=..., model=...)` | `mine_knowledge_from_session` | warning shim |
-| 94 | `tortoise_session_context` | `tool_registry.py:1000` | `tortoise_check_confidence(session=True)` | `check_confidence` | warning shim |
-| 95 | `tortoise_set_point_baseline` | `tool_registry.py:649` | `tortoise_refresh_confidence(scope="baseline", point_id=..., alpha=..., beta=...)` | `refresh_confidence` | warning shim |
-| 96 | `tortoise_set_source_tier` | `tool_registry.py:1353` | `tortoise_manage_source_trust(url, tier="T0"-"T4")` | `manage_source_trust` | warning shim |
-| 97 | `tortoise_stale` | `tool_registry.py:1116` | `tortoise_graph_overview(section="stale", days=..., limit=...)` | `graph_overview` | warning shim |
-| 98 | `tortoise_status` | `tool_registry.py:983` | `tortoise_graph_overview(section="status")` | `graph_overview` | warning shim |
-| 99 | `tortoise_suggest_entry_points` | `tool_registry.py:484` | `tortoise_search_knowledge(mode="entry_points", query=..., limit=..., kind=...)` | `search_knowledge` | warning shim |
-| 100 | `tortoise_summarize_structure` | `tool_registry.py:343` | `tortoise_graph_overview(section="structure")` | `graph_overview` | warning shim |
-| 101 | `tortoise_supersede` | `tool_registry.py:823` | `tortoise_supersede_knowledge(old_id, new_id, transfer_edges=...)` | `supersede_knowledge` | warning shim |
-| 102 | `tortoise_supersede_knowledge` | `tool_registry.py:1839` | **no replacement** | `supersede_knowledge` | absent |
-| 103 | `tortoise_taxonomy` | `tool_registry.py:1085` | `tortoise_graph_overview(section="taxonomy")` | `graph_overview` | warning shim |
-| 104 | `tortoise_traverse` | `tool_registry.py:938` | `tortoise_explore_connections(node_id, hops=...)` | `explore_connections` | warning shim |
-| 105 | `tortoise_update` | `tool_registry.py:1445` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
-| 106 | `tortoise_update_entity` | `tool_registry.py:1381` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
-| 107 | `tortoise_update_knowledge` | `tool_registry.py:1808` | **no replacement** | `update_knowledge` | absent |
-| 108 | `tortoise_update_point` | `tool_registry.py:705` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
-| 109 | `tortoise_validate_domain` | `tool_registry.py:331` | `tortoise_graph_overview(section="validate_domain", domain=...)` | `graph_overview` | warning shim |
-| 110 | `tortoise_write_question` | `tool_registry.py:1915` | **no replacement** | `write_question` | absent |
+| 1 | `tortoise_adjust_relationship` | `tool_registry.py:1863` | **no replacement** | `adjust_relationship` | absent |
+| 2 | `tortoise_annotate_operator` | `tool_registry.py:752` | `tortoise_adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` | `adjust_relationship` | warning shim |
+| 3 | `tortoise_approve_merge` | `tool_registry.py:584` | **no replacement** | `approve_merge` | absent |
+| 4 | `tortoise_assess_source` | `tool_registry.py:1350` | `tortoise_manage_source_trust(url, score=..., assessor=..., rationale=...)` | `manage_source_trust` | warning shim |
+| 5 | `tortoise_audit` | `tool_registry.py:363` | `tortoise_graph_overview(section="audit", point_kinds=...)` | `graph_overview` | warning shim |
+| 6 | `tortoise_belief_timeline` | `tool_registry.py:616` | `tortoise_check_confidence(topic=...)` | `check_confidence` | warning shim |
+| 7 | `tortoise_calibrate_summary` | `tool_registry.py:675` | `tortoise_check_confidence(calibrate=True)` | `check_confidence` | warning shim |
+| 8 | `tortoise_check_confidence` | `tool_registry.py:1689` | **no replacement** | `check_confidence` | absent |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2213` | **no replacement** | `check_connection` | absent |
+| 10 | `tortoise_check_structure` | `tool_registry.py:330` | `tortoise_graph_overview(section="structure_check")` | `graph_overview` | warning shim |
+| 11 | `tortoise_checkpoint` | `tool_registry.py:955` | `tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)` | `mine_knowledge_from_session` | warning shim |
+| 12 | `tortoise_choices` | `tool_registry.py:2162` | **no replacement** | `choices` | absent |
+| 13 | `tortoise_compute_confidence` | `tool_registry.py:633` | `tortoise_check_confidence(recompute=True, factors=..., evidence=..., anchors=...)` | `check_confidence` | warning shim |
+| 14 | `tortoise_create_document` | `tool_registry.py:1297` | `tortoise_create_entity(type="document", name=<title>, props={"documentKind": ..., ...})` | `create_entity` | warning shim |
+| 15 | `tortoise_create_edge` | `tool_registry.py:1529` | `tortoise_link_entities(relation=<predicate>, from_id=..., to_id=...)` | `link_entities` | warning shim |
+| 16 | `tortoise_create_entity` | `tool_registry.py:1406` | **no replacement** | `create_entity` | absent |
+| 17 | `tortoise_create_event` | `tool_registry.py:1233` | `tortoise_create_entity(type="event", name=..., props={"eventKind": ...})` | `create_entity` | warning shim |
+| 18 | `tortoise_create_object` | `tool_registry.py:1221` | `tortoise_create_entity(type="object", name=..., props={"objectKind": ...})` | `create_entity` | warning shim |
+| 19 | `tortoise_create_operator` | `tool_registry.py:728` | `tortoise_link_entities(relation=<op_type>, from_id=..., target_ids=..., direction=..., semantics=...)` | `link_entities` | warning shim |
+| 20 | `tortoise_create_point` | `tool_registry.py:280` | `tortoise_create_entity(type="point", name=<content>, props={"pointKind": ..., ...})  (a repeat folds by content, as this door did)` | `create_entity` | warning shim |
+| 21 | `tortoise_create_source` | `tool_registry.py:1315` | `tortoise_register_source(url, sourceKind, tier=...)` | `register_source` | warning shim |
+| 22 | `tortoise_create_subject` | `tool_registry.py:1208` | `tortoise_create_entity(type="subject", name=..., props={"subjectKind": ...})` | `create_entity` | warning shim |
+| 23 | `tortoise_delete` | `tool_registry.py:1506` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
+| 24 | `tortoise_delete_entity` | `tool_registry.py:1396` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
+| 25 | `tortoise_delete_knowledge` | `tool_registry.py:1470` | **no replacement** | `delete_knowledge` | absent |
+| 26 | `tortoise_delete_point` | `tool_registry.py:811` | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tortoise_delete_knowledge(id, confirmation=<token>)` | `delete_knowledge` | warning shim |
+| 27 | `tortoise_diary_read` | `tool_registry.py:974` | `tortoise_list_knowledge(kind="diary", agent=..., limit=10, wing=...)` | `list_knowledge` | warning shim |
+| 28 | `tortoise_diary_write` | `tool_registry.py:965` | `tortoise_create_entity(type="diary", name=<entry>, props={"authoredBy": ..., "topic": ..., "wing": ...})` | `create_entity` | warning shim |
+| 29 | `tortoise_dream` | `tool_registry.py:683` | `tortoise_refresh_confidence(scope="dirty"\|"full", ...)` | `refresh_confidence` | warning shim |
+| 30 | `tortoise_dream_health` | `tool_registry.py:699` | `tortoise_graph_overview(section="dream_health")` | `graph_overview` | warning shim |
+| 31 | `tortoise_entity_profile` | `tool_registry.py:929` | `tortoise_explore_connections(node_id, hops=...)` | `explore_connections` | warning shim |
+| 32 | `tortoise_events_poll` | `tool_registry.py:907` | `tortoise_poll_events(after=..., types=..., limit=...)` | `poll_events` | warning shim |
+| 33 | `tortoise_expand_relationships` | `tool_registry.py:521` | `tortoise_explore_connections(node_id, include_content=True, hops=...)` | `explore_connections` | warning shim |
+| 34 | `tortoise_explore_connections` | `tool_registry.py:1733` | **no replacement** | `explore_connections` | absent |
+| 35 | `tortoise_file_decision` | `tool_registry.py:790` | `tortoise_write_question(options, evidence, choice)` | `write_question` | warning shim |
+| 36 | `tortoise_file_human_approval` | `tool_registry.py:799` | `tortoise_record_decision(approver_id, artifact_id, point_ids, decision_content=...)` | `record_decision` | warning shim |
+| 37 | `tortoise_find_cross_lens_candidates` | `tool_registry.py:1160` | `tortoise_review_link_candidates(kind="cross_lens", limit=..., threshold=...)` | `review_link_candidates` | warning shim |
+| 38 | `tortoise_get` | `tool_registry.py:1781` | `tortoise_get_entity(id, type=...)` | `get_entity` | warning shim |
+| 39 | `tortoise_get_confidence` | `tool_registry.py:664` | `tortoise_check_confidence(claim_id=...)` | `check_confidence` | warning shim |
+| 40 | `tortoise_get_entity` | `tool_registry.py:1369` | **no replacement** | `get_entity` | absent |
+| 41 | `tortoise_get_events` | `tool_registry.py:1241` | `tortoise_get_entity(None, type="events")` | `get_entity` | warning shim |
+| 42 | `tortoise_get_governance` | `tool_registry.py:1548` | `tortoise_get_entity(id, type="governance")` | `get_entity` | warning shim |
+| 43 | `tortoise_get_historical_knowledge` | `tool_registry.py:1565` | **no replacement** | `get_historical_knowledge` | absent |
+| 44 | `tortoise_get_operator` | `tool_registry.py:761` | `tortoise_get_entity(id, type="operator")` | `get_entity` | warning shim |
+| 45 | `tortoise_get_point` | `tool_registry.py:461` | `tortoise_get_entity(id, type="point")` | `get_entity` | warning shim |
+| 46 | `tortoise_get_session` | `tool_registry.py:1249` | `tortoise_get_entity(id, type="session")` | `get_entity` | warning shim |
+| 47 | `tortoise_get_source_reliability` | `tool_registry.py:1327` | `tortoise_list_knowledge(kind="source_reliability", url=...)` | `list_knowledge` | warning shim |
+| 48 | `tortoise_graph_overview` | `tool_registry.py:1604` | **no replacement** | `graph_overview` | absent |
+| 49 | `tortoise_graph_set_recording` | `tool_registry.py:1046` | **no replacement** | `graph_set_recording` | absent |
+| 50 | `tortoise_health` | `tool_registry.py:999` | `tortoise_graph_overview(section="health")` | `graph_overview` | warning shim |
+| 51 | `tortoise_index_files` | `tool_registry.py:1270` | `tortoise_index_sources_from_directory(directory, file_type=..., progress_file=...)` | `index_sources_from_directory` | warning shim |
+| 52 | `tortoise_index_sessions` | `tool_registry.py:1257` | `tortoise_index_sources_from_directory(directory, file_type="agent_session")` | `index_sources_from_directory` | warning shim |
+| 53 | `tortoise_index_sources_from_directory` | `tool_registry.py:2088` | **no replacement** | `index_sources_from_directory` | absent |
+| 54 | `tortoise_ingest_corpus` | `tool_registry.py:1078` | `tortoise_index_sources_from_directory(directory, file_type="doc")` | `index_sources_from_directory` | warning shim |
+| 55 | `tortoise_invalidate` | `tool_registry.py:821` | `tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)` | `supersede_knowledge` | warning shim |
+| 56 | `tortoise_issue_insight` | `tool_registry.py:1064` | `tortoise_search_knowledge(title=..., body=..., repo=..., mode="issue_insight")` | `search_knowledge` | warning shim |
+| 57 | `tortoise_link_entities` | `tool_registry.py:1585` | **no replacement** | `link_entities` | absent |
+| 58 | `tortoise_list_batch` | `tool_registry.py:407` | `tortoise_list_knowledge(kind="batch", id=...)` | `list_knowledge` | warning shim |
+| 59 | `tortoise_list_batches` | `tool_registry.py:419` | `tortoise_list_knowledge(kind="batch", limit=...)` | `list_knowledge` | warning shim |
+| 60 | `tortoise_list_dedup_candidates` | `tool_registry.py:573` | `tortoise_review_link_candidates(kind="dedup", candidate_type=...)` | `review_link_candidates` | warning shim |
+| 61 | `tortoise_list_graphs` | `tool_registry.py:982` | `tortoise_graph_overview(section="graphs")` | `graph_overview` | warning shim |
+| 62 | `tortoise_list_knowledge` | `tool_registry.py:1664` | **no replacement** | `list_knowledge` | absent |
+| 63 | `tortoise_list_namespaces` | `tool_registry.py:398` | `tortoise_list_knowledge(kind="namespace")` | `list_knowledge` | warning shim |
+| 64 | `tortoise_list_pointkinds` | `tool_registry.py:382` | `tortoise_graph_overview(section="pointkinds")` | `graph_overview` | warning shim |
+| 65 | `tortoise_list_sources` | `tool_registry.py:390` | `tortoise_graph_overview(section="sources")` | `graph_overview` | warning shim |
+| 66 | `tortoise_list_tags` | `tool_registry.py:439` | `tortoise_graph_overview(section="tags")` | `graph_overview` | warning shim |
+| 67 | `tortoise_list_topics` | `tool_registry.py:1102` | `tortoise_list_knowledge(kind="topic", entity_id=...)` | `list_knowledge` | warning shim |
+| 68 | `tortoise_manage_source_trust` | `tool_registry.py:2074` | **no replacement** | `manage_source_trust` | absent |
+| 69 | `tortoise_manage_sources` | `tool_registry.py:1996` | **no replacement** | `manage_sources` | absent |
+| 70 | `tortoise_mine_conversations` | `tool_registry.py:560` | `tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...) for a corpus — the single-transcript arm is tortoise_mine_knowledge_from_session(conversation=<transcript>, source_id=...)` | `mine_knowledge_from_directory` | warning shim |
+| 71 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2136` | **no replacement** | `mine_knowledge_from_directory` | absent |
+| 72 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2110` | **no replacement** | `mine_knowledge_from_session` | absent |
+| 73 | `tortoise_mitigate_operator` | `tool_registry.py:770` | `tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)` | `adjust_relationship` | warning shim |
+| 74 | `tortoise_onboarding_github_index` | `tool_registry.py:2037` | `tortoise_manage_sources(action="enable", source="github_issues") (no per-repo scope: it indexes every connected repo)` | `manage_sources` | warning shim |
+| 75 | `tortoise_onboarding_session_recording` | `tool_registry.py:2028` | `tortoise_manage_sources(action="enable" or "disable", source="agent_sessions")` | `manage_sources` | warning shim |
+| 76 | `tortoise_operator_action` | `tool_registry.py:1518` | `tortoise_adjust_relationship(id, action="mitigate"\|"annotate", ...)` | `adjust_relationship` | warning shim |
+| 77 | `tortoise_overview` | `tool_registry.py:1770` | `tortoise_graph_overview(section=...)` | `graph_overview` | warning shim |
+| 78 | `tortoise_paginated_query` | `tool_registry.py:320` | `tortoise_search_knowledge(mode="full_text", offset=..., limit=...)` | `search_knowledge` | warning shim |
+| 79 | `tortoise_poll_events` | `tool_registry.py:852` | **no replacement** | `poll_events` | absent |
+| 80 | `tortoise_promote_point` | `tool_registry.py:605` | `tortoise_refresh_confidence(scope="promote", point_id=...)` | `refresh_confidence` | warning shim |
+| 81 | `tortoise_provenance` | `tool_registry.py:1178` | `tortoise_check_confidence(claim_id, include_provenance=True)` | `check_confidence` | warning shim |
+| 82 | `tortoise_query_points_by_tag` | `tool_registry.py:447` | `tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)` | `search_knowledge` | warning shim |
+| 83 | `tortoise_rank_options` | `tool_registry.py:1946` | **no replacement** | `rank_options` | absent |
+| 84 | `tortoise_recall` | `tool_registry.py:532` | `tortoise_check_confidence(recall=True, query=..., mode="state", min_confidence=..., limit=...)` | `check_confidence` | warning shim |
+| 85 | `tortoise_record_decision` | `tool_registry.py:1934` | **no replacement** | `record_decision` | absent |
+| 86 | `tortoise_refresh_confidence` | `tool_registry.py:1889` | **no replacement** | `refresh_confidence` | absent |
+| 87 | `tortoise_register_source` | `tool_registry.py:2061` | **no replacement** | `register_source` | absent |
+| 88 | `tortoise_retract_point` | `tool_registry.py:917` | `tortoise_update_knowledge(id, invalid_at=...)` | `update_knowledge` | warning shim |
+| 89 | `tortoise_review_connections` | `tool_registry.py:1137` | `tortoise_review_link_candidates(kind="connections", mode=...)` | `review_link_candidates` | warning shim |
+| 90 | `tortoise_review_link_candidates` | `tool_registry.py:1755` | **no replacement** | `review_link_candidates` | absent |
+| 91 | `tortoise_search` | `tool_registry.py:502` | `tortoise_search_knowledge(query=..., kind=..., limit=..., entity_type=..., order_by=..., min_confidence=..., threshold=..., relationship_filter=..., traversal_path=...)` | `search_knowledge` | warning shim |
+| 92 | `tortoise_search_knowledge` | `tool_registry.py:1626` | **no replacement** | `search_knowledge` | absent |
+| 93 | `tortoise_search_sessions` | `tool_registry.py:1286` | `tortoise_search_knowledge(mode="sessions", query=..., agent=..., topics=..., after=..., before=..., limit=..., offset=...)` | `search_knowledge` | warning shim |
+| 94 | `tortoise_session_capture` | `tool_registry.py:1017` | `tortoise_mine_knowledge_from_session(conversation=..., harness=..., session_id=..., machine_id=..., model=...)` | `mine_knowledge_from_session` | warning shim |
+| 95 | `tortoise_session_context` | `tool_registry.py:1007` | `tortoise_check_confidence(session=True)` | `check_confidence` | warning shim |
+| 96 | `tortoise_set_point_baseline` | `tool_registry.py:656` | `tortoise_refresh_confidence(scope="baseline", point_id=..., alpha=..., beta=...)` | `refresh_confidence` | warning shim |
+| 97 | `tortoise_set_source_tier` | `tool_registry.py:1360` | `tortoise_manage_source_trust(url, tier="T0"-"T4")` | `manage_source_trust` | warning shim |
+| 98 | `tortoise_stale` | `tool_registry.py:1123` | `tortoise_graph_overview(section="stale", days=..., limit=...)` | `graph_overview` | warning shim |
+| 99 | `tortoise_status` | `tool_registry.py:990` | `tortoise_graph_overview(section="status")` | `graph_overview` | warning shim |
+| 100 | `tortoise_suggest_entry_points` | `tool_registry.py:491` | `tortoise_search_knowledge(mode="entry_points", query=..., limit=..., kind=...)` | `search_knowledge` | warning shim |
+| 101 | `tortoise_summarize_structure` | `tool_registry.py:350` | `tortoise_graph_overview(section="structure")` | `graph_overview` | warning shim |
+| 102 | `tortoise_supersede` | `tool_registry.py:830` | `tortoise_supersede_knowledge(old_id, new_id, transfer_edges=...)` | `supersede_knowledge` | warning shim |
+| 103 | `tortoise_supersede_knowledge` | `tool_registry.py:1843` | **no replacement** | `supersede_knowledge` | absent |
+| 104 | `tortoise_taxonomy` | `tool_registry.py:1092` | `tortoise_graph_overview(section="taxonomy")` | `graph_overview` | warning shim |
+| 105 | `tortoise_traverse` | `tool_registry.py:945` | `tortoise_explore_connections(node_id, hops=...)` | `explore_connections` | warning shim |
+| 106 | `tortoise_update` | `tool_registry.py:1452` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
+| 107 | `tortoise_update_entity` | `tool_registry.py:1388` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
+| 108 | `tortoise_update_knowledge` | `tool_registry.py:1812` | **no replacement** | `update_knowledge` | absent |
+| 109 | `tortoise_update_point` | `tool_registry.py:712` | `tortoise_update_knowledge(id, props=...)` | `update_knowledge` | warning shim |
+| 110 | `tortoise_validate_domain` | `tool_registry.py:338` | `tortoise_graph_overview(section="validate_domain", domain=...)` | `graph_overview` | warning shim |
+| 111 | `tortoise_write_question` | `tool_registry.py:1919` | **no replacement** | `write_question` | absent |
 
-**110 served MCP tools, 28 destinations.** 82 retire **with a warning shim**; the other **28** are simply absent — no shim.
+**111 served MCP tools, 29 destinations.** 82 retire **with a warning shim**; the other **29** are simply absent — no shim.
 
 **`Retirement` is today's behaviour, not a forecast.** PR #4031 MERGED as `e3bb78a14` (2026-09-21), so the 82 `warning shim` names are
 retired ON `main` and this column is what a caller experiences now. The map is read live from `tortoise.tool_registry.RETIRED_USE_INSTEAD` rather than pinned, so it cannot describe a plan that has since landed differently.
@@ -182,12 +183,13 @@ The direction of the `get` retirement is an owner decision, recorded in the regi
 | `write_question` | 2 |
 | `approve_merge` | 1 |
 | `check_connection` | 1 |
+| `choices` | 1 |
 | `get_historical_knowledge` | 1 |
 | `graph_set_recording` | 1 |
 | `rank_options` | 1 |
-| **total** | **110** |
+| **total** | **111** |
 
-110 served tools → 28 destinations: **110** absorbed into the **28** MCP targets, **0** into a builder-only SDK method (not on the MCP), **0** tenancy (SDK/REST only), **0** removed.
+111 served tools → 29 destinations: **111** absorbed into the **29** MCP targets, **0** into a builder-only SDK method (not on the MCP), **0** tenancy (SDK/REST only), **0** removed.
 
 ---
 

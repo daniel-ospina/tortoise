@@ -179,6 +179,12 @@ HEADLESS_FIRABLE: dict[str, bool] = {
     # it".  Same ruling class as Pi's extension: not firable BY THIS COMMAND,
     # not untestable.
     "openclaw": False,
+    # #15545 stage 2: Hermes' seam is a native Python PLUGIN loaded in-process by
+    # Hermes (``pre_llm_call`` / ``on_session_end`` / ``on_session_finalize``) —
+    # there is no command this verifier can execute and present as "Hermes
+    # fired it". Same ruling class as Pi's extension and OpenClaw's plugin: not
+    # firable BY THIS COMMAND, not untestable.
+    "hermes": False,
 }
 
 #: Why a non-firable harness's links are UNVERIFIABLE.  Named per harness so
@@ -229,6 +235,22 @@ UNVERIFIABLE_REASON: dict[str, str] = {
         "tests/test_openclaw_seam.py), and the installed artifact is loaded and "
         "fired by that test file (into a temp HOME); the residual — a live "
         "OpenClaw gateway loading the installed plugin — is manual-only."),
+    # #15545: scoped and plain, like Pi's and OpenClaw's. The plugin IS the seam
+    # (one module registers both halves), and its handler logic is exercised
+    # hermetically by ``tests/test_hermes_seam.py``, which loads the SHIPPED
+    # artifact into a temp HOME and fires the real hooks against a real SQLite
+    # store with the POST captured. The residual — a live Hermes process loading
+    # the installed plugin — is capstone #15562.
+    "hermes": (
+        "Hermes' seam is a native Python plugin loaded in-process by Hermes "
+        f"({capture_install.hermes_plugin_dir('~')}/"
+        f"{capture_install.HERMES_ENTRY_NAME}), "
+        "not a command this verifier can execute; the install leg is therefore "
+        "not firable by this command. The seam's handler logic is exercised "
+        "by tests/test_hermes_seam.py, which loads the installed artifact into "
+        "a temp HOME and fires the registered hooks against a real SQLite "
+        "store; the residual — a live Hermes loading the installed plugin — is "
+        "manual-only (capstone #15562)."),
 }
 
 #: The capture EVENT each harness registers (the SessionStart seam is Claude's

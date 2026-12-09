@@ -441,6 +441,83 @@ is allowed to claim*, enforced by a mechanism that cannot be talked around by ed
 prose next to it. See issue #13439 for the census that retired the first batch of
 doc↔code pins.
 
+## May this be committed to a public repo?
+
+> ⛔ **THE RULE.** **This repository is public.** Before a file, a fixture, a docstring, an
+> evidence bundle or a commit message is committed, answer one question about the *content*:
+> **would we be content for a competitor, a customer and a counterparty to read it?** If the
+> answer is not an unhesitating yes, the content belongs in the private company repo
+> (`premise-labs`) and not here. `"it is only a draft"`, `"it is only a test fixture"`,
+> `"it is not linked from anywhere"` and `"it is already on the internet"` are not answers.
+>
+> **WHY IT EXISTS.** A public repository is a publication, not a working directory. Every file
+> in it — including the ones nobody writes a test for and the ones that get deleted later — is
+> readable, fetchable and **still readable from the git history after the deletion**, so the
+> mistake cannot be undone by a later commit that removes it. The failure is not dramatic: it
+> is a draft whose cost arithmetic sat next to the price it justifies, where it reads as
+> product documentation because that is where product documentation lives. It compounds
+> because the same figure gets **restated** — in a test that pins it, in an E2E fixture that
+> mirrors the artifact, in a docstring that explains it, in an evidence bundle that priced a
+> measurement with it — and each restatement is a second publication that the deletion does
+> not reach. That is what happened here (`tortoise#15536`): a counterparty agreement draft and
+> our storage cost basis were in this repo, and the basis had been restated in a fixture, two
+> test modules, a tool and three documents. ⚠️ **That list is what the removal reached, not a
+> full audit** — several pre-existing sites still carry the same figures, measured and filed as
+> `#15605`. Read it as "the restatement habit is real and it spreads", not as "every site was found".
+>
+> **WHAT TO DO.** Sort the content, then act. This is a test about the *audience*, not about
+> which directory the file is in.
+>
+> | Class | Examples — what puts a thing in this bucket | Where it goes |
+> |---|---|---|
+> | **Third-party or commercial terms** | a contract, an NDA, a draft of one, an equity grant, licence terms, a revenue-share split, the arbitration body or governing-law forum, a definition of an "excluded field" | private — **even unsigned, even unsent**; the counterparty's terms are theirs to disclose |
+> | **Counterparty identity** | who we are negotiating with, what stage it is at, the diligence list | private |
+> | **Cost basis and margins** | what a unit of the service costs us, the multiple we sell it at, the comparables we anchored a price to, and where that leaves us relative to the market | private |
+> | **Negotiation drafts and positions** | offer terms, walk-away numbers, a draft we have not sent, the reasoning behind a concession | private |
+> | **Customer data** | an export, a transcript, a name, an address, a token — anything that identifies a customer and did not come with consent to publish | private, regardless of how small |
+> | **Internal pricing math** | a budget rule ("a tier's cost ceiling is 30% of its price"), per-tier COGS, a margin floor, a launch go/no-go gate, a break-even or runway figure | private |
+> | **Competitor-sensitive business strategy** | which segment we target, a planned price move, fundraise or cash position, a board or investor deck | private |
+> | **The published offer — keep** | the price a customer pays, the allowance, the limit, the label, the unit, the overage rate | **here** — this is the product's contract, and the website, the SDK and the tests read it |
+> | **How the product behaves — keep** | what a meter measures, what is refused and when, a latency SLO, an error's meaning, a dedupe rule | **here** |
+> | **A measurement of the product's own behaviour — keep** | bytes per row, milliseconds per write, index size, row count, a coverage ratio | **here** |
+>
+> The line between the last three rows and the first row is the one that gets crossed by
+> accident, because they sit in the same file: **`product/pricing.json` publishes what a
+> customer pays and must not carry what we pay.** The cost basis, the margin multiple and the
+> comparables anchor live in `premise-labs`, `finance-accounting/model/pricing-cost-basis.md`,
+> and a deliberate pointer in the artifact says so.
+>
+> ⛔ **A FIGURE RESTATED IS A FIGURE PUBLISHED.** Before adding a number that came from the
+> private repo, ask where that number is about to appear — the test that pins it, the fixture
+> that mirrors the artifact, the docstring that explains the derivation, the evidence bundle
+> that priced a run with it. Each of those is a publication, and moving the original later
+> will leave them behind. If a *behaviour* needs the figure, assert the behaviour, not the
+> value.
+>
+> ⛔ **AND IF THE CODE NEEDS THE FIGURE AT RUNTIME, IT IS AN INPUT — NOT A DEFAULT.** Take it
+> as an explicit argument or an environment variable and **refuse** when it is absent
+> (`tools/record_vector_write_cost_11691.py --cost-basis-usd-per-gb-month`, and
+> `TORTOISE_COST_BASIS_USD_PER_GB_MONTH`). A default value is how the number gets re-typed into
+> the repo it was just removed from, and a published artifact is not a private input — reading
+> it back is the same disclosure with an extra step.
+>
+> **THE GATE IS THE QUESTION, AND THAT IS DELIBERATE.** This is not machine-enforced, and adding
+> a scanner for it would be the wrong fix: a regex can find a dollar figure and cannot tell a
+> published overage rate from a cost basis, so it would either pass the next real leak or block
+> honest work until someone added an allow-list. What makes the rule findable instead is that
+> the places the **artifact and its loader** are re-entered now carry a pointer — the artifact's
+> `billing.storage._internal_basis`, `tortoise/pricing.storage_dimensions()`'s docstring, and
+> the private repo's own README. Keep those pointers when you touch those files.
+> ⚠️ **Those three are not an exhaustive list, and this section does not claim to be one:** several
+> pre-existing sites still publish these figures (see `#15605`, which measures them). A pointer is
+> a signpost where the figure is *re-added*; it is not a certificate that the repo is clean.
+>
+> ⚠️ **THE RESIDUAL, STATED RATHER THAN IMPLIED.** Deleting a file from this repo does not
+> unpublish it: the content remains in the git history and in any clone. Removing it from the
+> *history* is a separate decision with its own cost (every sha in the tracker changes), and it
+> is the owner's to make — `tortoise#15536` records it as **not decided**. Do not rewrite
+> history to tidy a leak; raise it.
+
 ## Contribution license note
 
 This project follows the pattern used by MariaDB (the BSL originators) for

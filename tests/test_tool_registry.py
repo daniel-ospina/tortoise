@@ -240,10 +240,17 @@ class TestRegistryEquivalence:
         # in `docs/product/canonical-mcp-tools.md`). No door is retired in that
         # change: `tortoise_write_question` and `tortoise_record_decision` are
         # RESHAPED in place and `tortoise_belief_timeline` was already retired
-        # into `check_confidence(topic=...)` by #11609 Phase 2. This is the ONE
-        # deliberate raise of the target: 27 -> 28, argued in the S9 approval
-        # (a non-writing contract cannot live on a persisting tool).
-        assert len(TOOL_REGISTRY) == 28, f"Expected 28, got {len(TOOL_REGISTRY)}"
+        # into `check_confidence(topic=...)` by #11609 Phase 2.
+        # ⛔ #15195 (2026-12-07, PR #15519): 27 -> 28 — the owner approved ONE new
+        # door, `tortoise_choices`, raising the target the way #3540 did. The
+        # amendment and its counts are recorded in
+        # `docs/product/canonical-mcp-tools.md`, and `high_water_counts` is raised
+        # explicitly in the same change — a re-cut cannot raise that pin alone.
+        # ⛔ THE MERGE: both raises are real and they STACK, so this tree derives 29
+        # rather than either side's 28. Two separately approved doors from two
+        # branches — `choices` (main) and `rank_options` (this PR) — not two
+        # spellings of one, and neither was dropped to make the merge clean.
+        assert len(TOOL_REGISTRY) == 29, f"Expected 29, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -953,6 +960,12 @@ class TestDescriptionCap:
     #: S6/S7/S9), with the length measured then. ⛔ ADD NOTHING HERE — a new or
     #: changed description must fit the cap; these are pre-existing incumbents
     #: whose rewrite is not this issue's work.
+    #:
+    #: That rule is why `tortoise_choices` IS here and is not a violation of it: it
+    #: landed on `main` (#15540) while this branch was open, so it is a pre-existing
+    #: incumbent at the merge rather than a description this change added or
+    #: reshaped. Its row carries the length MEASURED on the merged tree. Shortening
+    #: it is a change to another issue's served copy, not this one's.
     OVER_CAP: ClassVar[dict[str, int]] = {
         "tortoise_mine_knowledge_from_directory": 324,
         "tortoise_refresh_confidence": 363,
@@ -977,6 +990,7 @@ class TestDescriptionCap:
         "tortoise_manage_sources": 1079,
         "tortoise_mine_knowledge_from_session": 1086,
         "tortoise_search_knowledge": 4077,
+        "tortoise_choices": 1723,
     }
 
     def test_no_description_is_over_the_cap_unless_it_is_a_named_exception(self):
@@ -2882,9 +2896,14 @@ class TestToolIdentity:
         # ⛔ #14919: the SERVED census 55 -> 54 and the LIVE write half 18 -> 17 —
         # `tortoise_ingest` is ARCHIVED, so it leaves BOTH: an archive has no forwarding
         # pointer, so unlike a retirement it does not swap a live writer for a shim.
-        assert len(WRITE_TOOL_NAMES) == 54, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        # #15195 (2026-12-07, PR #15519): SERVED 54 -> 55 and LIVE 17 -> 18 —
+        # `tortoise_choices` is a LIVE writer that arrives with no shim, so BOTH
+        # halves move by one (a retirement swaps a live writer for a shim and moves
+        # only LIVE). The capability is new: membership had no writer the fold could
+        # see before it (§8.0 of the design).
+        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 17, f"live write census moved: {len(live)}"
+        assert len(live) == 18, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2933,7 +2952,11 @@ class TestToolIdentity:
         # ⛔ #14919: 55 -> 54, the same archive (`tortoise_ingest`) — it was a WRITER, so
         # its departure leaves the derived case list one shorter; the loop below covers
         # every remaining writer, and this pin is what stops the loop covering nothing.
-        assert len(writers) == 54, writers
+        # ⛔ #15195 (2026-12-07, PR #15519): 54 -> 55 — `tortoise_choices` is a LIVE
+        # writer arriving with no shim, so the derived case list below covers one
+        # more writer. The sibling census arm above states the same pair from the
+        # other direction.
+        assert len(writers) == 55, writers
         for name in ("tortoise_index_files", "tortoise_dream",
                      "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"

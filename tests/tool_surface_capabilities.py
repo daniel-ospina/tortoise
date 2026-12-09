@@ -526,6 +526,12 @@ NON_SDK_WRITER_TOOLS: frozenset[str] = frozenset({
     # graphs:read-only HTTP key could reach a write through a container nobody
     # declared.
     "tortoise_adjust_relationship", "tortoise_refresh_confidence",
+    # #15195: the choice-set write door is served by the SDK's PRIVATE
+    # `_choice_set_write` seam deliberately — the freeze counts public SDK methods,
+    # and the owner approved the TOOL (27 -> 28), not a 40th public method. An empty
+    # `sdk_method` is therefore correct, and declaring it here keeps the binding
+    # checked rather than merely blank (#4035's shape).
+    "tortoise_choices",
     # Same shape, same reason: `update_knowledge` dispatches per arm to the handler
     # it absorbed, so it binds no single SDK method either (#4337 + #3904 both red
     # on the old `sdk_method="update_knowledge"` declaration).
