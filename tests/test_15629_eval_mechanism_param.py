@@ -539,9 +539,13 @@ class TestThePromptIsChosenByShape:
         # and the arm would stay green for exactly the edit that adds a shape — the
         # vacuity the reviewer measured (#15633 cycle-7). Count the calls, read them
         # all, and name the line of any that cannot be read.
+        # ⛔ `Name` AND `Attribute`: `connection_dispatch._ask(...)` / `some._ask(...)`
+        # is a call site this arm must see too, or "an attribute call" in the comment
+        # below would be a claim the code does not keep.
         sites = [n for n in ast.walk(tree)
                  if isinstance(n, ast.Call)
-                 and getattr(n.func, "id", None) == "_ask"]
+                 and (getattr(n.func, "id", None) == "_ask"
+                      or getattr(n.func, "attr", None) == "_ask")]
         assert sites, "no `_ask` call found — this arm would be vacuous"
         shapes = set()
         unreadable = []
@@ -563,7 +567,7 @@ class TestThePromptIsChosenByShape:
             "these `_ask` call sites carry a question id this arm cannot read "
             f"(connection_dispatch.py lines {unreadable}) — a shape added there would "
             "go unchecked")
-        assert len(shapes) == len({s for s in shapes}), shapes
+        assert shapes, "every `_ask` site was readable but none named a shape"
         known = llm_choice._PAIR_SHAPES | llm_choice._CHOICE_SHAPES
         assert shapes <= known, (
             f"production poses shape(s) this module has not been taught: "
@@ -664,6 +668,12 @@ class TestAContractionOrPrefixedDenialIsStillADenial:
         "contradiction: false",
         "contradiction is wrong",
         "non-contradiction",
+        # ⛔ THE SEPARATOR IS A CLASS, so the class is what gets pinned: the en dash,
+        # the acute accent and the space-separated `un` are the three shapes an
+        # enumerated separator lost (measured, #15633 cycle-8).
+        "non\u2013contradiction",
+        "non\u00b4contradiction",
+        "un contradiction",
         # non-contraction denials, each MEASURED failing open before it was added
         "contradiction is untrue",
         "nope, contradiction",
@@ -678,8 +688,13 @@ class TestAContractionOrPrefixedDenialIsStillADenial:
 
         assert _offered_in(reply, self.LABELS) is None
 
-    @pytest.mark.parametrize("apostrophe", ["'", "\u2019", "\u2018"])
-    def test_both_curly_apostrophes_are_seen(self, apostrophe):
+    #: ⛔ THE CLASS, not the three glyphs the code used to enumerate: U+02BC and
+    #: U+00B4 and the backtick are what an enumerated apostrophe missed, and pinning
+    #: only the old three let a "tidy-up" back to a list keep this suite green while
+    #: re-opening six measured fail-opens (#15633 cycle-8).
+    @pytest.mark.parametrize("apostrophe", ["'", "\u2019", "\u2018", "\u02bc",
+                                            "\u00b4", "`"])
+    def test_every_apostrophe_glyph_is_seen(self, apostrophe):
         from tortoise.llm_choice import _offered_in
 
         assert _offered_in(f"isn{apostrophe}t a contradiction", self.LABELS) is None

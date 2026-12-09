@@ -227,11 +227,6 @@ _NEGATIONS = frozenset({
     "neednt", "aint", "darent", "shant", "mightnt", "oughtnt", "usednt",
 })
 
-#: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.
-#: ⛔ Kept for the token pass below, which normalises punctuation to spaces; the
-#: CONTRACTION rule does not use it — see :data:`_CONTRACTION`.)
-_APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
-
 #: ⛔ **A MARKER, not an enumeration — and that is the whole point.** A hand-written
 #: list of negated contraction stems will always miss the next one: the first cut of
 #: this guard listed six, which meant fourteen standard denials — *"this wasn't a
@@ -252,10 +247,12 @@ _APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
 _CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n[^\sa-z0-9_]t(?![a-z0-9_])")
 
 #: Prefixes that negate a label by being GLUED to it (``non-contradiction``,
-#: ``non–contradiction``). The separator is a CLASS for the same reason as the
-#: apostrophe above; the SPACE-separated spelling is handled by ``non`` being a
-#: ``_NEGATIONS`` token, so one rule does not have to cover both.
-_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[^\sa-z0-9_]$")
+#: ``non–contradiction``). The separator is a CLASS (any non-space, non-alphanumeric
+#: glyph) for the same reason as the apostrophe above, and it is OPTIONAL because the
+#: previous cut's `un`/`not` before a SPACE lost the denial — measured: `"un
+#: contradiction"` regressed to accepting the label when the space case was moved to
+#: ``_NEGATIONS`` and only ``non``/``not`` were added there.
+_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[^a-z0-9_]?$")
 
 
 def _unless_denied(label: str, haystack: str) -> str | None:
