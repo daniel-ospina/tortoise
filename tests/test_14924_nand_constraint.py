@@ -8930,13 +8930,36 @@ class TestAReportIsNotAClaim:
         # misses of a kind the leg is allowed to make but must not make SILENTLY: the
         # PREPOSITION half turned its pair back into the `contradiction` `origin/main` records
         # (a TRUE contradiction lost), and the AUXILIARY half handed its pair to the rung
-        # (`None`), which an armed decider can answer with a NAND. Each row below is carried by
-        # ONE half of the table — drop `in` from `_PREPOSITIONS` and the first reds; drop `is`
-        # from `_AUXILIARIES` and the second does.
+        # (`None`), which an armed decider can answer with a NAND. ⚠️ The mutation that reds
+        # each row is a deletion from `_CLAUSE_HEADING_TOKENS` itself (it is a SNAPSHOT built
+        # from the two tables at import, so a runtime `-=` on `_PREPOSITIONS` alone changes
+        # nothing and leaves the file green — measured), i.e. at source level, dropping the
+        # member from the `_PREPOSITIONS`/`_AUXILIARIES` literal it is built from.
+        # ⛔ THE PREPOSITION HALF IS PINNED ON THREE MEMBERS, not one: `in` and `at` are both
+        # read only here (no agent preposition reaches them), so either one alone being lost
+        # is a regression — `Recorded in March the lease says …1000` / `… 1200` types
+        # `recorded in march the lease` twice and writes, and `Recorded at dawn …` does the
+        # same. `regarding`/`concerning` are pinned for a different reason: they are the ONE
+        # closure this PR makes in the first-token position (the interposed spelling
+        # `Recorded today regarding Alice …` is the declared residual). With them gone `main`'s
+        # read returns — it absorbs the participle into EACH side's identity
+        # (`recorded regarding alice the lease` / `recorded concerning bob the lease`) and
+        # writes a NAND between two witnesses. ⚠️ Each word is pinned by a pair that is
+        # SYMMETRIC on it, because a MIXED pair (`regarding` vs `concerning`) answers `neutral`
+        # under a single-word deletion — only one side then absorbs — and so would pin nothing.
         for a, b, why in (
                 ("Recorded in March the lease says the rent is 1000.",
                  "Recorded in March the lease says the rent is 1200.",
                  "the PREPOSITION half"),
+                ("Recorded at dawn the lease says the rent is 1000.",
+                 "Recorded at dawn the lease says the rent is 1200.",
+                 "a second PREPOSITION half member (`at`)"),
+                ("Recorded regarding Alice the lease says the rent is 1000.",
+                 "Recorded regarding Bob the lease says the rent is 1200.",
+                 "`regarding` in the first-token table"),
+                ("Recorded concerning Alice the lease says the rent is 1000.",
+                 "Recorded concerning Bob the lease says the rent is 1200.",
+                 "`concerning` in the first-token table"),
                 ("Reported is the office in Lisbon.",
                  "Reported is the office in Porto.",
                  "the AUXILIARY half")):
