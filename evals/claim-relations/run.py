@@ -248,15 +248,30 @@ def batch_for(case: dict) -> dict:
     same-source ARM instead of the assumption.
     """
     entity = entity_for(case)
+    # ⛔ A CASE MAY DECLARE THE TWO IDENTITIES IT COMPARES (``values``). The attribution
+    # leg types a value only when the graph RESOLVED it — capitalisation is not evidence of
+    # a slot value (see `connection_dispatch._value_kind`), which is what stops
+    # *Lisbon*/*Portugal* and *Lisbon*/*Lisboa* writing a NAND. A case that means two
+    # resolved identities therefore has to say WHICH, exactly as it already says which
+    # entity the pair is about; the names ride in on ``about_entities``, the same field
+    # ``capture`` uses to record them.
+    values = [str(v) for v in (case.get("values") or ()) if str(v)]
+    # ⛔ the values ride in the BATCH's entity rows, never in `about_entities`: the latter
+    # is the pair's SUBJECT SET, which the scope band decides on, and putting the compared
+    # values there changed a band verdict (measured on report-003). The leg reads them
+    # from the scope's declared kinds instead.
+    known = [entity["name"]]
     same_author = str(case.get("author") or "same") != "different"
     return {
         "points": [
-            {"content": case["a"], "about_entities": [entity["name"]],
+            {"content": case["a"], "about_entities": list(known),
              "source_ref": "capture" if same_author else "capture-a"},
-            {"content": case["b"], "about_entities": [entity["name"]],
+            {"content": case["b"], "about_entities": list(known),
              "source_ref": "capture" if same_author else "capture-b"},
         ],
-        "events": [], "entities": [entity], "operators": [], "relations": [],
+        "events": [],
+        "entities": [entity, *({"name": v, "kind": ""} for v in values)],
+        "operators": [], "relations": [],
     }
 
 

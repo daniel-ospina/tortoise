@@ -2386,13 +2386,52 @@ def _raw_words(text: object) -> list[str]:
     return _RAW_WORD_RE.findall(str(text or ""))
 
 
+#: The prepositions that introduce a QUALIFIER rather than the identity. The subject
+#: phrase is cut at the first one, because the identity is the phrase's HEAD.
+#: ⛔ Measured in review: with the whole span kept, *"Alice from the Lisbon office said the
+#: office is in Lisbon"* / *"Bob from the Lisbon office said ..."* produced the identity
+#: ``lisbon office`` on BOTH sides — two different speakers written as ONE source, which is
+#: the false NAND ``report-004`` exists to forbid — while *"our lawyer in Lisbon"* /
+#: *"our lawyer in Porto"* split one speaker into two. Truncating at the qualifier fixes
+#: both directions at once.
+#: The forward scan is bounded so a long sentence cannot swallow the identity.
+CAP = 10
+
+_SOURCE_QUALIFIERS: frozenset[str] = frozenset({
+    "from", "at", "in", "of", "with", "for", "by", "on", "to", "under", "near",
+})
+
+
 def _source_before(words: Sequence[str], end: int) -> str:
-    """The source phrase ending just before ``end`` — bounded, never the whole clause."""
-    start = end
-    while start > 0 and (end - start) < 4 \
-            and words[start - 1] not in _ATTRIBUTION_BOUNDARY:
-        start -= 1
-    return " ".join(words[start:end])
+    """The source phrase's HEAD ending just before ``end`` — bounded, never the clause.
+
+    Walks back to the previous boundary (bounded at 10 tokens so a long clause cannot
+    swallow the identity), then cuts at the first qualifier preposition, so
+    ``alice from the lisbon office said`` yields ``alice`` and ``the 2024 lease says``
+    yields ``2024 lease``.
+    """
+    # ⛔ SCAN FORWARD FROM THE CLAUSE START, not backward from the predicate. Walking back
+    # stops at the first boundary word, and a qualifier contains one (*"alice **from the**
+    # lisbon office said"*), so the backward walk never reaches the head and returns the
+    # QUALIFIER (`lisbon office`) — which is shared by both sides and collapses two
+    # speakers into one source. Forward from the start, truncated at the first qualifier,
+    # gives the head.
+    span = list(words[:end])[:CAP]
+    for index, word in enumerate(span):
+        if word in _SOURCE_QUALIFIERS:
+            span = span[:index]
+            break
+    while span and span[0] in _DETERMINERS:
+        span.pop(0)
+    if not span:
+        # A sentence that OPENS with a qualifier (*"in 2024 the lease said …"*): fall back
+        # to the bounded backward walk, which is the pre-review behaviour.
+        start = end
+        while start > 0 and (end - start) < 10 \
+                and words[start - 1] not in _ATTRIBUTION_BOUNDARY:
+            start -= 1
+        span = list(words[start:end])
+    return " ".join(span)
 
 
 def _attribution_frame(words: Sequence[str]) -> tuple[str, int] | None:
@@ -2419,12 +2458,23 @@ def _attribution_frame(words: Sequence[str]) -> tuple[str, int] | None:
             if phrase:
                 return phrase, stop
         if word in REPORT_PREDICATES:
+            # ⛔ A DETERMINER IN FRONT OF IT MEANS IT IS THE NOUN, not the verb:
+            # *"the epic serves **the reports** goal"* carries ``reports`` as a head noun,
+            # and reading it as a predicate types an assertion as a report — measured,
+            # it stopped the rung being asked and reddened two `cardinality_hint`
+            # assertions. The plural homonyms are exactly the words this hits.
+            if i > 0 and words[i - 1] in _DETERMINERS:
+                continue
             if any(earlier in _MAIN_CLAUSE_GUARD for earlier in words[:i]):
                 # A copula/auxiliary scopes over it ⇒ subordinate clause ⇒ NOT this
                 # statement's frame (see `_MAIN_CLAUSE_GUARD`).
                 continue
             phrase = _source_before(words, i)
-            if phrase:
+            # ⛔ A SOURCE PHRASE IS SHORT. A scan that runs from the clause start can
+            # otherwise return a whole verb phrase (*"epic serves the"*), which is not an
+            # identity at all; past four content tokens the head is not a source, so this
+            # predicate is not framed either.
+            if phrase and len(phrase.split()) <= 4:
                 return phrase, i + 1
     return None
 
@@ -2450,6 +2500,14 @@ def _source_class(source: str | None,
                 kind = str(kinds_by_name.get(" ".join(words[start:start + width])) or "")
                 if kind and kind.rsplit(":", 1)[-1] in RECORD_KIND_BASES:
                     return "record"
+    # ⛔ A POSSESSIVE PUTS THE PERSON BACK: *"Alice's statement said …"* / *"Bob's
+    # statement said …"* is two people talking, and classifying the head noun
+    # ``statement`` as an authoritative record wrote a NAND between them — the exact
+    # failure that removed ``bill``/``log``/``act`` from the noun list, re-opened one
+    # token later (measured in review). A record must OWN its content, so a possessive
+    # source is a VOICE however authoritative its head noun sounds.
+    if any(word.endswith("'s") or word.endswith("\u2019s") for word in words):
+        return "voice"
     if any(word in RECORD_NOUNS for word in words):
         return "record"
     return "voice"
@@ -2482,12 +2540,22 @@ def claim_type(text: object, *,
     # ⛔ The reported content, and an EMPTY report is not a claim about anything: an
     # attribution frame with no content behind it (``according to the lease.``) is typed
     # as an assertion of its own frame rather than as a report of nothing.
+    if not reported:
+        # ⛔ AND THE SOURCE GOES WITH IT. This arm used to keep the identity while falling
+        # back to the whole sentence as the core, so two truncated fragments —
+        # *"According to the 2024 lease."* / *"According to the 2026 lease."*, exactly the
+        # bullets a document ingestion produces — compared their SOURCES as the "swapped
+        # value" and wrote a NAND (`'2024' / '2026'`). With no content there is nothing to
+        # be about, so the claim keeps no identity and no class: it is a report (an
+        # utterance) whose subject this reader cannot name, and two of those abstain.
+        return ClaimType(hedged=hedged, source=None, source_class="none",
+                         core=core, raw_core=raw_core)
     return ClaimType(
         hedged=hedged,
         source=_fold(source),
         source_class=_source_class(_fold(source), kinds_by_name),
-        core=tuple(word for _index, word in reported) or core,
-        raw_core=(tuple(raw[index] for index, _word in reported) or raw_core))
+        core=tuple(word for _index, word in reported),
+        raw_core=tuple(raw[index] for index, _word in reported))
 
 
 def _value_kind(raw: str, folded: str, known: frozenset[str]) -> str | None:
@@ -2500,21 +2568,29 @@ def _value_kind(raw: str, folded: str, known: frozenset[str]) -> str | None:
     only three:
 
     * a **quantity** (it carries a digit) — ``1000``, ``5%``, ``20``;
-    * an **identity the graph already resolved** (a name the pair's rows are about);
-    * a **proper noun**, i.e. capitalised in the statement as written — ``Lisbon``.
+    * an **identity the graph already resolved** (a name the pair's rows are about).
+
+    ⛔ **CAPITALISATION IS NOT ONE OF THE ROUTES — it was, and review measured what it
+    cost.** A capital letter says "proper noun", not "value of a functional slot", so it
+    admitted every pair that can hold together: *"the office is in Lisbon"* / *"… in
+    Portugal"* (containment — Lisbon IS in Portugal), *"… in Lisbon"* / *"… in Lisboa"*
+    (an alias), *"the inspection is in March"* / *"… in Lisbon"* (two different aspects of
+    one inspection). Each WROTE A NAND over statements that are both true, which is the one
+    direction this module must never take. Removing the route leaves only values the
+    GRAPH resolved, i.e. evidence rather than orthography.
 
     An ordinary lower-case word is NOT typed: ``effective`` / ``safe`` are two attributes
-    that can both hold, and reading them as one slot's two values is the false-write
-    direction this module refuses. ⚠️ The consequence is stated rather than discovered:
-    the same two values in an all-lower-case transcript (ASR output is lower-cased) are
-    NOT typed, so that pair abstains — a MISS, which is the direction this rule prefers
-    over a false NAND, and it is recorded as a residual on #15646.
+    that can both hold. ⚠️ The consequence is stated rather than discovered: a value the
+    batch does not resolve is NOT typed, so that pair abstains — a MISS, which is the
+    direction this rule prefers over a false NAND, and it is recorded as a residual on
+    #15646. ⚠️ Containment between two RESOLVED names (``Lisbon`` inside ``Portugal``) is
+    still not detectable here; the containment vocabulary is
+    :data:`ContainmentDeclaration`'s, and consulting it from this arm is remaining work,
+    stated rather than claimed.
     """
     if any(char.isdigit() for char in folded):
         return "quantity"
     if folded in known:
-        return "name"
-    if raw[:1].isupper():
         return "name"
     return None
 
@@ -2539,7 +2615,7 @@ def _slot_swap(a: ClaimType, b: ClaimType,
        refusing it lost a true record disagreement when the rule asked for the tail).
 
     *"the office is in lisbon"* / *"the office is in porto"* satisfies all three (the
-    value is the tail, and both are proper nouns). *"the office is clean"* / *"… is
+    value is the tail, and both are RESOLVED identities). *"the office is clean"* / *"… is
     dirty"* does not (both lower-case common words ⇒ abstain), and neither does a swapped
     ATTRIBUTE or SUBJECT, because those are lower-case or mid-clause.
 
@@ -2553,6 +2629,12 @@ def _slot_swap(a: ClaimType, b: ClaimType,
     if not a.core or len(a.core) != len(b.core) or not a.raw_core or not b.raw_core:
         return None
     if len(a.raw_core) != len(a.core) or len(b.raw_core) != len(b.core):
+        # ⛔ DEFENSIVE, and it cannot fire today: both tuples are built from the same
+        # kept-index list in `claim_type`, so the lengths are equal by construction
+        # (review verified this over empty text, punctuation-only tokens and the
+        # whole-sentence fallback). Kept as an assertion of the invariant rather than
+        # deleted, because a future path that builds them independently would break
+        # the alignment the index `at` depends on.
         return None
     differing = [index for index, (x, y) in enumerate(zip(a.core, b.core, strict=True))
                  if x != y]
@@ -2570,12 +2652,19 @@ def _slot_swap(a: ClaimType, b: ClaimType,
     # ⛔ A NAME IS A VALUE ONLY AT THE END OF THE CLAUSE; A QUANTITY IS ONE ANYWHERE. This
     # asymmetry is what separates a swapped VALUE from a swapped SUBJECT or ATTRIBUTE
     # (measured in review): *"the office is in Lisbon" … "… in Porto"* is the tail and
-    # both are proper nouns, while *"Alice signed in Lisbon" … "Bob signed in Lisbon"*
+    # both are RESOLVED names, while *"Alice signed in Lisbon" … "Bob signed in Lisbon"*
     # differs in the middle and is two people, not two values — and *"covers 20 seats" /
     # "covers 25 seats"* is a quantity in the middle, which IS one slot.
     if kind_a == "name" and at != len(a.core) - 1:
         return None
-    return a.core[at], b.core[at]
+    # ⛔ AN ALIAS OR A SHORT FORM IS NOT A SECOND VALUE: *"the tenant is Acme Corp"* /
+    # *"the tenant is ACME Corporation"* name ONE tenant twice. Measured in review: it
+    # wrote. A resolved pair that shares a stem is the same identity, so it abstains.
+    one, two = a.core[at], b.core[at]
+    shorter, longer = sorted((one, two), key=len)
+    if shorter and shorter != longer and shorter in longer:
+        return None
+    return one, two
 
 
 def attribution_decision(text_a: object, text_b: object, *,
@@ -2608,9 +2697,12 @@ def attribution_decision(text_a: object, text_b: object, *,
     and reading the denial before the identities wrote a NAND for it while printing a
     sentence that claimed both sides named *one* source.
 
-    ⛔ ``None`` — no opinion — for a pair where NEITHER side is a report: an ordinary
-    assertion pair reaches the bands and the rung exactly as it did before, so the largest
-    possible vocabulary in :data:`REPORT_PREDICATES` cannot gate a pair no source frames.
+    ⛔ ``None`` — no opinion — for a pair where NEITHER side is a report **and no side is
+    hedged**: an ordinary assertion pair reaches the bands and the rung exactly as it did
+    before, so the largest possible vocabulary in :data:`REPORT_PREDICATES` cannot gate a
+    pair no source frames. ⚠️ A hedge anywhere DOES gate it (the hedge arm answers first),
+    which is the one way an assertion pair is taken away from the rung — stated because the
+    earlier wording implied otherwise.
     """
     typed_a = claim_type(text_a, kinds_by_name=kinds_by_name)
     typed_b = claim_type(text_b, kinds_by_name=kinds_by_name)
@@ -2694,7 +2786,13 @@ def _attribution_decides(record: dict, a: Mapping, b: Mapping,
         kinds_by_name=scope.get("_entity_kinds"),
         # ⛔ the pair's OWN resolved names: an identity the graph already holds is a typed
         # value in either spelling, which is the route that does not depend on case.
-        known_names=frozenset(a.get("names") or ()) | frozenset(b.get("names") or ()))
+        # ⛔ THE BATCH'S DECLARED ENTITIES COUNT AS RESOLVED, and they are read from the
+        # scope rather than from the rows' subject sets on purpose: adding a value to
+        # `about_entities` would change the SUBJECT SET both rows carry, which is what the
+        # scope band decides on (measured: report-003 went from `attribution` to a `scope`
+        # neutral the moment the values rode in that field).
+        known_names=(frozenset(a.get("names") or ()) | frozenset(b.get("names") or ())
+                     | frozenset(scope.get("_entity_kinds") or ())))
     if decision is None:
         return False
     record |= {

@@ -7963,7 +7963,7 @@ class TestAReportIsNotAClaim:
              NLI_NEUTRAL),
         ]
         for a, b, want in table:
-            decision = attribution_decision(a, b)
+            decision = attribution_decision(a, b, known_names=frozenset({"lisbon", "porto"}))
             assert decision is not None, (a, b)
             assert decision["verdict"] == want, (a, b, decision)
 
@@ -7992,7 +7992,8 @@ class TestAReportIsNotAClaim:
         # replace each other (measured in review — it was a replacement before).
         marker = attribution_decision(
             "The 2024 lease says the office is in Lisbon.",
-            "The 2026 lease now says the office is in Porto.")
+            "The 2026 lease now says the office is in Porto.",
+            known_names=frozenset({"lisbon", "porto"}))
         assert marker is not None and marker["verdict"] == NLI_CONTRADICTION, marker
 
         # ⛔ THE DECLARED KIND IS READ FIRST, and it is the route that does not depend on
@@ -8000,7 +8001,8 @@ class TestAReportIsNotAClaim:
         # their names carry no record noun at all.
         typed = attribution_decision(
             "Alice said the office is in Lisbon.", "Bob said the office is in Porto.",
-            kinds_by_name={"alice": "legal:contract", "bob": "legal:contract"})
+            kinds_by_name={"alice": "legal:contract", "bob": "legal:contract"},
+            known_names=frozenset({"lisbon", "porto"}))
         assert typed is not None and typed["verdict"] == NLI_CONTRADICTION, typed
 
     def test_the_leg_does_not_invent_disagreements(self) -> None:
@@ -8030,7 +8032,7 @@ class TestAReportIsNotAClaim:
             ("The lease says the office is clean.", "The lease says the office is dirty."),
         ]
         for a, b in quiet:
-            decision = attribution_decision(a, b)
+            decision = attribution_decision(a, b, known_names=frozenset({"lisbon", "porto"}))
             written = decision is not None and writes_nand(decision)
             assert not written, (a, b, decision)
 
@@ -8067,7 +8069,9 @@ class TestAReportIsNotAClaim:
 
         # The record pair DOES write, through the same gate.
         records = _batch("The 2024 lease says the office is in Lisbon.",
-                         "The 2026 lease says the office is in Porto.")
+                         "The 2026 lease says the office is in Porto.",
+                         entities=(("acme", "lisbon", "porto"),
+                                   ("acme", "lisbon", "porto")))
         verdicts, _stats = triage_pairs(
             question_scope(records, records["entities"]), decider=decider)
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION], verdicts

@@ -293,7 +293,11 @@
    "constraint": "none",
    "a": "The 2024 lease says the office is in Lisbon.",
    "b": "The 2026 lease says the office is in Porto.",
-   "why": "two sources, two values, neither replaces the other"
+   "why": "two sources, two values, neither replaces the other - the two identities are DECLARED (`values`) because the leg types a value only when the graph resolved it: capitalisation is not evidence of a slot value (#15652 review)",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ]
   },
   {
    "id": "report-003",
@@ -304,7 +308,11 @@
    "constraint": "none",
    "a": "Alice said the office is in Lisbon.",
    "b": "Alice said the office is in Porto.",
-   "why": "#15646: one source, one slot, two values — the source contradicts ITSELF, and that is a conflict"
+   "why": "#15646: one source, one slot, two values — the source contradicts ITSELF, and that is a conflict - the two identities are DECLARED (`values`) because the leg types a value only when the graph resolved it: capitalisation is not evidence of a slot value (#15652 review)",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ]
   },
   {
    "id": "report-004",
@@ -348,7 +356,11 @@
    "constraint": "none",
    "a": "According to the 2024 lease, the office is in Lisbon.",
    "b": "The 2026 lease says the office is in Porto.",
-   "why": "#15646: the prepositional attribution frame carries the same source identity as the verb frame, so two records still disagree"
+   "why": "#15646: the prepositional attribution frame carries the same source identity as the verb frame, so two records still disagree - the two identities are DECLARED (`values`) because the leg types a value only when the graph resolved it: capitalisation is not evidence of a slot value (#15652 review)",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ]
   },
   {
    "id": "report-008",
@@ -381,7 +393,11 @@
    "constraint": "none",
    "a": "The 2024 lease says the office is in Lisbon.",
    "b": "The 2026 lease now says the office is in Porto.",
-   "why": "#15646: a change word does not license a REPLACEMENT between two sources — the ruling says two sources disagreeing is a conflict"
+   "why": "#15646: a change word does not license a REPLACEMENT between two sources — the ruling says two sources disagreeing is a conflict - the two identities are DECLARED (`values`) because the leg types a value only when the graph resolved it: capitalisation is not evidence of a slot value (#15652 review)",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ]
   },
   {
    "id": "report-011",
@@ -580,6 +596,78 @@
    "a": "Fund A takes 40% of the 2027 budget.",
    "b": "Fund B takes 30% of the 2027 budget.",
    "why": "a declared bound TIGHTER than the implicit 100: 70% of one budget exceeds the pack's 50% ceiling"
+  },
+  {
+   "id": "report-012",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2024 lease says the office is in Lisbon.",
+   "b": "The 2026 lease says the office is in Portugal.",
+   "values": [
+    "Lisbon"
+   ],
+   "why": "#15646: CONTAINMENT, not contradiction - Lisbon IS in Portugal, so two records can both be right. Measured before the resolved-identity rule: it wrote a NAND (#15652 review)"
+  },
+  {
+   "id": "report-013",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "The lease says the office is in Lisbon.",
+   "b": "The lease says the office is in Lisboa.",
+   "values": [
+    "Lisbon"
+   ],
+   "why": "#15646: an ALIAS is one identity in two spellings, not two values of a slot (#15652 review)"
+  },
+  {
+   "id": "report-014",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "The lease says the inspection is in March.",
+   "b": "The lease says the inspection is in Lisbon.",
+   "values": [
+    "Lisbon"
+   ],
+   "why": "#15646: two ASPECTS of one event (when and where) can both be stated - a slot holds one value only for a functional slot (#15652 review)"
+  },
+  {
+   "id": "report-015",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Alice from the Lisbon office said the office is in Lisbon.",
+   "b": "Bob from the Lisbon office said the office is in Porto.",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ],
+   "why": "#15646: two DIFFERENT speakers - the identity is the subject's HEAD, and a prepositional qualifier shared by both must not collapse them into one source (#15652 review)"
+  },
+  {
+   "id": "report-016",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Alice's statement said the office is in Lisbon.",
+   "b": "Bob's statement said the office is in Porto.",
+   "values": [
+    "Lisbon",
+    "Porto"
+   ],
+   "why": "#15646: a POSSESSIVE record is a person speaking, so it is a VOICE - a person is not an authoritative record (#15652 review)"
   }
  ]
 }

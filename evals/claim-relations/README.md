@@ -113,7 +113,7 @@ mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   
 none          11/16      3/3        0/32      24      0          -      free  0.4-2 s
 jev           15/16      3/3        2/32       0     72          -  unpriced   18-25 s
 llm           14/16      3/3        2/32       0     72    0.00148    priced   55-140 s
-llm-escalate  14/16      3/3        2/32       0     24    0.00049    priced   19-49 s
+llm-escalate  11-13/16   3/3        2/37       0     24    0.00049    priced   15-49 s
 jev+llm       15/16      3/3        2/32       0     72          -  unpriced   19-24 s
 ```
 
@@ -233,15 +233,24 @@ FLAG, not a missing capability.
   never asked.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
-  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, all in
-  the SAFE direction (a miss, never a write): a MULTI-token value (`third floor` /
-  `second floor`) shifts the clause around the value and abstains; a **lower-case** value is
-  not typed as a proper noun, so an all-lower-case transcript (ASR output) of `report-002`'s
-  pair abstains; a source named only in a postposed clause (`…, Alice said`) is not typed,
-  and `_MAIN_CLAUSE_GUARD` refuses a predicate sitting in a SUBORDINATE clause; `may` is not
-  a hedge word because it is also the month; and the hedge read is LEXICAL and anywhere in
-  the statement, so `"the report says the vendor could not deliver"` loses its denial to the
-  word `could`.
+  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later. ⛔ **The
+  direction is NOT claimed as uniformly safe** — the first cut of this paragraph said "a
+  miss, never a write", and review measured four shapes that WROTE:
+  * a value the batch did not RESOLVE is not typed, so a pair whose two values are merely
+    capitalised abstains — the direction that stops *Lisbon*/*Portugal* (containment),
+    *Lisbon*/*Lisboa* (an alias) and *in March*/*in Lisbon* (two aspects) writing, and the
+    reason a case may now DECLARE the identities it compares (`values` in `cases.json`);
+  * a MULTI-token value (`third floor` / `second floor`) shifts the clause around the value
+    and abstains, as does a unit-suffixed quantity (`30 days` / `60 days`);
+  * **containment between two RESOLVED names is still not detected** (`Lisbon` inside
+    `Portugal`) — the containment vocabulary is `ContainmentDeclaration`'s and consulting
+    it from this arm is remaining work, stated rather than claimed;
+  * a source named only in a postposed clause (`…, Alice said`) is not typed, and
+    `_MAIN_CLAUSE_GUARD` refuses a predicate with a copula or an auxiliary before it — a
+    NARROWER rule than "subordinate clause", which a relative clause can still slip past;
+  * `may` is not a hedge word because it is also the month, and the hedge read is LEXICAL
+    and anywhere in the statement, so `"the report says the vendor could not deliver"`
+    loses its denial to the word `could`.
 
 ⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
