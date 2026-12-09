@@ -2314,6 +2314,15 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     — measured, ``answer_a`` for *"The support target is 24 hours for all tiers."* is
     ``{'all', 'tiers'}``, with ``24`` gone because `b` repeats it.
 
+    ⛔ AND THE CLAIM IT SUPPORTS IS SPELLING-LEVEL, WHICH THE EVIDENCE SENTENCE SAYS: this
+    compares TOKENS. *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* and
+    *"The plan is 1,500 hours."* / *"…unchanged at 1500 hours."* state the SAME value and still
+    put their numeral in the list, because a word numeral is not the token `24` and `1,500`
+    tokenises as `1`,`500` (measured, and both pairs are the reason the sentence says "the
+    earlier claim's TOKENS do not carry" rather than "a value the earlier claim does not
+    state"). For the same reason the caller reads this ONLY to choose a sentence, never to
+    decide.
+
     ⛔ WHAT THIS WAS ORIGINALLY FOR, AND WHY IT NO LONGER RELEASES THE REFUSAL (review of
     57565a6d1f and three review cycles of the fix, ALL MEASURED). The finding was that
     *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* is refused
@@ -3070,8 +3079,11 @@ def _triage_one(
     # ⛔ THE NUMERALS A CONTINUITY CLAUSE STATES THAT THE EARLIER CLAIM DOES NOT — recorded in
     # the refusal's evidence, NOT used to decide (review of 57565a6d1f, P2; see
     # :func:`_cue_clause_states_another_value` for why releasing the refusal was measured and
-    # withdrawn). Read only when a cue matched (~13 of 108 eval statements carry one), so the
-    # extra clause read rides on the rare path.
+    # withdrawn). Read only when a cue matched — a small minority of the pack's statements
+    # carry one — so the extra clause read rides on the rare path. ⚠️ NO COUNT IS PINNED HERE:
+    # the honest figure depends on the anchor it is measured at (statement-level, the eval
+    # pack's own pairs, the production b-side), and a quoted statistic that drifts with the
+    # anchor is worse than none.
     another_value_in_b = (_cue_clause_states_another_value(
         b.get("content"), claims=continuity_claims, earlier=a_tokens)
         if continuity else frozenset())
@@ -3226,12 +3238,12 @@ def _triage_one(
             # pair agreed), then a pair-scoped refusal, then the unscoped arm below.
             "evidence": ("the replacing statement carries a CONTINUITY cue "
                          f"({sorted(continuity)}) " + (
-                             "about this pair AND STATES A NUMERAL THE EARLIER CLAIM DOES "
-                             f"NOT ({sorted(another_value_in_b)}): held, nothing is written, "
-                             "and whether the two CONFLICT is not decided here — the cue is "
-                             "decisive, and reconciling values needs a comparison this read "
-                             "does not have"
-                             if another_value_in_b else
+                             "about this pair AND STATES A NUMERAL THE EARLIER CLAIM'S "
+                             f"TOKENS DO NOT CARRY ({sorted(another_value_in_b)}): held, "
+                             "nothing is written, and whether the two CONFLICT is not "
+                             "decided here — the cue is decisive, and reconciling values "
+                             "needs a comparison this read does not have"
+                             if shared_answer_vocab and another_value_in_b else
                              "about this pair, so nothing was replaced — held, and nothing "
                              "is written"
                              if shared_answer_vocab else
