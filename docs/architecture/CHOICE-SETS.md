@@ -745,7 +745,7 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 | entity rename | integration | emits `sets unchanged` and touches no set |
 | read filtering | integration | each bucket counted and named: five ending words, the legacy flag, `isClosed`, terminal slot, journal `memberRetired`; the `N ended (<word> <count>, …)` clause carries **all eight rendered forms, the stage id included** (so no hidden member is silent); a `draft` shown and labelled |
 | read-line templates | unit | an option line renders `<member> · in <word> (<setId>)`; a `participants` line renders `<member> · in participants (<source>)`; a `competitors` line renders `<member> · shares N set(s) with us: <word> (<source>)` and **never** uses the `in <word>` template — so the two `in <word> (…)` forms are NOT unified |
-| reads | integration | **a `competitors` / `participants` / `decision` read against a source with no set returns `0 competitors` / `0 candidates · not competitors` / `options: 0 (nand) · chosen: none` (the candidate form keeps its discriminator, so a test cannot be written against a bare `0 candidates`) — never `unknown set or word`, whose only causes are a `set` id naming no set of the kind asked for (no record, or a word ≠ the selector's) — a caller-supplied `word` cannot reach it, the list being closed**; browse returns one line per set **carrying its `setId`** plus a summary line (`3 sets · 14 members across them`); the `read` selector is **required** (omitting it is a schema usage error, never a silent `browse`); competitors / participants / decision each selected by its argument; **each competitor line carries its shared-set count and the zero form `shares 0 sets with us`**; candidates never called competitors; **browse returns one line per set and, on an empty graph, emits `no sets recorded · start one with set(operation="add", source=<your product>, members=[…], word="competesWith")` — silence is a failure, and the receipt names a complete legal call** |
+| reads | integration | **a `competitors` / `participants` / `decision` read against a source with no set returns `0 competitors` / `0 candidates · not competitors` / `options: 0 (nand) · chosen: none` (the candidate form keeps its discriminator, so a test cannot be written against a bare `0 candidates`) — never `unknown set or word`, whose only causes are a `set` id naming no set of the kind asked for (no record, or a word ≠ the selector's) — a caller-supplied `word` cannot reach it, the list being closed**; browse returns one line per set **carrying its `setId`** plus a summary line (`3 sets · 14 members across them`); the `read` selector **defaults to `browse`** when omitted (pinned by `test_the_choices_read_defaults_to_browse`; it is the only read that takes no argument, so omission is not a silent choice between reads); competitors / participants / decision each selected by its argument; **each competitor line carries its shared-set count and the zero form `shares 0 sets with us`**; candidates never called competitors; **browse returns one line per set and, on an empty graph, emits `no sets recorded · start one with set(operation="add", source=<your product>, members=[…], word="competesWith")` — silence is a failure, and the receipt names a complete legal call** |
 | source rules | unit | a **charged word at a market** → `market source charged`; feature-vs-feature on a product → `word not permitted for this source` (refused **before any write**); two ratified options → `two ratified options`. Each a named state, not a generic failure |
 | onboarding seed | integration | both anchors link or neither does (a failed second prompt leaves no partial link), and the seeded **organisation** is what a **source-omitted** `competitors` read (and write) resolves as the source; an anchor-less graph fires `anchor absent` |
 | feature set at a decision event | integration | two features sourced at a decision event are **accepted** and priced (`NAND`, `n + C(n,2)`) — the call `word not permitted for this source` tells the caller to make |
@@ -762,7 +762,7 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 | **mechanism removed** | unit | `declared_mechanisms(label='competesWith')` returns **no** `NAND` binding, and a `relation: "competesWith"` write no longer produces a two-way exclusion |
 | words stay declared | unit | `competesWith` and `options` are in `declared_relation_predicates()`; **`declared_mechanisms(label='options') == []` as well as `declared_mechanisms(label='competesWith') == []`** (either row keeping `fromKind` fails here, which is the §8 trap); and a **`NAND` `options` set write** as well as a `competesWith` one carries neither `undeclared_relation` nor `mechanism_mismatch` in `warnings` |
 | tolerated note | unit | a **product→feature** `hasPart` set writes `label="hasPart"` and therefore carries an expected `UNDECLARED_PAIR` note naming `contains` (the pack's declared word for that pair). It is **tolerated, not a defect** — do not "fix" it by switching the word, which would leave the closed six and diverge from §3 |
-| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** both copies carry Appendix A. — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
+| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** all three loci carry Appendix A's text — the MIT author repo, its dashboard mirror, and agent-infra's fleet copy. — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
 
 ---
 
@@ -776,7 +776,7 @@ In `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md`:
 
 > `| mutuallyExclusive | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |`
 
-In `skills/how-to-use-tortoise/SKILL.md` (the **unidirectional** form — the divergence §2 D3 measured):
+In the **fleet** install of `skills/how-to-use-tortoise/SKILL.md` (agent-infra's hand-maintained copy, which is the **unidirectional** form — the divergence §2 D3 measured; the author repo's copy is the bidirectional form above):
 
 > `| **opposes** | NAND | unidirectional (A→B) | "Feature competesWith Competitor", "Issue blocks Issue" |`
 
@@ -784,11 +784,11 @@ Any other row presenting **two entities** as a NAND pair (`competesWith`, `oppos
 the grep in §9 is the check, and it must run against both paths. ⛔ **Claim-pair rows stay**: `finding opposes option` and
 `issue blocks issue` are claims, not market facts, and §7.2/§7.3 keep that form.
 
-**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This block is the text that SHIPPED**
-(`tortoise-skills-and-integrations#16`, mirrored into `website/apps/dashboard/public/skills/`); it differs from
-this Appendix's first draft in three places, each a defect the first draft carried — see the note below it:
+**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This is the text `tortoise-skills-and-integrations#16` carries** — the AUTHOR copy. It is *not* yet in the served mirror: that mirror is derived (see the mirror note below), so it changes only when `--sync` runs after #16 merges. Until then the served copy still carries the retired row, and this Appendix is the proposal, not a description of the tree.
 
-> `A single thing gets a predicate (\`hasPart\`, \`addresses\`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:`
+> `### Choice sets — when several things stand in the SAME relationship`
+>
+> `**A single thing** gets a predicate (\`hasPart\`, \`addresses\`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:`
 >
 > `| a choice set | charge | what it says |`
 > `|---|---|---|`
@@ -805,14 +805,17 @@ this Appendix's first draft in three places, each a defect the first draft carri
 > `- **\`chosen\` is not a word, it is a redirect** — recording a choice is an \`selectedIn\` edge from the option to the decision.`
 > `- **Belief cost is per set, and grows quadratically** — a \`NAND\` set of n live members has \`n + C(n,2)\` couplings; \`IMPL\` has \`n\`; \`hasMember\` has \`0\`. A \`draft\` member counts in \`N members\` but prices no pairs until promoted.`
 
-**Why the draft was wrong — three defects, all found by an independent review of the artifact:**
+**Why the draft was wrong — four defects, all found by an independent review of the artifact:**
 
 1. **The charge column said `no`, which is not a charge.** The engine's value is `none` (`WORD_CHARGES`), so a
-   reader told "charge: no" would have to guess which of "no charge" and "no, not a set" was meant. Two cells
-   corrected.
+   reader told "charge: no" would have to guess which of "no charge" and "no, not a set" was meant. One cell in
+   this Appendix's signed-off draft said `no` (`| mutuallyExclusive between two entities | no |`); corrected.
 2. **The prose repeated the `competitors` row verbatim** above a table that already said it. The intro now states
    the rule (one thing → predicate, several → set) and lets the table carry the rows.
-3. **It named no default for `read`.** The served surface defaults to `browse` (pinned by
+3. **It gave the SDK door as a bare `sdk.` call.** The self-hosted write is `_choice_set_write` —
+   underscore-private — and `_choice_set_read` likewise, so a skill telling a customer to call them would be
+   advertising a method that is not a public door. The text now points at the MCP tool.
+4. **It named no default for `read`.** The served surface defaults to `browse` (pinned by
    `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission, which is
    the case a caller actually hits.
 
