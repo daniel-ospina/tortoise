@@ -130,6 +130,18 @@ not a storage product. Its rate is **`$85` per GB-month** (`product/pricing.json
   chooses to buy can be translated into money and back (§5.1). A price that lets a customer buy a bigger fast layer
   is not the same thing as a meter that bills them for the caching decision.
 
+**The cadence, stated once.** The add-on is charged **per period, for each period the capacity is held**, at
+`$85`/GB-month, debited from the balance like any other consumption; **lowering the speed cap ends it**. That makes
+the speed cap the one control that creates a standing commitment, which is why it is drawn as a purchase, labelled
+as one on its own surface, and never inferred from a top-up (§5.1).
+
+> **OVERRIDES:** `#14245`'s consolidated capacity spec (2026-12-01, §1–§2) — *"cap … rolls over? **no** — a limit,
+> not a purchase"* and *"raising a cap costs nothing by itself"* — **the speed cap is the one exception.** Raising it
+> buys resident capacity at `$85`/GB-month, held per period and ended by lowering it, because a resident slice is
+> capacity we hold for the customer every period rather than a permission to spend. Reason the alternative loses:
+> metering megabytes served is the model §2.3 rejects, and it would bill a share of an allocator nobody can read.
+> The overlay is the owner's to correct; it is relayed on `#14245`.
+
 | at | what happens | what they are told |
 |---|---|---|
 | **80 %** of the fast layer | nothing yet | one notice: what a full layer means, that nothing is lost, and how to add capacity |
@@ -205,7 +217,7 @@ feature needs.
 | 6 | **a budget reached** | the work stops at *their* ceiling (or, for the graph, only slows — nothing is lost): the exact figure, what finishing would cost, how to raise it | spend past it silently |
 | 7 | **the fast layer at 80 % / 100 %** | one notice each: nothing is lost, what a full layer means, how to add capacity | imply search has stopped working |
 | 8 | **at any time** | one usage view, **money first**: tokens processed this period, the charge so far, the projection, then the fast-layer gauge and the storage figure | show a percentage without the unit; show two numbers that can disagree |
-| 9 | **a refusal** | the quantity, the number, the reset, and the two real actions — *add capacity* or *buy credits* | "upgrade your plan" |
+| 9 | **a refusal** | the quantity and the number, **plus only what applies**: the reset where the dimension has one (processing — *never* storage or the graph, §5.2), and the two capacity actions where a balance exists (free / anonymous get the plan decision instead, §4) | "upgrade your plan" |
 | 10 | **the invoice** | the funding charge for the period — plus any outstanding debt, invoiced on cancellation (§9) — with the per-unit debits carried as a statement reconciling exactly to the usage view | an invoice line the usage view cannot explain |
 
 **Vocabulary, everywhere.** *Nothing is lost.* *Add capacity.* *Data processed.* *Stored.* Never:
@@ -379,8 +391,9 @@ estimate there, it prints the assumption it used rather than a figure it cannot 
 transparency about which assumption produced the number. The calculator shows the multiplier it used, the range it
 could be, and the phrase *"this is an estimate"* — never a quote.
 
-⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the cost by
-three orders of magnitude.** A session *consumes* context by re-sending the same material every turn; what we extract
+⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the
+spend by about 35× and the amount of text read by three orders of magnitude.** A session *consumes* context by
+re-sending the same material every turn; what we extract
 is the **transcript**, which is a small fraction of it. Measured over **a separate cohort of 1,297 real sessions —
 longer on average than §2.1's 489-session capture sample** — as a **mean per session**: **11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly

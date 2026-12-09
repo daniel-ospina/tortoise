@@ -278,7 +278,7 @@ search, so they can take a moment longer. Nothing is lost.`
 | **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can add credits to resume now.` |
 | **storage + graph** | `No more data can be added to memory, and search will be slower for your least-used data. Add credits and buy graph capacity to resume — deleting data cannot lower this cycle's charge, because storage is billed on its peak.` |
 | **processing + graph** | `Nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle, or you can add credits and buy graph capacity to resume now.` |
-| **graph** | `Your graph allowance is maxed out. We mirror some of your data to a graph for faster search. Continuing as things are will make search slightly slower for your least-used data, or purchase more credits and raise the overage cap for faster search now.` |
+| **graph** | `Search will be slower for your least-used data, exactly as it is now — the graph only slows, and nothing is lost. Buying more graph capacity needs credits in the balance first.` |
 | **storage + processing + graph** | `No more data can be added to memory, nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle; storage and the graph do not reset, so both need credits or more capacity to continue.` |
 | **any pair or all three** | **every subset above has its own row and its own `[62]`** — all seven are enumerated, so there is no composed variant to approve and none is rendered |
 
