@@ -128,7 +128,7 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **110** today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **111** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That

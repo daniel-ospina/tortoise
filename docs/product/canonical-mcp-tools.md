@@ -293,7 +293,8 @@ carry two recorded decisions **in this document**: the 2026-10-17 amendment (ret
 replacement"*) and the 2026-10-25 one (*"the absorbed names stay retired-forward entries"*).
 **Removing them is a separate decision** and would need its own argument naming #3540 and #9660; it
 is not done here. The end state of the epic was then **27 advertised tools** (28 since the
-2026-12-07 amendment below), but that is reached by
+2026-12-07 amendment below, and 29 since #15147 S9's ranking door landed on top of it — see the
+2026-12-04 amendment), but that is reached by
 the full consolidation (**68 → 27** after #11609 batch 1's archive of four no-destination tools;
 72 before it, 76 before this container, 81 before #4282 Phase 3.2), **not** by this amendment —
 these two answers remove 0 tools and 0 methods on their own.

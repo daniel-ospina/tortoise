@@ -2849,6 +2849,9 @@ _PROBE_SEED: dict = {
     "source_url": "https://example.test/probe", "batch": "batch-1",
     "topic": "probe-topic", "topic_object": "topic-object-1",
     "topic_decision": "decision-1", "session": "session-1",
+    # #15147 S9: `rank_options` ranks ONE decision's options, so the probe's seed
+    # carries the id `write_question` returned (the capstone seed above mints it).
+    "probe_decision": "probe-decision-1",
 }
 
 
