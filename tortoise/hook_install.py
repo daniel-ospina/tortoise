@@ -1459,10 +1459,6 @@ MANUAL_FIX_KINDS = frozenset({
     "not-readable",
     "foreign-script",
     "foreign-artifact",
-    # A hook definition that is switched off AND holds a handler Tortoise did
-    # not write: switching it on starts that script, so the repair is the
-    # user's call — never a `hooks upgrade` recommendation (#15626 review).
-    "settings-hook-disabled-foreign",
 })
 
 
@@ -2994,6 +2990,17 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                 command = inner.get("command")
                 if not isinstance(command, str):
                     return False
+                # ⛔ ONE HANDLER PER ENTRY, OR WE CANNOT CERTIFY IT. `_invokes_script`
+                # answers "does this line EXECUTE our hook", which a COMPOUND line
+                # ("/usr/local/bin/theirs.sh && <our hook>") satisfies — so a
+                # separator-blind "ours" verdict would switch a definition back
+                # on and start the user's script. Compound lines and command
+                # substitution are therefore "cannot tell" → leave it alone.
+                # Our own registration is a single quoted path, so nothing we
+                # write is affected.
+                if any(sep in command for sep in
+                       ("&&", ";", "|", "&", "$(", "`", "\n")):
+                    return False
                 if not any(_invokes_script(command, spec.name,
                                            layout.hooks_dir, root)
                            for spec in layout.scripts):
@@ -3009,9 +3016,12 @@ def _settings_findings(layout: HarnessLayout, data: dict,
     if _named_hook_disabled(layout, data):
         # ⛔ WHO OWNS THE CONTAINER DECIDES WHO REPAIRS IT. When it also holds a
         # handler Tortoise did not write, switching the definition on would
-        # start that script — a decision only the user can make — so the
-        # finding is a MANUAL fix and the "run `hooks upgrade`" hint (which
-        # consults `MANUAL_FIX_KINDS`) stops pointing at a path that declines.
+        # start that script — a decision only the user can make — so the state
+        # is reported under its OWN kind, with the reason in the message.
+        # ⛔ IT IS NOT A `MANUAL_FIX_KINDS` MEMBER: `hooks upgrade` still runs
+        # for it (it merges our handlers beside theirs and declines only the
+        # re-arm), so suppressing the recommendation would steer the user away
+        # from the command that does the part it can do.
         ours_only = _named_container_is_all_ours(
             layout, data.get(layout.hook_container), root)
         findings.append(Finding(
@@ -3020,9 +3030,10 @@ def _settings_findings(layout: HarnessLayout, data: dict,
             f"{layout.harness} hooks.json holds our hook "
             f"{layout.hook_container!r} with \"enabled\": false — the harness "
             "will never run it, so this seam captures nothing"
-            + ("" if ours_only else ", and that definition also holds a "
-               "handler Tortoise did not write, so re-enabling it is your "
-               "call (it would start that script too)"),
+            + ("" if ours_only else ". That definition also holds a handler "
+               "Tortoise did not write, so `hooks upgrade` merges our "
+               "registration beside it and leaves the definition off — "
+               "re-enabling it (which starts their script too) is your call"),
         ))
     if layout.flat_entry_cursor_contract:
         # Cursor's validator rejects the WHOLE document — after which NO hook
@@ -3740,8 +3751,11 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
         # The decline is REPORTED, never swallowed: our registration is merged
         # beside theirs, the definition stays off, and the run says which one it
         # achieved instead of claiming a repair it declined to make.
+        # ⛔ MODE-NEUTRAL PHRASING: `upgrade_install` prefixes every action with
+        # `[dry-run] ` and writes nothing, so a past-tense action would claim a
+        # write that did not happen — the defect fixed on the install path.
         actions.append(
-            f"⚠️ left the {layout.hook_container!r} hook switched off in "
+            f"⚠️ the {layout.hook_container!r} hook stays switched off in "
             f"{layout.harness} hooks.json — the same container holds a handler "
             "Tortoise did not write, so switching it on would start that "
             "script too. Re-enable it yourself if you want both to run")

@@ -868,11 +868,15 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
         "did not write — that starts the user's script")
     assert any("switched off" in a for a in upgrade.actions), (
         f"the decline must be reported, not silent: {upgrade.actions}")
-    # And the state is reported as a MANUAL fix, so `hooks status` stops
-    # recommending a command that declines.
+    # The state is reported under its own kind, and that kind is NOT a
+    # manual-fix blocker: `upgrade` still RUNS for it (it merges our handlers
+    # beside theirs and declines only the re-arm), so the repair recommendation
+    # must stay.
     kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
     assert "settings-hook-disabled-foreign" in kinds, kinds
-    assert hook_install.is_manual_fix("settings-hook-disabled-foreign")
+    assert not hook_install.is_manual_fix("settings-hook-disabled-foreign"), (
+        "a manual-fix kind suppresses the `hooks upgrade` recommendation, "
+        "but upgrade is exactly what merges our registration here")
 
     # The install/`record on` path declines for the same container.
     again = install_capture("antigravity", home=home)
@@ -880,6 +884,41 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     assert json.loads((root / "hooks.json").read_text())["tortoise"][
         "enabled"] is False, "install switched on the user's hook"
     assert any("switched off" in a for a in again.actions), again.actions
+
+
+@pytest.mark.parametrize("compound", [
+    "/usr/local/bin/theirs.sh && {hook}",
+    "{hook} && /usr/local/bin/theirs.sh",
+    "/usr/local/bin/theirs.sh; {hook}",
+    "/usr/local/bin/theirs.sh & {hook}",
+    "$(/usr/local/bin/theirs.sh) {hook}",
+])
+def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
+    """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
+    that runs the user's script AND ours satisfies it. Switching that definition
+    on starts their script, which is the harm the ownership gate exists to stop.
+
+    A compound line is therefore "cannot tell" and resolves to leaving the hook
+    alone (the same doctrine as the guard block). Mutation: drop the
+    separator/chaining test in `_named_container_is_all_ours` — every case here
+    flips `enabled` to true and REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours = str(root / "hooks" / "tortoise-session-end.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"command": compound.format(hook=ours)}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        f"a compound handler was treated as ours and switched on: {compound}")
 
 
 def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
