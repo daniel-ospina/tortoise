@@ -53,7 +53,7 @@ Seventeen live names were absent from the approved 27-target after lane P6, and 
 live at this head**: the rest left in the batch that made each recorded reason untrue —
 lane P12 ARCHIVED two (`tortoise_query`, `tortoise_org_create`), and **#14919 archived the
 last one** (`tortoise_ingest`) after building the REST ingest route its caller needed. The
-live surface is now the owner's target exactly: **28 MCP tools / 40 SDK methods**
+live surface is now the owner's target exactly: **29 MCP tools / 40 SDK methods**
 (27 until #15540 registered the 28th door the 2026-12-07 amendment approved).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
@@ -770,8 +770,8 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 28, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 28 — every wave removes doors "
+        assert len(TOOL_REGISTRY) == 29, (
+            f"live surface is {len(TOOL_REGISTRY)}, not 29 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "
@@ -792,7 +792,11 @@ class TestEveryPointerResolvesInOneHop:
             "2026-12-07\": \"**the target grows 27 → 28**\"). That is a target ADDITION — "
             "+1 with no retirement, and no SDK movement: the door is served by the SDK's "
             "private `_choice_set_write` seam, so the public count stays 39. 27 + 1 = 28, the "
-            "owner's target")
+            "owner's target — then 28 + 1 (#15147 S9's `tortoise_rank_options`: the FIRST "
+            "term in this chain that comes from a SEPARATE approval landing on top of another, "
+            "because it is a genuinely new tool rather than a container for doors that already "
+            "existed) = 29, the merged target: two owner-approved doors from two branches "
+            "stack, they do not compete")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:

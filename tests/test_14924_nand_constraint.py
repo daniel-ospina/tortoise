@@ -15,9 +15,12 @@ from types import SimpleNamespace
 import pytest
 
 from tortoise.connection_dispatch import (
+    _CAUSE_SPANS_VERB,
+    _CAUSE_UNSTATED,
     NLI_CONSTRAINT,
     NLI_CONTRADICTION,
     NLI_NEUTRAL,
+    claim_type,
     dispatch_connections,
     held_pairs,
     nand_candidates,
@@ -564,9 +567,16 @@ class TestTheWriteGate:
         assert writes_nand({"verdict": NLI_CONSTRAINT,
                             "constraint": {"constraint": SHARE_OF_ONE_WHOLE}}) is True
 
-    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", ""])
+    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", "",
+                                         "supersedes"])
     def test_nothing_else_may_write(self, verdict: str) -> None:
-        """Row 5: a `held` verdict is not a gate on the write — it IS the gate."""
+        """Row 5: a `held` verdict is not a gate on the write — it IS the gate.
+
+        ⛔ `supersedes` belongs in this table, not in a test of its own: *logic
+        contradicts, state supersedes* (#14924) — a replacement must never mint a NAND
+        that drags the earlier claim's belief down as if it had been wrong. Listed here
+        so the gate's whole surface is one table (#15630 review).
+        """
         assert writes_nand({"verdict": verdict}) is False
 
     def test_held_pairs_names_the_pairs_the_triage_declined(self) -> None:
@@ -3097,19 +3107,39 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     """The PR's headline evidence figure must be able to RED.
 
     Round-21 review P2: `evals/claim-relations` is the suite whose numbers the PR
-    quotes (31/41, false assertion 0), and `evals/README.md` calls the deterministic
+    quotes, and `evals/README.md` calls the deterministic
     mode "the mode that must not regress" — but nothing ran it. No workflow references
     `evals/`, no test imported it, and the directory is neither `eval/**` nor an
-    `on_demand` entry, so a regression from 31/41 to 20/41 would have left every gate
-    green while the figure kept being quoted. This arm is the runner: it invokes the
-    eval the way a reader would and asserts the two properties that matter.
+    `on_demand` entry, so a regression from the pinned floor to 20/41 would have left
+    every gate green while the figure kept being quoted. This arm is the runner: it
+    invokes the eval the way a reader would and asserts the two properties that matter.
 
     The floor is a REGRESSION FLOOR, not a target — the score may rise freely, and
-    `false_assertion` is the one that must stay empty, because a false assertion is
+    the false-alarm list is the one that must stay empty, because a false alarm is
     the fabricated-contradiction class this module exists to remove.
+
+    ⛔ **The floor moved from 31 to 35 when `#15629` re-anchored the eval to the
+    PRODUCTION path, and the reason is the point of that issue:** the old harness
+    called its own controller, so the MECHANICAL band (a stated denial, a state
+    change, the arithmetic leg) was absent from its score — 31/41 measured a
+    lookalike. The product decides four more of these 41 without any model, and the
+    score now says so. The floor is re-derived from the run, never carried.
+
+    ⛔ **And it moved again when `#15645` added thirteen continuity classes and `#15646`
+    added the report/hedge classes** (41 → 54 → 83 items). The figures are not comparable as
+    a rate — the case set grew — so the floors are ABSOLUTE counts, re-derived whenever the
+    pack grows. ⛔ AND THEY ARE RECALL FLOORS: a `correct` total cannot gate this corpus,
+    because `nothing` is 56 of 83 items and a run that catches NOTHING still scores 56.
     """
 
-    FLOOR = 31
+    # ⛔ THE FLOOR IS ON THE TWO RECALL COLUMNS, NOT ON `correct` (#15652 review 15,
+    # measured): `correct` is `caught + replaced + (nothing && not written)`, and this corpus
+    # is 56 `want: nothing` items out of 83 — so `correct >= 48` (and any floor of that shape,
+    # at this size) is satisfied by a run that catches NOTHING. Demonstrated: forcing every
+    # pair `held` gives `correct = 56`, 0/17 caught, 0/10 replaced, and the old arm passed.
+    # A recall floor has to name recall.
+    FLOOR_CAUGHT = 12
+    FLOOR_REPLACED = 10
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3126,16 +3156,16 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"stdout={proc.stdout[-2000:]}\nstderr={proc.stderr[-2000:]}")
         report = json.loads(proc.stdout)
         assert report["mode"] == "deterministic", report["mode"]
-        assert report["false_assertion"] == [], (
-            "a FALSE ASSERTION is a fabricated conflict — the class this module exists "
-            f"to remove, and it is not a trade against recall: {report['false_assertion']}")
+        assert report["false_alarm"] == [], (
+            "a FALSE ALARM is a fabricated conflict — the class this module exists "
+            f"to remove, and it is not a trade against recall: {report['false_alarm']}")
         # ⛔ THE METRIC ITSELF IS BAND-SCOPED, SO IT IS NOT THE WHOLE CLAIM (#14978 review
-        # cycle 3, P2). `run.py` counts a false assertion only in the `subtle` and `trap`
-        # bands, so the three `want: nothing` items in `clear` are asserted on and appear
-        # in NO list — and because `correct` is a total, one recovered miss would pay for
-        # that fabrication. This arm therefore re-decides EVERY case through the eval's
-        # own `decide()` and requires that no `want: nothing` item is ever asserted on,
-        # in any band. It is the assertion the docstring above already claimed.
+        # cycle 3, P2). `run.py` counts a false alarm in its own list, and `correct`
+        # is a total — so one recovered miss could pay for a fabrication and the total
+        # would still rise. This arm therefore re-decides EVERY case through the
+        # eval's own entry point and requires that no `want: nothing` item is ever
+        # asserted on, in any band. It is the assertion the docstring above already
+        # claimed.
         sys.path.insert(0, str(root / "evals" / "claim-relations"))
         try:
             import run as _eval_run  # the eval's own module, not a re-implementation
@@ -3143,15 +3173,20 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             sys.path.pop(0)
         fabricated = [case["id"] for case in _eval_run.CASES["items"]
                       if case["want"] == "nothing"
-                      and _eval_run.decide(case, None)[0] != "nothing"]
+                      and _eval_run.predict(case, "none") != "nothing"]
         assert fabricated == [], (
             "these cases state NO conflict and were asserted on anyway — a fabricated "
             f"contradiction, in whatever band: {fabricated}")
-        assert report["correct"] >= self.FLOOR, (
-            f"the deterministic leg scored {report['correct']}/{report['items']}, below "
-            f"the documented floor {self.FLOOR}/41 — re-derive the figure in "
-            "evals/README.md and the PR body, or fix the regression; a figure nothing "
-            "runs is a measurement wearing the language of a gate")
+        assert report["caught_count"] >= self.FLOOR_CAUGHT, (
+            f"the deterministic leg caught {report['caught_count']}/"
+            f"{report['conflict_items']} conflict pairs, below the documented floor "
+            f"{self.FLOOR_CAUGHT} — re-derive the figure in evals/claim-relations/README.md, "
+            "or fix the regression; a figure nothing runs is a measurement wearing the "
+            "language of a gate")
+        assert report["replaced_count"] >= self.FLOOR_REPLACED, (
+            f"the deterministic leg replaced {report['replaced_count']}/"
+            f"{report['replace_items']} replace pairs, below the documented floor "
+            f"{self.FLOOR_REPLACED}")
 
 
 class TestTheKindEvidenceIsNotOrEdWithAnEntityName:
@@ -7574,6 +7609,932 @@ class TestAStateChangeSupersedesAndIsNotANAND:
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
 
 
+class TestAContinuityAssertionIsEvidence:
+    """#15630 — a change marker INSIDE a claim that asserts no change is not a state
+    change.
+
+    *"The support target is 24 hours for all tiers"* / *"…is unchanged in substance but
+    now also covers enterprise accounts"*: the second statement's own subject is that
+    nothing was replaced, and the only reason the pre-fix leg read it as a replacement
+    was the token ``now`` — which scopes over an ADDITION beside the continuity
+    assertion, not over a new value. The harm is not a missing label: a supersession
+    closes the earlier claim's interval and marks it stale, so a false one records a
+    replacement the statement explicitly denies.
+
+    ⛔ The state leg refuses a continuity cue for the same reason it already refuses a
+    negation cue — a denial is EVIDENCE, the leg is an INFERENCE — and the refusal is
+    decisive: nothing is written.
+    """
+
+    @staticmethod
+    def _batch(old: str, new: str) -> dict:
+        return {"points": [
+            {"content": old, "about_entities": ["support"]},
+            {"content": new, "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+
+    @staticmethod
+    def _verdict(old: str, new: str, **kwargs):
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        batch = TestAContinuityAssertionIsEvidence._batch(old, new)
+        verdicts, _ = triage_pairs(question_scope(batch, batch["entities"]), **kwargs)
+        return verdicts[0]
+
+    def test_a_change_marker_inside_a_continuity_assertion_supersedes_nothing(self) -> None:
+        """The exact reported pair. ⛔ DISCRIMINATING TWIN INCLUDED: the same second
+        statement with the continuity phrase removed DOES supersede, so this row fails
+        if the pair stopped carrying its marker (a guard that would then be untested) as
+        well as if the guard stopped firing.
+
+        ⛔ The verdict assertion is `!= supersedes`, NOT `== held`: which non-writing
+        label a refused pair carries (held, or neutral — "unchanged in substance" does
+        agree with the earlier claim) is not the behaviour under test, and pinning one of
+        them would red a better implementation of the same behaviour. For the same reason
+        the record assertion accepts EITHER channel by which the refusal can be made
+        attributable (the field, or the rendered evidence) rather than pinning the key.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_SUPERSEDE,
+            dispatch_connections,
+            writes_nand,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        staying = ("The support target is unchanged in substance but now also covers "
+                   "enterprise accounts.")
+        changing = "The support target is now 24 hours for all tiers plus enterprise."
+
+        verdict = self._verdict(old, staying)
+        assert verdict["verdict"] != NLI_SUPERSEDE, verdict
+        assert writes_nand(verdict) is False, verdict
+        attributable = ("unchanged" in str(verdict.get("evidence") or "")
+                        or "unchanged" in (verdict.get("continuity_refused") or ()))
+        assert attributable, verdict
+
+        # …and the pair is not merely silent: nothing replaces the first claim, and no
+        # operator is written in either direction (the refused side had no dispatch-level
+        # assertion before review 2 — the supersede side has one, so this closes the
+        # asymmetry on the write path itself rather than only on the verdict).
+        refused = dispatch_connections(self._batch(old, staying))
+        assert refused["supersede_pairs"] == []
+        assert [op for op in refused["operators"] if op["op_type"] == "NAND"] == []
+        assert len(dispatch_connections(self._batch(old, changing))["supersede_pairs"]) == 1
+
+
+    def test_the_continuity_verb_position_test_reads_the_WIDE_determiner_set(self) -> None:
+        """⛔ A DETERMINER LIST THAT IS TOO NARROW MAKES A NOUN LOOK LIKE A VERB (#15652).
+
+        Measured on `origin/main` at `c1a82665f2`: the merge published the ATTRIBUTION
+        branch's source-scan determiner set under `_DETERMINERS`, re-binding the constant
+        `#15645`'s continuity guard reads. `that`, `my`, `your`, `any`, `some` and `no`
+        disappeared from the verb-position test, so *"the window **that** remains"* and
+        *"**My** stay"* read as a continuity refusal and EVERY replacement below became
+        `held` — with every suite green, no eval number moved, and `ruff` silent (a re-bound
+        module constant is not flagged). These rows are the behaviour that was lost: each
+        goes back to `held` the moment the set is narrowed again, which is the mutant this
+        test exists to red on.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        for old, new in (
+                ("The support window is 24 hours.",
+                 "The support window that remains is now 48 hours."),
+                ("The minimum stay is 2 nights.",
+                 "My stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Your stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Any stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Some stay is now 4 nights.")):
+            # ⛔ `no` is deliberately NOT a row: it is also a DENIAL cue, so
+            # *"No stay is now 4 nights."* is decided by the denial arm, not by the
+            # determiner list (measured: `held` on both trees) — pinning it here would
+            # assert the wrong arm's behaviour.
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] == NLI_SUPERSEDE, (old, new, verdict)
+
+    def test_the_cue_is_read_on_the_REPLACING_side_only(self) -> None:
+        """⛔ DIRECTIONAL, like the marker. The replacing side's continuity assertion
+        defeats the inference; a cue on the EARLIER side describes that value's own
+        persistence up to its own time and says nothing about whether it was later
+        replaced — reading both sides refused the canonical #14924 replacement to `held`
+        (measured in review).
+
+        The baseline row is the issue's own acceptance line (*"the guard must not suppress
+        a real change"*). The multi-word rows pin the PHRASE arm: ``as before`` must match
+        as two ADJACENT tokens, and the last row keeps ``as``/``before`` in the sentence
+        apart, so a set-membership matcher reddens instead of passing as a phrase match.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        # (old, new, expect_supersede) — the reason for each row rides its own comment
+        for old, new, supersedes in (
+                # baseline: no continuity cue anywhere — the issue's acceptance pair
+                ("Support is 24 hours.", "Support is now 4 hours.", True),
+                # a cue on the EARLIER side only: still a replacement
+                ("Support is still 24 hours for all tiers.",
+                 "Support is now 4 hours for all tiers.", True),
+                # a cue on the REPLACING side, single token. ⚠️ This row is the issue's
+                # acceptance case #3 and is NON-DISCRIMINATING on its own (the cue sits on
+                # both sides, so even a both-sides read refuses it); what pins reach is
+                # `test_every_declared_cue_reaches_the_leg`, and what pins directionality
+                # is the a-side row above.
+                ("The support target is unchanged in substance.",
+                 "The support target remains unchanged in substance and now covers "
+                 "enterprise.", False),
+                # …and a MULTI-WORD cue, matched as adjacent tokens
+                ("The support target is 24 hours for all tiers.",
+                 "Support now covers enterprise accounts; the target is as before, "
+                 "24 hours.", False),
+                # …while the same two tokens APART are not the cue
+                ("The support target is 24 hours for all tiers.",
+                 "The target is now 8 hours, as the earlier note said before the "
+                 "update.", True)):
+            got = self._verdict(old, new)["verdict"] == NLI_SUPERSEDE
+            assert got is supersedes, (old, new, self._verdict(old, new))
+
+    def test_the_refusal_writes_nothing_even_when_a_model_rung_is_configured(self) -> None:
+        """⛔ THE PRODUCT PATH (review, measured). `extractor_v2` calls
+        `dispatch_connections(..., decider=...)`, so a refused pair must not be handed to
+        the model rung: it answered `contradiction` there, which WRITES A NAND and moves
+        the older claim's belief — worse than the false supersession being refused. The
+        refusal is therefore decisive.
+
+        ⛔ Asserts the DECISIVENESS, not one label: `supersedes` is excluded because it is
+        the defect, and `writes_nand is False` covers `contradiction` on its own — so any
+        non-writing label a better implementation reports (held, neutral) passes.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, writes_nand
+
+        asked: list = []
+
+        def decider(items):
+            asked.append(items)
+            return {items[0][0]: "contradiction"}, {}
+
+        verdict = self._verdict(
+            "The support target is 24 hours for all tiers.",
+            "The support target is unchanged in substance but now also covers "
+            "enterprise accounts.",
+            decider=decider)
+        assert verdict["verdict"] != NLI_SUPERSEDE, verdict
+        assert writes_nand(verdict) is False, verdict
+        # ⛔ THE DECISIVENESS ITSELF: the refusal never consults the rung, so a rung answer
+        # can never turn this pair into a write.
+        assert asked == [], asked
+
+    def test_every_declared_cue_reaches_the_leg(self) -> None:
+        """⛔ A CUE DECLARED AND DEAD IS THE FAILURE THIS MODULE NAMES BY NAME, and review
+        found one in the first cut: ``no change``. ⚠️ A MATCHER-level test would NOT have
+        caught it — `_continuity_cues_in` returns it happily; what was dead was its reach
+        into the LEG, because ``no`` is a negation cue and the state leg has already
+        excluded that pair before the continuity bar is consulted. So the assertion is on
+        the leg's own record, per member.
+
+        One row per declared member, so a misspelt member, a phrase whose words are not
+        adjacent, a member the tokeniser cannot produce, or one shadowed by an earlier bar
+        reddens here instead of shipping silently.
+        """
+        from tortoise.connection_dispatch import (
+            CONTINUITY_CUES,
+            CONTINUITY_STEMS,
+            NEGATED_CHANGE_WORDS,
+            NLI_SUPERSEDE,
+            _continuity_cues_in,
+        )
+
+        statements = {
+            "unchanged": "The support target is unchanged and now covers enterprise.",
+            "nothing changed": "Nothing changed in substance; the target now covers "
+                               "enterprise.",
+            "still": "The support target is still 24 hours and now covers enterprise.",
+            "remains": "The support target remains 24 hours and now covers enterprise.",
+            "remain": "The support targets remain 24 hours and now cover enterprise.",
+            "remained": "The support target has remained 24 hours and now covers "
+                        "enterprise.",
+            "stays": "The support target stays 24 hours and now covers enterprise.",
+            "stay": "The support targets stay 24 hours and now cover enterprise.",
+            "stayed": "The support target stayed 24 hours and now covers enterprise.",
+            "as before": "The support target is as before, and now covers enterprise.",
+            "unaffected": "The support target is unaffected, and now covers enterprise.",
+        }
+        assert set(statements) == CONTINUITY_CUES, (
+            sorted(CONTINUITY_CUES - set(statements)),
+            sorted(set(statements) - CONTINUITY_CUES))
+        old = "The support target is 24 hours for all tiers."
+        for cue, new in statements.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (cue, verdict)
+            # EITHER channel: which field carries the cue is the implementation's business,
+            # that the refusal is attributable at all is the behaviour.
+            assert (cue in (verdict.get("continuity_refused") or ())
+                    or cue in str(verdict.get("evidence") or "")), (cue, verdict)
+            # ⛔ BOTH LINKS, not just the leg (#15645): the MATCHER must find this declared
+            # spelling in this statement AND the leg must record it. `continuity_refused`
+            # is written from the matcher's own result, so asserting only the leg cannot
+            # tell "the cue reached the leg" from "the matcher found something else".
+            # (`test_the_scope_of_the_continuity_read_is_the_clause` carries the
+            # DISCRIMINATING twin — the same statement with the cue removed DOES
+            # supersede — which is where "the cue is what refused this pair" is pinned.)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert cue in matcher, (cue, matcher)
+
+        # ⛔ THE OTHER TWO DECLARED SETS HAVE THE SAME INVARIANT (#15645 classes (iv)/(v)).
+        # `CONTINUITY_STEMS` and `NEGATED_CHANGE_WORDS` are declarations exactly as
+        # `CONTINUITY_CUES` is, so a member of either that cannot reach the leg reddens
+        # here rather than shipping silently — and each row states the surface form it is
+        # reached by, because the stem is not the token.
+        inflected = {
+            "remain": "The support target has been remaining at 24 hours and now covers "
+                      "enterprise.",
+            "stay": "The support target is staying at 24 hours and now covers "
+                    "enterprise.",
+        }
+        negated = {
+            "change": "The support target is 24 hours for all tiers, with no change.",
+            "changed": "The support target has not changed in substance; it now covers "
+                       "enterprise.",
+            "changes": "The support target never changes and now covers enterprise.",
+            "changing": "The support target is not changing and now covers enterprise.",
+            "different": "The support target is no different; it now covers enterprise.",
+            "difference": "The support target shows no difference and now covers "
+                          "enterprise.",
+        }
+        assert set(inflected) == CONTINUITY_STEMS, sorted(CONTINUITY_STEMS - set(inflected))
+        assert set(negated) == NEGATED_CHANGE_WORDS, sorted(
+            NEGATED_CHANGE_WORDS - set(negated))
+        for cue, new in inflected.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (cue, verdict)
+            assert cue in (verdict.get("continuity_refused") or ()), (cue, verdict)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert cue in matcher, (cue, matcher)
+        for word, new in negated.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (word, verdict)
+            assert any(word in cue for cue in (verdict.get("continuity_refused") or ())
+                       ), (word, verdict)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert any(word in cue for cue in matcher), (word, matcher)
+
+
+class TestTheContinuityLayerReadsScopeNotSpellings:
+    """#15645 — the seven classes the #15630 guard left open, three of them REGRESSIONS.
+
+    Each was measured on `#15630`'s own head (comment 7541806855) and again here, through
+    the PRODUCTION path (`triage_pairs`), with and without a decider. The pairs marked
+    REGRESSION superseded CORRECTLY before `#15630` and were refused by it — a refusal is
+    not free: the earlier claim's interval stays open with the stale value current.
+
+    ⛔ THE FIX IS THE MECHANISM, NOT THE STRINGS. Nothing here adds a spelling to a cue
+    list: the continuity cue and the change marker are read from the CLAUSE that carries
+    them, against the answer the pair SHARES (the vocabulary both answers were computed
+    against), contractions are expanded in TOKENISATION, and a negation scoping a change
+    word is a continuity assertion rather than a denial.
+    """
+
+    @staticmethod
+    def _verdict(old: str, new: str, **kwargs):
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        batch = {"points": [
+            {"content": old, "about_entities": ["support"]},
+            {"content": new, "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        verdicts, _ = triage_pairs(question_scope(batch, batch["entities"]), **kwargs)
+        return verdicts[0]
+
+    def test_class_i_a_marker_over_an_ADDITION_is_not_a_change(self) -> None:
+        """Measured before: ``supersedes`` (no decider AND with one).
+
+        `now` scopes over *"everyone is happy"* — an addition. Nothing about the support
+        target moved, and the rest of the statement restates the earlier answer verbatim.
+
+        ⛔ DISCRIMINATING TWIN: the same `now` attached to the pair's own attribute (the
+        hours) DOES supersede, so this row cannot pass by the marker being unreadable.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "The support target is 24 hours for all tiers."
+        addition = ("The support target is 24 hours for all tiers and now everyone is "
+                    "happy.")
+        assert self._verdict(old, addition)["verdict"] != NLI_SUPERSEDE
+        real = ("The support target is now 4 hours for all tiers and covers enterprise.")
+        assert self._verdict(old, real)["verdict"] == NLI_SUPERSEDE
+
+    def test_class_ii_a_continuity_clause_about_ANOTHER_SUBJECT_refuses_nothing(self) -> None:
+        """REG RESSION (measured before: ``held`` where it superseded correctly on main).
+
+        *"The battery is now sealed, and the housing is still aluminium"* — `still` is
+        about the HOUSING, so it says nothing about the battery's value. Before #15630 the
+        pair superseded; the guard read the cue off the whole sentence and dropped a true
+        replacement.
+
+        ⛔ DISCRIMINATING TWIN: the same statement without the other-subject clause still
+        supersedes, so the row is not passing because the marker disappeared.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "The battery is replaceable."
+        assert self._verdict(
+            old, "The battery is now sealed, and the housing is still aluminium."
+        )["verdict"] == NLI_SUPERSEDE
+        assert self._verdict(old, "The battery is now sealed.")["verdict"] == NLI_SUPERSEDE
+
+    def test_class_ii_a_continuity_clause_about_ANOTHER_ATTRIBUTE_refuses_nothing(self) -> None:
+        """REGRESSION (measured before: ``held``; it superseded correctly on main).
+
+        *"Support is now 4 hours and the price stays at $10"* — `stays` is about the PRICE.
+        This is the commonest instance of the class: another attribute of the SAME subject.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict("Support is 24 hours.",
+                            "Support is now 4 hours and the price stays at $10.")
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+    def test_class_iii_a_HOMONYM_is_not_a_continuity_assertion(self) -> None:
+        """REGRESSION (measured before: ``held``; it superseded correctly on main).
+
+        *"The distillery's still now runs 500 litres an hour"* — `still` is a NOUN (the
+        apparatus), so the statement asserts a CHANGE of output. Covered by the
+        verb-position test (a cue after a determiner or a possessive is not a verb), which
+        is the brief's own preference over growing a noun blacklist.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict("The distillery's output is 400 litres an hour.",
+                            "The distillery's still now runs 500 litres an hour.")
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+    def test_class_iv_an_INFLECTION_of_a_declared_cue_is_the_same_assertion(self) -> None:
+        """Measured before: ``supersedes`` — the reported defect one inflection away.
+
+        *"has been **remaining** at 24 hours and now covers enterprise"* says nothing was
+        replaced. Covered by :data:`CONTINUITY_STEMS` × a closed suffix space rather than by
+        adding ``remaining`` to the list, so the limit is stated in one place.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict(
+            "The support target is 24 hours for all tiers.",
+            "The support target has been remaining at 24 hours and now covers enterprise.")
+        assert got["verdict"] != NLI_SUPERSEDE, got
+        assert "remain" in (got.get("continuity_refused") or ()), got
+
+    def test_class_v_a_CONTINUITY_statement_never_becomes_a_NAND(self) -> None:
+        """Measured before, the exact harm: `held` with no decider, and **`contradiction`
+        → a NAND operator row with one**. `no`/`not` are negation cues, so the state leg
+        never saw these pairs and the rung treated a continuity statement as a denial.
+
+        ⛔ THE TEST ARMS A DECIDER THAT ANSWERS `contradiction` FOR EVERYTHING, which is the
+        strongest form: if the pair is ever handed to the rung it WRITES a NAND, so the row
+        reddens. The three spellings are the issue's own.
+
+        ⛔ DISCRIMINATING TWIN on the last row: drop the negation (*"has changed"*) and the
+        pair DOES supersede — so the rows are not passing because the marker vanished.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_SUPERSEDE,
+            writes_nand,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        spellings = (
+            "The support target has not changed in substance; it now covers enterprise "
+            "accounts.",
+            "The support target is no different.",
+            "The support target is 24 hours for all tiers, with no change.",
+        )
+        for new in spellings:
+            plain = self._verdict(old, new)
+            assert plain["verdict"] != NLI_SUPERSEDE, (new, plain)
+            assert writes_nand(plain) is False, (new, plain)
+
+            asked: list = []
+
+            # ⛔ `asked` is bound as a DEFAULT, not closed over: B023 (ruff) is right that
+            # a loop-variable closure would make every iteration share the last binder.
+            def decider(items, _asked=asked):
+                _asked.append(items)
+                return {items[0][0]: NLI_CONTRADICTION}, {}
+
+            armed = self._verdict(old, new, decider=decider)
+            assert armed["verdict"] != NLI_CONTRADICTION, (new, armed)
+            assert writes_nand(armed) is False, (new, armed)
+            # ⛔ THE GATE ITSELF: the refusal is decisive, so no rung answer can turn this
+            # pair into a write — the difference between gating the DECISION and gating the
+            # band (#15630 residual (v) was the latter).
+            assert asked == [], (new, asked)
+
+        assert self._verdict(
+            old, "The support target has changed in substance; it now covers enterprise "
+                 "accounts.")["verdict"] == NLI_SUPERSEDE
+
+    def test_class_vi_a_CONTRACTION_is_expanded_before_any_cue_reads_it(self) -> None:
+        """Measured before: ``supersedes`` — the REPORTED HARM, still occurring.
+
+        ``hasn't`` / ``didn't`` are ONE token, so neither cue class saw them and a marker
+        elsewhere in the sentence decided the pair. The fix is in TOKENISATION, so every
+        cue consumer sees ``has · not · changed`` and the negated-change continuity read
+        (class (v)) can fire at all.
+
+        Both halves are asserted: the tokeniser's own output, and the verdict.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_SUPERSEDE,
+            _content_tokens,
+            _tokenise,
+        )
+
+        assert _tokenise("hasn't") == ["has", "not"], _tokenise("hasn't")
+        assert _tokenise("didn't change") == ["did", "not", "change"]
+        assert _tokenise("won't matter") == ["will", "not", "matter"]
+        # …and the CONTENT view answers with the uncontracted words, which is what a cue
+        # comparison, `answer` and the write door's `stated_opposition` all read.
+        assert "not" in _content_tokens("hasn't changed")
+        assert "hasn't" not in _content_tokens("hasn't changed")
+
+        old = "The support target is 24 hours for all tiers."
+        for new in ("The support target hasn't changed in substance but now covers "
+                    "enterprise accounts.",
+                    "The support target didn't change in substance but now covers "
+                    "enterprise accounts."):
+            got = self._verdict(old, new)
+            assert got["verdict"] != NLI_SUPERSEDE, (new, got)
+
+    def test_class_vii_NO_LONGER_reaches_the_leg_it_was_declared_for(self) -> None:
+        """Measured before: ``held`` with no label, ``contradiction`` at the `choice` rung
+        with one — the supersession its declaration exists for never happened, because
+        `no longer` always carries a negation cue and the state leg excluded it.
+
+        ``no longer`` is a declared CHANGE marker, so its own tokens are subtracted from the
+        negation bar: the `no` belongs to the change the statement asserts.
+
+        ⛔ THE OTHER SPELLING IS NOT SACRIFICED: where the answers LOCALISE, the pair is a
+        `scope`-band contradiction and must stay one — the marker fix must not write a
+        supersession over a stated denial.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION, NLI_SUPERSEDE
+
+        changed = self._verdict("Support is 24 hours for all tiers.",
+                                "Support is no longer 24 hours for all tiers; it is now 8 "
+                                "hours.")
+        assert changed["verdict"] == NLI_SUPERSEDE, changed
+        assert "no longer" in str(changed.get("evidence") or ""), changed
+
+        denial = self._verdict("Support is 24 hours for all tiers.",
+                              "Support is no longer 24 hours for all tiers.")
+        assert denial["verdict"] == NLI_CONTRADICTION, denial
+
+    def test_the_ELIDED_continuation_INHERITS_the_topic(self) -> None:
+        """Measured before (review of #15645, P1): ``held`` — a TRUE replacement dropped.
+
+        *"Support is 24 hours."* / *"Support is 24 hours. Now **it** is 48."* states a real
+        change in a clause that shares NONE of the pair's vocabulary, so the vocabulary
+        read refused it and the earlier claim's interval stayed open with the stale value
+        current. An elided clause that SUBSTITUTES A VALUE is read as being about the pair
+        (:func:`_subject_elided` + :func:`_states_a_value`) — two conditions, not one; the
+        second is what keeps this from re-opening the very classes the guard exists for.
+
+        ⛔ ``48`` AND ``400`` ARE THE ROWS THAT RED ON THE PRE-FIX TREE. ``4`` IS A CONTROL,
+        not a witness (review cycle 4, instrumented): :data:`_TOKEN_RE` requires two
+        characters, so a single-character token is dropped ENTIRELY and the elided clause
+        reduces to stopwords + the marker — which the pre-existing *"asserts nothing else at
+        all"* arm accepts. ``4`` therefore supersedes on BOTH trees and says nothing about
+        this fix, and the tokeniser dependence it hints at is REAL and still open (the product
+        bug the #15654 review filed separately against the answer computation): ``Now it is
+        z.`` supersedes on both trees too. ``4`` stays in the loop as a no-change witness.
+
+        ⛔ THE ELIDED ARM IS TWO CONDITIONS, AND BOTH ARE PINNED HERE (review cycle 2,
+        measured). The anaphor alone is REFERENCE, not evidence: accepting it alone put back
+        both hemmed classes one spelling over, and every row below reddened. So:
+
+        * the ADDITION traps must stay refused — ``Now it also covers Slack`` / ``It now also
+          covers Slack`` (class (i), the marker scoped over a new predicate), ``Now that is
+          nice`` / ``Now it is even better`` (a comment, which is why the value test is a
+          NUMERAL), ``Now it is Q3`` / ``3rd`` / ``2x`` (why the numeral test is
+          ``isdigit()`` and not "contains a digit") and ``Now it is 2025`` (why a four-digit
+          date in 1900-2199 is not a duration);
+        * ``Now 48`` is the CONDITION-1 pin: one novel numeral, so the value test passes and
+          only the ANAPHOR test refuses it;
+        * the OTHER-ATTRIBUTE twin must supersede — ``… is now 48 hours … It is still
+          available in the EU``, where the elided clause carries a continuity cue about a
+          different attribute (classes (ii)/(iii));
+        * the TWIN with a NAMED subject must still refuse, so the rows cannot pass by every
+          marker being read again.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "Support is 24 hours."
+        for number in ("48", "4", "400"):
+            got = self._verdict(old, f"Support is 24 hours. Now it is {number}.")
+            assert got["verdict"] == NLI_SUPERSEDE, (number, got)
+
+        long = "The support target is 24 hours for all tiers."
+        for additive in (
+            "The support target is 24 hours for all tiers. Now it also covers Slack.",
+            "The support target is 24 hours for all tiers. It now also covers Slack.",
+            "The support target is 24 hours for all tiers. Now that is nice.",
+            "The support target is 24 hours for all tiers. Now it is even better.",
+            "The support target is 24 hours for all tiers and now everyone is happy.",
+            # ⛔ ``_states_a_value`` IS ``isdigit()``, NOT "contains a digit" (review cycle 2):
+            # the looser predicate accepted ``q3`` / ``3rd`` / ``2x`` and superseded on them.
+            "The support target is 24 hours for all tiers. Now it is Q3.",
+            "The support target is 24 hours for all tiers. Now it is 3rd.",
+            "The support target is 24 hours for all tiers. Now it is 2x.",
+            # ⛔ ``2025`` PINS THE DATE BOUND OF ``_states_a_value`` (review cycle 4): a year
+            # is not a duration, and before the bound these rows superseded the earlier claim
+            # on the year alone.
+            "The support target is 24 hours for all tiers. Now it is 2025.",
+            "The support target is 24 hours for all tiers. Now in 2025, the contract ends.",
+            # ⛔ AND THIS ROW PINS CONDITION 1 (``_subject_elided``), which the named-subject
+            # twin below does NOT: ``now 48`` is ONE novel numeral, so the value condition
+            # passes and only the ANAPHOR test refuses it. Forced ``_subject_elided ->
+            # True`` it supersedes; the named twin stays refused either way, because it has
+            # two novel tokens.
+            "The support target is 24 hours for all tiers. Now 48.",
+        ):
+            assert self._verdict(long, additive)["verdict"] != NLI_SUPERSEDE, additive
+
+        other_attribute = (
+            "The support target is now 48 hours for all tiers. It is still available "
+            "in the EU.")
+        got = self._verdict(long, other_attribute)
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+        # ⛔ AND THE ELIDED ARM IS A MARKER DEVICE, NOT A CUE ONE (review cycle 3,
+        # measured): in *"Support is now 48 hours. It is still 48."* the `still` scopes over
+        # the NEW value, so passing the arm to `_continuity_cues_in` refused these four —
+        # and all four supersede on `#15630`'s head.
+        for continuity_tail in ("It is still 48.", "It remains 48.",
+                                "It is unchanged at 48.", "It is still 400."):
+            got = self._verdict("Support is 24 hours.",
+                                "Support is now 48 hours. " + continuity_tail)
+            assert got["verdict"] == NLI_SUPERSEDE, (continuity_tail, got)
+
+        named = ("The support target is 24 hours for all tiers. The support target has "
+                 "been remaining at 24 hours and now covers enterprise.")
+        assert self._verdict(long, named)["verdict"] != NLI_SUPERSEDE, named
+
+        # ⛔ AND THE TRAP MUST STILL BE A TRAP WHEN **`a`** CARRIES THE MARKER (review cycle 5,
+        # measured). A marker word the EARLIER statement also used lands in the pair's shared
+        # vocabulary, so a clause spelled with it passed the anchor branch — class (i) again,
+        # one `a` over: `…no longer 24 hours… it is now 8 hours` / `…Now it also covers
+        # Slack` superseded. `_change_markers_in` now subtracts the matched marker's own tokens
+        # from that anchor, so this row is what reds if the subtraction goes away.
+        for earlier in (
+            "The support target is no longer 24 hours for all tiers; it is now 8 hours.",
+            "The support target is now 20 hours.",
+        ):
+            for additive in (
+                "The support target is 24 hours for all tiers. Now it also covers Slack.",
+                "The support target is 24 hours for all tiers. Now it is even better.",
+            ):
+                got = self._verdict(earlier, additive)
+                assert got["verdict"] != NLI_SUPERSEDE, (earlier, additive, got)
+
+    def test_a_HEDGE_is_not_part_of_the_answer(self) -> None:
+        """⛔ WHY ``substance`` STAYS IN :data:`ANSWER_FILLER` (review cycle 3, measured).
+
+        It looks tidier as a clause-scope-only filler, and that cut cost two measured
+        behaviours: :func:`_localised_refutation` could no longer localise a one-sided denial
+        whose asserting side hedges — *"the battery is replaceable in substance"* /
+        *"the battery is **not** replaceable"* went ``contradiction`` (a NAND row) -> ``held``
+        — and a genuine restatement (*"the policy is different in substance"* / *"the
+        policy is different"*) went ``neutral`` -> ``held``. A hedge is not part of the answer
+        ANYWHERE, which is what makes the answer set its home rather than the clause read.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_NEUTRAL,
+            dispatch_connections,
+        )
+
+        got = self._verdict("The battery is replaceable in substance.",
+                            "The battery is not replaceable.")
+        assert got["verdict"] == NLI_CONTRADICTION, got
+        assert self._verdict(
+            "The policy is different in substance.",
+            "The policy is different.")["verdict"] == NLI_NEUTRAL
+
+        # ⛔ AND THE WRITE SIDE: the same pair has to become a NAND operator row, which is
+        # the loss that made this a regression and not a tidy-up.
+        batch = {"points": [
+            {"content": "The battery is replaceable in substance.",
+             "about_entities": ["battery"]},
+            {"content": "The battery is not replaceable.",
+             "about_entities": ["battery"]},
+        ], "events": [], "entities": [{"name": "battery", "kind": ""}],
+            "operators": [], "relations": []}
+        ops = [op.get("op_type") for op in
+               (dispatch_connections(batch).get("operators") or [])]
+        assert "NAND" in ops, ops
+
+    def test_a_denial_in_ANOTHER_clause_is_still_a_denial(self) -> None:
+        """Measured before (review of #15645, P2): the pair was refused with
+        ``continuity_refused=['not changed']`` — *"nothing was replaced"* — while the second
+        clause's own denial (*"it is **not** 24 hours for enterprise"*) went unrepresented,
+        because ``denial`` subtracted the continuity cue's tokens from the statement's
+        WHOLE cue set, so one assertion took the token ``not`` out of every clause.
+
+        ⛔ THE ASSERTION IS ON WHICH ARM DECIDED, not only on the verdict: this pair is
+        ``held`` on BOTH sides of the fix when nothing arms a decider, so a verdict-only row
+        would pass straight over the defect. Armed with a decider that answers ``neutral``,
+        the rung must be ASKED — the pre-fix refusal was decisive and the rung was never
+        consulted — and the record must not name continuity as the reason.
+
+        ⛔ DISCRIMINATING TWIN: drop the second clause's denial and the SAME pair is refused
+        by continuity with the rung never asked, so the row is not passing because the
+        continuity read stopped firing.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_NEUTRAL,
+            NLI_SUPERSEDE,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        asked: list = []
+
+        def decider(items, _asked=asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_NEUTRAL}, {}
+
+        got = self._verdict(
+            old,
+            "The support target has not changed, and it is not 24 hours for enterprise.",
+            decider=decider)
+        assert asked != [], got
+        assert not (got.get("continuity_refused") or ()), got
+        assert got["verdict"] == NLI_NEUTRAL, got
+
+        refused_asked: list = []
+
+        def refused_decider(items, _asked=refused_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_NEUTRAL}, {}
+
+        refused = self._verdict(
+            old,
+            "The support target has not changed, and it now covers enterprise accounts.",
+            decider=refused_decider)
+        assert refused_asked == [], refused
+        assert "not changed" in (refused.get("continuity_refused") or ()), refused
+
+        # ⛔ AND `a`'s OWN CUE OWNS ITS TOKENS TOO (review cycle 2, measured). The earlier
+        # statement's `no different` is a continuity assertion THERE, not a denial of the
+        # later one: with `a`'s claims withheld, that `no` read as a denial and blocked the
+        # state leg on this pair, which superseded before this change.
+        earlier_cue = self._verdict(
+            "The support target is no different.",
+            "Support is no longer 24 hours for all tiers; it is now 8 hours.")
+        assert earlier_cue["verdict"] == NLI_SUPERSEDE, earlier_cue
+
+        # ⛔ AND THE RECORD NAMES WHAT THE ANCHOR ESTABLISHED (review cycle 3): a pair with
+        # NO shared answer vocabulary cannot scope a cue to itself, so the refusal must say
+        # it is unscoped rather than assert "about this pair". The verdict is `held` either
+        # way — what this pins is that a NAND-audit reader is not told a reason the read
+        # did not earn.
+        cross_topic = self._verdict(
+            "Support is no longer 24 hours.",
+            "The battery is now sealed, and the housing is still aluminium.")
+        assert cross_topic["verdict"] != NLI_SUPERSEDE, cross_topic
+        # ⛔ ASSERTED POSITIVELY, because the negative form was VACUOUS (review cycle 5,
+        # measured): on the pre-fix tree this pair is `held` by the RUNG, with
+        # "the scope test is inconclusive…" as its evidence — which contains no "about this
+        # pair" either, so `not in` passed for a reason unrelated to the refusal. These two
+        # assertions red on that tree (it has no `continuity_refused` at all).
+        assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
+        assert cross_topic.get("continuity_refused") == ["still"], cross_topic
+
+        # ⛔ AND A DENIAL IN THE **EARLIER** STATEMENT MUST NOT SILENCE THE REFUSAL (review
+        # cycle 6, measured): the refusal is a claim about `b`, so its bar is `b`'s own denials.
+        # With the PAIR-wide bar it reached the rung, and a decider answering `contradiction`
+        # minted a NAND over a pair in which `b` denied nothing — base wrote nothing.
+        earlier_asked: list = []
+
+        def earlier_decider(items, _asked=earlier_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        only_a_denies = self._verdict(
+            "The battery is not replaceable.", "The battery has not changed.",
+            decider=earlier_decider)
+        assert earlier_asked == [], only_a_denies
+        assert only_a_denies["verdict"] != NLI_CONTRADICTION, only_a_denies
+        assert "not changed" in (only_a_denies.get("continuity_refused") or ()), \
+            only_a_denies
+
+    def test_the_refusal_NAMES_a_competing_value_and_still_writes_nothing(self) -> None:
+        """⛔ Review of 57565a6d1f, P2 (MEASURED): the decisive continuity refusal fired on a
+        cue whose OWN CLAUSE states a value the earlier claim does not, and recorded *"about
+        this pair, so nothing was replaced"* — a reason that reads as AGREEMENT over two
+        statements that DISAGREE:
+
+            "Support is 24 hours for all tiers." / "Support is unchanged at 48 hours."
+            "The policy is 30 days."            / "The policy has not changed from 60 days."
+
+        ⛔ `origin/main` REFUSES THOSE PAIRS TOO — the refusal is #15630's and it is the
+        defect's home, not a difference from it. What was WRONG was the RECORD, not the
+        decision.
+
+        ⛔ AND THE DECISION STAYS (this is the part the fix's own review changed course on).
+        Releasing the refusal when the clause states another value was implemented and
+        MEASURED, and every spelling-level test of "another value" also released a
+        RESTATEMENT — *"…unchanged at 24 hours in 48 markets."*, *"…unchanged in 48
+        markets."*, *"…unchanged for all 48 tiers."*, and even two statements that AGREE
+        (*"Support is twenty-four hours."* / *"…unchanged at 24 hours."*). A released pair
+        reaches a `contradiction`-answering rung and `dispatch_connections` WRITES A NAND
+        where `origin/main` refuses and writes nothing. A refusal costs a missed conflict; a
+        release fabricates one. So the refusal is decisive, the rung is never asked, **no NAND
+        is written**, and the record now NAMES the competing value instead of implying
+        agreement.
+
+        ⛔ ASSERTED ON THE RECORD, not on the verdict: this pair is ``held`` on BOTH sides of
+        the fix, so a verdict-only row passes straight over the defect. The sentence must name
+        the value (`48` / `60`) and must say whether the two conflict is not decided here.
+
+        ⛔ DISCRIMINATING TWINS, and what each pins — the sentence is SPELLING-LEVEL, so it is
+        allowed to name a numeral that is only a count (`…in 48 markets`) and one that is the
+        SAME value in another spelling (`twenty-four`); what must never change is the DECISION.
+          · `b` states the value `a` states → NO numeral arm (nothing is novel at token level)
+          · a restatement plus an unrelated count → numeral arm, decision unchanged
+          · the value elided, count only               → numeral arm, decision unchanged
+          · a numeral in a NON-cue clause              → NOT named (the read is per cue clause)
+          · the competing numeral stated ELSEWHERE in `a` → NOT named (the novelty reference
+            set is the whole earlier statement, not its value for this attribute) — the
+            residual the docstring now states instead of denying (`#15672` attribute alignment)
+          · cross-topic, empty anchor                  → UNSCOPED sentence, never "about this pair"
+        A predicate that scanned every clause, fired on nothing, or borrowed the pair scope for
+        an empty anchor reds here.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION
+
+        asked: list = []
+
+        def decider(items, _asked=asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        disagreed = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 48 hours.",
+            decider=decider)
+        assert asked == [], disagreed
+        assert "unchanged" in (disagreed.get("continuity_refused") or ()), disagreed
+        assert disagreed["verdict"] != NLI_CONTRADICTION, disagreed
+        evidence = str(disagreed.get("evidence") or "")
+        assert "48" in evidence and "TOKENS DO NOT CARRY" in evidence, disagreed
+        # ⛔ AND THE HEDGE IS PART OF THE CONTRACT, not decoration: the sentence may name a
+        # numeral that is only a count or only the SAME value in another spelling, so the
+        # clause that says the conflict is NOT judged here is what keeps the record honest.
+        # Deleting it must red this row (measured: it did not, before this assertion).
+        assert "whether the two CONFLICT is not decided here" in evidence, disagreed
+
+        # ⛔ THE OTHER SHAPE FROM THE FINDING: `b`'s continuity is relative to a value `a`
+        # never stated (*"not changed from 60 days"* against an earlier *30 days*).
+        from_asked: list = []
+
+        def from_decider(items, _asked=from_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        from_sixty = self._verdict(
+            "The policy is 30 days.",
+            "The policy has not changed from 60 days.",
+            decider=from_decider)
+        assert from_asked == [], from_sixty
+        assert "not changed" in (from_sixty.get("continuity_refused") or ()), from_sixty
+        assert "60" in str(from_sixty.get("evidence") or ""), from_sixty
+
+        # ⛔ TWIN 1 — `b` states the value `a` states, so "unchanged" IS a restatement about
+        # this pair: refused, and the record must NOT claim a competing value.
+        restated = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours.",
+            decider=decider)
+        assert asked == [], restated
+        assert "unchanged" in (restated.get("continuity_refused") or ()), restated
+        # no novel numeral in `b`, so the plain pair-scoped sentence is chosen
+        assert "TOKENS DO NOT CARRY" not in str(restated.get("evidence") or ""), restated
+
+        # ⛔ TWIN 2 — a restatement that adds an UNRELATED COUNT. The `48` is a market count
+        # and the sentence NAMES it, because it names a NUMERAL THE EARLIER CLAIM'S TOKENS DO
+        # NOT CARRY — which is exactly what is true of it. What must not change is the
+        # DECISION: the rung is never asked and nothing is written.
+        with_count = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours in 48 markets.",
+            decider=decider)
+        assert asked == [], with_count
+        assert "unchanged" in (with_count.get("continuity_refused") or ()), with_count
+        assert with_count["verdict"] != NLI_CONTRADICTION, with_count
+        assert "TOKENS DO NOT CARRY" in str(with_count.get("evidence") or ""), with_count
+
+        # ⛔ TWIN 3 — the value ELIDED, count only. Same decision requirement AS TWIN 2 (rung
+        # never asked), and this is the shape that broke the first two cuts of the release;
+        # the sentence's own text is asserted here too, so a twin that silently stopped
+        # exercising the sentence reddens instead of passing on the verdict.
+        elided_value = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged in 48 markets.",
+            decider=decider)
+        assert asked == [], elided_value
+        assert "unchanged" in (elided_value.get("continuity_refused") or ()), elided_value
+        assert elided_value["verdict"] != NLI_CONTRADICTION, elided_value
+        assert "48" in str(elided_value.get("evidence") or ""), elided_value
+        assert "whether the two CONFLICT is not decided here" in \
+            str(elided_value.get("evidence") or ""), elided_value
+
+        # ⛔ TWIN 4 — a numeral in a NON-cue clause must NOT be named. The sentence is built
+        # from the clauses a cue MATCHED IN (`claims`), not from the statement, so an
+        # implementation that scanned every clause would name `48` here and red.
+        other_clause = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged. It also covers 48 markets.",
+            decider=decider)
+        assert asked == [], other_clause
+        assert "unchanged" in (other_clause.get("continuity_refused") or ()), other_clause
+        assert "TOKENS DO NOT CARRY" not in str(other_clause.get("evidence") or ""), \
+            other_clause
+
+        # ⛔ TWIN 5 — CROSS-TOPIC, with a numeral in the cue clause. With an EMPTY shared-answer
+        # vocabulary `_clause_carries` admits the cue through its empty-anchor fallback, so the
+        # cue is NOT shown to be about this pair; the sentence must stay the UNSCOPED one and
+        # must not borrow the numeral arm's "about this pair" claim (measured: it did, and a
+        # NAND-audit reader was told a scoped reason the read had not earned).
+        cross_topic = self._verdict(
+            "Support is no longer 24 hours.",
+            "The battery is now sealed, and the warranty is still 60 months.",
+            decider=decider)
+        assert asked == [], cross_topic
+        assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
+        assert "about this pair" not in str(cross_topic.get("evidence") or ""), cross_topic
+
+        # ⛔ TWIN 6 — THE STATEMENT'S OWN TOKENS, in a scope of THREE rows that EACH state the
+        # same value. `answer_a` is `tokens - subject_vocab - ANSWER_FILLER` and `subject_vocab`
+        # is the intersection over EVERY row of the scope, so a numeral leaves `answer_a` when
+        # ALL rows share it — here 24 is in every row, so `answer_a == {'all','tiers'}` while
+        # `a_tokens` still carries `24` (MEASURED). An `answer_a` reference would therefore NAME
+        # `24` as a value the earlier claim does not carry, though it states it — a false claim
+        # in the record. ⚠️ THIS ROW IS NOT A SEPARATE DISCRIMINATOR (review of the merge, P3):
+        # its `b` states `24` too, so the TWO-row scope already drops it and an `earlier=answer_a`
+        # mutant reds TWIN 1 first, on the same pair. What it adds is the THIRD-row case — the
+        # sentence stays the plain fallback when EVERY row shares the numeral, i.e. the scope-wide
+        # share does not open the numeral arm — so it guards the reason, not a distinct mutant.
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        wide = {"points": [
+            {"content": "Support is 24 hours for all tiers.",
+             "about_entities": ["support"]},
+            {"content": "Support is unchanged at 24 hours.",
+             "about_entities": ["support"]},
+            {"content": "Support is 24 hours for everyone.",
+             "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        wide_verdicts, _ = triage_pairs(question_scope(wide, wide["entities"]))
+        wide_refused = [v for v in wide_verdicts if v.get("continuity_refused")]
+        assert wide_refused, wide_verdicts
+        assert "TOKENS DO NOT CARRY" not in str(wide_refused[0].get("evidence") or ""), \
+            wide_refused[0]
+
+        # ⛔ TWIN 7 — THE BOUNDARY OF THE NUMERAL ARM on the EARLIER-STATEMENT reference set,
+        # and the reason the helper docstring no longer promises it unconditionally (review of
+        # 01f6557924, P2, MEASURED). `earlier` is the WHOLE earlier statement's tokens, not its
+        # value for this attribute, so a competing numeral `a` states ANYWHERE is already
+        # carried: the numeral arm does NOT fire and the record falls back to the plain
+        # pair-scoped sentence. ⛔ Pinned as the DELIBERATE residual it is (`#15672` attribute
+        # alignment) rather than left to be re-discovered as a defect, and pinned on the RECORD
+        # as well as the decision so that widening `earlier` later reds here and has to say so:
+        # in the first `a` the `48` is a MARKET COUNT, in the second it is a PRICE, and it is
+        # `b`'s duration in both — so no clause of `a` carries the value `b` states.
+        # MEASURED: narrowing `earlier` to `a`'s first clause (the shape #15672's attribute
+        # alignment would take) fires the numeral arm on both pairs and reds the fallback
+        # assertion below while TWIN 1 stays green — so this is the boundary, not a copy of it.
+        for competing in ("Support is 24 hours; we serve 48 markets.",
+                          # #15672's own verbatim example of the shape
+                          "Support is 24 hours, priced at 48 EUR."):
+            shared_numeral = self._verdict(
+                competing, "Support is unchanged at 48 hours.", decider=decider)
+            assert asked == [], shared_numeral
+            assert "unchanged" in (shared_numeral.get("continuity_refused") or ()), \
+                shared_numeral
+            assert shared_numeral["verdict"] != NLI_CONTRADICTION, shared_numeral
+            evidence = str(shared_numeral.get("evidence") or "")
+            # the FALLBACK arm, asserted POSITIVELY: the pair IS scoped (shared answer
+            # vocabulary exists), so "about this pair" is earned here — it is the absence of
+            # the numeral arm that is the boundary, and a silent third wording must red.
+            assert "about this pair, so nothing was replaced" in evidence, shared_numeral
+            assert "TOKENS DO NOT CARRY" not in evidence, shared_numeral
+
+
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
     other"*. The two SIDES' sources are graded: distinct refuses, one-sided refuses,
@@ -7723,3 +8684,828 @@ class TestTheQuestionScopeShapeListIsTheShapeTheRowsCarry:
         undeclared = self._batch("")
         rows = question_scope(undeclared, undeclared["entities"])[0]["assertions"]
         assert all("kinds" not in r for r in rows), rows
+
+
+# ── #15646: attribution decides what a claim is ABOUT ─────────────────────
+class TestAReportIsNotAClaim:
+    """#15646 — *"Alice said the office is in Lisbon"* is not contradicted by the world.
+
+    ⛔ The property is ATTRIBUTION SCOPE, not a phrase: a statement whose subject is an
+    utterance or a record and whose predicate is reported content is a claim about THAT
+    SOURCE'S CONTENT, so the world cannot contradict it. The table below is one rule's
+    arms; the second test is the WRITE side — what the leg must not turn into a NAND — and
+    it is there because the first cut of this rule wrote one for a swapped ATTRIBUTE
+    (*"the report says the drug is effective"* / *"… is safe"*, measured in review).
+    """
+
+    def test_the_verdict_follows_what_each_claim_is_about(self) -> None:
+        from tortoise.connection_dispatch import attribution_decision
+
+        table = [
+            # a report against the world: the world cannot contradict what Alice said
+            ("Alice said the office is in Lisbon.", "The office is in Porto.",
+             NLI_NEUTRAL),
+            # a record's CONTENT against the world is the same rule
+            ("The 2026 lease says the office is in Porto.", "The office is in Lisbon.",
+             NLI_NEUTRAL),
+            # two records disagreeing about one slot IS a conflict (the #14924 ruling).
+            # A QUANTITY needs no identity evidence: the digits are the value.
+            ("The 2024 lease says the licence limit is 20.",
+             "The 2026 lease says the licence limit is 25.", NLI_CONTRADICTION),
+            # two VOICES disagreeing: both reports can be true
+            ("Alice said the office is in Lisbon.", "Bob said the office is in Porto.",
+             NLI_NEUTRAL),
+            # a hedge asserts nothing, so nothing can contradict it
+            ("We think vendor A is the better fit.", "Vendor B is the better fit.",
+             NLI_NEUTRAL),
+        ]
+        for a, b, want in table:
+            decision = attribution_decision(a, b)
+            assert decision is not None, (a, b)
+            assert decision["verdict"] == want, (a, b, decision)
+
+        # ⛔ A NAME VALUE NEEDS A RESOLVED IDENTITY (#15652 review). The two-records arm
+        # runs on a swapped slot, and a place name is a slot value only when the graph has
+        # resolved it — a capital letter is not evidence of two identities, which is what
+        # stopped *"… in Lisbon"* / *"… in Portugal"* (containment) and *"… in Lisbon"* /
+        # *"… in Lisboa"* (an alias) from writing a NAND (see the complement below).
+        resolved_names = frozenset({"lisbon", "porto"})
+        for a, b in (
+                ("The 2024 lease says the office is in Lisbon.",
+                 "The 2026 lease says the office is in Porto."),
+                # … and the prepositional frame carries the same source identity
+                ("According to the 2024 lease, the office is in Lisbon.",
+                 "The 2026 lease says the office is in Porto."),
+                # one source contradicting itself with two resolved values
+                ("Alice said the office is in Lisbon.",
+                 "Alice said the office is in Porto.")):
+            named = attribution_decision(a, b, known_names=resolved_names)
+            assert named is not None and named["verdict"] == NLI_CONTRADICTION, (a, b, named)
+
+        # ⛔ CONTROL: the same source denying its own content is still a conflict, so the
+        # rule is a TYPE and not "anything carrying a reporting verb is dropped".
+        denial = attribution_decision(
+            "The lease says the office is in Lisbon.",
+            "The lease says the office is not in Lisbon.")
+        assert denial is not None and denial["verdict"] == NLI_CONTRADICTION, denial
+
+        # ⛔ AND NO OPINION AT ALL when neither side reports: an ordinary assertion pair
+        # belongs to the bands and the rung exactly as it did before.
+        assert attribution_decision(
+            "The battery is replaceable.", "The battery is not replaceable.") is None
+
+        # ⛔ THE SOURCE IDENTITIES DECIDE BEFORE THE DENIAL DOES: two different VOICES, one
+        # of them denying, is still two voices — reading the denial first wrote a NAND and
+        # printed a sentence claiming both sides named ONE source (measured in review).
+        voices = attribution_decision(
+            "Alice said the office is not in Lisbon.", "Bob said the office is in Lisbon.")
+        assert voices is not None and voices["verdict"] == NLI_NEUTRAL, voices
+        assert "SAME source" not in voices["evidence"], voices["evidence"]
+
+        # ⛔ THE STATE LEG NO LONGER PRE-EMPTS IT: two records disagreeing stays a conflict
+        # even when the later one says "now", because the ruling is that two sources never
+        # replace each other (measured in review — it was a replacement before).
+        marker = attribution_decision(
+            "The 2024 lease says the office is in Lisbon.",
+            "The 2026 lease now says the office is in Porto.",
+            known_names=frozenset({"lisbon", "porto"}))
+        assert marker is not None and marker["verdict"] == NLI_CONTRADICTION, marker
+
+        # ⛔ AN OWNERSHIP SPELLING NAMES A WITNESS, not a document class (#15652 review,
+        # measured at this head: four of them WROTE a NAND between two people's accounts).
+        # `by` / `from` name the owner in a PREPOSITION, a role owner is not a name, and a
+        # relative clause puts the phrase's head in the clause — none of them is a record.
+        for a, b in (
+                ("A report by Alice says the office is in Lisbon.",
+                 "A report by Bob says the office is in Porto."),
+                ("The report from Alice says the office is in Lisbon.",
+                 "The report from Bob says the office is in Porto."),
+                ("The audit by the tenants says the rent is 1000.",
+                 "The audit by the landlords says the rent is 1200."),
+                ("The report Alice saw says the rent is 1000.",
+                 "The report Bob saw says the rent is 1200.")):
+            owned = attribution_decision(a, b)
+            assert owned is not None and owned["verdict"] == NLI_NEUTRAL, (a, b, owned)
+            assert not writes_nand(owned), (a, b, owned)
+
+        # ⛔ AND TWO COMPATIBLE VALUES DO NOT COMPETE (#15652 review: containment and an
+        # alias both WROTE). A name is a value only when the graph RESOLVED it, so two
+        # unresolved place names are not two answers to one slot: *Lisbon IS in Portugal*
+        # and *Lisboa IS Lisbon* hold together, and nothing may be written about them.
+        for a, b in (
+                ("The 2024 lease says the office is in Lisbon.",
+                 "The 2026 lease says the office is in Portugal."),
+                ("The 2024 lease says the office is in Lisbon.",
+                 "The 2026 lease says the office is in Lisboa.")):
+            compatible = attribution_decision(a, b)
+            assert compatible is not None, (a, b)
+            assert compatible["verdict"] == NLI_NEUTRAL, (a, b, compatible)
+            assert not writes_nand(compatible), (a, b, compatible)
+
+        # ⛔ THE COMPLEMENT IS **NOT** ASSERTED HERE (#15652 review 17, measured): with both
+        # identities RESOLVED, containment and an alias still write — *Lisbon IS in Portugal*
+        # — which is the README's declared write residual, not a property to pin. A test that
+        # asserts a known-defect write is the fixture the repo's test rule deletes ("the code
+        # IS the design"): the day the leg learns containment, it reds and its natural repair
+        # is a re-pin of the defect. The abstention above is the behaviour that ships, and the
+        # residual is stated in `evals/claim-relations/README.md` instead.
+        # … and the CONTROL for the evidence rule: the SAME containment pair with the wrong
+        # two names resolved (the value not among them) abstains — so what these two cases
+        # measure is the resolved-identity read, not the place names themselves.
+        control = attribution_decision(
+            "The 2024 lease says the office is in Lisbon.",
+            "The 2026 lease says the office is in Portugal.",
+            known_names=frozenset({"lisbon", "porto"}))
+        assert control is not None and control["verdict"] == NLI_NEUTRAL, control
+        assert not writes_nand(control), control
+
+        resolved = attribution_decision(
+            "The 2024 lease says the office is in Lisbon.",
+            "The 2026 lease says the office is in Porto.",
+            known_names=frozenset({"lisbon", "porto"}))
+        assert resolved is not None and resolved["verdict"] == NLI_CONTRADICTION, resolved
+        assert writes_nand(resolved), resolved
+
+        # ⛔ `RECORD_NOUNS` MEMBERSHIP IS A WRITE-DIRECTION DECISION (#15652 review 15): every
+        # word in the list can turn two WITNESSES into "two authoritative records", and adding
+        # one is invisible to the corpus unless a case happens to use it (measured: adding
+        # `"guideline"` back reds NO assertion of this class, only the retired-vocabulary lint).
+        # Pinned on the CLASS rather than on the list: `the guideline` is not a record noun, so
+        # a guideline against a declared policy is two DIFFERENT sources and records nothing;
+        # adding it back makes both sides records and writes a NAND between two accounts.
+        guidance = attribution_decision(
+            "The guideline says the rent is 1000.",
+            "The 2024 policy says the rent is 1200.")
+        assert guidance is not None, guidance
+        assert guidance["verdict"] == NLI_NEUTRAL, guidance
+        assert not writes_nand(guidance), guidance
+
+        # ⛔ THE DECLARED KIND IS READ FIRST, and it is the route that does not depend on
+        # the noun list: two sources the graph types as contracts are records even when
+        # their names carry no record noun at all.
+        typed = attribution_decision(
+            "Alice said the office is in Lisbon.", "Bob said the office is in Porto.",
+            kinds_by_name={"alice": "legal:contract", "bob": "legal:contract"},
+            known_names=resolved_names)
+        assert typed is not None and typed["verdict"] == NLI_CONTRADICTION, typed
+
+        # ⛔ ONE SOURCE STATING A CHANGE IS THE STATE LEG'S, not this leg's (measured in
+        # review: it was turned into a NAND, and the stale value stayed CURRENT). `None` is
+        # this leg DEFERRING — the same-source update then supersedes.
+        for a, b in (
+                ("The lease says the rent is 1000.", "The lease now says the rent is 1200."),
+                ("Alice said the office is in Lisbon.",
+                 "Alice now says the office is in Porto.")):
+            assert attribution_decision(a, b) is None, (a, b)
+
+        # ⛔ AND A PASSIVE NAMES NO SOURCE: "the office is said to be …" reports reported
+        # content, so two of them cannot be compared with each other either.
+        polite = attribution_decision(
+            "The office is said to be in Lisbon.", "The office is said to be in Porto.")
+        assert polite is not None and polite["verdict"] == NLI_NEUTRAL, polite
+
+    def test_the_leg_does_not_invent_disagreements(self) -> None:
+        """⛔ A token being DIFFERENT does not make it a slot's VALUE (#15646 review).
+
+        The first cut asked only *"same length, one token differs"*, which fires on a
+        swapped ATTRIBUTE or SUBJECT and mints a NAND between two statements that can both
+        be true — with no model, on the shipped capture path. A value must be TYPED (a
+        quantity, a proper noun, or an identity the graph resolved), so the pairs below all
+        record nothing; only a real one-slot-two-values pair writes.
+        """
+        from tortoise.connection_dispatch import attribution_decision
+
+        quiet = [
+            # a swapped ATTRIBUTE: two things that can both be true of one drug
+            ("The report says the drug is effective.", "The report says the drug is safe."),
+            # a swapped ATTRIBUTE mid-clause, with the value identical
+            ("The lease says the rent is 1000.", "The lease says the parking is 1000."),
+            ("The invoice says the total is 400.", "The invoice says the deposit is 400."),
+            # a swapped SUBJECT at the tail: two proper nouns, but not one slot
+            ("Alice said the office is in Lisbon.", "Alice said the meeting is in Lisbon."),
+            # a swapped SUBJECT mid-clause — two signatories, not two values
+            ("The report says Alice signed in Lisbon.", "The report says Bob signed in Lisbon."),
+            # a person whose name is ALSO a record noun is a VOICE, not a record
+            ("Bill said the office is in Lisbon.", "The lease said the office is in Porto."),
+            # a lower-case value is not typed — a MISS, never a write
+            ("The lease says the office is clean.", "The lease says the office is dirty."),
+            # an AFFILIATION is not the identity: two speakers from one company are two
+            # sources, and reading `from` as the phrase boundary made them one
+            ("Alice from Acme said the office is in Lisbon.",
+             "Bob from Acme said the office is in Porto."),
+            ("Alice from Acme said the office is not in Lisbon.",
+             "Bob from Acme said the office is in Lisbon."),
+            # an OBJECT is not a slot value — a landlord can pay two people
+            ("The lease says the landlord pays Alice.",
+             "The lease says the landlord pays Bob."),
+            ("The minutes say the board thanked Alice.",
+             "The minutes say the board thanked Bob."),
+            # ⛔ A RECIPIENT / ORIGIN / DIRECTION IS NOT AN EXCLUSIVE SLOT (#15646 review 19,
+            # measured; the loop that PINS it is below, with the two names RESOLVED). `to`,
+            # `from`, `toward(s)`, `into`, `around` sat in the locative frame set, so *"the
+            # notice goes to Alice"* / *"… to Bob"* — both TRUE — were read as one slot's two
+            # values and wrote a NAND. Only `in`/`at`/`on` name a place something sits in
+            # exactly one of.
+            # ⛔ AND THE NINE INTRA-PHRASE PREPOSITIONS, EACH OF WHICH WROTE (#15646 review
+            # 18, measured): the backward source scan cut at the preposition and kept only its
+            # OBJECT, so two named WITNESSES normalised to the same `the lease`/`the meeting`
+            # and the same-source arm wrote a NAND. Pinned as a loop over all nine because a
+            # fix re-added to one spelling at a time regressed silently: reverting `with`
+            # alone left the eval green and the other tests passing.
+            *((f"Alice's report {prep} the lease says the rent is 1000.",
+               f"Bob's report {prep} the lease says the rent is 1200.")
+              for prep in ("with", "after", "before", "via", "about", "per", "into",
+                           "over", "under")),
+            *((f"Alice {prep} the meeting said the rent is 1000.",
+               f"Bob {prep} the meeting said the rent is 1200.")
+              for prep in ("with", "after", "before", "via", "about", "per", "into",
+                           "over", "under")),
+            # a plural NOUN that is also a predicate inflection is not a report frame
+            ("The epic has a payments module.", "The epic has a reports module."),
+            # ⛔ THREE POSSESSIVE SPELLINGS THAT WROTE A NAND (#15652 review 10,
+            # measured): the clitic that lost its `s`, and the apostrophe-less owner that
+            # ASR and hurried generation produce — two accounts, one owner each, and no
+            # conflict between them.
+            ("Alice' report says the office is in Lisbon.",
+             "Bob' report says the office is in Porto."),
+            ("The tenants report says the rent is 1000.",
+             "The landlords report says the rent is 1200."),
+            ("Alices report says the office is in Lisbon.",
+             "Bobs report says the office is in Porto."),
+            ("Alices very detailed quarterly report says the office is in Lisbon.",
+             "Bobs very detailed quarterly report says the office is in Porto."),
+            # …and the MARKED owner with a modifier behind it is the same account
+            ("The tenants' 2024 report says the rent is 1000.",
+             "The landlords' 2024 report says the rent is 1200."),
+            # ⛔ THE TYPOGRAPHIC APOSTROPHE IS THE COMMONEST SPELLING, not an exotic one
+            # (#15652 review 11, measured): the tokeniser admitted only ASCII `'`, so
+            # `Alice’s report` became `alice report` — the possessor vanished and two
+            # WITNESSES were typed as two RECORDS, which is the NAND this leg exists to stop.
+            ("Alice\u2019s report says the office is in Lisbon.",
+             "Bob\u2019s report says the office is in Porto."),
+            ("The tenants\u2019 report says the rent is 1000.",
+             "The landlords\u2019 report says the rent is 1200."),
+            # ⛔ A SOURCE LONGER THAN THE WINDOW IS NOT TYPED AT ALL (#15652 review 11,
+            # measured): the bounded backward scan kept the source's TAIL, and the tail is
+            # exactly what two owners share — both sides normalised to
+            # `extremely detailed quarterly internal finance report`, so two people's
+            # accounts were read as ONE source contradicting itself, with a NAND whose own
+            # evidence said "the SAME source".
+            ("Alice's extremely detailed quarterly internal finance report says the office "
+             "is in Lisbon.",
+             "Bob's extremely detailed quarterly internal finance report says the office "
+             "is in Porto."),
+            ("The tenants' very detailed quarterly internal finance report says the rent "
+             "is 1000.",
+             "The landlords' very detailed quarterly internal finance report says the rent "
+             "is 1200."),
+        ]
+        for a, b in quiet:
+            decision = attribution_decision(a, b)
+            written = decision is not None and writes_nand(decision)
+            assert not written, (a, b, decision)
+
+        # ⛔ AND THE RECIPIENT SHAPES ARE PINNED WITH THE TWO NAMES **RESOLVED** (#15646
+        # review 20, measured): asserted only through `attribution_decision(a, b)` they
+        # abstained for the WRONG reason — with no `known_names`, `_value_kind` refuses both
+        # names and the pair never reaches the frame test, so restoring the whole locative set
+        # left every suite byte-identical (`485 passed`). With the names resolved the exclusive
+        # frame is what decides, which is also the realistic capture shape (each point carries
+        # its own resolved entity).
+        for a, b in (
+                ("The lease says the notice goes to Alice.",
+                 "The lease says the notice goes to Bob."),
+                ("The lease says the rent is paid to Alice.",
+                 "The lease says the rent is paid to Bob."),
+                ("The lease says the fee is due from Alice.",
+                 "The lease says the fee is due from Bob."),
+                ("The report says the summary was sent to Alice.",
+                 "The report says the summary was sent to Bob.")):
+            recipient = attribution_decision(a, b, known_names=frozenset({"alice", "bob"}))
+            assert recipient is not None, (a, b)
+            assert recipient["verdict"] == NLI_NEUTRAL, (a, b, recipient)
+            assert not writes_nand(recipient), (a, b, recipient)
+        # … and the CONTROL on the same two resolved names: an EXCLUSIVE frame still writes.
+        exclusive = attribution_decision(
+            "The lease says the office is in Lisbon.",
+            "The lease says the office is in Porto.",
+            known_names=frozenset({"lisbon", "porto"}))
+        assert exclusive is not None and exclusive["verdict"] == NLI_CONTRADICTION, exclusive
+        assert writes_nand(exclusive), exclusive
+
+        # ⛔ A MODAL THAT INTRODUCES A REPORT IS NOT A STOP BETWEEN SUBJECT AND PREDICATE
+        # (#15652 review 17, measured): `can confirm` / `confirms` / `confirming` were not
+        # predicate forms, so *"The manager can confirm …"* typed NO report at all — the pair
+        # then fell to the RUNG, where an armed decider wrote a NAND between two witnesses
+        # (`rung='jev' verdict='contradiction' writes_nand=True`, measured). ⛔ Pinned on the
+        # TYPING and on the leg DECIDING, because "does not write" is true either way: without
+        # the forms the leg says nothing and the rung takes over (decision `None`).
+        for opener in ("can confirm", "confirms", "is confirming"):
+            modal = claim_type(f"The manager {opener} the office is in Lisbon.")
+            assert modal.source == "the manager", (opener, modal)
+            assert modal.source_class == "voice", (opener, modal)
+            modal_pair = attribution_decision(
+                f"The manager {opener} the office is in Lisbon.",
+                f"The auditor {opener} the office is in Porto.")
+            assert modal_pair is not None, (opener, modal_pair)
+            assert modal_pair["verdict"] == NLI_NEUTRAL, (opener, modal_pair)
+            assert not writes_nand(modal_pair), (opener, modal_pair)
+
+        # ⛔ AN UNSTATED SUBJECT IS AN UNIDENTIFIED SOURCE, NOT A FRAME TO KEEP SCANNING
+        # (#15652 review 19, measured). *"He said the lease says the rent is 1000."* /
+        # *"She said … 1200."* wrote a NAND whose own evidence said "the SAME source": the
+        # pronoun is in `_SOURCE_STOP`, so the backward phrase came out EMPTY, the old
+        # `if phrase:` guard dropped the frame, the scan moved on to the SECOND predicate and
+        # harvested `said the lease` — the earlier verb inside the identity — which typed a
+        # RECORD. The write existed with NO rung armed, on the shipped capture path.
+        # ⛔ PINNED ON THE CAUSE TOO: "does not write" is also true of a pair the leg says
+        # NOTHING about (`None`), and that is the hole the rung writes through.
+        for a, b in (
+                ("He said the lease says the rent is 1000.",
+                 "She said the lease says the rent is 1200."),
+                ("He said the office is in Lisbon.", "She said the office is in Porto.")):
+            pronoun = attribution_decision(a, b)
+            assert pronoun is not None, (a, b)
+            assert pronoun["verdict"] == NLI_NEUTRAL, (a, b, pronoun)
+            assert not writes_nand(pronoun), (a, b, pronoun)
+        unstated = claim_type("He said the lease says the rent is 1000.")
+        assert unstated.anonymous and unstated.anonymous_cause == _CAUSE_UNSTATED, unstated
+        # …and the evidence names ITS OWN arm, never a sibling's (#15652 review 16's rule).
+        cause_evidence = attribution_decision(
+            "He said the lease says the rent is 1000.",
+            "She said the lease says the rent is 1200.")["evidence"]
+        assert "UNSTATED" in cause_evidence, cause_evidence
+        assert "PASSIVE" not in cause_evidence and "LONGER" not in cause_evidence, \
+            cause_evidence
+        # ⛔ THE ARMS THAT MUST NOT REGRESS TO BUY IT (all measured on the pre-change tree,
+        # and all WERE lost by a first cut that refused any identity containing a reporting
+        # predicate, or that consumed a sentence-initial participle as a frame):
+        #   · an ATTRIBUTIVE participle inside a source noun phrase is part of the identity;
+        #   · a SENTENCE-INITIAL participle opens the subject, so the real predicate is read;
+        #   · a POSSESSIVE pronoun is itself an attribution — `his lawyer` and `her lawyer`
+        #     are two witnesses, and skipping the possessor typed both as `lawyer` and wrote
+        #     the NAND this leg exists to stop.
+        for a, b, want_verdict in (
+                ("According to the recorded lease, the rent is 1000.",
+                 "According to the recorded lease, the rent is 1200.", NLI_CONTRADICTION),
+                ("Recorded minutes say the rent is 1000.",
+                 "Recorded minutes say the rent is 1200.", NLI_CONTRADICTION),
+                ("According to his lawyer, the rent is 1000.",
+                 "According to her lawyer, the rent is 1200.", NLI_NEUTRAL)):
+            kept = attribution_decision(a, b)
+            assert kept is not None, (a, b)
+            assert kept["verdict"] == want_verdict, (a, b, kept)
+        assert claim_type(
+            "According to the recorded lease, the rent is 1000.").source_class == "record"
+        assert claim_type("According to his lawyer, the rent is 1000.").source == "his lawyer"
+        assert claim_type("According to her lawyer, the rent is 1000.").source == "her lawyer"
+        # …and ONE possessor is still one source, so the same-owner conflict still writes.
+        same_possessor = attribution_decision(
+            "According to his lawyer, the rent is 1000.",
+            "According to his lawyer, the rent is 1200.")
+        assert same_possessor is not None, same_possessor
+        assert same_possessor["verdict"] == NLI_CONTRADICTION, same_possessor
+        # ⛔ A SENTENCE-INITIAL PARTICIPLE IS NOT ALWAYS ATTRIBUTIVE (#15652 review 22,
+        # measured): with an AGENT after it (`recorded BY Alice`, `reported BY Alice`) it is a
+        # reduced PASSIVE, and skipping it let the backward window run past the clause — two
+        # witnesses collapsed into one identity (`Recorded by Alice; the very detailed
+        # quarterly finance lease says …` / `… by Bob …` wrote a NAND with no rung armed) or
+        # left the pair to the rung (`Reported by Alice, the office is in Lisbon.` / `… Bob …
+        # Porto.` — `held` unarmed, `contradiction` with a decider). Both are pinned on the
+        # CAUSE, because `None` is the rung hole this arm exists to close.
+        # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
+        # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
+        # table. `by` without punctuation and `through` before a conjunction are the two
+        # spellings that pin it — delete either word from `_PREPOSITIONS` and the pair it
+        # carries WRITES a NAND between two witnesses instead of abstaining. The comma'd and
+        # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
+        # are not evidence about it. A first token the table does not carry keeps the
+        # pre-existing identity-absorbing read, which is residual 2, not a property this arm
+        # claims.
+        for a, b in (
+                ("Reported by Alice, the office is in Lisbon.",
+                 "Reported by Bob, the office is in Porto."),
+                ("Recorded by Alice; the very detailed quarterly finance lease says the rent "
+                 "is 1000.",
+                 "Recorded by Bob; the very detailed quarterly finance lease says the rent "
+                 "is 1200."),
+                ("Recorded today by Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded today by Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Recorded and filed by Alice; the very detailed quarterly finance lease "
+                 "says the rent is 1000.",
+                 "Recorded and filed by Bob; the very detailed quarterly finance lease "
+                 "says the rent is 1200."),
+                ("Recorded through Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded through Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Reported by Alice the office is in Lisbon.",
+                 "Reported by Bob the office is in Porto."),
+                ("reported by alice the office is in lisbon",
+                 "reported by bob the office is in porto"),
+                # ⛔ AND ONE SPELLING THAT NEEDS A SIGNAL TO CARRY `through` (#15652 review
+                # 24, measured): with a conjunction before the predicate and no clause
+                # separator before the agent, the backward scan restarts after the conjunction
+                # and DROPS the agent — both sides type `the lease`. ⚠️ It is carried by EITHER
+                # signal now: `through` in `_PREPOSITIONS` (first token) OR in
+                # `_AGENT_PREPOSITIONS` (span) — so reverting only the first-token membership
+                # leaves this row GREEN (measured), and it reds only when BOTH are reverted, at
+                # which point the pair WRITES a NAND between two witnesses. The row therefore
+                # pins "at least one signal carries `through`", not the table alone; the
+                # (c)-only pins live below, punctuation-less.
+                ("Recorded through Alice but the lease says the rent is 1000.",
+                 "Recorded through Bob but the lease says the rent is 1200.")):
+            passive = attribution_decision(a, b)
+            assert passive is not None, (a, b)
+            assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
+            assert not writes_nand(passive), (a, b, passive)
+        assert claim_type(
+            "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
+        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads only the
+        # participle's FIRST token (plus clause separators) rather than refusing every
+        # sentence-initial one.
+        # ⛔ AND A PREPOSITION INSIDE THE SUBJECT NOUN PHRASE IS NOT A CLAUSE HEADER (#15652
+        # review 24, measured): scanning the whole span for any preposition turned
+        # *"recorded minutes OF the meeting say …"*, *"recorded statements FROM the tenant say
+        # …"*, *"recorded interviews WITH staff say …"* and *"recorded minutes FOR the audit say
+        # …"* into unidentified sources, losing the SAME-SOURCE contradiction main records.
+        # Each must still contradict. ⚠️ Only the `for the audit` spelling types `record`: the
+        # `of`/`from`/`with` ones are VOICES because the HEAD-noun test decides the class and
+        # the phrase's head is the preposition's object (`meeting`, `tenant`, `staff` — none of
+        # them a record noun), so this pins the one-source-two-values arm, not the two-records
+        # arm.
+        # ⛔ THE PUNCTUATION-LESS SPELLING IS PINNED TOO (#15652 review 23, measured): with no
+        # comma or semicolon the separator arm cannot see it, so the GOVERNING tokens carry it —
+        # and ASR emits exactly this shape.
+        assert claim_type(
+            "Recorded minutes say the rent is 1000.").source_class == "record"
+        for a, b in (
+                ("Recorded minutes of the meeting say the rent is 1000.",
+                 "Recorded minutes of the meeting say the rent is 1200."),
+                ("Recorded statements from the tenant say the rent is 1000.",
+                 "Recorded statements from the tenant say the rent is 1200."),
+                ("Recorded interviews with staff say the rent is 1000.",
+                 "Recorded interviews with staff say the rent is 1200."),
+                ("Recorded minutes for the audit say the rent is 1000.",
+                 "Recorded minutes for the audit say the rent is 1200.")):
+            pp_subject = attribution_decision(a, b)
+            assert pp_subject is not None, (a, b)
+            assert pp_subject["verdict"] == NLI_CONTRADICTION, (a, b, pp_subject)
+        # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
+        # measured): with no preposition after it the shape is a declared MISS (README
+        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ What
+        # this pin adds over the `Recorded today by Alice; …` pair above is the CAUSE and the
+        # preposition-less spelling — that pair already reds if the separator term is deleted,
+        # because its first token (`today`) is not a heading.
+        separator_only = attribution_decision(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
+            "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
+        assert separator_only is not None, separator_only
+        assert separator_only["verdict"] == NLI_NEUTRAL, separator_only
+        assert claim_type(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000."
+        ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review 23/24, measured): an AGENT
+        # preposition must reach across an interposed word, or one adverb buys the rung hole
+        # back. Every pair below is PUNCTUATION-LESS, so the separator arm cannot see it, and
+        # each is carried by a DIFFERENT set member — dropping any one of `by`/`through`/`via`/
+        # `per` from `_AGENT_PREPOSITIONS` reds its own row. With the whole set removed (measured
+        # on the first-token rule) the first pair falls to `None` — the RUNG hole an armed
+        # decider can answer with a NAND, and the very row this PR was opened for — and the rest
+        # type two identities (`recorded today through alice the lease` / `… bob …`) and write.
+        for a, b in (
+                ("recorded today by alice the office is in lisbon",
+                 "recorded today by bob the office is in porto"),
+                ("Recorded today through Alice the lease says the rent is 1000.",
+                 "Recorded today through Bob the lease says the rent is 1200."),
+                ("Recorded today via Alice the lease says the rent is 1000.",
+                 "Recorded today via Bob the lease says the rent is 1200."),
+                ("Recorded today per Alice the lease says the rent is 1000.",
+                 "Recorded today per Bob the lease says the rent is 1200.")):
+            interposed = attribution_decision(a, b)
+            assert interposed is not None, (a, b)
+            assert interposed["verdict"] == NLI_NEUTRAL, (a, b, interposed)
+            assert not writes_nand(interposed), (a, b, interposed)
+        assert claim_type(
+            "recorded today by alice the office is in lisbon"
+        ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ AND AN AUXILIARY IS NOT SCANNED ACROSS THE SPAN (#15652 review 24, measured): it
+        # opens a clause as the FIRST token (the `are attached` row above is carried by the
+        # separator), but further in it is the record's OWN predicate — *"Recorded minutes WILL
+        # say …"* is `recorded minutes`, one record giving one slot two values. Reading
+        # auxiliaries across the span turned all three of these into neutrals.
+        for a, b in (
+                ("Recorded minutes will say the rent is 1000.",
+                 "Recorded minutes will say the rent is 1200."),
+                ("Recorded statements can confirm the rent is 1000.",
+                 "Recorded statements can confirm the rent is 1200."),
+                ("Recorded minutes are saying the rent is 1000.",
+                 "Recorded minutes are saying the rent is 1200.")):
+            aux_interposed = attribution_decision(a, b)
+            assert aux_interposed is not None, (a, b)
+            assert aux_interposed["verdict"] == NLI_CONTRADICTION, (a, b, aux_interposed)
+
+
+        # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
+        # forward scan can run past a reporting verb (`according to Alice said the lease`
+        # typed the source `alice said`, so a matching pair of names would compare as ONE
+        # source), while a BACKWARD candidate that carries a post-modification is the
+        # source itself. Applying the arm backward lost a real record contradiction
+        # (measured), so it is pinned in the direction it must NOT fire.
+        spanned = attribution_decision(
+            "According to Alice said the lease, the rent is 1000.",
+            "According to Alice said the lease, the rent is 1200.")
+        assert spanned is not None and spanned["verdict"] == NLI_NEUTRAL, spanned
+        assert claim_type(
+            "According to Alice said the lease, the rent is 1000."
+        ).anonymous_cause == _CAUSE_SPANS_VERB
+        postmodified = attribution_decision(
+            "The report, recorded in March says the rent is 1000.",
+            "The report, recorded in March says the rent is 1200.")
+        assert postmodified is not None, postmodified
+        assert postmodified["verdict"] == NLI_CONTRADICTION, postmodified
+
+        # ⛔ THE CONTROL: a NAMED subject still types, so the guard above cannot be bought
+        # by silencing every report — the same predicate with a name is a source.
+        assert claim_type("Alice said the rent is 1000.").source == "alice"
+        assert claim_type("The lease says the rent is 1000.").source_class == "record"
+
+        # ⛔ …and a QUOTED PLURAL record noun is still a RECORD: a mark on the last word of
+        # its run governs nothing, so the apostrophe-less owner rule must not reach it.
+        # ⛔ BOTH SPELLINGS OF THE MARK (#15652 review 11, measured): the typographic row is
+        # the control, and the ASCII one answered `neutral` beside it — one fact, two answers,
+        # because the fold now keeps the `'` and `minutes'` ∉ RECORD_NOUNS.
+        for quoted_plural in (attribution_decision(
+                "‘The 2024 minutes’ say the rent is 1000.",
+                "‘The 2025 minutes’ say the rent is 1200."),
+                attribution_decision(
+                "'The 2024 minutes' say the rent is 1000.",
+                "'The 2025 minutes' say the rent is 1200.")):
+            assert quoted_plural is not None, quoted_plural
+            assert quoted_plural["verdict"] == NLI_CONTRADICTION, quoted_plural
+
+        # ⛔ A DECLARED KIND OUTRANKS THE POSSESSIVE HEURISTIC (#15652 review 11): the
+        # docstring said the graph's own declared kind is read first, and the suffix test ran
+        # above it — so a pack that DECLARED `the shareholders agreement` a `legal:contract`
+        # had it demoted to `voice` and the contradiction between two declared records was
+        # lost (direction: a MISS, never a write). Pinned on the pair, because a `_source_class`
+        # assertion alone would not show the verdict moving.
+        declared = {"the shareholders agreement": "legal:contract",
+                    "the lenders agreement": "legal:contract"}
+        declared_pair = attribution_decision(
+            "The shareholders agreement says the price is 100.",
+            "The lenders agreement says the price is 120.",
+            kinds_by_name=declared)
+        assert declared_pair is not None, declared_pair
+        assert declared_pair["verdict"] == NLI_CONTRADICTION, declared_pair
+
+        # ⛔ …BUT A DECLARATION ON ONLY THE *HEAD NOUN* OF A WITNESS'S ACCOUNT DOES NOT
+        # OUTRANK THE OWNER (#15652 review 12, measured): with `report` declared a record kind,
+        # `the tenants' report` / `the landlords' report` became two RECORDS and the false NAND
+        # came straight back — a WRITE, not a miss, which is the direction that must never
+        # regress to buy the declaration rule above. Both the marked and the apostrophe-less
+        # owner, since the second is what ASR emits.
+        for a, b in (("The tenants' report says the rent is 1000.",
+                      "The landlords' report says the rent is 1200."),
+                     ("The tenants report says the rent is 1000.",
+                      "The landlords report says the rent is 1200."),
+                     ("Alice's annual report says the office is in Lisbon.",
+                      "Bob's annual report says the office is in Porto.")):
+            for kinds in ({"report": "legal:report"},
+                          {"annual report": "legal:document"}):
+                head_only = attribution_decision(a, b, kinds_by_name=kinds)
+                written = head_only is not None and writes_nand(head_only)
+                assert not written, (a, b, kinds, head_only)
+
+        # ⛔ ALL SIX APOSTROPHE SPELLINGS, not the three an editor happens to produce
+        # (#15652 review 12, measured): U+201A / U+201B / U+FF07 kept writing the same NAND
+        # while the fold knew only U+2018/U+2019/U+02BC.
+        # ⛔ AND THE NAMES ARE RESOLVED, or the assertion cannot see the failure at all
+        # (#15652 review 16, measured): without `known_names` the differing tokens are not
+        # typed VALUES, so a 3-code-point fold still answers `neutral` and this loop stays
+        # GREEN over the exact write it exists to catch.
+        for mark in ("\u2018", "\u2019", "\u201a", "\u201b", "\u02bc", "\uff07"):
+            apostrophe = attribution_decision(
+                f"Alice{mark}s report says the office is in Lisbon.",
+                f"Bob{mark}s report says the office is in Porto.",
+                known_names=frozenset({"lisbon", "porto"}))
+            written = apostrophe is not None and writes_nand(apostrophe)
+            assert not written, (mark, apostrophe)
+
+        # ⛔ "WINDOW FILLED" IS NOT "PHRASE CUT" (#15652 review 12, measured): a source of
+        # exactly `_SOURCE_MAX_TOKENS` tokens that merely FOLLOWS a clause boundary is complete,
+        # and refusing it threw away a source that identified itself.
+        complete = claim_type(
+            "Yesterday, the detailed quarterly internal finance report says the rent is 1000.")
+        assert complete.source == "the detailed quarterly internal finance report", complete
+
+        # ⛔ A SOURCE THAT *IS* CUT IS TYPED AS THE ANONYMOUS REPORT, not refused (#15652
+        # review 12, measured): leaving the frame untyped handed the pair to the RUNG, where an
+        # armed decider NAND-ed the same two witnesses this leg had declined to identify. The
+        # anonymous shape is the tested one — an unidentified source's report is never
+        # contradicted — and it answers a decision instead of `None`.
+        truncated = attribution_decision(
+            "Alice's extremely detailed quarterly internal finance report says the office is "
+            "in Lisbon.",
+            "Bob's extremely detailed quarterly internal finance report says the office is "
+            "in Porto.")
+        assert truncated is not None, truncated
+        assert truncated["verdict"] == NLI_NEUTRAL, truncated
+        assert not writes_nand(truncated), truncated
+        # ⛔ AND ITS EVIDENCE NAMES THE CAUSE THAT ACTUALLY FIRED (#15652 review 13, and
+        # review 16 for the assertion): a message listing both arms left a reader unable to
+        # tell which answered, and `assert "PASSIVE" not in evidence` passed on LETTER CASE
+        # alone. The cause is threaded from the frame now, so each shape names its own arm.
+        # ⛔ AND THE CAUSE IS A FIELD OF THE STORED RECORD (#15652 review 17): the two arms
+        # were told apart only by the wording of one message, so an auditor could not read
+        # the discriminator back and the test was a log-wording pin. `anonymous_cause` is
+        # carried on the typed record now, and each shape is asserted on the RECORD.
+        assert truncated["typed"]["a"]["anonymous_cause"] == "source-too-long", truncated
+        assert truncated["typed"]["b"]["anonymous_cause"] == "source-too-long", truncated
+        passive_pair = attribution_decision(
+            "The office is said to be in Lisbon.",
+            "The office is said to be in Porto.")
+        assert passive_pair is not None, passive_pair
+        assert passive_pair["typed"]["a"]["anonymous_cause"] == "passive", passive_pair
+        assert passive_pair["typed"]["b"]["anonymous_cause"] == "passive", passive_pair
+
+        # ⛔ A SEPARATOR *INSIDE* A DOCUMENT'S NAME IS NOT A CLAUSE BOUNDARY (#15652 review 13,
+        # measured): trusting it made north/south tower truncate to the same tail, and the leg
+        # wrote a NAND asserting that ONE source contradicted itself — review 11's failure,
+        # reintroduced through the window-fix. A determiner at the window's start is the tell.
+        for separator in (",", "\u2014"):
+            towers = attribution_decision(
+                f"The north tower {separator} annual detailed quarterly internal finance "
+                "report says the rent is 1000.",
+                f"The south tower {separator} annual detailed quarterly internal finance "
+                "report says the rent is 1200.")
+            written = towers is not None and writes_nand(towers)
+            assert not written, (separator, towers)
+
+        # ⛔ …AND A DECLARED NAME WITHOUT ITS ARTICLE STILL WINS (#15652 review 13, measured):
+        # the phrase keeps the determiner, so a pack's canonical article-less key matched only
+        # as a sub-phrase and every sub-phrase match was skipped for an owner-named phrase —
+        # its non-owner analogue (`2024 lease`) matched and this did not.
+        tenants_agreement = attribution_decision(
+            "The tenants agreement says the price is 100.",
+            "The lenders agreement says the price is 120.",
+            kinds_by_name={"tenants agreement": "legal:contract",
+                           "lenders agreement": "legal:contract"})
+        assert tenants_agreement is not None, tenants_agreement
+        assert tenants_agreement["verdict"] == NLI_CONTRADICTION, tenants_agreement
+
+        # ⛔ AN APOSTROPHE-LESS OWNER A MODIFIER SEPARATES FROM ITS NOUN IS STILL AN OWNER
+        # (#15652 review 14, measured): the arm read only the word IMMEDIATELY before a record
+        # noun and the phrase's first word, so `the tenants 2024 report` missed the owner that
+        # a modifier separates from `report` — and it WROTE. The determiner's position is
+        # allowed as well now; both spellings must stay quiet.
+        for a, b in (("The tenants 2024 report says the rent is 1000.",
+                      "The landlords 2024 report says the rent is 1200."),
+                     ("The tenants quarterly report says the rent is 1000.",
+                      "The landlords quarterly report says the rent is 1200.")):
+            modifier = attribution_decision(a, b)
+            written = modifier is not None and writes_nand(modifier)
+            assert not written, (a, b, modifier)
+
+        # ⛔ …BUT A PLURAL WORD THAT *IS* A RECORD NOUN IS THE DOCUMENT, NOT ITS OWNER (#15652
+        # review 15, measured): allowing the determiner's position unconditionally demoted a
+        # plural record noun to an owner — the arm's rationale is `Alice`'s spelling, not
+        # `minutes`'. Pinned on the VERDICT (#15652 review 16 — an earlier cut pinned the
+        # private predicate and justified it with a claim measurement falsified: the head of
+        # `the minutes binder report` IS `report`, so nothing was masked).
+        minutes_report = attribution_decision(
+            "The minutes 2024 report says the rent is 1000.",
+            "The minutes 2025 report says the rent is 1200.")
+        assert minutes_report is not None, minutes_report
+        assert minutes_report["verdict"] == NLI_CONTRADICTION, minutes_report
+        assert writes_nand(minutes_report), minutes_report
+
+        # ⛔ THE FORWARD (`according to`) FRAME IS BOUNDED TOO (#15652 review 14, measured): it
+        # truncated SILENTLY at the window, so a source it could not finish typing was compared
+        # anyway — `… internal finance report for` was a source the leg INVENTED. It refuses to
+        # the anonymous frame now, the same rule the backward scan follows.
+        forward_cut = claim_type(
+            "According to the detailed quarterly internal finance report for January, the "
+            "office is in Lisbon.")
+        assert forward_cut.anonymous, forward_cut
+        assert forward_cut.source is None, forward_cut
+
+        # …while two RECORDS disagreeing on a QUANTITY in the value position do write.
+        # ⚠️ A quantity followed by a shared unit ("covers 20 seats" / "… 25 seats") is
+        # NOT recognised and abstains: the tail-only test is what keeps a differing
+        # PERIOD, YEAR or IDENTIFIER inside the reported content from writing (measured
+        # in review, and `period-001` labels that class `nothing`).
+        for a, b in (("The report says Q1 revenue was 100.",
+                      "The report says Q2 revenue was 100."),
+                     ("The lease says the 2024 rent is 1000.",
+                      "The lease says the 2025 rent is 1000."),
+                     ("The report says the meeting is in Lisbon on Monday.",
+                      "The report says the meeting is in Lisbon on Tuesday."),
+                     ("The report says the server in Lisbon is fine.",
+                      "The report says the server in Porto is fine."),
+                     ("Alice's statement says the office is in Lisbon.",
+                      "Bob's statement says the office is in Porto.")):
+            decided = attribution_decision(a, b)
+            assert decided is None or not writes_nand(decided), (a, b, decided)
+        seats = attribution_decision(
+            "The 2024 lease says the licence limit is 20.",
+            "The 2026 lease says the licence limit is 25.")
+        assert seats is not None and seats["verdict"] == NLI_CONTRADICTION, seats
+
+    def test_an_adverb_before_the_agent_does_not_write_between_two_witnesses(self) -> None:
+        """⛔ THE DECLARED RESIDUAL WAS A WRITE AND A RUNG HOLE, NOT "MERELY UGLY" — now fixed.
+
+        Residual 2 declares the first-token class (an adverb before the agent) and an
+        earlier cut of it described the consequence as an ugly identity that still
+        separates two agents. Measured on the tree that shipped it, that is false in two
+        directions:
+
+        * with a CONJUNCTION before the predicate the agent is dropped by the backward
+          scan's ``_SOURCE_STOP`` restart, both sides type ``the lease``, and the pair
+          WRITES — the exact class #15646 exists to stop;
+        * with no conjunction the leg answers ``None``, which is the rung hole the arm
+          exists to close (an armed decider writes through it).
+
+        Both reproduce on ``origin/main``. This pin carried ``xfail(strict=True)`` while they
+        were open; signal (c) — an AGENT preposition read across the span — closes both for
+        the ``by``/``through``/``via``/``per`` spellings, so the marker is deleted as the
+        xfail reason required and the assertions below are now REQUIRED. What is still open is
+        the preposition the agent set does not carry (``Recorded today regarding Alice …``),
+        which is the declared residual on #15685 and still needs the structural read.
+        """
+        from tortoise.connection_dispatch import attribution_decision
+
+        duplicated = attribution_decision(
+            "Recorded clearly by Alice but the lease says the rent is 1000.",
+            "Recorded clearly by Bob but the lease says the rent is 1200.")
+        assert duplicated is not None and not writes_nand(duplicated), duplicated
+        untyped = attribution_decision(
+            "Reported clearly by Alice the office is in Lisbon.",
+            "Reported clearly by Bob the office is in Porto.")
+        assert untyped is not None, untyped
+
+    def test_the_armed_rung_cannot_overrule_attribution_and_the_write_gate_follows(
+            self) -> None:
+        """The MEASURED failure (#15629's run): with a decider armed, the rung answered
+        ``contradiction`` for the report pair and a NAND was written. The property must
+        gate the DECISION, not only a deterministic band — so the rung is never asked."""
+        asked: list[str] = []
+
+        def decider(items):
+            asked.extend(item_id for item_id, _text, _offered in items)
+            return ({item_id: NLI_CONTRADICTION
+                     for item_id, _text, _offered in items}, {"calls": 1})
+
+        report = _batch("Alice said the office is in Lisbon.", "The office is in Porto.")
+        verdicts, _stats = triage_pairs(
+            question_scope(report, report["entities"]), decider=decider)
+        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL], verdicts
+        assert verdicts[0]["rung"] == "attribution", verdicts[0]
+        assert asked == [], asked
+        assert not writes_nand(verdicts[0])
+        # ⛔ And the extraction arm's own NAND on the pair is vetoed by the same verdict,
+        # which is how "nothing is written" holds for the arm that does not read `writes_nand`.
+        assert held_pairs(verdicts) == frozenset({frozenset((
+            "Alice said the office is in Lisbon.", "The office is in Porto."))})
+
+        # The record pair DOES write, through the same gate.
+        # ⛔ BOTH SIDES CARRY BOTH RESOLVED NAMES (`known_names` is read as the pair's
+        # UNION), and the entity sets must stay EQUAL: `nand_candidates` forms a pair on
+        # the subject set, so putting one side's value on one side only leaves NO pair at
+        # all (measured here — `verdicts == []`).
+        records = _batch("The 2024 lease says the office is in Lisbon.",
+                         "The 2026 lease says the office is in Porto.",
+                         entities=(("acme", "lisbon", "porto"),
+                                   ("acme", "lisbon", "porto")))
+        verdicts, _stats = triage_pairs(
+            question_scope(records, records["entities"]), decider=decider)
+        assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION], verdicts
+        assert writes_nand(verdicts[0])
+
+    #: ⛔ A KNOWN WRITE, TRACKED AS A DEFECT RATHER THAN PINNED AS THE EXPECTED OUTPUT
+    #: (#15652 review 18, measured; filed as #15667). A report whose SOURCE is a postposed
+    #: clause — `"The office is in Lisbon, Alice said."` — is refused to the typer by the
+    #: clause-separator rule (`_attribution_frame`), so BOTH sides read as plain assertions,
+    #: the leg returns `None`, and the pair reaches the rung. With a decider armed the rung
+    #: answers `contradiction` and a NAND is written between two WITNESSES' reports — the
+    #: exact class #15646 exists to stop. The assertion below is the behaviour that SHOULD
+    #: hold, so `strict=True` reds the suite the day the frame is read and the marker is
+    #: removed deliberately; asserting the write instead would pin the defect and make its
+    #: repair look like a regression (the repo's test rule).
+    @pytest.mark.xfail(
+        strict=True,
+        reason="#15667: a postposed report frame is untyped, so an armed rung writes a NAND "
+               "between two witnesses — this test asserts the target behaviour")
+    def test_a_postposed_report_frame_stops_the_rung_writing(self) -> None:
+        def decider(items):
+            return ({item_id: NLI_CONTRADICTION
+                     for item_id, _text, _offered in items}, {"calls": 1})
+
+        report = _batch("The office is in Lisbon, Alice said.",
+                        "The office is in Porto, Bob said.")
+        verdicts, _stats = triage_pairs(
+            question_scope(report, report["entities"]), decider=decider)
+        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL], verdicts
+        assert verdicts and not writes_nand(verdicts[0]), verdicts

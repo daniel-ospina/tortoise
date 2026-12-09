@@ -532,17 +532,47 @@ def seeded(tmp_path, monkeypatch):
         "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
     # ── the `check_confidence(topic=…)` seed ───────────────────────────────
     # That arm dispatches to `belief_timeline`, which RESOLVES the topic as an
-    # ENTITY and returns the `decision` Points `aboutObject`-linked to it. A Point
-    # carrying a `topic=` PROPERTY is a different shape altogether: it is not an
-    # Object and owns no edge, so that seed answers `[]` STRUCTURALLY. The earlier
-    # draft seeded the property and recorded the empty answer as a measured
-    # "arm gap", i.e. it read as "this tool is broken" when it was the seed.
+    # ENTITY and returns the CONCLUDED DECISION EVENTS `aboutObject`-linked to it
+    # (#15147 S7 — it used to return `decision` Points, and a decision Point is
+    # the retired shape, #14910). A node carrying a `topic=` PROPERTY is a
+    # different shape altogether: it is not an Object and owns no edge, so that
+    # seed answers `[]` STRUCTURALLY. The earlier draft seeded the property and
+    # recorded the empty answer as a measured "arm gap", i.e. it read as "this
+    # tool is broken" when it was the seed. The seed is therefore a decision
+    # Event that the served contract admits on all three counts it filters on:
+    # `eventKind` names a decision, `endedAt` is set and an `outcome` is chosen
+    # (§1 — a `live` row with an `endedAt` is CONCLUDED).
     s["topic"] = "capstone-topic"
     s["topic_object"] = sdk._create_object(
         "capstone-topic", objectKind="core:thing")["id"]
-    s["topic_decision"] = sdk._create_point(
-        "decision", "The capstone retrieval window ships in Q3.")["id"]
-    sdk._create_edge("aboutObject", s["topic_decision"], s["topic_object"])
+    s["topic_decision"] = sdk.create_entity(
+        "event", "The capstone retrieval window ships in Q3.",
+        eventKind="decision", status="live",
+        startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-04T00:00:00Z",
+        aboutObject="capstone-topic")["node"]["id"]
+    # ⛔ A concluded decision's selection is a `selectedIn` edge (#15195), not the
+    # retired `outcome` field — `belief_timeline`'s population is CONCLUDED
+    # decisions, so the seed needs the edge or the chain is legitimately empty.
+    sdk._create_edge(
+        "selectedIn",
+        sdk._create_object("Q3 window option",
+                           objectKind="WorkItem", status="live")["id"],
+        s["topic_decision"])
+    # ── the `rank_options` seed (#15147 S9) ───────────────────────────────
+    # That arm ranks ONE decision's options, so the seed is a decision with a
+    # real menu and a chosen outcome: `write_question` is the writer that mints
+    # the concluded Event, one draft `WorkItem` per option and the
+    # `consideredIn` participation edges (its own case above asserts that reply).
+    # ⛔ NO evidence statement: `write_question` hangs each statement off the
+    # CHOSEN option with an IMPL operator, and this shared seed is also what
+    # `graph_overview(section='structure')` counts (`operators == 1` is asserted
+    # there, and it is the seeded operator that assertion names). The numbers
+    # this arm serves are asserted in `tests/test_15147_surface.py`, which owns a
+    # seed carrying the evidence.
+    _ranked = sdk.write_question(
+        ["Capstone option A", "Capstone option B"], [], 0)
+    s["rank_decision"] = _ranked["decision_id"]
+    s["rank_options"] = _ranked["option_ids"]
     s["object"] = sdk._create_object("Widget", objectKind="core:thing")["id"]
     s["subject"] = sdk._create_subject("Alice")["id"]
     s["source"] = sdk.register_source("https://example.test/a", "web")["id"]
@@ -879,6 +909,7 @@ _DRIVEN_BY_TEST = (
     # arm the door's two retired pointers name.
     "tortoise_get_entity", "tortoise_create_entity",
     "tortoise_graph_overview", "tortoise_check_confidence",
+    "tortoise_rank_options",
     "tortoise_calibrate_summary", "tortoise_check_connection",
     "tortoise_check_structure", "tortoise_explore_connections",
     "tortoise_expand_relationships", "tortoise_review_link_candidates",
@@ -1711,18 +1742,32 @@ class TestWritesAreReadableBack:
         assert out.get("decision_id"), out
         assert len(out.get("option_ids") or []) == 2, out
         assert len(out.get("evidence_ids") or []) == 1, out
-        # the filed question is a real point
+        # ⛔ #15147 S6: the decision is an EVENT and the options are ENTITIES, so
+        # both halves of "it filed something" are read in their own lane. Reading
+        # `decision_id` as a `point` used to work only because the retired shape
+        # wrote a Point carrying `pointKind: 'option'` for each option.
+        assert out.get("outcome") == out["option_ids"][0], out  # the id, not the index
         status, got = door.call("tortoise_get_entity",
-                                {"id": out["decision_id"], "type": "point"})
+                                {"id": out["decision_id"], "type": "event"})
         assert got.get("id") == out["decision_id"], got
+        assert "decision" in str(got.get("eventKind") or ""), got
+        status, opt = door.call("tortoise_get_entity",
+                                {"id": out["option_ids"][0], "type": "entity"})
+        assert opt.get("id") == out["option_ids"][0], opt
 
     def test_record_decision_records_against_a_real_approver(self, seeded):
         """`artifact_id` must name a real artifact (the seeded Object) — the
         refusal for a non-existent one names the id, which is what the first
         probe hit when it passed a Point id.
 
-        Asserts the RECORD it wrote: an event, a decision point, and the IMPL
-        approval edge. "No error" would pass on a write of nothing.
+        Asserts the RECORD it wrote: the approval EVENT and the IMPL approval
+        edge. "No error" would pass on a write of nothing.
+
+        ⛔ #15147 S7 — the decision Point is GONE (design §1: the decision IS the
+        event), so `decision_point_id` is present in the reply and `None`, and the
+        read-back that proves the record exists goes through `event_id`. The key
+        is asserted rather than merely ignored: dropping it would break callers
+        that read it, which is a different change from making it null.
         """
         door, s, _ = seeded
         status, out = door.call("tortoise_record_decision",
@@ -1733,12 +1778,38 @@ class TestWritesAreReadableBack:
         assert status == 200
         assert not (isinstance(out, dict) and out.get("error")), out
         assert out.get("event_id"), out
-        assert out.get("decision_point_id"), out
+        assert "decision_point_id" in out and out["decision_point_id"] is None, out
         assert len(out.get("impl_operator_ids") or []) == 1, out
         status, got = door.call("tortoise_get_entity",
-                                {"id": out["decision_point_id"],
-                                 "type": "point"})
-        assert got.get("id") == out["decision_point_id"], got
+                                {"id": out["event_id"], "type": "event"})
+        assert got.get("id") == out["event_id"], got
+        assert got.get("eventKind") == "humanApproval", got
+
+    def test_choices_REFUSES_a_set_whose_membership_could_not_survive_a_rebuild(self, seeded):
+        """The 28th door (#15195) over this fixture, which arms NO event log.
+
+        ⛔ The refusal IS the assertion, and it is the product's fail-closed rule, not
+        a gap: a journal-less SDK would still write the `hasMember` rows and nothing
+        would replay them, so after the first rebuild every set reads empty —
+        permanently. The door therefore writes NOTHING (no edge, no operator, no
+        receipt) and names the recovery. The write path itself is covered at the SDK
+        level by `tests/test_15195_choice_sets.py`, whose lane arms a log; what this
+        row adds is that the DOOR is reachable over the tenant transport and answers a
+        named value rather than an exception or an unrebuildable write.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices",
+                                {"operation": "add", "word": "competesWith",
+                                 "source": s["subject"],
+                                 "members": [s["claim"], s["object"]]})
+        assert status == 200
+        assert not (isinstance(out, dict) and out.get("error")), out
+        assert out.get("ok") is False, out
+        assert "journal unavailable" in out["receipt"], out
+        assert "arm the event log" in out["receipt"], out
+        # …and nothing was written on the way to that refusal.
+        _status, read = door.call("tortoise_graph_overview", {"section": "choices"})
+        assert read.get("lines") == [], read
 
     # ⛔ THE `tortoise_ingest` CASE WAS REMOVED HERE (#15367). #14919 archived the
     # door — `POST /v1/graphs/{graph_id}/ingest` is its destination (#15164) — so
@@ -1796,13 +1867,20 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
+    # #15195 added the section to `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` without a
+    # case here, so this table covered 14 of the 15 sources the container served and
+    # the bind below redded on `main` (measured at a296e8bcdd). The shape is the
+    # section's own envelope (`{ok, receipt, lines}`) — a dict, like the other
+    # envelope sections, NOT the bare list a few of them answer with.
     # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
     # the same owner ruling approved and which #15540 has since LANDED — the
     # frozen surface says so: `config/surface-manifest.yml` carries its
-    # `tortoise_choices` row with `served: http` and `high_water_counts.tools: 28`
+    # `tortoise_choices` row with `served: http` and `high_water_counts.tools`
     # (`docs/product/canonical-mcp-tools.md`'s amendment records the state BEFORE
     # that change, so it is not the pointer for this). The browse arm below
-    # answers the landscape envelope through the org SDK.
+    # answers the landscape envelope through the org SDK; the door is the write
+    # half — `TestWritesAreReadableBack::test_choices_REFUSES_a_set_whose_
+    # membership_could_not_survive_a_rebuild` drives it over this transport.
     "choices": dict,
 }
 
@@ -2116,6 +2194,57 @@ class TestConfidenceArms:
         assert isinstance(out, list) and out, out
         assert s["claim"] in _ids(out), out
 
+    def test_rank_options_serves_a_scenario_BASIS_for_every_option(self, seeded):
+        """S9's payload: one row per option of THAT decision, each carrying the
+        number AND the marker that says where the number came from.
+
+        Two things separate this from `check_confidence`: the scope (one
+        decision's menu, not the graph's beliefs) and the mandatory `basis` — a
+        what-if number that arrived without one is indistinguishable from stored
+        confidence, which is the one misreading the tool exists to prevent.
+        Also asserts the write-nothing property at the DOOR: a second identical
+        call returns the same numbers, and the decision's stored selection/status
+        are unchanged by it.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_rank_options",
+                                {"decision": s["rank_decision"]})
+        assert status == 200
+        assert isinstance(out, dict) and "error" not in out, out
+        assert out.get("decision_id") == s["rank_decision"], out
+        # ⛔ the selection is a LIST since #15195 (a decision may ratify a pool)
+        assert out.get("selected") == [s["rank_options"][0]], out
+        rows = out.get("options")
+        assert isinstance(rows, list) and len(rows) == 2, out
+        assert {r["option_id"] for r in rows} == set(s["rank_options"]), rows
+        assert out.get("basis", {}).get("kind") == "scenario", out
+        for row in rows:
+            assert row.get("basis", {}).get("kind") == "scenario", row
+            assert row["basis"].get("node"), row
+            assert isinstance(row["basis"].get("ep_version"), int), row
+            assert row.get("role") in {"selected", "rejected"}, row
+            if row.get("confidence") is not None:
+                assert 0.0 <= float(row["confidence"]) <= 1.0, row
+
+        again_status, again = door.call("tortoise_rank_options",
+                                        {"decision": s["rank_decision"]})
+        assert again_status == 200
+        assert again == out, (
+            "the ranking is not read-only: a second call answered differently "
+            f"({again} != {out})")
+
+    def test_rank_options_refuses_something_that_is_not_a_decision(self, seeded):
+        """The scope guard is part of the contract: a claim id, an object id and
+        an OPEN decision (no `endedAt`, no outcome — legal, not rankable) are all
+        refused BY NAME rather than answered with a menu of nothing."""
+        door, s, _ = seeded
+        for bad in (s["claim"], s["object"], s["event"]):
+            status, out = door.call("tortoise_rank_options", {"decision": bad})
+            assert status == 200, (bad, status, out)
+            assert isinstance(out, dict) and "error" in out, (bad, out)
+            assert bad in json.dumps(out), (
+                f"the refusal must name the id that was refused: {out}")
+
     def test_claim_id_arm_returns_the_confidence_FOR_that_claim(self, seeded):
         """The calibrated seed must produce real confidence numbers — a claim
         id that came back with the uncalibrated refusal would mean the arm
@@ -2164,22 +2293,28 @@ class TestConfidenceArms:
         assert s["claim"] in _ids(out.get("recent_points")), out
 
     def test_topic_arm_returns_the_decision_chain_for_the_topic(self, seeded):
-        """`topic=` dispatches to `belief_timeline`, whose contract is the `decision`
-        Points `aboutObject`-linked to the topic ENTITY — so the seed carries an
-        Object plus a decision Point wired to it, and the payload is asserted as
-        that chain. (A Point carrying a `topic=` property is not an entity and
-        owns no edge: asserting its empty answer would have been a seed defect
-        recorded as a measurement.)"""
+        """`topic=` dispatches to `belief_timeline`, whose contract is the CONCLUDED
+        decision EVENTS `aboutObject`-linked to the topic ENTITY — so the seed
+        carries an Object plus a concluded decision Event wired to it, and the
+        payload is asserted as that chain. (A node carrying a `topic=` property is
+        not an entity and owns no edge: asserting its empty answer would have been
+        a seed defect recorded as a measurement.)"""
         door, s, _ = seeded
         status, out = door.call("tortoise_check_confidence",
                                {"topic": s["topic"]})
         assert status == 200
         assert isinstance(out, list) and out, out
-        assert all(r.get("pointKind") == "decision" for r in out), out
+        # #15147 S7: the row is a decision EVENT, so what makes it a decision is
+        # `eventKind`, and what makes it CONCLUDED is the date + a selection
+        # (#15195 retired the single-valued `outcome` for `selectedIn` edges, so
+        # the row serves `selected`, a LIST).
+        assert all("decision" in str(r.get("eventKind") or "") for r in out), out
+        assert all(r.get("endedAt") for r in out), out
+        assert all(r.get("selected") for r in out), out
         contents = [r.get("content") or "" for r in out]
         assert any("capstone retrieval window" in c for c in contents), (
-            "the chain must carry the seeded decision Point, not just any "
-            f"decision Points: {out}")
+            "the chain must carry the seeded decision Event, not just any "
+            f"concluded decisions: {out}")
 
     def test_recompute_arm_returns_confidence_numbers(self, seeded):
         """`recompute=True` refuses to be combined with `claim_id` — it selects its
@@ -2724,6 +2859,9 @@ _PROBE_SEED: dict = {
     "source_url": "https://example.test/probe", "batch": "batch-1",
     "topic": "probe-topic", "topic_object": "topic-object-1",
     "topic_decision": "decision-1", "session": "session-1",
+    # #15147 S9: `rank_options` ranks ONE decision's options, so the probe's seed
+    # carries the id `write_question` returned (the capstone seed above mints it).
+    "probe_decision": "probe-decision-1",
 }
 
 
@@ -2747,6 +2885,10 @@ def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
     assert "manage_sources" in names, (
         "the #3540 amendment's added tool is missing — the reader must take it from "
         "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
+    assert "rank_options" in names, (
+        "the #15147 amendment's added tool is missing — the reader reads MCP-only additions "
+        "from `canonical-mcp-tools.md`'s amendment prose (`merged list gains \`tortoise_x\``), "
+        "which is where both of them are recorded")
     assert "graph_set_recording" in names, (
         "beta row 30's twin is `graph_set_recording (recording only)` and the trailing "
         "parenthetical must be dropped, not read as part of the name")

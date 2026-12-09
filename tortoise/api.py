@@ -1485,9 +1485,9 @@ class EventAPI:
                             door: str, degrade_read: bool = False) -> None:
         """Refuse an ILLEGAL ``:Event`` lifecycle write, with the node's STORED half.
 
-        The decision state table (#15147 S3) is decided by THREE fields —
-        ``status``, ``endedAt``, ``outcome`` — and a record routinely declares
-        only ONE of them, because the writer applies ``SET n += $props`` over the
+        The decision state table (#15147 S3) is decided by TWO fields —
+        ``status`` and ``endedAt`` — and a record routinely declares only ONE of
+        them, because the writer applies ``SET n += $props`` over the
         node it already has. So the door must judge the row that will RESULT, not
         the delta, or `ARM 2` of :func:`~tortoise.live.refuse_event_lifecycle_state`
         never runs and a shipped public door stores rows
@@ -1524,7 +1524,7 @@ class EventAPI:
 
         # ⛔ READ ONLY WHEN THE RECORD DECLARES LIFECYCLE STATE, and the gate is
         # load-bearing in BOTH directions:
-        #   • a record that declares none of `status`/`endedAt`/`outcome` cannot
+        #   • a record that declares none of `status`/`outdated`/`endedAt` cannot
         #     move the row, so the merge cannot refuse anything a declared-only
         #     judgement would accept — and skipping the read there keeps a
         #     RE-RECORD of a legacy illegal row (ingest re-runs `_upsert_event` on
@@ -1565,9 +1565,20 @@ class EventAPI:
                     "stored event lifecycle unreadable at %s (%s); judging the "
                     "declared half alone", door, exc)
                 _stored = None
+        # ⛔ #15195: the selection is EDGES, so the door cannot see it. The count is
+        # passed in, and the rule it feeds is "a decision that already chose
+        # cannot be called off" — retracting the selection is the reopen path.
+        # A read failure here must not turn a write into a refusal: the count is
+        # best-effort, exactly like the stored-half read above.
+        from .decision_lifecycle import selected_count as _sel_count
+        try:
+            _selected = _sel_count(
+                getattr(self.projection, "g", None), _id)
+        except Exception:
+            _selected = 0
         refuse_event_lifecycle_state(
             props, door=door, event_kind=record_map.get("eventKind"),
-            stored=_stored)
+            stored=_stored, selected_count=_selected)
 
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
@@ -1762,7 +1773,7 @@ class EventAPI:
                 # create door has no stored node, and `_upsert_event` MERGEs by
                 # `id`/`eventId` — so a record naming an EXISTING event can
                 # UPDATE it, and the stored half is what makes the declared
-                # `status`/`endedAt`/`outcome` merge the row that results
+                # `status`/`endedAt` merge the row that results
                 # (measured at #15179: `EventRecorded` on a concluded decision's
                 # id stored `deprecated` + its outcome, the same impossible row
                 # the state-op arms stored).
@@ -1853,7 +1864,7 @@ class EventAPI:
                     and _op in _ENTITY_MUTATION_STATE_OPS):
                 _state = _map.get("state")
                 # #15179 review P1: the STATE arm needs the NODE, not the delta —
-                # `state` carries one or two of `status`/`endedAt`/`outcome`, so
+                # `state` carries one or both of `status`/`endedAt`, so
                 # without the stored half `eventKind` read as None,
                 # `names_a_decision(None)` was False, ARM 2 never ran, and only
                 # the four-word arm applied. See `_refuse_event_state`.
@@ -3199,9 +3210,10 @@ class EventAPI:
         fourth door cannot be wired with half of it. Since #13100 (S7) the rule
         is the LIFECYCLE VOCABULARY plus, for a ``decision`` event, the state
         table: ``draft`` / ``live`` / ``deprecated`` / ``superseded`` are
-        accepted (the reversal of #13100, #15147), and a finished ``live``
-        decision must carry an outcome while a ``deprecated`` one never does. A
-        thing that has not happened yet may still be a PLAN
+        accepted (the reversal of #13100, #15147), and a decision's state is
+        ``(status, endedAt)`` — what it SELECTED is its ``selectedIn`` edges
+        (#15195), zero or more, so "concluded without choosing" is an ordinary
+        record. A thing that has not happened yet may still be a PLAN
         (``tortoise/planned_occurrence.py``).
 
         ⛔ This door is not "internal": `EventAPI` is a shipped public class,

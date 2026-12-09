@@ -6408,10 +6408,18 @@ def test_cli_install_claude_uninstall_discloses_the_live_capture_seam(cli):
 
 def test_install_uninstall_help_does_not_overpromise(cli):
     """`tortoise install --help` must not describe `--uninstall` as removing
-    "the hook registration" — the capture seam survives it.
+    "the hook registration", and must not claim the capture seam always survives.
 
-    Mutation: revert the help string to "Remove the hook registration for the
-    harness" (the promise the live capture seam contradicts)."""
+    ⛔ The SECOND half is #15545's: the old string said the capture seam "is left
+    in place" without qualification, which is true for Pi and FALSE for Hermes —
+    whose `install hermes --uninstall` removes the plugin as well as the entry, by
+    design (there is no separate Hermes capture switch). A user reading the shared
+    help before uninstalling was told their capture seam survived a command that
+    deletes it. The help now names the split.
+
+    Mutation: revert either string — the bare "Remove the hook registration for
+    the harness" promise, or the unqualified "the capture seam is left in place".
+    """
     run, _root, _home = cli
 
     r = run("install", "--help")
@@ -6419,7 +6427,10 @@ def test_install_uninstall_help_does_not_overpromise(cli):
     assert r.returncode == 0, r.stderr
     # argparse wraps help to the terminal width — compare unwrapped text.
     help_text = " ".join(r.stdout.split())
-    assert "capture seam is left in place" in help_text, help_text
+    assert "What happens to the CAPTURE seam is per harness" in help_text, help_text
+    assert "Pi keeps its capture hook" in help_text, help_text
+    assert "removes both the plugin and the `mcp_servers.tortoise` entry" in help_text, help_text
+    assert "the capture seam is left in place" not in help_text, help_text
     assert "Remove the hook registration for the harness" not in help_text, (
         help_text)
 
@@ -6783,6 +6794,39 @@ def test_float_timeout_parity_between_install_and_status(tmp_path):
         f"upgrade lowered the float timeout: {upgrade.actions}")
 
 
+def test_the_enabled_rearm_never_invents_a_key_in_an_event_keyed_document(tmp_path):
+    """#15626 review 2 finding 5: `"enabled": false` is a NAMED-hook concept.
+
+    Antigravity keys `hooks.json` by hook name (`{"tortoise": {…}}`), so our
+    registration can sit in the file switched OFF without being removed. The
+    event-keyed documents (Claude/Codex/Cursor) have no such sibling — their
+    `hooks` value IS the event map — so `_merge_settings` must not read one
+    there: an ungated re-arm invents a field the harness never writes, reports
+    "re-enabled" over a hook that was never off, and `hooks upgrade` then
+    writes it into the user's `settings.json`.
+
+    Mutation: drop the `_named_hook_disabled(layout, data)` gate (go back to
+    `hooks.get("enabled") is False`) — this REDs on the surviving `False`.
+    """
+    data = {"hooks": {"enabled": False}}
+    actions: list[str] = []
+    hook_install._merge_settings(
+        hook_install.get_layout("claude"), data, actions, tmp_path)
+    assert data["hooks"]["enabled"] is False, (
+        "the re-arm rewrote an `enabled` key in an event-keyed document")
+    assert not [a for a in actions if "re-enabled" in a], (
+        f"reported re-enabling a hook the harness cannot disable: {actions}")
+
+    # …while the NAMED shape still re-arms (the drift repair it exists for).
+    named = {"tortoise": {"enabled": False}}
+    layout = hook_install.get_layout("antigravity")
+    named_actions: list[str] = []
+    hook_install._merge_settings(layout, named, named_actions, tmp_path)
+    assert named["tortoise"]["enabled"] is True, (
+        "a disabled named hook must be re-armed by its repair path")
+    assert any("re-enabled" in a for a in named_actions), named_actions
+
+
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
 def test_non_finite_timeout_is_never_a_budget(tmp_path, literal):
     """A JSON ``NaN``/``Infinity`` timeout is not a budget on ANY surface.
@@ -7111,6 +7155,10 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
+                             # #15607: the Antigravity seam's FIRST generation —
+                             # both of its scripts carry 1 (the pair is graded
+                             # as one contract, like Cursor's).
+                             "antigravity": 1,
                              "pi": 37}
 
 

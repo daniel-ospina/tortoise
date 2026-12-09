@@ -27,11 +27,18 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
-# #14033: the caller-facing predictability block is owned by the recogniser module
-# (`tortoise/state_intent.py`, stdlib-only — so this import cannot cycle). The
-# SERVED text and the routing test read the same string; see `ROUTING_NOTE`'s own
-# note on why it is not served from a docstring.
-from tortoise.state_intent import ROUTING_NOTE
+# #14033 / #15521: the caller-facing state-question guidance is owned by the
+# recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
+# cycle). The DOOR serves the short pointer; the guidance itself is published from
+# `ROUTING_DOC` (see `ROUTING_POINTER`'s own note on why it left the description).
+from tortoise.state_intent import (
+    INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS,
+    ROUTING_POINTER,
+    SCOPES,
+    SCOPE_ALL,
+    SCOPE_CURRENT,
+    SCOPE_HISTORY,
+)
 
 
 @dataclass(frozen=True)
@@ -609,10 +616,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_belief_timeline",
         id="surface.belief_timeline",
-        description="Dated, ordered belief chain for a topic — decision "
-                    "Points with validFrom, NAND/CORRECTS links, superseded "
-                    "priors visible. Returns an object envelope whose `result` key "
-                    "holds the rows — see the wrapper's note (#12364).",
+        # #15147 S7 — the POPULATION changed, so the text does: a decision is an
+        # :Event now, and the read serves concluded decision Events rather than
+        # Decision Points. Retired into `check_confidence(topic=...)` (#11609
+        # Phase 2), so this is the shim's description — still the string a caller of
+        # the retired name reads, which is why it is corrected rather than frozen.
+        description="The dated chain of decisions about a topic, oldest first. "
+                    "Use to see how a topic's decisions evolved and which "
+                    "superseded which. Serves concluded decisions; for one "
+                    "claim's confidence, use `tortoise_check_confidence`.",
         risk="read",
         http_policy=True,
         sdk_method="_belief_timeline",
@@ -1621,29 +1633,26 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_search_knowledge",
         id="surface.search_knowledge",
-        description="Find things by text — ONE search door (#4282 row 3). mode selects "
-                    "which question: hybrid (default) = meaning-ranked RRF fusion of "
-                    "full-text + vector + structural, EP-annotated (omit query and set "
-                    "kind to enumerate a kind); full_text = exact pointKind/property "
-                    "matching with NO ranking, paged over a total order and returning "
-                    "{results,total,hasMore} (`query` refused here); tag = "
-                    "the Points reachable through one "
-                    "Tag (page sliced from a full scan — approximate when walked); "
-                    "sessions = indexed agent sessions (agent/topics/after/before); "
-                    "entry_points = natural-language query → matching entities; "
-                    "issue_insight = 'there is more in the graph' for a would-be issue "
-                    "(title/body/repo), call BEFORE filing. For a single known id use "
+        description="Find things by text — ONE search door (#4282 row 3). mode selects: "
+                    "hybrid (default) = meaning-ranked RRF fusion, EP-annotated "
+                    "(omit query + set kind to enumerate); full_text = exact "
+                    "pointKind/property match, NO ranking, "
+                    "paged over a total order, returns {results,total,hasMore} "
+                    "(`query` refused); "
+                    "tag = Points reachable through one Tag, sliced from a full scan — a "
+                    "walked page is APPROXIMATE; sessions = indexed agent sessions "
+                    "(agent/topics/after/before); entry_points = query → entities; "
+                    "issue_insight = 'more in the graph' for a would-be issue "
+                    "(title/body/repo); call before filing. One id → "
                     "tortoise_get_entity.\n\n"
-                    # ⛔ #14033: the state-question routing table is part of the SERVED
-                    # description, on the LIVE door. `mode="hybrid"` forwards to
-                    # `_tortoise_fts_query`, which is where the state router lives, so
-                    # this is the description a caller reads to predict whether their
-                    # ending question will be answered from the ended population. It is
-                    # owned in `state_intent` (a stdlib-only module, so no cycle) and
-                    # served from here rather than from a handler docstring: FastMCP
-                    # uses an explicit `description=` INSTEAD of the docstring, so
-                    # prose in `mcp_server.tortoise_search.__doc__` reaches no caller.
-                    + ROUTING_NOTE,
+                    # ⛔ #15521: the how-to left this description. The state-question routing
+                    # note (#14033) is ~832 of the ~1,019 tokens this row used to spend, and a
+                    # description is read on EVERY call while the guidance is read once — so
+                    # the guidance moved to `state_intent.ROUTING_DOC` (linked from the shipped
+                    # `how-to-use-tortoise` skill) and the served text keeps only what changes
+                    # what a caller DOES: which wordings route, and that an empty reply is not
+                    # evidence (#10183 — a legible intent, so no refusal, just the fact).
+                    + ROUTING_POINTER,
         # ⛔ maintenance, NOT read: its `full_text` arm delegates to `list_knowledge`,
         # whose `source_reliability` arm reaches the caching `get_source_reliability` —
         # and #4122 refuses a read-only hint over a declared read-through write (the
@@ -1919,11 +1928,14 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_write_question",
         id="surface.write_question",
-        description="File a QUESTION with its options and the evidence behind them — not a "
-                    "decision. Creates the question, its option Points, the evidence Points "
-                    "and the IMPL edges atomically. options: option descriptions; evidence: "
-                    "evidence statements; choice: 0-indexed preferred option. Returns "
-                    "{decision_id, option_ids, evidence_ids}.",
+        # #15147 S6 — options are ENTITIES now and the decision is an Event, so the
+        # text that taught `option`/`evidence` Points is replaced (≤300 chars: the
+        # AX cap, `tests/test_tool_registry.py::TestDescriptionCap`).
+        description="File a question with the options it weighs, the evidence, and "
+                    "the outcome. Use for a low-stakes decision whose answer is "
+                    "clear: one call records the menu, the evidence and what was "
+                    "chosen. Pass `option_entities` when the options already "
+                    "exist; omit it and one work item is created per option.",
         risk="write",
         http_policy=True,
         sdk_method="write_question",
@@ -1931,15 +1943,35 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_record_decision",
         id="surface.record_decision",
-        description="Record that a question was resolved — a human approval of a planning "
-                    "artifact: an Event (eventKind humanApproval) with full provenance, a "
-                    "decision Point carrying an EP evidence prior, and unidirectional IMPL "
-                    "(approvedBy) edges to the approved claims so dependent claims "
-                    "strengthen. Returns {event_id, decision_point_id, impl_operator_ids, "
-                    "confidence_delta}.",
+        # #15147 S7 — no decision Point is created, so the text stops promising one.
+        description="Record that a question was resolved — the human-approval "
+                    "record. Use when a person approves an artifact: writes the "
+                    "approval event and the `approvedBy` edges. The decision itself "
+                    "is the event; no separate decision claim is created.",
         risk="write",
         http_policy=True,
         sdk_method="record_decision",
+    ),
+    ToolDefinition(
+        name="tortoise_rank_options",
+        id="surface.rank_options",
+        # #15147 S9 — the read-only what-if. ⛔ NOT an arm of
+        # `tortoise_check_confidence`: that tool PERSISTS (`recompute=True` writes
+        # posteriors and edge messages), and a non-writing contract cannot live on a
+        # writing tool (design §10.2). The boundary clause names that neighbour,
+        # because it is the one an agent could otherwise pick by mistake.
+        description="Rank the options a decision is weighing, against each other. "
+                    "Use when choosing between candidates: returns a number per "
+                    "option plus the basis it came from. The number is a what-if "
+                    "for that decision, not this graph's belief — for a belief "
+                    "about one claim, use `tortoise_check_confidence`.",
+        risk="read",
+        http_policy=True,
+        # ⛔ PRIVATE binding, deliberately: the approval covers the TOOL, and the SDK
+        # surface is separately owner-gated (AGENTS.md) — the `_belief_timeline`
+        # shape. Adding a public `rank_options` would grow `sdk_public_methods` past
+        # its 39-name pin without an approval entry that names it.
+        sdk_method="_rank_options",
     ),
     # ⛔ `tortoise_backfill_v25` is REMOVED from the MCP surface (#11609 batch 1, owner
     # ruling comment 6831894340): it targets ONTOLOGY v2.5 against a v3.13 schema, has no
@@ -2150,13 +2182,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
             "and DELETES the couplings and mitigation history that set recorded "
             "for them — the reply counts both; merge retires `retire` and adds "
             "`members` in one call — use it when two things became one.\n\n"
-            "word: competesWith (these are rivals, pick one), options (the "
-            "alternatives on a decision, pick one), hasPart (the source is made "
-            "of these), participants (these take part in the source arena — "
-            "candidates, NOT rivals), partner (these collaborate with the "
-            "source), chosen (the source settled on these). The same pair may "
-            "be rivals in one set and partners in another: that is co-opetition, "
-            "not a contradiction.\n\n"
+            "word — THREE, one per kind of belief: "
+            "mutuallyExclusive (they cannot both hold, pick one: a company's "
+            "RIVALS, or a decision's ALTERNATIVES — the source decides which "
+            "reading), hasPart (the source is made of these), hasMember (these "
+            "are members of the source: a market's participants, or those who "
+            "collaborate with it). Synonyms are accepted and normalised, and the "
+            "reply echoes the word it stored: competesWith and options mean "
+            "mutuallyExclusive; participants and partner mean hasMember. "
+            "`chosen` is NOT a word — what a decision settled is its "
+            "`selectedIn` edges (see tortoise_link_entities). The same pair may "
+            "be rivals in one set and collaborators in another: that is "
+            "co-opetition, not a contradiction.\n\n"
             "members accepts ids or names. source may be omitted to mean \"us\" "
             "(the seeded organisation) — except for options/chosen, whose source "
             "is the decision. `set` addresses one set by id (the id "
@@ -2166,7 +2203,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
             "`hasMember` edge carries no set record and is refused. USE THIS, "
             "NOT tortoise_write_question, when a decision's options must be "
             "mutually EXCLUSIVE: write_question records IMPL support edges, this "
-            "records the pick-one belief.\n\n"
+            "records the pick-one belief. To record what a decision SETTLED, use "
+            "`link_entities('selectedIn', <option>, <decision>)` \u2014 one edge per "
+            "chosen option, which also concludes it.\n\n"
             "To READ a landscape — our competitors, which sets a member shares "
             "with us, a decision's options and what it settled — call "
             "graph_overview(section=\"choices\")."
@@ -2428,6 +2467,102 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 )
 
 
+#: The served help for `tortoise_search_knowledge`'s `scope=` — the ONE clause that
+#: replaces the eight-hundred-token how-to the description used to carry (#15521).
+#: Short on purpose: it states the closed set, which value is the default, and what
+#: each means, which is everything a caller needs to CHOOSE. The worked phrasings
+#: live in `state_intent.ROUTING_DOC`.
+#:
+#: ⛔ THE SET IS NOT RESTATED HERE. It is `state_intent.SCOPES` — the same tuple the
+#: SDK validates against — because a second literal is a second home, and the served
+#: `enum` could then advertise a value the read refuses (or omit one it accepts)
+#: with nothing red. The first cut DID carry a local tuple (#15563 review, P2).
+#:
+#: ⛔ `history` SAYS IT IS AN ENUMERATION. It maps to `ended_scope`, which cannot
+#: apply a `query`; the door refuses that combination, so the help must not promise
+#: a text search over that population — a caller who reads "the ended records" and
+#: passes their question meets a refusal instead of an answer.
+#:
+#: ⛔ AND THE OTHER ARMS' READ IS NOT "THE LIVE GRAPH". It said so, and the same
+#: schema's `include_retracted` field says the opposite — on `full_text`/`tag` the
+#: alias is the ONLY ended-rows switch — while `_suggest_entry_points`' CONTAINS
+#: stage carries no status filter at all (measured: a retracted claim is returned by
+#: a text match on the default `entry_points` read). The clause now names the read
+#: each arm actually serves, which is also why `current` on those arms is not a
+#: promise of a live page.
+SEARCH_SCOPE_HELP = (
+    f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
+    f"(naming it stops a history-shaped question being routed) — UNLESS "
+    f"`include_retracted=True` is also set, whose own label makes it the deprecated "
+    f"spelling of `'{SCOPE_ALL}'` and which resolves the read to BOTH populations; "
+    f"OMIT it for the "
+    f"default read, which still routes one in `mode='hybrid'` — the only arm whose "
+    f"PAGE is the routed population (`entry_points` routes and then drops those rows; "
+    f"`issue_insight` can still surface one through its own relevance gate). The "
+    f"advertised `default: {SCOPE_CURRENT}` is "
+    f"the schema's spelling for \"not supplied\": naming it is a CHOICE, and it "
+    f"suppresses that route. `{SCOPE_HISTORY}` = the ENDED point/object/subject "
+    f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
+    f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
+    f"them — but only in `mode='hybrid'`: the other arms REFUSE `'{SCOPE_HISTORY}'` "
+    f"and `'{SCOPE_ALL}'` (they have no population to name) and serve their own read — "
+    f"the live graph by default, with `include_retracted` reaching the ended rows on "
+    f"`full_text`/`tag` and a text or relevance match able to return one on "
+    f"`entry_points`/`issue_insight`. "
+    f"An unknown value is refused naming the set. On `mode='hybrid'`, a "
+    f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
+    f"`point`/`object`/`subject` family and without `include_retracted`, also "
+    f"returns a one-line `scopeNote` naming the word that reaches the ended records.")
+
+#: `include_retracted` is the door's OLD spelling of `scope='all'` (owner decision
+#: 2026-12-07, condition 2: "do not leave two spellings unlabelled"). The schema
+#: says BOTH things — that it still works, and that it is the old spelling — so a
+#: caller reading the tool cannot mistake the overlap for two different capabilities.
+#:
+#: ⛔ THE LABEL IS `state_intent`'s CONSTANT, not a second sentence: the first cut
+#: defined the constant, exported it, and served a DIFFERENT wording, so the two
+#: could drift with nothing red (#15563 review, P2).
+SEARCH_INCLUDE_RETRACTED_HELP = INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS
+
+
+def _with_search_scope_help(tool: Any, name: str) -> Any:
+    """Author the served schema for the search door's population switches (#15521).
+
+    ⛔ WHY A SCHEMA AUGMENTATION AND NOT A DOCSTRING `Args:` SECTION: the entry's
+    `description=` is explicit, and the handler's `scope` default is `None` (so an
+    OMITTED word is distinguishable from an explicit `scope='current'` — see
+    `mcp_server.tortoise_search_knowledge`). The APPROVED served shape is
+    `scope="current"`, so this writes the property out in full: a closed `enum`, the
+    default the decision specified, and the help. Doing it here rather than in the
+    signature keeps the handler's own default free to be the sentinel it needs.
+
+    The same call labels `include_retracted` as the deprecated alias — one place, so
+    the two spellings cannot be left unlabelled (owner decision 2026-12-07, cond. 2).
+
+    Scoped by NAME: only `tortoise_search_knowledge` declares either property, so an
+    unattached call is a no-op rather than an error (a future rename must not crash
+    registration).
+    """
+    if name != "tortoise_search_knowledge":
+        return tool
+    parameters = dict(getattr(tool, "parameters", None) or {})
+    properties = dict(parameters.get("properties") or {})
+    if "scope" not in properties:
+        return tool
+    properties["scope"] = {
+        "type": "string",
+        "enum": list(SCOPES),
+        "default": SCOPE_CURRENT,
+        "description": SEARCH_SCOPE_HELP,
+    }
+    if "include_retracted" in properties:
+        _retracted = dict(properties["include_retracted"])
+        _retracted["description"] = SEARCH_INCLUDE_RETRACTED_HELP
+        properties["include_retracted"] = _retracted
+    parameters["properties"] = properties
+    return tool.model_copy(update={"parameters": parameters})
+
+
 def _with_graph_argument(tool: Any, name: str) -> Any:
     """Advertise the optional `graph` parameter on a registered tool (#9340).
 
@@ -2533,6 +2668,7 @@ class FastMCPAdapter:
                 annotations=entry.annotations,
             )
             tool = _with_graph_argument(tool, entry.name)
+            tool = _with_search_scope_help(tool, entry.name)
             self._mcp.add_tool(tool)
 
 
@@ -2677,6 +2813,9 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_refresh_confidence": "reasoning",
     "tortoise_write_question": "journal",
     "tortoise_record_decision": "journal",
+    # #15147 S9: a decision-scoped READ that returns a ranking, not a status —
+    # grouped with the reasoning reads a role-scoped surface needs it for.
+    "tortoise_rank_options": "reasoning",
     # graph
     "tortoise_create_operator": "graph", "tortoise_annotate_operator": "graph",
     "tortoise_get_operator": "graph", "tortoise_mitigate_operator": "graph",

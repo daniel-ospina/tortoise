@@ -186,6 +186,19 @@ MIGRATIONS = [
     # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and the index is
     # what decides whether the tail is a GIN scan or a sequential scan.
     "20261206000001_record_text_search_index.sql",
+    # #15597 — the two fulltext GIN indexes the TEXT MOVE needed (`:Event`,
+    # `:Source`). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and since
+    # #15597 this index IS the primary lexical surface — the graph answers only
+    # when the record could not.
+    "20261209000001_record_text_search_all_labels.sql",
+    # #15597 review P1's follow-up — `:Point`'s GIN expression RE-DECLARED to carry
+    # `quote`, the verbatim source text `#11682` persists as its own field. Skipping it
+    # would have this probe apply a schema whose `:Point` index is the PRE-#15597
+    # expression, written against a graph index that still carried `quote` — i.e. the
+    # very capability the text move must not lose. Listed for the registry reason every
+    # entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261209000002_record_point_text_includes_quote.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

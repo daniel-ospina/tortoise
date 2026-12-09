@@ -66,7 +66,13 @@ const PROSE_CENSUS = {
   'wizard-caption:inline': 7,
   'wizard-caption:expression': 1,
   'wizard-note:expression': 1,
-  'wizard-note:inline': 4,
+  // #15609: was 4. The plugin route added a SECOND static note to the keyless
+  // connector branch (Claude Desktop / claude.ai): the plugin carries the three
+  // SKILLS to a surface that keeps no local skills directory, and the connector
+  // recipe above it stays as the fallback. Pure text, so the kind is `inline` —
+  // a note that ever needs an interpolation moves to `expression` and both
+  // counts move with it.
+  'wizard-note:inline': 5,
   'wizard-note:local-const': 3,
   // #4915: was 2. The second `snippet:expression` node was the Memory-sources
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which

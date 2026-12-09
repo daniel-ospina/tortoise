@@ -14,11 +14,12 @@ a contradiction at all.
 | leg | decides |
 |---|---|
 | arithmetic over typed quantities + a declared rule | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
-| is the thing single-valued or a set? | a set only ever *adds*; it cannot be replaced |
-| what is the second claim doing — denying / updating / adding / restating / offering a possibility / attacking relevance | only *denying* and *updating* can produce a relation |
-| the same author, established from the graph | required to upgrade a conflict into a **replacement** |
-| a change word ("now", "moved", "no longer", "switched") | required with the same author; arrival order is never an argument |
-| a declared one-value rule | the only thing that lets two options conflict |
+| the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
+| a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
+| the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
+| the ATTRIBUTION leg (`#15646`, decided with NO model and BEFORE any rung) | what each claim is ABOUT: a hedge asserts nothing, a report of a source's content cannot be contradicted by the world, two records disagreeing about one slot IS a conflict |
+| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first |
+| nothing answers | `held` — reported, never guessed, writes nothing |
 
 Hard guards, in code and never in a prompt:
 
@@ -26,10 +27,12 @@ Hard guards, in code and never in a prompt:
   possibilities. A pick-one rule must be *stated*; it is never inferred from "could".
 - **Different authors never replace.** Two sources disagreeing is a conflict, however
   the dates fall and however good the sources are.
-- **A hedge or a report does not deny a fact.** A *taste* is different — see the owner
-  ruling below: an opinion of quality is an encoded requirement, so "elegant" and
-  "cluttered" about the same design IS a disagreement the product records. Hedges
-  ("might", "probably", "we think") and reports of what someone said stay `nothing`.
+- **A *taste* is not a hedge.** A *taste* is different — see the owner ruling below: an
+  opinion of quality is an encoded requirement, so "elegant" and "cluttered" about the
+  same design IS a disagreement the product records. The other half of that guard —
+  **hedges and reports of what a source said → `nothing`** — is now IN the shipped path
+  as the attribution leg (`#15646`); see "The ATTRIBUTION leg" below for what it decides
+  and the two false alarms it leaves.
 
 ## Bands
 
@@ -40,40 +43,425 @@ Hard guards, in code and never in a prompt:
 | `trap` | high surface overlap, no relation | asserting is the failure |
 | `serendipity` | no shared wording; only a shared thing plus a limit makes them impossible together | abstaining loses the product's value |
 
+## Mechanisms — one harness, N paths (#15629)
+
+The runner drives the **production decision path**: every case builds the capture's
+own batch shape, the candidate pairs are built by the capture's own generator set
+(`connection_dispatch.nand_candidates` — `shared_constraint` → `shared_question` →
+the rest, NOT `question_scope` alone, which is only generator 2), and the pairs go
+through `connection_dispatch.triage_pairs` (mechanical band → `decider` →
+`escalate` → `held`). The mechanism is a PARAMETER, so an alternative path is a
+flag, never an edit to the eval:
+
+⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
+as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
+corpus, and the reason is specific: it is **the same claim twice**
+(`a == b == "The dashboard is an alerting surface."`, `why: "the same claim twice"`),
+so `nand_candidates` refuses the pair at its content-duplicate skip (`TWO ROWS CARRYING
+ONE SENTENCE ARE NOT A PAIR — #14978 review F4`) before triage is ever asked. That is
+the right answer for a `want: nothing` case and it is reported as such rather than
+counted as a mechanism win; every case that wants a relation DOES get a pair, and
+`tests/test_15629_eval_mechanism_param.py` reds if one ever stops doing so. ⛔ An
+earlier cut of this paragraph attributed it to "shares no identity and no declared
+constraint" — wrong, and worth naming because the repair that wording invites
+("supply an identity") is exactly the shape that once wrote a node NAND-ed with
+itself.
+
+```bash
+python3 evals/claim-relations/run.py                       # --mechanism none: no model, no key
+python3 evals/claim-relations/run.py --mechanism jev       # Jev as the closed-choice rung
+python3 evals/claim-relations/run.py --mechanism llm       # the chat model, SAME slot (3 rounds)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # the chat model, escalate slot (1 call)
+python3 evals/claim-relations/run.py --mechanism jev+llm   # Jev, then the chat model as escalate
+python3 evals/claim-relations/run.py --all                 # the five-row table
+```
+
+`--with-model` is kept as an alias for `--mechanism jev`. A mechanism whose
+credential does not resolve EXITS NON-ZERO and says which variable to set: both
+rungs fail CLOSED on a missing key (they return "no answer"), so without that
+refusal a keyless run would reprint the no-model baseline under a model's name.
+
+⛔ **`llm` and `llm-escalate` are different sights of the same model, and the
+difference is the one an operator arming the capture needs.** `llm` puts it in the
+DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
+`llm-escalate` puts it in the ESCALATE slot, which asks ONCE — the shape
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
+the first would describe a mechanism nobody can arm.
+
+⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
+flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung is never
+consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
+profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
+why the report half of the guard was once attributed to Jev rather than to the escalate
+rung. That distinction is now MOOT for the corpus this PR measures: every armed row
+records the same two false alarms, both aesthetic, and no row records a report. Read the
+row for the configuration you are arming; do not inherit the pre-`#15646` reading of it.
+
+⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
+The variable check is necessary and not sufficient: an expired or scope-limited key, a
+provider outage, or a key that cannot serve the resolved model family all pass it and
+then fail CLOSED into "no answer", which reads exactly like a model that declined.
+Attempts are counted separately from successes and a rung that was asked and never
+answered raises `MechanismUnavailable` (non-zero, with the transport error) instead of
+printing the no-model baseline under the model's name.
+
 ## Measured (this is the shipped code, not a prototype)
 
 ```text
-deterministic legs only      31/41 = 76%   false assertion 0   false abstention 9
-+ the closed-choice rung     38/41 = 93%   false assertion 2   false abstention 0
+mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
+none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
+jev            9/11       8/8        4/35‡      7     90          -  unpriced   20-26 s
+llm            8/11       8/8        3/35‡      7     90    0.00186    priced   64-140 s
+llm-escalate   9/11       8/8        3/35‡      7     30    0.00062    priced   21-49 s
+jev+llm        9/11       8/8        4/35‡      7     90          -  unpriced   18-26 s
 ```
 
-⛔ **The corpus GAINED a case (#14978 review round 4, finding 4) and the deterministic
-figure moved with it, so both are stated rather than carried.** `conflict-041` is the
+⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
+41 cases at `#15645`'s parent, **54** after `#15645` (the thirteen `continuity-0NN`
+classes: the seven measured classes of the `#15630` guard plus a control), **83** after
+`#15646` (the 29 `report-*`/`hedge-*` cases). Read the pair, not the rate.
+
+| corpus | `none` caught | `none` replaced | `none` false alarms | `none` held |
+|---|---|---|---|---|
+| 41 cases (parent) | 5/11 | 3/3 | 0/27 | 29 |
+| 54 cases (`#15645`) | 5/11 | 8/8 | 0/35 | 37 |
+| 83 cases (this tree, both packs) | **12/17** | **10/10** | **0/56** | **31** |
+
+The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the
+attribution leg answers six of the seventeen conflict pairs the band could not
+(`report-002/003/007/009/010/020`), the continuity guard keeps its replacements, and
+neither leg asks a rung. With the attribution leg forced `False` on the same 83-case
+corpus the `none` row reads `6/17`, `10/10`, `0/56`, `63 held` — so the leg is worth
++6 caught and −32 held at no cost, and it loses nothing the band had.
+
+⚠️ **The armed rows carry a `‡`: they were measured on `#15645`'s 54-case corpus, BEFORE
+this branch's attribution leg was merged into it, and they are NOT re-measured** — no Jev
+or chat-model credential resolves on this box and `run.py --mechanism jev` refuses rather
+than scoring a rung it could not ask (the documented fail-closed behaviour). The leg can
+only IMPROVE them: a pair the attribution leg decides is never offered to a rung, so
+`calls` can only fall and `caught` can only rise; neither figure can be restated from
+this box. Re-run them where a key resolves before quoting one.
+⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
+COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
+column above
+gives the range across runs rather than a single figure that reads as a property of the
+mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run, and
+the priced cost rounds to the same figure at 5 dp — quote those. ⛔ The COMPLETION-token
+count is NOT fixed: it moves by a few units between runs (measured on the pre-`#15646`
+corpus, `llm` 137, 139, 141, 141, 143 out for a fixed 12,501 in), which is why the
+per-pair figure below quotes
+it as a small range rather than a constant. ⛔ The per-pair figures below are the ones
+that REPRODUCE this table's `cost USD` at the published rate book; quote them, not a
+per-run token count, so the two cannot drift apart (`#15652` review 11).
+
+⛔ **These numbers REPLACE the ones this file carried before `#15629`, and the
+reason is the issue: the old harness called its own controller.** It ran
+`check_pair` plus a private Jev question and never touched the mechanical band, the
+closed-choice rung's 3-round rule or the escalation rung. Its `deterministic 31/41`
+and its `+ rung 38/41` measured a LOOKALIKE of the product — which is also why it
+reported "no model catches 0 of 11": the product's mechanical band catches FIVE of
+them with no model at all (a stated denial, the arithmetic leg) and the state leg
+catches all ten replacements. ⛔ `#15646` moved the catch count again, and the reason
+is the same discipline one layer further out: the ATTRIBUTION leg decides six of the
+seventeen conflict-labelled pairs the band could not, so the no-model path now catches
+TWELVE of seventeen.
+
+The columns, so they cannot be read as more than they are:
+
+- **caught** — a `want: conflict` case recorded as a contradiction or as an
+  incompatibility the numbers proved; **replaced** — a `want: replace` case
+  recorded as a supersession; **false alarm** — a `want: nothing` case that wrote
+  anything (contradiction, constraint or supersession). The two failures are
+  counted apart and never averaged.
+- **held** — the mechanical band could not decide AND no rung answered. Holding
+  writes nothing, which is correct-but-uninformative on a `want: nothing` case and
+  a MISS on the others.
+- **cost** — `reported` is the vendor's own charge; `priced` is this repo's
+  `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
+  route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
+  90 calls across 30 pairs), so its cost is left unpriced rather than invented.
+- **the per-capture figure**: 30 ambiguous pairs cost 90 calls (3 rounds each; the WALL
+  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
+  this box with no code change, and a later run measured 113 s; the COMPLETION-token
+  count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
+  141, 143 out. `calls` and `input_tokens` did not move: 87 / 12,501 on every run.
+  ⛔ An earlier cut of this parenthetical said "wall clock varies by a few seconds …
+  the counts do not", which understated the wall clock by ~25× and contradicted the
+  range published 30 lines above: the same half-fix this bullet records for the
+  token count had not been applied to the clock).
+  Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
+  tokens — measured **$0.0000617/pair** for the chat model at the priced row, and that IS the
+  published run divided by its OWN pair count: 12,501 in / ~139 out prices at ≈$0.001789, and
+  `431` is `12,501 / 29` — the 29 pairs the `87` calls in this bullet name (3 rounds each).
+  ⛔ **Quote the per-pair basis together with the aggregate it belongs to, and do NOT reconcile
+  either with the `llm` ROW above:** the row is the 90-call (30-pair) run at `0.00186`, while the
+  token aggregate published here belongs to the 87-call (29-pair) one, so
+  `30 × $0.0000617 = $0.001851` is NOT the row's figure and the two runs' 0.5% difference is not
+  a rounding step. An earlier cut divided the aggregate by `29` and called that denominator
+  unsupported; it is the run's own pair count, and the coincidence claim was wrong
+  (`#15652` reviews 22 and 24, measured) — and for
+  Jev a token count rather than a price.
+  - **The escalate rung is a third of that**, and it is the shape the capture flag
+    arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
+    `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
+    3-round decider and **$0.0002** with the single-shot escalate.
+
+⚠️ **`jev+llm` is IDENTICAL to `jev` on this corpus, and the reason is structural,
+not a missing wire:** Jev answered every pair that reached it, so the escalation
+rung was never consulted. The escalate slot only matters where the closed-choice
+rung DECLINES (3 rounds without 2-of-3 agreement), which the corpus does not
+provoke. That is the honest reading of the row — do not read it as "escalation
+adds nothing".
+
+⚠️ **The one contradiction NO mechanism can catch here is `conflict-003`** ("vendor
+A is cheaper than B" / "vendor B is cheaper than A"): the mechanical band's
+restatement test compares the two answers as SETS, so the reversal is invisible and
+the pair is decided `neutral` before any rung is asked. This is the mechanical
+band's own documented limit ("answers that merely differ are not decided here") and
+the eval now shows what it costs. Changing it is a separate decision, not this
+eval's to make.
+
+⛔ **The corpus GAINED a case (#14978 review round 4, finding 4), so figures are
+stated rather than carried.** `conflict-041` is the
 only case a declared `sumBound` can decide on its own: 40 % + 30 % of one budget is
 UNDER the implicit 100 %, so the pack's tighter 50 % ceiling is what makes the pair
 impossible. Before it, disabling `_declared_verdict` entirely left every declared
 `sumBound` case green — the evidence artifact could not see the leg it ships.
-⚠️ One serendipity case now **abstains honestly** rather than passing by accident:
-*"Sam is head of sales and works full time"* / *"Sam is head of engineering and works
-full time"* used to be decided because `"full time"` matched as an exact 100 % share
-of a pool called `time`. That was a misparse, not a decision; the real conflict is a
-cardinality question (`singleOwner`), which the deterministic legs do not answer. It
-is counted among the DETERMINISTIC false abstentions — the rung decides it, so it is not
-among the with-model ones — and the label was left as written.
+⚠️ One serendipity case abstains **honestly** with no model: *"Sam is head of sales and
+works full time"* / *"Sam is head of engineering and works full time"* is a cardinality
+question (`singleOwner`), which the mechanical legs do not answer. The rung answers it.
 
-The deterministic mode cannot reach the stated contradictions (it computes, it does
-not read), which is exactly the split the model describes: arithmetic decides the
-quantitative class, the rung decides the rest, and the guards keep authority over
-what may be written.
+What the figures say about the DECISION STEP, as against the legs around it:
 
-⚠️ **Two of the three remaining misses are label questions, not mechanism errors.**
+- **The no-model path is not empty.** It catches 12 of 17 conflicts and all 10
+replacements, and it never writes a false alarm. That is
+the band `#14924`'s audit said was absent from real captures — the absence was the
+FLAG, not a missing capability.
+- **One mechanism-agnostic reference point is still the eval's to record, not to fix.**
+  `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
+  pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
+  asked, under every mechanism.
+- ✅ **The ATTRIBUTION leg decides the hedge/report class, with no model and before any
+  rung (`#15646`).** It types each claim — a hedge asserts nothing; a statement whose
+  subject is a source and whose predicate is REPORTED CONTENT is a claim about THAT
+  source's content, carrying the source's identity — and then decides:
+
+  | pair | verdict | why |
+  |---|---|---|
+  | report vs direct claim (`report-001`, `report-005`) | `nothing` | the world cannot contradict what a source said |
+  | two VOICES disagreeing (`report-004`, `report-011`) | `nothing` | both reports can be true; a person is not a record |
+  | one source contradicting itself (`report-003`) | `conflict` | one source, one slot, two values — a QUANTITY, so this row needs no resolved-identity declaration: the same sentence with two place names depends on the scope band's answer vocabulary (measured: `neutral`/`scope`), which is a property of the case's declaration, not of the leg |
+  | two authoritative RECORDS (`report-002`, `report-007`, `report-009`, `report-010`, `report-020`) | `conflict` | the `#14924` ruling: two sources disagreeing is a conflict, never a replacement — even when the later one says "now". ⛔ A NAME value needs BOTH identities RESOLVED by the graph (`values` in `cases.json`, carried onto the pair's `names`); a capital letter is not evidence of two identities |
+  | an OWNER named with a PREPOSITION or in a RELATIVE CLAUSE (`report-022`, `report-023`, `report-024`, `report-025`) | `nothing` | `a report by X` / `the report from X` / `the audit by the tenants` / `the report X saw` names a WITNESS. ⛔ The record-ness is read from the phrase's HEAD, not from "a record noun appears somewhere in it" — the four spellings were each measured writing a NAND between two people's accounts |
+  | a COMPATIBLE value pair — containment, an alias (`report-026`, `report-027`) | `nothing` | *Lisbon IS in Portugal*, *Lisboa IS Lisbon*: both records can be true. ⛔ These two abstain because neither value is a RESOLVED identity, not because the leg understands containment — see the WRITE residual below |
+  | two VOICES from one company (`report-012`) | `nothing` | an affiliation is not the identity: `Alice from Acme` and `Bob from Acme` are two sources |
+  | a swapped ATTRIBUTE, or an OBJECT (`report-008`, `report-015`) | `nothing` | "effective"/"safe" and "pays Alice"/"pays Bob" can both hold; a name is a value only in a LOCATIVE frame, and a value must be TYPED |
+  | a PASSIVE report with no source (`report-014`) | `nothing` | "the office is said to be …" reports reported content; with no source identity there is nothing to compare |
+  | one source STATING A CHANGE (`report-013`, `report-017`) | `replace` | *logic contradicts, state supersedes* — the state leg owns this pair, and the leg defers to it, even when two mentions spell the document differently |
+  | a differing PERIOD / YEAR / IDENTIFIER inside the content (`report-016`) | `nothing` | different times do not compete (`period-001`'s own rule), and a value is the clause's TAIL — not any differing token |
+  | an OWNER named in the source phrase (`report-018`, `report-019`) | `nothing` | `Alice's statement` / `the statement by Alice` names an owner, not a document class — two witnesses are two voices |
+  | a change argument on the EARLIER side (`report-021`) | `nothing` | the state leg is directional, so the leg records nothing rather than letting a rung call a temporal update a conflict |
+  | a source denying its own content (`report-006`) | `conflict` | the CONTROL — and it is decided by the LOCALISED-REFUTATION band before the leg is reached, which is the band's authority staying intact |
+
+  The measured effect on this corpus, per mechanism, is stated for the NO-MODEL row only,
+  because it is the only one re-measured here: `none` **6→12** caught, `0→0` false alarms,
+  `63→31` held. ⛔ The ARMED rows' before/after figures are deliberately NOT repeated here
+  (#15652 review 21): they were measured on a 61-case corpus that no longer exists at this
+  head, the two branches that merged since produced two incompatible sets of them, and no
+  credential resolves on this box to settle which — the `‡` note under the table says which
+  corpus the table's armed cells came from, and re-running them where a key resolves is the
+  only way to quote new ones.
+  ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
+  under the owner ruling below; the attribution leg does not touch them, and neither does
+  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, most in
+  the SAFE direction (a miss) — but **not all of them: the WRITE classes are listed below and
+  each one is measured**, so do not read this sentence as "nothing here can move EP". A
+  MULTI-token value (`third floor` /
+  `second floor`) shifts the clause around the value and abstains; a name value the graph
+  has NOT resolved is not typed at all, so an all-lower-case transcript (ASR output) of
+  `report-002`'s pair abstains — as does any place name the batch never resolved; ⏐ **and an intra-phrase preposition makes one MISS that used to be a conflict** (measured): *"the 2024 lease about the tower says the rent is 1000."* / *"the 2026 lease about the tower says … 1200."* typed two RECORDS before the review-19 fix and was a conflict; the phrase is read WHOLE now, its head word is the preposition's object (`tower`, not a record noun), so the source is a VOICE and two voices record nothing. Declared because it loses a genuine two-record conflict, in the safe direction — `_source_class` abstains on an unrecognised head rather than guessing record-ness; a source
+  in a POSTPOSED clause (`…, Alice said`) is not typed at all — a
+  frame with no reported content behind it reports nothing — ⛔ **and that one is a MISS only
+  while no rung is armed: the pair reaches the rung, which is free to write** (measured, see
+  write residual 5); and a predicate behind a
+  **clause separator** is refused (`_CLAUSE_SEPARATORS`), so
+  `"the 2024 lease, which was signed in March, says …"` is not typed: when the OTHER side is
+  typed the pair then reads as report-vs-assertion and records nothing (a MISS, and the rung
+  is NOT asked — stated because an earlier cut of this line claimed the opposite); a plural-noun homonym (`X notes that …`, `the claims process`) is not a predicate
+  either; `may` is not a hedge word because it is also the month; and the hedge read is
+  LEXICAL and anywhere in the statement, so `"the report says the vendor could not deliver"`
+  loses its denial to the word `could`; and the CHANGE-MARKER DEFERRAL reads BOTH sides
+  (`report-021` pins the earlier-side ordering), including a marker ANYWHERE
+  (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
+  state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
+  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
+
+  1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
+     whose CONTAINMENT or ALIAS relation the graph does not hold, is a slot swap to this leg.
+     Measured, each with the two identities the pair actually names (⚠️ the set matters: the
+     value must be a *resolved* name, so naming the wrong two leaves the pair abstaining):
+
+     ```text
+     known_names={'lisbon','portugal'}
+       "The 2024 lease says the office is in Lisbon." / "… is in Portugal."
+       → contradiction, writes_nand=True        (containment: Lisbon IS in Portugal)
+     known_names={'lisbon','lisboa'}
+       "The 2024 lease says the office is in Lisbon." / "… is in Lisboa."
+       → contradiction, writes_nand=True        (one identity, two spellings)
+     known_names={'lisbon','porto'}               (the control)
+       either pair above → neutral, writes_nand=False
+     ```
+
+     Closing it needs a place/alias vocabulary or the graph's own containment edge — neither
+     is in this PR — and the `_slot_swap` name arm now refuses any value the graph has not
+     resolved, which is why `report-026`/`report-027` (undeclared values) abstain. ⚠️ A
+     capture batch that resolves two compatible place names will still write a NAND; the fix
+     is an identity/containment read in `_value_kind`, not a wider noun list.
+
+  2. **A BARE PRE-MODIFIER owner** — an owner read in three spellings (possessive,
+     preposition, relative clause) is not read in a fourth: *"The tenant audit says the rent
+     is 1000"* / *"The landlord audit says the rent is 1200"* → `contradiction`,
+     `writes_nand=True` (measured; the phrase's head is `audit`, a record noun). Closing it
+     needs a possessive/agent read on a pre-modifier, not a wider noun list.
+     ⚠️ And one spelling still reaches this class THROUGH an intra-phrase preposition:
+     *"Alice per the lease said the rent is 1000."* / *"Bob per the lease said … 1200."* →
+     `contradiction`, `writes_nand=True` (measured; both phrases type as `record`, because the
+     owner arm reads `by`/`from`/`of` and no arm reads `per`). #15652 review 18 lifted the nine
+     prepositions OUT of the backward source stop set — that fixed `about`/`after`/`with`/
+     `before`/`via`/`into`/`over`/`under` (`report-029`/`report-030` pin two of them), which had
+     cut the source at the preposition and written a NAND between two WITNESSES; `per` is left
+     as the one spelling that still lands in this list.
+     ⚠️ And a SENTENCE-INITIAL participle whose clause head the leg cannot read absorbs its
+     clause into the identity. What survives signal (c) is a preposition the AGENT set
+     deliberately does not carry: *"Recorded today **regarding** Alice the lease says the rent is
+     1000."* types `recorded today regarding alice the lease` (measured on this tree and on
+     `origin/main`). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
+     was.** It keeps BOTH halves of the write class this issue exists to stop:
+
+     - **a WRITE, not a miss**: *"Recorded today regarding Alice the lease says the rent is
+       1000."* / *"… concerning Bob … 1200."* ABSORBS the clause into the identity
+       (`recorded today regarding alice the lease` / `… concerning bob …`) and records a
+       `contradiction` — a NAND between two witnesses;
+     - **the rung hole**: *"Recorded today regarding Alice the office is in Lisbon."* /
+       *"… concerning Bob … Porto."* answers `None`, so an armed decider writes through it.
+
+     Both reproduce on `origin/main`, so neither is a regression of the arm; both are measured
+     on this tree and recorded on **#15685**. ⛔ The adverb-before-AGENT spelling an earlier cut
+     of this line used as the exemplar (*"recorded clearly by Alice …"*) is CLOSED by signal (c)
+     and pinned plainly — no `xfail` — by
+     `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`. One agent stating
+     two rents still contradicts, as it should. Closing what is left needs a structural read of
+     the participle's own clause, the blast radius that also leaves residual 5 with #15667.
+
+  3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
+     still read as a record, because that arm keys on the plural `s` that ASR emits and
+     dropping the key would read every compound noun (`the audit report`) as an owner;
+  4. the 2-character minimum in the tokenisers drops a one-digit IDENTIFIER, so two DIFFERENT
+     sections/documents normalise to ONE source identity and the slot-swap arm then calls the
+     result a self-contradiction (measured), and — the direction that matters on this issue —
+     two different WITNESSES whose identifier is one character collapse the same way:
+
+     ```text
+     "Tenant 1 said the rent is 1000." / "Tenant 2 said the rent is 1200."
+       → contradiction, writes_nand=True     (source `tenant` / `tenant`, no rung armed)
+     "J. Smith said the rent is 1000." / "K. Smith said the rent is 1200."
+       → contradiction, writes_nand=True     (source `smith` / `smith`)
+     ```
+
+     ⚠️ The WITNESS spelling is the one this issue exists to stop, and it is declared here
+     rather than fixed because the minimum lives in the shared tokenisers (`_TOKEN_RE`), not
+     in this leg: widening it re-identifies every source in the corpus, and every location a
+     `1`/`2` is significant. A pronoun subject is NOT in this class — it was typed as
+     `said the lease` (the earlier verb carried INTO the identity) and is closed in
+     #15652 review 19 by the `_CAUSE_UNSTATED` anonymous arm in
+     `tortoise/connection_dispatch.py`: an unstated subject is an UNIDENTIFIED source,
+     never a frame to keep scanning past. A POSSESSIVE pronoun is closed by the same
+     review from the other side — the forward frame used to skip it as an article, so
+     *"According to his lawyer …"* / *"… her lawyer …"* typed ONE identity (`lawyer`) and
+     wrote a NAND between two witnesses; the possessor now stays in the phrase.
+
+     ```text
+     "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1200."
+       → contradiction, writes_nand=True     (two sections, one identity, two quantities)
+     "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1000."
+       → neutral, writes_nand=False          (the control: same quantities do not compete)
+     "The report says appendix 1 is complete." / "The report says appendix 2 is complete."
+       → neutral, writes_nand=False          (⚠️ NOT a write: an untyped word pair abstains)
+     ```
+
+     ⚠️ The write needs a TYPED value behind the dropped identifier — a pair that differs only
+     by the identifier is a miss, and an earlier cut of this line implied otherwise
+     (`report-016`'s class; the tokenisers are pre-existing).
+  5. **A POSTPOSED source clause** (`"The office is in Lisbon, Alice said."` /
+     `"The office is in Porto, Bob said."`) — `_attribution_frame` refuses the frame when a
+     clause separator precedes the predicate, so BOTH sides are untyped, the leg returns
+     `None`, and the pair goes to the rung. **With a decider armed this is a NAND between two
+     witnesses' reports — the exact class this issue exists to stop** (measured on the
+     production path with a decider armed: `contradiction`, `rung=jev`, `writes_nand=True`,
+     decider asked). It is pre-existing rather than introduced here — the pre-change path
+     handed the pair to the rung for the same reason — and it is filed as **#15667** rather
+     than folded in: reading a frame whose reported content PRECEDES it changes what the typer treats
+     as `core`, which is the one edit that can turn a typed assertion into a report. The
+     `none` arm cannot see it (`held`, no write), which is why the `none` row does not
+     cover it;
+     `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
+     behaviour that SHOULD hold.
+  6. **A SENTENCE-INITIAL reporting participle that heads its own clause** (`"Recorded in
+     March, the lease says the rent is 1000."` / `"… 1200."`) — the participle clause is not
+     part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
+     `neutral` (measured). It is a MISS, never a write, and it is deliberate: the alternative
+     reads the source as `recorded in march the lease` — a verbal clause inside the identity,
+     which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
+     ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
+     discriminator is POSITIONAL and reads THREE signals: (a) the FIRST token after the
+     participle — a preposition or an auxiliary there means the participle heads a clause of its
+     own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and no agent is
+     required for that; (b) a clause separator anywhere before the next reporting predicate
+     (`Recorded, the lease says …`); (c) an AGENT preposition (`by`/`through`/`via`/`per`)
+     anywhere in that span — NOT the auxiliaries, which open a clause only as the FIRST token and
+     are otherwise the record's own predicate (`Recorded minutes WILL say …` is
+     `recorded minutes`, pinned). A preposition INSIDE the subject noun phrase is NOT enough —
+     `recorded minutes of the meeting say …` is attributive and still contradicts (pinned),
+     which is why the scan does not read the whole table.
+
+     ⛔ (c) IS NOT REDUNDANT WITH (a): with (a)+(b) alone, `recorded today by alice the office
+     is in lisbon` / `… bob … porto` answers `None` — the RUNG hole an armed decider can answer
+     with a NAND, which is the row this whole arm was opened for — and `Recorded today through
+     Alice the lease says …` / `… Bob …` types two identities and writes. All four set members
+     are pinned PUNCTUATION-LESS (#15652 review 23/24, measured).
+
+     ⚠️ RESIDUALS, declared rather than implied closed — two, and they pull opposite ways:
+     · the AGENT set costs its own attributive shapes, because those four prepositions also
+       head a noun's adjunct: `Recorded minutes by the auditor say the rent is 1000.` /
+       `… 1200.` is one record with two values and answers `neutral` (as do `… through the
+       agency`, `… via email`, `… per the audit`). A MISS, and the trade is the one this leg
+       makes everywhere else: the first-token-only read leaves the RUNG hole above, which can
+       WRITE, where this can only miss.
+     · an interposed word followed by a preposition OUTSIDE the agent set keeps BOTH failure
+       modes of residual 2, not just the write — measured on this tree:
+       `Recorded today regarding Alice the lease says the rent is 1000.` / `… concerning Bob …
+       1200.` → `contradiction` with sources `recorded today regarding alice the lease` /
+       `… bob …` (the participle clause ABSORBED into the identity, not an attributive read of
+       `recorded minutes`), and `Recorded today regarding Alice the office is in Lisbon.` /
+       `… concerning Bob … Porto.` → `None`, which is the RUNG hole an armed decider writes
+       through. The agent set cannot grow to cover it without taking the subject-NP shapes
+       above. Recorded on **#15685**; closing either one needs the structural read of the
+       participle's own clause that also leaves residual 5 with #15667.
+  ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
+  roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
+  decides the pairs no change argument claims.
+
+⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
 design is cluttered" are recorded as conflicts. The owner ruling — relayed onto #14924 as
 [comment 7364246808](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364246808) and its
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, and this eval reads **40/41 ≈ 98 %**.
+are **correct**, so an armed row's two recorded false alarms ARE these
+pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
+any mechanism records on this corpus.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise
@@ -84,19 +472,19 @@ other two `subjective-*` cases are unchanged — `subjective-002` is a fact agai
 and remains `nothing`. The labels have been left as written rather than quietly
 edited to match the mechanism; changing them is a decision, and it is recorded here.
 
-⛔ **A guard bug, not a model bug, was hiding the quantifier case.** For *"all vendors on
-the list are cheap"* / *"vendor A is not cheap"* the decider answers `act: "denies"` —
-correctly — and the controller then returned `nothing` because `shared` was
-`"same_topic"` rather than `"same_single_thing"`. A DENIAL is a denial whatever the
-granularity; the same-topic signal belongs to the `adds` branches, where a second ASPECT
-is an addition and a second VALUE for one thing is a denial. With the guard removed,
-false abstentions are **zero** and `clear` is 13/13.
-
-**The remaining gap is a REPORTED claim**: "the 2024 lease says Lisbon" / "the 2026
-lease says Porto" is a disagreement between two sources and the controller returns
-nothing, because `shared == "different"` short-circuits before the `updates` branch. That
-is the same shape as the belief-report boundary recorded on #14924 and it needs the
-reported-claim modelled, not a broader guard.
+⛔ **A guard bug, not a model bug, hid the quantifier case in the OLD harness — and
+⛔ measuring the real path shows the shipped one does NOT close it either.** For
+*"all vendors on the list are cheap"* / *"vendor A is not cheap"* (`conflict-004`) the
+decider answers `act: "denies"` — correctly — and the controller then returned `nothing`
+because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
+whatever the granularity. ⛔ **The production path does not solve this pair, and the run
+is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
+`rung: "held"`) — one of the five misses, NOT one of the 12 catches — and under
+`--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
+granularity bug was real and the shipped band has the same blind spot on this pair,
+which is exactly what measuring the real path was for. An earlier cut of this paragraph
+claimed the band decided it with no model at all; that reading was wrong, and it is
+corrected here rather than deleted because a reader re-deriving this file will assume it.
 
 ## `source_of_truth`
 

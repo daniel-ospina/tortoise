@@ -2051,13 +2051,17 @@ def test_the_real_machine_record_agrees_with_the_pins():
         # ⛔ `#14343` put its pin on the SAME source line as the `#11534` entry —
         # deliberately, because a line inserted inside that tuple moves every
         # `probes/capstone_measure.py` cite below it — so BOTH symbols bind to
-        # `:498` and share ONE line literal. The binding is what keeps that
+        # `:498` and share ONE line literal — `#15629` added a THIRD
+        # (`TORTOISE_S3_DISPATCH_ESCALATE`) to the same line for exactly that
+        # reason. The binding is what keeps that
         # deliberate choice from decaying into a bare number nobody re-checks:
         # splitting the line later reds here until the cite moves with it.
         ("TORTOISE_PARTIAL_GAP_FILL", 498,
-         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON'),
+         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON", '
+         '"TORTOISE_S3_DISPATCH_ESCALATE")  # #14343 S4 embed JSON; #15629 escalate rung'),
         ("TORTOISE_S4_EMBED_JSON", 498,
-         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON'),
+         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON", '
+         '"TORTOISE_S3_DISPATCH_ESCALATE")  # #14343 S4 embed JSON; #15629 escalate rung'),
     ):
         bound = {
             int(n) for n in re.findall(

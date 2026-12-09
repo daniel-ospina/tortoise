@@ -187,12 +187,13 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tortoise import hook_install
+from tortoise import hermes_config, hook_install
 
 #: Where the shipped artifacts live, resolved from this package (so a
 #: site-packages/wheel install resolves them — they are declared in
@@ -213,6 +214,14 @@ OPENCLAW_ENTRY_NAME = hook_install.OPENCLAW_ENTRY_NAME
 #: development gate, not part of the seam.
 OPENCLAW_TEST_NAME = "index.test.mjs"
 
+#: The Hermes plugin's entry module + manifest, DERIVED from the same artifact
+#: contract that registers the seam's install root (#15545 stage 2). The
+#: installer writes BOTH files; the contract grades the entry.
+HERMES_PLUGIN_DIRNAME = hook_install.HERMES_PLUGIN_DIRNAME
+HERMES_ENTRY_NAME = hook_install.HERMES_ENTRY_NAME
+#: The manifest Hermes reads to discover the plugin (``plugin.yaml``).
+HERMES_MANIFEST_NAME = "plugin.yaml"
+
 #: OpenClaw's config document, beside the state directory.
 OPENCLAW_CONFIG_NAME = "openclaw.json"
 
@@ -229,6 +238,18 @@ CAPTURE_SEAM: dict[str, str] = {
     # `tortoise install --harness openclaw` puts under
     # ``~/.openclaw/extensions/tortoise/``.
     "openclaw": f"tortoise/openclaw-plugin/{OPENCLAW_ENTRY_NAME}",
+    # #15545 stage 2: Hermes' seam is a native Python plugin DIRECTORY, so this
+    # is the plugin's ENTRY module — the file Hermes imports and therefore the
+    # file the version contract grades. Derived from ``hook_install``'s artifact
+    # contract so the detector and the installer cannot name different files
+    # (#4680), exactly as the OpenClaw entry above is.
+    "hermes": f"tortoise/hermes-plugin/{HERMES_ENTRY_NAME}",
+    # #15607 stage 2: Antigravity's seam is a pair of SHELL hooks registered from
+    # its own ``hooks.json`` — so the declared artifact is the CAPTURE half's
+    # script, exactly as ``cursor`` above declares its session-end script and
+    # not the pair. The install-probe half (``session-start.sh``) rides the same
+    # generation.
+    "antigravity": "tortoise/antigravity-hooks/session-end.sh",
 }
 
 #: The per-hook budget #3754 established and #3801 identified as the
@@ -657,6 +678,24 @@ def _refuse_non_regular(dst: Path) -> str:
             "aside and re-run")
 
 
+def hermes_backup_path(plugin_dir: Path, name: str) -> Path:
+    """Where a differing Hermes plugin file is preserved: NEXT TO the directory.
+
+    ``plugin_dir.parent / "<dir>-<name>.bak[.N]"``. ⛔ Deliberately not inside:
+    Hermes discovers everything under ``plugins/<dir>/`` and this installer's own
+    ownership test wants ``__init__.py`` there, so an in-directory backup leaves a
+    directory that no verb recognises and none will clear (see
+    :func:`_install_hermes`).
+    """
+    base = plugin_dir.parent / f"{plugin_dir.name}-{name}"
+    candidate = base.with_suffix(base.suffix + ".bak")
+    n = 1
+    while candidate.exists() or candidate.is_symlink():
+        candidate = base.with_suffix(base.suffix + f".bak.{n}")
+        n += 1
+    return candidate
+
+
 def _backup_path(dst: Path) -> Path:
     """The ``<name>.bak`` path a differing install target is preserved to.
 
@@ -994,6 +1033,27 @@ def cursor_home(home: Path) -> Path:
         hook_install.get_layout("cursor"), home)
 
 
+def antigravity_home(home: Path) -> Path:
+    """Resolve Antigravity's GLOBAL config root: ``~/.gemini/config``.
+
+    Antigravity documents no environment override for this directory (the CLI
+    and the standalone IDE both read ``~/.gemini/config/mcp_config.json`` and
+    ``~/.gemini/config/hooks.json``), so unlike Codex there is no env var to
+    honour. ``home`` is the user home (injectable for tests).
+
+    DELEGATES to :func:`tortoise.hook_install.default_root` — the ONE resolver
+    ``tortoise hooks status|upgrade`` and ``session verify`` also use, so the
+    installer and the readers can never disagree about where the seam lives.
+
+    ⛔ A WORKSPACE-scoped install (``<project>/.agents/hooks.json``) is
+    possible in Antigravity but is NOT what this seam writes: a project-level
+    hook fires only inside that project, while capture must work in every
+    project the user opens. The global file is the one the installer owns.
+    """
+    return hook_install.default_root(
+        hook_install.get_layout("antigravity"), home)
+
+
 def pi_home(home: Path) -> Path:
     """Resolve Pi's extension root: ``~/.pi/agent/extensions``.
 
@@ -1057,12 +1117,27 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
 
 def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          command: str, root: str | os.PathLike[str],
-                         hooks_dir: str, flat: bool) -> dict:
+                         hooks_dir: str, flat: bool,
+                         container: str = "hooks",
+                         cursor_contract: bool = False,
+                         rearm_disabled_hook: bool = True) -> dict:
     """Shared merge for a HOME-scoped harness's capture registration.
 
-    ONE implementation for Codex and Cursor: only ``flat`` and the event/
-    script names differ, and a per-harness copy is exactly the sibling
-    divergence #4024 paid four review cycles for.
+    ONE implementation for Codex, Cursor and Antigravity: only ``flat``, the
+    container key and the event/script names differ, and a per-harness copy is
+    exactly the sibling divergence #4024 paid four review cycles for.
+
+    ``container`` is the document's top-level key holding the event map
+    (``hook_install.HarnessLayout.hook_container``): ``"hooks"`` for the
+    Codex/Cursor documents, our hook's NAME for Antigravity's hook-name-keyed
+    ``hooks.json``.  ``rearm_disabled_hook`` is the caller's ownership verdict
+    for a container that carries ``"enabled": false`` — it must be ``False``
+    when the container holds a handler we did not write (see the call site).
+    ``cursor_contract`` selects the two file-format rules that
+    are CURSOR's, not the flat shape's — the positive-integer ``version`` and
+    the whole-document structural refusal.  ⛔ Declared separately because a
+    flat-handler document is not necessarily Cursor's: writing ``version`` into
+    Antigravity's file would define a hook named "version".
 
     Merge, never overwrite: every unrelated key, every other event, and any
     foreign hook already registered under ``event`` survive untouched (a
@@ -1081,7 +1156,7 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
     Raises :class:`ValueError` for a shape that cannot be merged safely.
     """
     root_path = Path(root)
-    if flat:
+    if cursor_contract:
         # Cursor's `hooks.json` REQUIRES a positive-integer `version`; without
         # it Cursor rejects the WHOLE file and loads NO hooks (verified live:
         # Cursor 3.20.21 logs `Invalid user config: Config version must be a
@@ -1089,19 +1164,34 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
         version = data.get("version")
         if not hook_install._is_positive_int_value(version):
             data["version"] = 1
-    hooks = data.get("hooks")
+    hooks = data.get(container)
     if hooks is None:
         hooks = {}
-        data["hooks"] = hooks
+        data[container] = hooks
     if not isinstance(hooks, dict):
-        raise ValueError('"hooks" is not a JSON object')
+        raise ValueError(f'"{container}" is not a JSON object')
+    if (container != "hooks" and hooks.get("enabled") is False
+            and rearm_disabled_hook):
+        # ⛔ A NAMED hook definition can be switched off WITHOUT being removed
+        # (`"enabled": false`, docs antigravity.google/docs/hooks). Present but
+        # never run is indistinguishable from installed to every reader, so an
+        # install/re-arm must switch it back on — otherwise the action lines
+        # report a merge over a seam the harness will not execute, and the
+        # `settings-hook-disabled` drift finding can never converge.
+        # ⛔ AND ONLY WHEN THE CONTAINER HOLDS NOTHING BUT OUR HANDLERS. The flag
+        # is a property of the hook NAME: a user's own hook called `tortoise`
+        # shares it, and the merge APPENDS beside a foreign handler rather than
+        # replacing it, so flipping the definition on would start a script
+        # Tortoise never wrote. The caller decides (`rearm_disabled_hook`) because
+        # only it holds the whole layout — every script, not just this one.
+        hooks["enabled"] = True
     entries = hooks.get(event)
     if entries is None:
         entries = []
         hooks[event] = entries
     if not isinstance(entries, list):
         raise ValueError(f'"{event}" entries are not a list')
-    if flat:
+    if cursor_contract:
         # Cursor's validator rejects the WHOLE document — after which NO hook
         # fires — on an unknown event key, a non-list event, or any entry it
         # cannot parse.  Refuse loudly rather than append beside a broken
@@ -1155,7 +1245,8 @@ def merge_cursor_capture_hooks(data: dict, *, command: str,
     """
     return _merge_capture_hooks(
         data, script_name=CURSOR_SCRIPT_NAME, event=CURSOR_EVENT,
-        command=command, root=root, hooks_dir=hooks_dir, flat=True)
+        command=command, root=root, hooks_dir=hooks_dir, flat=True,
+        cursor_contract=True)
 
 
 def _install_home_scoped(harness: str, home: Path, *,
@@ -1217,13 +1308,28 @@ def _install_home_scoped(harness: str, home: Path, *,
             f"Refusing: {settings_path} could not be read — refusing to touch "
             "it. Merge manually."))
     before = json.dumps(data, sort_keys=True)
+    #: Whether a disabled hook definition may be switched back on. Computed from
+    #: the WHOLE layout (every script this seam installs), because the container's
+    #: handlers may be our OTHER half (Antigravity's `Stop` + `SessionStart` share
+    #: one container) and a per-spec check would call our own sibling foreign.
+    _container = data.get(layout.hook_container)
+    rearm_ok = (layout.hook_container == "hooks"
+                or hook_install._named_container_is_all_ours(
+                    layout, _container, root))
+    declined_rearm = (layout.hook_container != "hooks"
+                      and isinstance(_container, dict)
+                      and _container.get("enabled") is False
+                      and not rearm_ok)
     for spec, _payload in payloads:
         command = hook_install._spec_command(layout, spec, root)
         try:
             _merge_capture_hooks(
                 data, script_name=spec.name, event=spec.event,
                 command=command, root=root, hooks_dir=layout.hooks_dir,
-                flat=layout.flat_entry)
+                flat=layout.flat_entry,
+                container=layout.hook_container,
+                cursor_contract=layout.flat_entry_cursor_contract,
+                rearm_disabled_hook=rearm_ok)
         except ValueError as e:
             return InstallResult(harness, error=(
                 f"Refusing: {settings_path} has {e} — refusing to touch it. "
@@ -1241,6 +1347,23 @@ def _install_home_scoped(harness: str, home: Path, *,
         changed = _install_script(
             hooks_dir / spec.name, payload, dry_run=dry_run,
             actions=actions) or changed
+
+    if declined_rearm:
+        # ⛔ THE DECLINE IS REPORTED, NOT SWALLOWED. The seam IS installed (our
+        # handlers are merged beside the foreign one), but the definition stays
+        # switched OFF because switching it on would start a script Tortoise did
+        # not write — so "installed" and "will run" differ here and the run has to
+        # say which one it achieved. A `--dry-run` says the same thing in the
+        # conditional, because nothing was written: the past tense on a file this
+        # run never touched is the #15626 review's finding.
+        verb = "[dry-run] would leave" if dry_run else "⚠️ left"
+        merged = "would be merged" if dry_run else "are merged"
+        actions.append(
+            f"{verb} the {layout.hook_container!r} hook switched off in "
+            f"{settings_path} — it also holds a handler Tortoise did not write, "
+            "so switching the definition on would start that script too. Our "
+            f"handlers {merged} beside it; re-enable the hook yourself if you "
+            "want both to run")
 
     if before != json.dumps(data, sort_keys=True):
         events = "/".join(spec.event for spec, _ in payloads)
@@ -1624,6 +1747,14 @@ def _install_guard(harness: str, home: Path) -> tuple[Path, str]:
         # directory the installer guards is its parent's parent (#2120).
         # ENTRY leaf only — see the KNOWN LIMITATION above (#10332).
         return (openclaw_home(home).parents[1], "OpenClaw state dir")
+    if harness == "hermes":
+        # The plugin directory is ``<hermes home>/plugins/tortoise-volunteer``,
+        # so the STATE directory both install targets hang off is the guard
+        # root. Guarding it rather than ``$HOME`` keeps the refusal exactly as
+        # broad as the seam: a plugin dir symlinked out of ``$HERMES_HOME`` is
+        # refused, and so is a link to a repo copy under ``$HOME`` — writing
+        # through it would edit the checkout (#15545).
+        return (hermes_home(home), "Hermes state dir")
     # ⛔ A bare FILESYSTEM ANCHOR is not an install home. `artifact_home` returns it
     # whenever the contract's relpath is ABSOLUTE — the only base that inverts an
     # absolute relpath — and guarding at `/` DISABLES this guard's own containment test:
@@ -3530,6 +3661,367 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
+def hermes_home(home: Path) -> Path:
+    """Hermes' state directory: ``$HERMES_HOME``, else ``<home>/.hermes``.
+
+    DELEGATED to ``tortoise/hermes_config.py``, which owns this rule for the
+    read-hook installer, the ``.env`` and the plugin root alike (#15545). The
+    capture installer must not carry a second spelling of it — an install that
+    resolved a different directory than the config write would put the plugin
+    where Hermes never looks and report success (the #2120 lesson, applied to
+    Hermes).
+    """
+    return hermes_config.hermes_home(home)
+
+
+def hermes_plugin_dir(home: Path) -> Path:
+    """``<hermes home>/plugins/tortoise-volunteer`` — the seam's install root.
+
+    Resolved through ``hook_install``'s artifact contract (the same one the
+    version detector and ``hooks status`` read), and pinned equal to
+    ``hermes_config.plugin_root`` — the declaration the read-hook installer
+    writes to. Two spellings of "where the plugin lives" is the drift class
+    #4680 exists to remove, so the equality is a test, not a comment.
+    """
+    root = hook_install.artifact_root("hermes", Path(home))
+    if root is None:  # pragma: no cover - "hermes" is a registered contract
+        raise RuntimeError(
+            "'hermes' is missing from hook_install.ARTIFACT_CONTRACTS")
+    return root
+
+
+def _hermes_plugin_payloads(src_dir: Path) -> dict[str, bytes]:
+    """Every shipped plugin file: ``plugin.yaml`` + ``__init__.py``.
+
+    DERIVED from the package directory (the OpenClaw rule) so a file added to
+    the plugin is not silently missing from every install, with the one
+    exclusion that is not source: ``__pycache__`` byte-code written by a
+    previous import of the shipped copy.
+    """
+    payloads: dict[str, bytes] = {}
+    for path in sorted(src_dir.iterdir()):
+        if not path.is_file() or path.suffix == ".pyc":
+            continue
+        payloads[path.name] = path.read_bytes()
+    return payloads
+
+
+def _install_hermes(home: Path, *, dry_run: bool) -> InstallResult:
+    """Install/upgrade the Hermes plugin seam (#15545 stage 2).
+
+    A PLUGIN-KIND layout, the same abstraction ``_install_pi`` and
+    ``_install_openclaw`` use: a directory of shipped artifacts rather than a
+    script plus a registration file, so there is no ``HarnessLayout`` and the
+    install root comes from the artifact contract (the no-fake-layout ruling on
+    ``hook_install.get_layout_optional``).
+
+    Two halves, both owned elsewhere:
+
+    * the plugin DIRECTORY, copied to ``<hermes home>/plugins/
+      tortoise-volunteer/`` — Hermes' global discovery path, which loads with
+      no further opt-in; and
+    * the ``mcp_servers.tortoise`` entry, DELEGATED to
+      ``hermes_config.install_mcp_entry`` — the module stage 1 built for it.
+      Re-implementing the merge here would be the second implementation of
+      "is this entry ours?" that ``hermes_config``'s docstring forbids.
+
+    Capture only needs the plugin; the MCP entry is written with it so
+    ``tortoise record on --harness hermes`` leaves a working install rather
+    than a half one (tools without capture, or capture without tools).
+    """
+    harness = "hermes"
+    plugin_dir = hermes_plugin_dir(home)
+    src_dir = PACKAGE_DIR / "hermes-plugin"
+    if not src_dir.is_dir():
+        return InstallResult(harness, error=(
+            f"shipped capture plugin not found at {src_dir} — this install is "
+            "incomplete (broken package?). Reinstall tortoise."))
+    payloads = _hermes_plugin_payloads(src_dir)
+    if HERMES_ENTRY_NAME not in payloads:
+        return InstallResult(harness, error=(
+            f"shipped capture plugin at {src_dir} has no {HERMES_ENTRY_NAME} — "
+            "this install is incomplete (broken package?). Reinstall tortoise."))
+
+    entry_dst = plugin_dir / HERMES_ENTRY_NAME
+    guard_root, guard_label = _install_guard(harness, home)
+    for target in (plugin_dir, entry_dst):
+        escape = _symlink_escape(guard_root, target, label=guard_label)
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+    non_regular = _refuse_non_regular(entry_dst)
+    if non_regular:
+        return InstallResult(harness, error=non_regular)
+    foreign = _foreign_install_refusal(entry_dst, payloads[HERMES_ENTRY_NAME])
+    if foreign:
+        return InstallResult(harness, error=foreign)
+    if plugin_dir.exists() and not plugin_dir.is_dir():
+        return InstallResult(harness, error=(
+            f"Refusing: {plugin_dir} exists but is not a directory — move it "
+            "aside and re-run"))
+    # A directory at OUR path with no entry module is not provably ours — the
+    # same ownership rule `tortoise install hermes` applies (the marker lives in
+    # `__init__.py`), so a stray `tortoise-volunteer/` is never adopted by
+    # dropping files into it.
+    if plugin_dir.is_dir() and not entry_dst.exists():
+        return InstallResult(harness, error=(
+            f"Refusing: {plugin_dir} already exists and carries no "
+            f"{HERMES_ENTRY_NAME} — it is not provably the Tortoise plugin. "
+            "Move it aside and re-run"))
+
+    unwritable = _preflight_probe([plugin_dir])
+    if not unwritable and not dry_run:
+        unwritable = _preflight_writable([plugin_dir])
+    if unwritable:
+        return InstallResult(harness, error=f"Refusing: {unwritable}")
+
+    actions: list[str] = []
+    changed = False
+    for name in sorted(payloads):
+        dst = plugin_dir / name
+        payload = payloads[name]
+        if _is_regular_unchanged(dst, payload):
+            continue
+        if dst.exists() and dst.is_file() and not dst.is_symlink():
+            # A differing copy that passed the guard is a stale or locally
+            # edited Tortoise file — preserve it before the shipped bytes
+            # replace it (mirrors `_install_pi`/`_install_openclaw`).
+            #
+            # ⛔ THE BACKUP GOES OUTSIDE THE DISCOVERED DIRECTORY. Hermes loads
+            # `plugins/<dir>/`, and the plugin's OWNERSHIP test is "this directory
+            # holds `__init__.py`" — so a `<name>.bak` written inside it leaves a
+            # directory that is neither ours (no entry module) nor empty, after
+            # `record off` deletes only the two shipped names. Measured on the
+            # 0.1.0 → 0.2.0 bump every existing install gets: `record on` (backs
+            # up) → `record off` (leaves the residue) → `record on` REFUSED "not
+            # provably the Tortoise plugin", and neither `install hermes` nor
+            # `--uninstall` would clear it. Siblings live next to the directory,
+            # where nothing discovers them.
+            backup = hermes_backup_path(plugin_dir, name)
+            if dry_run:
+                actions.append(f"[dry-run] would back up {dst} → {backup}")
+            else:
+                _atomic_bytes(backup, dst.read_bytes(), 0o600)
+                actions.append(f"backed up {dst} → {backup}")
+        if dry_run:
+            actions.append(f"[dry-run] would install {dst}")
+        else:
+            _atomic_bytes(dst, payload, 0o644)
+            actions.append(f"installed {dst}")
+        changed = True
+
+    # The tool surface, through the module that owns the merge. A refusal here
+    # is reported as the install's error rather than swallowed: the plugin
+    # without the entry is a seam that files sessions but gives the agent no
+    # tools, and the user must know which half is missing.
+    entry = hermes_config.install_mcp_entry(home=home, dry_run=dry_run)
+    actions.extend(entry.actions)
+    changed = changed or entry.changed
+    if not entry.ok:
+        # ⛔ NAME THE HALF THAT LANDED — AND NAME IT IN THE MOOD THE RUN IS IN.
+        # "Refusing: <reason>" alone described a verb that refused everything,
+        # when the plugin files above were already written: a HALF-installed seam
+        # whose `record on` reported one word about an unrelated-sounding refusal.
+        # The sentence is keyed on `dry_run` because a dry run writes NOTHING and
+        # reporting "IS installed" there is the same defect inverted — a message
+        # that names a state must BE that state.
+        if dry_run:
+            halves = ("the capture half WOULD be installed, but the Tortoise "
+                      "TOOLS would not be: "
+                      f"mcp_servers.{hermes_config.MCP_SERVER_NAME} would not be "
+                      "written")
+        else:
+            halves = ("the capture half IS installed, but the Tortoise TOOLS "
+                      "are not: "
+                      f"mcp_servers.{hermes_config.MCP_SERVER_NAME} was not "
+                      "written")
+        # ⛔ NO COMMAND AS THE REMEDY. The common trigger of this arm is a foreign
+        # `mcp_servers.tortoise` entry, which `install hermes --uninstall` REFUSES
+        # as well (`_entry_is_ours`) — naming it sent the user to a command that
+        # cannot clear the blocker and re-fails identically. The refusal in
+        # `entry.refusal` already names what this particular one needs.
+        # ⛔ AND IT IS COMPOSED, NOT CONCATENATED: six refusal arms in
+        # `hermes_config` (the write failures AND the `_read` failure) carried no
+        # sentence terminator, so `f"{refusal} The seam …"` produced `…
+        # half-written Hermes install The seam is NOT fully installed` — two
+        # sentences fused at the exact seam this message exists to explain.
+        # Normalised here rather than in six literals, so a NEW arm cannot
+        # reintroduce it.
+        refusal = entry.refusal.rstrip()
+        if not refusal.endswith((".", "!", "?")):
+            refusal += "."
+        # ⛔ AND NO SECOND INSTRUCTION: each `install_mcp_entry` refusal carries
+        # this run's own next step ("Rename or remove it, then re-run", "fix the
+        # file and re-run"), so appending one made the message stutter — "… then
+        # re-run. The seam is NOT fully installed; … then re-run."
+        return InstallResult(
+            harness, changed=changed, actions=tuple(actions),
+            error=(f"{halves} — {refusal} The seam is NOT fully installed."))
+
+    return InstallResult(harness, changed=changed, actions=tuple(actions))
+
+
+def _remove_hermes(home: Path, *, dry_run: bool) -> InstallResult:
+    """Stop capture for Hermes by removing OUR plugin directory files.
+
+    The ``mcp_servers.tortoise`` entry is NOT removed: stopping capture is not
+    disconnecting Tortoise, and the copied sentence the product shows promises
+    exactly that. Disconnecting is ``tortoise install hermes --uninstall``,
+    which owns the entry.
+    """
+    harness = "hermes"
+    plugin_dir = hermes_plugin_dir(home)
+    guard_root, guard_label = _install_guard(harness, home)
+    actions: list[str] = []
+    changed = False
+    shipped = _hermes_plugin_payloads(PACKAGE_DIR / "hermes-plugin")
+    try:
+        escape = _symlink_escape(guard_root, plugin_dir, label=guard_label)
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+        removed: list[str] = []
+        # The directory is ours when its ENTRY MODULE is (that is the ownership
+        # test every verb uses), and that proof carries to the sibling manifest —
+        # see `owner_proof` in :func:`_remove_artifact`.
+        entry_dst = plugin_dir / HERMES_ENTRY_NAME
+        dir_is_ours = entry_dst.is_file() and (
+            (shipped.get(HERMES_ENTRY_NAME) is not None
+             and entry_dst.read_bytes() == shipped[HERMES_ENTRY_NAME])
+            or hook_install._looks_like_our_script(entry_dst))
+        for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
+            dst = plugin_dir / name
+            did = _remove_artifact(
+                dst, shipped.get(name), dry_run=dry_run, actions=actions,
+                backup_to=hermes_backup_path(plugin_dir, name),
+                owner_proof=dir_is_ours and name == HERMES_MANIFEST_NAME)
+            changed = did or changed
+            if did and not dry_run:
+                removed.append(name)
+        # ⛔ OUR OWN BACKUP RESIDUE IS NOT "FILES WE DID NOT WRITE". An earlier
+        # version of this installer backed differing copies up INSIDE the plugin
+        # directory, and the sentence below then claimed the leftover `.bak`s were
+        # foreign while refusing to clear them — a directory no verb could restore
+        # (the ownership test wants `__init__.py`, and the `.bak` of it is the only
+        # file carrying the marker). Unlink exactly the shapes `_backup_path` can
+        # produce for our two shipped names, then let the `rmdir` decide.
+        entry_residue_proven = False
+        if plugin_dir.is_dir():
+            for name in (HERMES_MANIFEST_NAME, HERMES_ENTRY_NAME):
+                for residue in sorted(plugin_dir.glob(f"{name}.bak*")):
+                    if not (residue.is_file() and not residue.is_symlink()):
+                        continue
+                    # ⛔ PROVE ITEM BY ITEM, NEVER FROM A BLOCK-LEVEL FLAG. The
+                    # directory may be FOREIGN (both artifacts just refused as
+                    # "not a Tortoise artifact"), and in that state the sweep used
+                    # to delete a user's own `<name>.bak` with no backup while
+                    # printing a provenance claim the same run had just denied —
+                    # and the deletion bought nothing, because the artifacts were
+                    # left and the `rmdir` could not succeed. A `.bak` is ours only
+                    # if its BYTES say so.
+                    if not _hermes_residue_is_ours(residue, shipped.get(name)):
+                        actions.append(
+                            f"left {residue} in place — its contents are not "
+                            "provably a copy of ours")
+                        continue
+                    if name == HERMES_ENTRY_NAME:
+                        # Second ownership proof for the cache below: a `.bak` of
+                        # the ENTRY module that is provably OURS means the only
+                        # `__init__.py` ever beside it was the ours one.
+                        entry_residue_proven = True
+                    if dry_run:
+                        actions.append(
+                            f"[dry-run] would remove {residue} (backup "
+                            "residue from an older installer)")
+                        continue
+                    try:
+                        residue.unlink()
+                        actions.append(
+                            f"removed {residue} (backup residue from an "
+                            "older installer)")
+                    except OSError:
+                        pass
+        # ⛔ `__pycache__` IS OURS TOO, AND IT IS THE ONE HERMES ITSELF CREATES.
+        # The plugin is IMPORTED by the harness, so the interpreter writes
+        # `__pycache__/__init__.cpython-*.pyc` into the discovered directory —
+        # ours by this file's own account ("byte-code written by a previous import
+        # of the shipped copy"), and the sibling verb deletes it unconditionally
+        # (`tortoise install hermes --uninstall`). Leaving it meant the SAME
+        # three-verb dead end as the in-directory `.bak`: `record on` refuses a
+        # directory with no `__init__.py`, `install hermes` refuses to adopt it,
+        # and `--uninstall` refuses to delete it — while still stripping the MCP
+        # entry. Measured: one import of the shipped plugin reproduces it.
+        cache = plugin_dir / "__pycache__"
+        # ⛔ ONE PREDICATE FOR BOTH ARMS. `shutil.rmtree` REFUSES a symlink and
+        # `ignore_errors=True` swallows the refusal, so the dry run promised a
+        # removal the real arm cannot perform — the third time this file's
+        # prediction/behaviour rule was broken by a guard that only one arm had.
+        if cache.is_symlink():
+            # ⛔ UNLINK THE LINK, NEVER FOLLOW IT — the rule `_remove_artifact`
+            # already applies to the two artifacts. Leaving it produced an honest
+            # sentence and the same un-clearable directory: `record on` refuses a
+            # directory with no `__init__.py`, `install hermes` refuses to adopt
+            # it, and `--uninstall` refuses to delete it. ⛔ But a link is unlinked
+            # only while the directory is still ours: inside a FOREIGN directory it
+            # is somebody else's link, and deleting it is the same unrecoverable
+            # write the sweep above was just fixed for.
+            if plugin_dir.is_dir() and dir_is_ours:
+                if dry_run:
+                    actions.append(
+                        f"[dry-run] would unlink {cache} (the file it points at "
+                        "is untouched)")
+                else:
+                    try:
+                        cache.unlink()
+                        actions.append(
+                            f"unlinked {cache} (the file it pointed at is "
+                            "untouched)")
+                    except OSError:
+                        actions.append(
+                            f"could not unlink {cache} — {plugin_dir} will stay "
+                            "in place")
+        elif (plugin_dir.is_dir() and cache.is_dir()
+              and _hermes_cache_is_ours(
+                  cache,
+                  # ⛔ ONLY IN THE STRANDED STATE. `entry_residue_proven` says the
+                  # `.bak` is OUR entry module; it says nothing about a LIVE
+                  # `__init__.py` beside it. A user who forked the plugin and kept
+                  # our bytes as `.bak` gets both artifacts refused as foreign by
+                  # the lines above — and the cache then went, under a sentence
+                  # ("byte-code written by a previous import of the shipped copy")
+                  # that the same run had just contradicted. Credit the residue
+                  # proof only when there is no live entry module to contradict it.
+                  ours_proven=dir_is_ours
+                  or (entry_residue_proven and not entry_dst.exists()))):
+            if dry_run:
+                actions.append(
+                    f"[dry-run] would remove {cache} (byte-code written by a "
+                    "previous import of the shipped copy)")
+            else:
+                shutil.rmtree(cache, ignore_errors=True)
+                if cache.exists():
+                    actions.append(
+                        f"could not remove {cache} — {plugin_dir} will stay in "
+                        "place")
+                else:
+                    actions.append(
+                        f"removed {cache} (byte-code written by a previous "
+                        "import of the shipped copy)")
+        if plugin_dir.is_dir() and not dry_run:
+            try:
+                plugin_dir.rmdir()
+                actions.append(f"removed the empty plugin directory {plugin_dir}")
+                changed = True
+            except OSError:
+                actions.append(
+                    f"left {plugin_dir} in place — it still holds files this "
+                    "verb did not write")
+    except MemoryError:
+        raise
+    except Exception as e:
+        return _remove_failed(harness, e, actions=tuple(actions))
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         changed_artifacts=tuple(removed))
+
+
 def _install_failed(harness: str, e: Exception) -> InstallResult:
     """The populated failure result for ANY failure inside the install.
 
@@ -3617,9 +4109,9 @@ def install_capture(
             raise  # resource exhaustion is not a refusal; the handler allocates
         except Exception as e:
             return _install_failed(harness, e)
-    elif harness in ("codex", "cursor"):
+    elif harness in ("codex", "cursor", "antigravity"):
         # HOME-scoped harnesses share ONE installer; the layout supplies every
-        # harness-specific fact (#3818, #3819).
+        # harness-specific fact (#3818, #3819, #15607).
         try:
             result = _install_home_scoped(
                 harness,
@@ -3635,6 +4127,18 @@ def install_capture(
         # `_install_home_scoped`'s layout contract.
         try:
             result = _install_openclaw(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
+        except MemoryError:
+            raise  # resource exhaustion is not a refusal; the handler allocates
+        except Exception as e:
+            return _install_failed(harness, e)
+    elif harness == "hermes":
+        # #15545 stage 2: the same plugin-kind shape as OpenClaw — a shipped
+        # directory of files plus a config entry owned by another module — so it
+        # has its own installer rather than a layout.
+        try:
+            result = _install_hermes(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run)
         except MemoryError:
@@ -3731,7 +4235,8 @@ def install_capture(
 #: it instead of editing the plugin.  ``codexDesktop`` is not a harness: it is a
 #: wizard LEAF that installs the ``codex`` recorder, so it stops with
 #: ``--harness codex`` and the CLI does not grow a second name for one seam.
-RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi"})
+RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi",
+                                         "hermes", "antigravity"})
 
 #: Seams whose capture is gated on the per-machine consent opt-in IN ADDITION
 #: to the recorder being installed (`tortoise/capture_consent.py`).  ``pi`` and
@@ -3751,12 +4256,13 @@ RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi"})
 #: first reader to verify that spelling would find the reason evaporate and
 #: delete a correct entry. Pinned by ``tests/test_record_verb.py`` (the opt-in
 #: line appears for exactly these).
-CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor"})
+CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor",
+                                                "antigravity"})
 
 
 def _remove_capture_registration(data: dict, *, script_name: str, event: str,
                                  root: Path, hooks_dir: str,
-                                 flat: bool) -> bool:
+                                 flat: bool, container: str = "hooks") -> bool:
     """Remove ONLY our handler(s) for ``script_name`` from ``event``.
 
     The merge-inverse of :func:`_merge_capture_hooks` (and, for Claude, of
@@ -3775,8 +4281,16 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
 
     An event whose list we emptied is dropped from ``hooks`` rather than left
     as ``[]``: an empty event list is a shape we never wrote.
+
+    ``container`` is the document's top-level key for the event map
+    (``HarnessLayout.hook_container``): ``"hooks"`` everywhere except
+    Antigravity's hook-name-keyed ``hooks.json``, where ours lives under the
+    hook's NAME. ⛔ When our event list empties and nothing else is left under
+    that container, the CONTAINER goes too: a document holding only
+    ``{"tortoise": {}}`` is a hook definition with no events, which Antigravity
+    has no reason to accept.
     """
-    hooks = data.get("hooks")
+    hooks = data.get(container)
     if hooks is None:
         return False           # no hooks block at all: nothing of ours to remove
     if not isinstance(hooks, dict):
@@ -3786,7 +4300,7 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
         # `_remove_layout_seam` see no settings diff, delete the SCRIPTS anyway,
         # and leave a registration pointing at a deleted file — the exact state
         # the "registrations first, artifacts second" order exists to prevent.
-        raise ValueError('"hooks" is not a JSON object')
+        raise ValueError(f'"{container}" is not a JSON object')
     entries = hooks.get(event)
     if entries is None:
         return False           # this event has no registrations of ours
@@ -3820,11 +4334,27 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
         hooks[event] = kept
     else:
         hooks.pop(event, None)
+    if container != "hooks":
+        # ⛔ `enabled: true` IS OURS TO TAKE BACK, AND `false` IS NOT. The
+        # installer only writes the key when every handler in the container was
+        # ours (see `_merge_capture_hooks`), and `true` is the field's documented
+        # DEFAULT — so deleting it restores exactly the pre-install meaning while
+        # ensuring the key cannot outlive the handlers that justified it (a user
+        # may have added their own handlers after we wrote it). A `false` was
+        # never written by us (the install declines to re-arm a container holding
+        # a foreign handler) and is left untouched.
+        if hooks.get("enabled") is True:
+            hooks.pop("enabled", None)
+        if not hooks:
+            # An empty definition is not a document we ever wrote: drop the name.
+            data.pop(container, None)
     return True
 
 
 def _remove_artifact(dst: Path, shipped: bytes | None, *,
-                     dry_run: bool, actions: list[str]) -> bool:
+                     dry_run: bool, actions: list[str],
+                     backup_to: Path | None = None,
+                     owner_proof: bool = False) -> bool:
     """Delete ONE installed artifact, and only when it is ours.
 
     Returns whether a removal actually changed something.  The guards mirror
@@ -3867,7 +4397,17 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
     # the served onboarding skill promises the agent. Sound ownership is
     # therefore: bytes match the shipped artifact, OR the file looks like ours.
     unchanged = shipped is not None and dst.read_bytes() == shipped
-    if not unchanged and not hook_install._looks_like_our_script(dst):
+    # ⛔ `owner_proof`: THE CALLER HAS ALREADY PROVEN THE CONTAINER IS OURS.
+    # `_looks_like_our_script` reads CODE signatures (“from tortoise”,
+    # “TORTOISE_API_KEY” …), which a YAML MANIFEST CANNOT CARRY — so a stale
+    # `plugin.yaml` from an older release failed the sniff, was left in place, and
+    # stranded the directory in the same three-verb dead end as the `.bak` and
+    # `__pycache__` residue. For a directory-shaped seam the directory's own entry
+    # module is the ownership proof AND the install side already treats the
+    # manifest that way (it is the one file `_foreign_install_refusal` is not
+    # applied to). A genuinely foreign directory proves nothing, so its manifest
+    # is still left alone.
+    if not unchanged and not owner_proof and not hook_install._looks_like_our_script(dst):
         actions.append(f"left {dst} in place — it does not look like a "
                        "Tortoise artifact, so it was not deleted")
         return False
@@ -3881,11 +4421,93 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
         # preserves it as `<name>.bak`; a delete that skipped that would be the
         # only verb in the module that destroys such a file irrecoverably —
         # exactly the asymmetry a user cannot see until it matters.
-        backup = _backup_path(dst)
+        # ⛔ `backup_to` LETS A DIRECTORY-SHAPED SEAM PRESERVE OUTSIDE ITS OWN
+        # DISCOVERED DIRECTORY. Hermes' removal sweeps `<name>.bak*` residue out of
+        # `plugins/<dir>/` (our own, from an older installer) — so a backup written
+        # THERE by this very call was swept in the same run: `record off` printed
+        # "backed up …" and then "removed … (backup residue)", destroying the
+        # user's local edit while claiming to preserve it. The one-file seams keep
+        # the in-directory default.
+        backup = backup_to if backup_to is not None else _backup_path(dst)
         _atomic_bytes(backup, dst.read_bytes(), 0o600)
         actions.append(f"backed up {dst} → {backup}")
     dst.unlink()
     actions.append(f"deleted {dst}")
+    return True
+
+
+def _hermes_residue_is_ours(path: Path, shipped: bytes | None) -> bool:
+    """Whether a leftover ``<name>.bak`` is provably a copy of OUR artifact.
+
+    ⛔ PROVENANCE FROM BYTES, NOT FROM THE DIRECTORY'S STATE. The sweep that clears
+    old in-directory backups runs over a directory that may be FOREIGN (both
+    artifacts having just been refused as "not a Tortoise artifact"); a
+    block-level "the directory is ours" flag is the wrong gate in both directions
+    — it deletes a user's own backup in the foreign case, and it refuses to clear
+    the residue that STRANDS the directory in the case this cleanup exists for (a
+    directory holding only `__init__.py.bak`, where no entry module is left to
+    prove anything). Reads land either as the shipped bytes or as something that
+    looks like our code; a YAML manifest is matched by its own name marker, since
+    the code-signature sniff cannot see one.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if shipped is not None and data == shipped:
+        return True
+    # A YAML manifest carries no code signature, so it is matched by its own name
+    # marker. Names are `plugin.yaml.bak`, `.bak.1`, … — match the PREFIX, not
+    # `Path.stem` (which is `plugin.yaml.bak` for the second one).
+    if path.name.startswith(HERMES_MANIFEST_NAME + ".bak"):
+        return b"tortoise-volunteer" in data
+    try:
+        return hook_install._looks_like_our_script(path)
+    except OSError:
+        return False
+
+
+def _hermes_cache_is_ours(cache: Path, *, ours_proven: bool) -> bool:
+    """Whether a ``__pycache__`` is byte-code compiled from OUR entry module.
+
+    ⛔ A FILENAME IS NOT A PROVENANCE. `__init__.cpython-*.pyc` is exactly what ANY
+    Python plugin at `plugins/tortoise-volunteer` produces from its own
+    `__init__.py` — so a name-only test recursed into a FOREIGN directory (whose
+    two artifacts the same run had just refused as "not a Tortoise artifact") and
+    deleted the user's plugin, irrecoverably when the byte-code was the only copy
+    left, under a sentence claiming it was ours. The `.bak` arm beside this one was
+    given a bytes test for the same reason, one round earlier.
+
+    ⛔ AND THE BYTES CANNOT PROVE IT EITHER: a `.pyc` embeds its source PATH, so
+    bytecode compiled from a FOREIGN `__init__.py` at `plugins/tortoise-volunteer/`
+    contains "tortoise-volunteer" whatever it imports — measured. So the proof is
+    about the directory's OTHER contents, not the cache:
+
+    * the directory is ours RIGHT NOW (our entry module is there), or
+    * we have just cleared a `<ENTRY>.bak` that is provably OUR entry module —
+      then the only `__init__.py` that ever lived beside it was the ours one whose
+      bytes we had, and `__init__.*.pyc` is its byte-code.
+
+    A foreign directory proves neither, so its cache is left alone — including a
+    directory whose ONLY remaining content is a foreign `__pycache__`, which is the
+    one shape where deleting it would destroy the user's only copy.
+    """
+    if not ours_proven:
+        return False
+    try:
+        entries = sorted(cache.iterdir())
+    except OSError:
+        return False
+    prefix = HERMES_ENTRY_NAME.rsplit(".", 1)[0] + "."
+    for entry in entries:
+        name = entry.name
+        if entry.is_symlink() or not entry.is_file():
+            return False
+        if not (name.startswith(prefix) and name.endswith(".pyc")):
+            return False
+    # ⛔ `ours_proven` is the LAST word. The shape check above only rejects a cache
+    # that plainly is not one; `__init__.*.pyc` on its own proves nothing, because
+    # that is what ANY plugin at this path compiles to.
     return True
 
 
@@ -3936,7 +4558,8 @@ def _remove_layout_seam(harness: str, root: Path, *,
         try:
             if _remove_capture_registration(
                     data, script_name=spec.name, event=spec.event, root=root,
-                    hooks_dir=layout.hooks_dir, flat=layout.flat_entry):
+                    hooks_dir=layout.hooks_dir, flat=layout.flat_entry,
+                    container=layout.hook_container):
                 removed_events.append(spec.event)
         except ValueError as e:
             # The document is shaped in a way this verb cannot invert safely.
@@ -4126,6 +4749,10 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
             return _remove_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run)
+        if harness == "hermes":
+            return _remove_hermes(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
         layout = hook_install.get_layout(harness)
         if harness == "claude":
             resolved_root = Path(root)
@@ -4154,6 +4781,9 @@ __all__ = [
     "CURSOR_SCRIPT_NAME",
     "CURSOR_SESSION_START_EVENT",
     "CURSOR_SESSION_START_SCRIPT_NAME",
+    "HERMES_ENTRY_NAME",
+    "HERMES_MANIFEST_NAME",
+    "HERMES_PLUGIN_DIRNAME",
     "OPENCLAW_CONFIG_NAME",
     "OPENCLAW_ENTRY_NAME",
     "OPENCLAW_PLUGIN_DIRNAME",
@@ -4163,6 +4793,8 @@ __all__ = [
     "assert_seam_target",
     "codex_home",
     "cursor_home",
+    "hermes_home",
+    "hermes_plugin_dir",
     "install_capture",
     "merge_capture_hooks",
     "merge_codex_capture_hooks",

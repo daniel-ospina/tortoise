@@ -3918,7 +3918,18 @@ class _EntityHandlers:
             params["v_source"] = _src
         for prop in ("turn_count", "harness", "entity_links_attempted",
                      "entity_links_created", "capture_ok",
-                     "capture_extractor", "capture_redactions"):
+                     "capture_extractor", "capture_redactions",
+                     # #15541: the capture diagnostic (#15473), as JSON TEXT.
+                     # It is in this list for the reason the comment above gives
+                     # for `capture_redactions`: the live write is a raw graph
+                     # SET on the capture path, so without the mirror a
+                     # journal-only rebuild restores the Session with the
+                     # diagnostic absent — and a diagnostic that expires on a
+                     # rebuild is the same "read it at write time or lose it"
+                     # defect the property exists to end. The event is emitted
+                     # ONLY when a value was collected, and the live SET uses
+                     # coalesce, so replay and live agree on "not collected".
+                     "capture_diagnostics"):
             val = ev.get(prop)
             if val is not None and _annotator_value_ok(val):
                 sets.append(f"s.{prop}=$v_{prop}")

@@ -495,7 +495,7 @@ DOOR_PINNED_OFF = ("TORTOISE_SESSION_EXTRACTOR", "TORTOISE_EXTRACTOR",
                    # i.e. it moves the population this run measures under a header
                    # that would still claim the door held. Default-OFF, so pinning
                    # it OFF matches today's behaviour and needs no value.
-                   "TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON
+                   "TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON", "TORTOISE_S3_DISPATCH_ESCALATE")  # #14343 S4 embed JSON; #15629 escalate rung
 
 #: Seams pinned to an EXPLICIT value because their ABSENT state is not neutral.
 #: ``TORTOISE_S4_DELTA`` is DEFAULT-ON (``env_flag(..., True)``); an ambient
@@ -1843,27 +1843,27 @@ _IDLE_CITES: dict[str, str] = {
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16436, the "
-        "flag; :16441, the early return; :16471, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20284), "
-        "`if vet_enabled and complete_list:` (:17020) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16752, the "
+        "flag; :16756, the early return; :16787, its vet surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20646), "
+        "`if vet_enabled and complete_list:` (:17336) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15993 and :15996)."
+        "returns {} on its fail-open path, :16412 and :16413)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16405 (and set False when its classifier cannot "
-        "be constructed, :16430), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py:16721 (and set False when its classifier cannot "
+        "be constructed, :16746), the `if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16467-16470), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16783-16786), and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:16889) around `if items:` "
-        "(:16892), `if classify_later and complete_list:` (:17035) around "
-        "`if items:` (:17045) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` (:17205) around `if items:` "
+        "(:17208), `if classify_later and complete_list:` (:17351) around "
+        "`if items:` (:17361) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :16802 / :16953)."
+        "empty stats (its fail-open `except` at :17221 / :17372)."
     ),
 }
 

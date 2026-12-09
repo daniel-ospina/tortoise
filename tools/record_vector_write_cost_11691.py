@@ -15,9 +15,12 @@ line. This is that line:
   1. ms added per record write (p50 / p95), isolated by three tables that differ
      by exactly one feature each;
   2. index + payload bytes per 1,000 writes, from real size deltas;
-  3. the same at current production volume, in the units
-     ``product/pricing.json`` uses (``postgres_storage``: $0.125/GB-month cost
-     basis / $0.30/GB-month overage; ``write_ops``: $5.00 per 10,000).
+  3. the same at current production volume, priced at the rates ``product/pricing.json``
+     publishes (``postgres_storage``: $0.30/GB-month overage; ``write_ops``: $5.00 per
+     10,000). ⛔ The COST BASIS this overage rate is priced above is NOT in that artifact
+     (`#15536`: internal business material, it lives in the private company repo), so this
+     harness is GIVEN it — see :func:`resolve_cost_basis`, which refuses rather than
+     assuming one.
 
 HOW THE THREE SHAPES ARE BUILT, so a control cannot drift from production:
 ``point`` is created with this tree's record columns and then the MIGRATION'S OWN
@@ -67,9 +70,15 @@ artifact's ``scale.indexes`` holds exactly TWO keys, and every figure labelled
 "the primary key's" here is the ``id``-only key's cost: treat it as a FLOOR on a
 composite key's growth, never as production's per-write key cost.
 
-Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container):
+Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container).
+⛔ Both forms NEED the storage cost basis, which ``product/pricing.json`` no
+longer publishes (``#15536``): pass ``--cost-basis-usd-per-gb-month <rate>`` or
+export ``TORTOISE_COST_BASIS_USD_PER_GB_MONTH``. With neither, this exits with a
+REFUSAL before any container is started — see :func:`resolve_cost_basis` — so
+the parenthetical above is only true once the basis is supplied:
 
     uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \\
+        --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \\
         --json-out docs/evidence/11691-vector-leg-budget/measurement.json
 
     # …or against a Postgres you already have (it must carry the `vector`
@@ -78,7 +87,12 @@ Run (it starts its own throwaway ``pgvector/pgvector:pg16`` container):
     # record's own DSN would destroy `public.point`/`source`/`event` and replace
     # them with stand-ins; `--allow-non-empty-dsn` is the deliberate override.
     uv run --with psycopg2-binary python tools/record_vector_write_cost_11691.py \\
+        --cost-basis-usd-per-gb-month "$TORTOISE_COST_BASIS_USD_PER_GB_MONTH" \\
         --dsn postgresql://postgres:pw@127.0.0.1:5432/postgres
+
+    # ``--recompute`` is the exception: it re-derives the DERIVED half of an
+    # EXISTING artifact and sources the basis from that artifact's own record
+    # (a frozen snapshot of the run that used it), so it needs no flag.
 """
 from __future__ import annotations
 
@@ -145,7 +159,6 @@ SCALE_WARMUP = 20
 # ── pricing, read from the artifact rather than re-typed ────────────────────
 PRICING = json.loads((REPO / "product/pricing.json").read_text())
 STORAGE = PRICING["billing"]["storage"]["dimensions"]["postgres_storage"]
-COST_BASIS_GB_MONTH = float(STORAGE["cost_basis_usd_per_gb_month"])
 OVERAGE_GB_MONTH = float(STORAGE["overage_price_usd_per_gb_month"])
 BYTES_PER_GB = int(PRICING["billing"]["storage"]["bytes_per_gb"])
 WRITE_OPS_PRICE = float(PRICING["billing"]["overage_price_per_10k"])
@@ -154,6 +167,47 @@ INCLUDED_WRITE_OPS = {
     for tier, spec in PRICING["tiers"].items()
     if spec.get("included_write_ops_per_month")
 }
+
+#: ⛔ THE COST BASIS IS NO LONGER IN THE PUBLISHED ARTIFACT (owner decision,
+#: ``#15536``). What our storage costs us per GB-month, the margin multiple that
+#: sits on it and the comparables it was anchored to are internal business
+#: material: they live in the private company repo, **not** in
+#: ``product/pricing.json``, which now publishes only what a customer pays.
+#:
+#: So this harness has to be TOLD the basis. It will not default to a number and
+#: it will not read one out of a published file, because a default is how the
+#: figure gets re-typed into the repo it was just removed from. Supply it as
+#: ``--cost-basis-usd-per-gb-month`` or through this env var. ``--recompute``
+#: may fall back to the rate RECORDED IN THE ARTIFACT it is re-deriving — a
+#: snapshot of a run that really used it, not a live input — which keeps a
+#: re-derivation possible without a 35-minute re-measure.
+COST_BASIS_ENV = "TORTOISE_COST_BASIS_USD_PER_GB_MONTH"
+
+
+def resolve_cost_basis(override: float | None = None,
+                       recorded: dict | None = None) -> float:
+    """The per-GB-month cost basis this derivation prices against.
+
+    Order: the explicit ``override``, then :data:`COST_BASIS_ENV`, then — only
+    when re-deriving an artifact — the rate that artifact recorded. Anything
+    else is a refusal: a harness that invents a cost basis produces a money
+    figure nobody decided (#15536).
+    """
+    if override is not None:
+        return float(override)
+    env = os.environ.get(COST_BASIS_ENV)
+    if env is not None:
+        return float(env)
+    recorded_rate = (recorded or {}).get("cost_basis_usd_per_gb_month")
+    if recorded_rate is not None:
+        return float(recorded_rate)
+    raise SystemExit(
+        "no cost basis supplied. `product/pricing.json` no longer publishes the "
+        "cost basis, the margin or the comparables anchor — they are internal "
+        "business material and live in the private company repo "
+        "(finance-accounting/model/pricing-cost-basis.md, #15536). Pass "
+        f"--cost-basis-usd-per-gb-month <rate> or export {COST_BASIS_ENV}. "
+        "This harness will not assume a value.")
 
 SHAPES = ("point_plain", "point_gen_only", "point")
 
@@ -607,13 +661,18 @@ def _control_index_bytes(shape: dict) -> int:
     return shape["index_bytes"]
 
 
-def _derive(report: dict) -> dict:
+def _derive(report: dict, cost_basis_gb_month: float) -> dict:
     """The DERIVED half: deltas, production scale, and the money.
 
     Split out of :func:`main` so it can be re-run on its own artifact with
-    ``--recompute`` — the measurement takes ~35 minutes, and the RATES in
-    ``product/pricing.json`` move independently of it. Re-deriving must not mean
-    re-measuring, and it must not mean hand-editing a committed number either.
+    ``--recompute`` — the measurement takes ~35 minutes, and the RATES move
+    independently of it. Re-deriving must not mean re-measuring, and it must
+    not mean hand-editing a committed number either.
+
+    ``cost_basis_gb_month`` is a PARAMETER, not a module constant: the cost basis
+    is no longer in ``product/pricing.json`` (internal business material,
+    ``#15536``), so it is resolved once by :func:`resolve_cost_basis` at the
+    entry point and carried in — never read from a published artifact.
     """
     by_table = {s["table"]: s for s in report["shapes"]}
     at_scale = {s["table"]: s for s in report["shapes_at_scale"]}
@@ -755,11 +814,11 @@ def _derive(report: dict) -> dict:
         # The PRINCIPAL: what today's population's index + payload occupies, at
         # the two rates pricing.json publishes.
         "principal_cost_basis": round(_usd_gb_month(
-            production["production_total_bytes"], COST_BASIS_GB_MONTH), 4),
+            production["production_total_bytes"], cost_basis_gb_month), 4),
         "principal_overage": round(_usd_gb_month(
             production["production_total_bytes"], OVERAGE_GB_MONTH), 4),
         "principal_index_only_cost_basis": round(_usd_gb_month(
-            production["production_index_bytes"], COST_BASIS_GB_MONTH), 4),
+            production["production_index_bytes"], cost_basis_gb_month), 4),
     }
     flow_bytes_per_1k = (deltas["hnsw_bytes_per_1000_writes"]
                          + deltas["primary_key_bytes_per_1000_writes"]
@@ -770,7 +829,7 @@ def _derive(report: dict) -> dict:
         f"{tier}_{rate_name}": round(_usd_gb_month(
             flow_bytes_per_1k * (ops / 1000.0), rate), 4)
         for tier, ops in sorted(INCLUDED_WRITE_OPS.items())
-        for rate_name, rate in (("cost_basis", COST_BASIS_GB_MONTH),
+        for rate_name, rate in (("cost_basis", cost_basis_gb_month),
                                 ("overage", OVERAGE_GB_MONTH))
     }
     production["added_write_time"] = {
@@ -789,7 +848,7 @@ def _derive(report: dict) -> dict:
                       time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     report.update({
         "issue": 11691,
-        "pricing": {"cost_basis_usd_per_gb_month": COST_BASIS_GB_MONTH,
+        "pricing": {"cost_basis_usd_per_gb_month": cost_basis_gb_month,
                     "overage_usd_per_gb_month": OVERAGE_GB_MONTH,
                     "write_ops_usd_per_10k": WRITE_OPS_PRICE,
                     "included_write_ops_per_month": INCLUDED_WRITE_OPS,
@@ -826,16 +885,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--recompute", default=None, metavar="JSON",
                         help="re-derive the measurement's DERIVED half (deltas, "
                              "production scale, dollars) from an artifact — for "
-                             "when a RATE in product/pricing.json moves and the "
-                             "35-minute measurement does not need re-taking")
+                             "when a RATE moves and the 35-minute measurement "
+                             "does not need re-taking")
+    parser.add_argument("--cost-basis-usd-per-gb-month", type=float, default=None,
+                        metavar="RATE",
+                        help="our storage cost per GB-month. REQUIRED unless "
+                             f"{COST_BASIS_ENV} is set, because `product/"
+                             "pricing.json` no longer publishes the cost basis "
+                             "(internal business material, #15536). `--recompute` "
+                             "may instead fall back to the rate the artifact "
+                             "itself recorded")
     args = parser.parse_args(argv)
 
     if args.recompute:
         artifact = json.loads(Path(args.recompute).read_text())
-        artifact = _derive(artifact)
+        cost_basis = resolve_cost_basis(args.cost_basis_usd_per_gb_month,
+                                        recorded=artifact.get("pricing"))
+        artifact = _derive(artifact, cost_basis)
         Path(args.recompute).write_text(json.dumps(artifact, indent=1) + "\n")
         print(json.dumps(artifact, indent=1))
         return 0
+
+    cost_basis = resolve_cost_basis(args.cost_basis_usd_per_gb_month)
 
     import psycopg2  # the record's driver
 
@@ -921,7 +992,7 @@ def main(argv: list[str] | None = None) -> int:
                             "loadavg_after": load_after,
                             "timed_phase_seconds": elapsed_s},
                    "timed_rounds": rounds})
-    report = _derive(report)
+    report = _derive(report, cost_basis)
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))

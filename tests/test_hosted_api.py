@@ -4365,7 +4365,12 @@ class TestSessionList:
         # here" from a claim into a fact — a column ADDED to either handler
         # (the likely drift direction) reddens these lines.
         assert set(read) == set(detail) == set(SESSION_READ_FIELDS) | {
-            "actor_display", "turn_points", "extracted_points", "source"}
+            "actor_display", "turn_points", "extracted_points", "source",
+            # #15541: the capture diagnostic is DETAIL-only — served by the
+            # hosted by-id handler AND by the SDK read that mirrors it, and
+            # deliberately NOT by the list (`served`, asserted without it on the
+            # next line). It is in this union because both detail doors carry it.
+            "capture_diagnostics"}
         assert set(served) == set(SESSION_READ_FIELDS) | {"actor_display"}
         for field in SESSION_READ_FIELDS:
             # #3555: `extracted` is compared on ALL THREE surfaces now. It was
@@ -6546,6 +6551,31 @@ class TestBackupEndpoints:
                        "acme-prod-backups", "AccessDenied"):
             assert marker not in restore_detail, restore_detail
         assert re.search(r"err_[0-9a-f]{12}", restore_detail), restore_detail
+
+        # The RESTORE arm's GENERIC 500 sibling (review P2): a fault that is none
+        # of the typed ones (`RestoreVerificationError`/`ValueError`/`KeyError`
+        # from the artifact, `StorageUnavailable` from storage, `RuntimeError`
+        # from our own curated state) lands in `except Exception`. Its text is
+        # the least curated of the set — an OS/registry message — so it must be
+        # genericised behind a reference too.
+        def _restore_foreign_fault(*_args, **_kwargs):
+            raise OSError(
+                "[Errno 30] Read-only file system: "
+                "'/var/lib/tortoise/restore/team-001/tmp-restore.db'")
+
+        monkeypatch.setattr(_ha, "restore_backup", _restore_foreign_fault)
+        r = pro_client.post(
+            "/backups/restore",
+            json={"backup_key":
+                  f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+                  "confirm": True},
+        )
+        assert r.status_code == 500, r.text
+        restore_500 = r.json()["detail"]
+        for marker in ("/var/lib/tortoise", "tmp-restore.db",
+                       "Read-only file system"):
+            assert marker not in restore_500, restore_500
+        assert re.search(r"err_[0-9a-f]{12}", restore_500), restore_500
 
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
@@ -14878,6 +14908,20 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         "pricing.json tier",
         "has an allowance configured for team",
         "usage has no reading for team",
+        # #15647: the three fail-closed arms whose bodies used to interpolate the
+        # FOREIGN fault — a control-plane RPC name and its upstream host/port
+        # (`cp-internal.supabase.internal`, `port=5432`) reached a tenant through
+        # `Quota check failed: {e}`. Each now answers CURATED text and logs the
+        # fault at ERROR with its traceback, so the customer reads the category
+        # and the operator reads the cause. Same SERVER-fault category as
+        # "quota count failed" / "has an allowance configured" above: no plan a
+        # customer buys lifts a datastore fault, so the contact path here would
+        # be the false promise this list exists to prevent. Registered as three
+        # CATEGORY entries, never by rewording the messages (#10142, f8970b536).
+        # Entered the universe on "unlimited"/"ceiling" in their own prose.
+        "usage could not be counted for this team",
+        "cost cohort could not be resolved",
+        "usage could not be measured for team",
         # #4051 (this lane): the gate builds the SDK whose graph it counts
         # (`quota._resolve_count_sdk` calls the `sdk_factory`), so a
         # CONSTRUCTION fault is now a reachable fail-closed arm — the third of
@@ -15114,7 +15158,7 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         `error_code` value `over_request_rate_limit_ip`, and under the message-preferred reading
         it is outside the universe and the row that cites it exempts nothing (the row
         is kept, and says so). No site is LOST here today — the class's own population
-        `_refusal_messages()` is 69 rows at this head (36 compliant, 33
+        `_refusal_messages()` is 76 rows at this head (36 compliant, 40
         category-exempt, 0 missed), with the capacity 429 correctly out of it (an
         earlier cut of this sentence said 41 rows, a count from a much earlier
         base; re-derive it rather than carrying it) — so this is a stated RESIDUAL of the

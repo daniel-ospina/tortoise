@@ -68,11 +68,18 @@ def _meter(used: float, **kwargs):
 def test_solo_pro_team_are_armed_at_the_derived_tier_numbers():
     """The tier numbers of ``SEARCH-ARCHITECTURE.md`` §8 — 77 / 102 / 615.
 
-    §8 solves the window TOGETHER WITH DENSITY
-    (``p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)``, window ``= 0.75·p``),
-    because the shared project line is part of the same budget; the "30 % of the
-    price ÷ $74/GB-month" shortcut reproduces solo and nothing else (pro would be
-    101.4, team 604.1). The figures are asserted against ``product/pricing.json``
+    §8 solves the window TOGETHER WITH DENSITY, because the shared project line
+    is part of the same budget; the "tier's 30 % target ÷ a per-GB rate"
+    shortcut reproduces solo and nothing else (pro would be 101.4, team 604.1).
+    ⛔ **The derivation's arithmetic is not restated here.** It is cost basis
+    and lives in the private company repo (``#15536``/``#15605``,
+    ``finance-accounting/model/pricing-cost-basis.md``); §8 gives the symbolic
+    form. This test asserts the **behaviour** — the caps the product arms, read
+    from the artifact — not the arithmetic that produced them, so a change to
+    the cost model moves §8 and ``product/pricing.json`` without touching this
+    file, exactly as an implementation change should.
+
+    The figures are asserted against ``product/pricing.json``
     through its ONE accessor, so this test fails if either the cap or the price
     moves — which is the point: two numbers for one allowance is how a cap and a
     price drift.
