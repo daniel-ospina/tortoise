@@ -149,9 +149,15 @@ half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written
 arm reaches fewer clusters in **all six** paired runs (+4, +6 / +3, +5 / +7, +2 of 44 in the
 shipped arm's favour), and its op rate is 83–92% against 90–100% shipped (95.9% pooled over
 the six shipped cells). With the AUTHORED text it is behind in five of the six paired runs
-(+1, +1 / +2, +2 / +1, −1) and ahead in one, so the aggregate condition — the one this eval
-exists to measure — is a wash at best: mean 39.7 cluster hits against 40.3, 83.8% op against
-93.4% (that mean dragged by one run at 22/39). **No gain is demonstrated and none is excluded**
+(+1, +1 / +2, +2 / +1, −1) and ahead in one, so the `+distractors` pair — this README's
+"aggregate condition" — is a wash at best: mean 39.7 cluster hits against 40.3, and 83.8% op
+against 93.4% (that mean dragged by one run at 22/39). ⛔ Those four figures are the three
+`+distractors` runs ONLY, averaged per run; over all SIX cells of each surface the same table
+gives 39.5 vs 40.5 cluster and 90.7% vs the 95.9% pooled four lines above — so a reader
+recomputing "the aggregate" across six cells will not get these and both are correct. The
+`confusable (of 38)` column of the table is the STRICT band: on a merged row it needs the right
+`op` too, which is why it can sit below the `cluster` cell (25 against 34).
+**No gain is demonstrated and none is excluded**
 at n=44 with one model; what the data does show is that the accuracy cost depends on the text
 (real under a mechanical merge, not resolvable once the merged door has a manual), while the
 nine doors the merge never touches stay perfect — 18/18 in all eighteen cells, with

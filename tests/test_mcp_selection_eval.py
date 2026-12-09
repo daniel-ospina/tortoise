@@ -547,18 +547,21 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     assert f"{shipped_op['hits']}/{shipped_op['n']}" in text.stdout, text.stdout
     assert "0/5" not in text.stdout and "0/7" not in text.stdout, text.stdout
     # ⛔ The JSON miss lists carry the same rule as the text: a row declared unmeasured ships no
-    # defect list, so a consumer cannot reproduce the list the text deliberately drops.
+    # BAND defect list (its clustered trials are structural), and no op-only CLUSTER entry — but
+    # its genuinely-wrong-cluster misses are MEASURED there and must survive, or a consumer
+    # holding "clusters 5/44" gets an empty defect list for the 39 that missed.
     for cond in report["conditions"].values():
         if not cond["bands_measured"]:
-            assert cond["levels"]["misses"] == [], cond["levels"]["misses"][:2]
             assert cond["confusable"]["misses"] == [], cond["confusable"]["misses"][:2]
             assert all(band["misses"] == [] for band in cond["clusters"].values())
-    # ...and the printed total is the union over the MEASURED rows (deduped, not summed), so the
-    # header cannot state a total for trials the table refuses to score.
-    measured_union = {(m["want"], m["got"], m["query"])
-                      for cond in report["conditions"].values() if cond["bands_measured"]
-                      for m in cond["levels"]["misses"]}
-    assert f"cluster/op misses ({len(measured_union)} distinct" in text.stdout, text.stdout
+            assert all(not m["cluster_ok"] for m in cond["levels"]["misses"])
+            assert cond["levels"]["misses"], "a row reporting 5/44 shipped an empty defect list"
+    # ...and the printed total is the deduped union of exactly what may be listed.
+    expect = {(m["want"], m["got"], m["query"])
+              for cond in report["conditions"].values()
+              for m in cond["levels"]["misses"]
+              if cond["bands_measured"] or not m["cluster_ok"]}
+    assert f"cluster/op misses ({len(expect)} distinct" in text.stdout, text.stdout
     # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
     # reach: that variant scores long / merged / authored and never calls `shorten()`.
     chk = _run("--check", "--variants", "clusters")
@@ -611,7 +614,7 @@ def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
     assert "nothing" in nothing["misses"][0]["got"], nothing["misses"][0]
 
 
-def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
+def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch, tmp_path):
     """The fairness rule, and the levels' ability to report their own misses.
 
     ⛔ Choosing the cluster must not score a miss on the merged surface, and a name that surface
@@ -680,6 +683,38 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     exact_padded = {1: {"tool": f" {unclustered[0][0]['tool']} "}}
     assert run.score_levels(unclustered, exact_padded, "clusters",
                             with_distractors=False)["exact"]["hits"] == 1
+
+    # ⛔ THE HINT'S DELIVERY, not just its text. Pinning the constant left the call site free to
+    # drop `merged=surface == "clusters"`, which silently restored the prompt omission the hint
+    # exists to prevent (16 passed with it deleted). Here a fake transport CAPTURES the prompt.
+    seen_prompts = tmp_path / "prompts"
+    seen_prompts.mkdir()
+    cap = tmp_path / "capture" / "pi"
+    cap.parent.mkdir()
+    (cap.parent / "out").mkdir()
+    cap.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, pathlib, re, sys\n"
+        "d = pathlib.Path(__file__).parent / 'out'\n"
+        "n = len(list(d.glob('*.txt')))\n"
+        "(d / f'{n:03d}.txt').write_text(sys.argv[-1])\n"
+        "q = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool': 'tortoise_choices', 'args': {}}"
+        " for i in range(1, q + 1)]}))\n"
+    )
+    cap.chmod(0o755)
+    proc = _run("--variants", "clusters", "--json", "--transport", "pi",
+                path_prefix=cap.parent)
+    assert proc.returncode == 0, proc.stderr
+    prompts = sorted((cap.parent / "out").glob("*.txt"))
+    assert len(prompts) == 18, f"expected 3 calls x 6 conditions, saw {len(prompts)}"
+    merged_doors = [f"{n} ::" for n in cases.CLUSTER_DOORS.values()]
+    for f in prompts:
+        text_ = f.read_text()
+        if any(d in text_ for d in merged_doors):
+            assert "WHEN A TOOL TAKES" in text_, f"{f.name} lost the op hint"
+        else:
+            assert "WHEN A TOOL TAKES" not in text_, f"{f.name} got an op hint it cannot use"
 
     # The op level reads `args["op"]` and nothing else, so the prompt must SAY where `op` goes —
     # otherwise a placement convention is scored as merge cost, which is the prompt omission the

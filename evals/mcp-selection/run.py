@@ -501,6 +501,11 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, int] | dict,
                 "query": query, "want": f"{want_cluster}/{want_op}",
                 "got": (f"{got_name} ({got_cluster}/{got_op})" if got_name
                         else f"nothing ({got_cluster}/{got_op})"),
+                # ⛔ TAGS THE OP-ONLY MISS. On a merged surface the `op` sub-cell is unmeasurable
+                # on the scripted transport (no `args`), and the tool's own note says the CLUSTER
+                # level stays measurable there — so a caller must be able to drop the answers
+                # that reached the right cluster without scoring them as cluster misses.
+                "cluster_ok": got_cluster == want_cluster,
                 "why": case.get("why", "")})
     return out
 
@@ -981,7 +986,8 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 # "0% op accuracy" from the run that refuses to measure it.
                 b["levels"]["op"] = {"hits": None, "n": b["levels"]["op"]["n"],
                                      "measured": False}
-                b["levels"]["misses"] = []
+                b["levels"]["misses"] = [m for m in b["levels"]["misses"]
+                                         if not m.get("cluster_ok")]
             else:
                 report["conditions"][f"{label}{'+distractors' if with_d else ''}"][
                     "bands_measured"] = True
@@ -1135,10 +1141,19 @@ def render(report: dict) -> str:
         seen_lv, lv = set(), []
         for b in report["conditions"].values():
             if not report["graded"] and b["surface"] == "clusters":
-                # ⛔ SAME SKIP AS THE BAND LIST, and for the same reason: these rows print `—`
-                # for the cluster/op cells, so their misses are STRUCTURAL. Listing them inflated
-                # the level list 39 → 94 and put trials the table refuses to score into the
-                # defect list — the dilution repaired one function above, applied inconsistently.
+                # ⛔ ONLY THE OP-DERIVED ENTRIES. These rows print `—` for `op` (no `args` on this
+                # transport) but a REAL integer for `cluster`, so an answer that reached the right
+                # cluster is an op-only miss and does not belong in a cluster/op defect list —
+                # while a genuinely wrong cluster does. Skipping the whole row threw the measured
+                # cluster misses away with it (44-hit entries absent from a list headed "across
+                # conditions" that covered 2 of 6).
+                for m in b["levels"]["misses"]:
+                    if m.get("cluster_ok"):
+                        continue
+                    key_ = (m["want"], m["got"], m["query"])
+                    if key_ not in seen_lv:
+                        seen_lv.add(key_)
+                        lv.append(m)
                 continue
             for m in b["levels"]["misses"]:
                 key_ = (m["want"], m["got"], m["query"])
