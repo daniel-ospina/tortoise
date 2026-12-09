@@ -252,15 +252,26 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
         ids = [sdk.create_entity("object", f"option {i}",
                                  objectKind="WorkItem")["node"]["id"]
                for i in range(MAX_FILE_DECISION_OPTIONS + 1)]
-        out = mcp_server.tortoise_file_decision(
-            options=[], evidence=[], choice=0, option_entities=ids)
+        # ⛔ AND THE CONTAINER IS NOT THE CONTRACT (#15520 review, round 2): a
+        # list-only test is a cap stepped around by wrapping the SAME ids in a
+        # tuple or in a dict's keys — both of which `sdk._file_decision` iterates
+        # and writes one `consideredIn` edge per element for. Capped by SIZE.
+        arms = {
+            "list": ids,
+            "tuple": tuple(ids),
+            "dict keys": {oid: True for oid in ids},
+        }
+        for label, payload in arms.items():
+            out = mcp_server.tortoise_file_decision(
+                options=[], evidence=[], choice=0, option_entities=payload)
 
-        assert isinstance(out, dict) and out.get("code") == mcp_server.ERR_QUOTA, out
-        assert "option_entities" in out["error"], out
-        assert _graph(sdk).ro_query(
-            "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
-            "the cap refused AFTER the write — every one of those 51 ids would "
-            "have become a consideredIn edge")
+            assert isinstance(out, dict) and out.get("code") == mcp_server.ERR_QUOTA, (
+                label, out)
+            assert "option_entities" in out["error"], (label, out)
+            assert _graph(sdk).ro_query(
+                "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
+                f"the cap refused AFTER the write for {label!r} — every one of "
+                "those 51 ids would have become a consideredIn edge")
 
     def test_option_entities_is_weighed_on_the_same_axis(self, sdk, monkeypatch):
         """The cap bounds ONE call; the weight is what the abuse engine sees."""
