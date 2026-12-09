@@ -966,6 +966,12 @@ class TestDescriptionCap:
     #: incumbent at the merge rather than a description this change added or
     #: reshaped. Its row carries the length MEASURED on the merged tree. Shortening
     #: it is a change to another issue's served copy, not this one's.
+    #:
+    #: `tortoise_choices` moved again for the same reason: #15641 ("three words, one
+    #: per belief") reshaped its served copy on `main` and left this ceiling stale at
+    #: 1723, so the row read as a GROWTH rather than as the incumbent it is (#15644).
+    #: Re-measured at the merged tree: 2167. Shortening it is still #15195's copy to
+    #: change, not this lane's — and the ceiling above still stops any further growth.
     OVER_CAP: ClassVar[dict[str, int]] = {
         "tortoise_mine_knowledge_from_directory": 324,
         "tortoise_refresh_confidence": 363,
@@ -990,7 +996,7 @@ class TestDescriptionCap:
         "tortoise_manage_sources": 1079,
         "tortoise_mine_knowledge_from_session": 1086,
         "tortoise_search_knowledge": 4077,
-        "tortoise_choices": 1723,
+        "tortoise_choices": 2167,
     }
 
     def test_no_description_is_over_the_cap_unless_it_is_a_named_exception(self):
