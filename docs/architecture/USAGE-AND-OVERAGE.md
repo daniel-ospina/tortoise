@@ -1,0 +1,597 @@
+---
+title: "Usage and overage — what we count, what we charge, and what the customer sees"
+type: engineering
+domain: platform
+doc_status: design
+created: 2026-11-24
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: usage metering, plan allowances, overage, prepaid credits, cost basis
+---
+
+# Usage and overage
+
+**Status: canonical design.** This document states what we count, what we charge for, what the customer
+sees, and how a price is derived. It records no history and prescribes no code. Where a number is not
+yet decided it says so, and says who decides it.
+
+**In one sentence:** a customer pays for **how much data they put in** and **how much they keep**.
+Speed is a property of their plan, not something they are charged for. Reads are free.
+
+---
+
+## 1 · The model
+
+Three quantities. One is free.
+
+```text
+                    what the customer gives us
+                                │
+                                ▼
+              ┌──────────────────────────────────┐
+              │   ingest: extract → embed → write │
+              └──────────────────────────────────┘
+                    │                    │
+        counts as   │                    │   counts as
+   PROCESSING       │                    │   STORAGE
+   (tokens in)      ▼                    ▼   (bytes kept)
+              their bill line        their bill line
+                    │
+                    └── also sizes the FAST LAYER (resident set, MB)
+                        which they are not billed for
+
+   reads, retrieval, compute, egress  ──  measured internally, free to them, never shown
+```
+
+| quantity | the customer's question | unit | charged? | can it stop their work? |
+|---|---|---|---|---|
+| **Processing** | *how much can I put in?* | **our extractor's tokens** — 1.7× the data for one large item, up to ~37× for tiny ones (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — or at the allowance on an account with no way to bill it |
+| **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same two cases |
+| **Fast layer** | *how fast does it come back?* | MB of resident data | **no** — a plan size, buyable as an add-on | **never** |
+| **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
+
+Everything the customer pays for is one of the first two rows. Everything else is our cost of serving
+them, and it is measured so we know whether the price is sane.
+
+---
+
+## 2 · What we count
+
+### 2.1 Processing — the data they send, and the work we do on it
+
+Three steps, and only the last one is billed:
+
+| step | what it is | whose unit |
+|---|---|---|
+| **data in** | tokens of the text they hand us — a session's content, a document, a batch item | theirs |
+| **extraction** | our extractor reads that data and produces claims; it consumes provider tokens doing it | ours |
+| **processed tokens** | what the extractor consumed, input + output across its passes — **the billed quantity** | ours, priced, published |
+
+**The bridge between step 1 and step 3 is a multiplier, not an identity: `processed ≈ 1.7 × data`** (§6.2 has the
+curve). We charge the multiplier's output because it is the quantity that is actually variable, it is the same
+shape as the model bill a token-native team already reads, and it lets us state one rate that survives a change of
+extraction depth.
+
+⛔ **What this is not: it is not "how much we remembered".** Storage is a different measurement, with a different
+meter, on a different line — see §2.2. Deduplication and extraction move the stored bytes in both directions
+relative to the data that produced them, so using one as a proxy for the other is wrong in both directions.
+
+**Two rules that keep the unit honest:**
+
+- *A duplicate is not a new item.* If we can prove we already hold the same content, it is neither extracted nor
+  charged again. (We detect this by content hash.)
+- *The customer's number never moves because our provider moved.* We count tokens, and the rate is ours; a change
+  of model or provider changes our cost, never their bill.
+
+**Measured sizes of the data itself** (our own corpus, 2026-11-21 — 867 documents, 489 captured sessions):
+
+| item | median | p75 | mean | largest |
+|---|---|---|---|---|
+| document | 5,162 tokens | 9,094 | 8,233 | 122,125 |
+| captured session | 1,461 tokens | 1,982 | 1,501 | 12,282 |
+
+### 2.2 Storage — what they keep
+
+**Definition.** Bytes of their data retained in the durable store, measured per account, read once per
+period as a gauge (what is held now), not as a flow (what was written).
+
+- This is the **only** storage we bill. It is one number per account, regardless of how many graphs or
+  representations an item has.
+- ⛔ **It is not "the data they sent us", and it is not the extraction count.** Extraction produces fewer, denser
+  items than it read; deduplication removes more; merging removes some and grows others. Storage answers *"what do
+  you still hold"*, processing answers *"what did our extractor spend"* — two meters, two lines, never derived from
+  one another.
+- It is cheap by design, and it is expected to bind rarely. Its purpose is to make the promise
+  *"nothing is ever deleted for space"* payable, not to be a revenue line.
+- The period is the subscription's own billing window, not a calendar month.
+
+### 2.3 The fast layer — what we do **not** bill
+
+The fast layer is the resident, searchable slice that makes queries quick. It is a **performance tier**,
+not a storage product:
+
+- Its size comes with the plan. A bigger one is an **add-on** the customer can buy, priced like extra
+  capacity, effective immediately.
+- Exceeding it **never refuses a write and never deletes anything**: the excess moves out of the fast
+  layer and stays fully available in the durable store. What changes is how quickly it comes back.
+- It is **not metered post hoc** — there is no per-megabyte line on an invoice for megabytes served, and no
+  charge for eviction, because the instance is shared and a per-tenant megabyte bill would charge for a share of an
+  allocator nobody can read. It **is** priced per megabyte for one purpose only: so that a capacity the customer
+  chooses to buy can be translated into money and back (§5.1). A price that lets a customer buy a bigger fast layer
+  is not the same thing as a meter that bills them for the caching decision.
+
+| at | what happens | what they are told |
+|---|---|---|
+| **80 %** of the fast layer | nothing yet | one notice: what a full layer means, that nothing is lost, and how to add capacity |
+| **100 %** | the excess moves out on the next eviction pass | one notice: same facts, stated as current |
+| **150 %** | same — the layer stays at its size | nothing more; there is nothing to act on |
+
+---
+
+## 3 · What is internal only
+
+Measured, never shown, never capped, never a bill line:
+
+| measured | why we keep it |
+|---|---|
+| reads / retrieval — queries, legs, wall time | reads are free by decision; we still need to know what they cost us |
+| embeddings — texts, characters, CPU time | our cost of serving a read or a write already counted |
+| hosted compute — request and CPU seconds | capacity planning and margin |
+| egress — response bytes | capacity planning and margin |
+| per-tenant miss rate | decides whether an allowance is sized correctly |
+
+Three legitimate internal uses, and they are the only ones: **margin and cohort analysis** (is the price
+sane for this customer shape?), **capacity planning** (what do we need to run?), and **account
+management** (abuse detection, support, and knowing which accounts need a conversation).
+
+**The rule:** a number that is not on the bill may still be shown as context in an account view, but it
+must never be presented as a limit, and it must never be the reason something is refused.
+
+---
+
+## 4 · How overage works
+
+**One meter, one rate, two ways to settle.** Overage is always *paying for what is beyond the
+allowance without changing plan* — never a plan upgrade, and never a surprise.
+
+| settlement path | when it applies | how it works |
+|---|---|---|
+| **Recurring** (default) | normal month-to-month consumption | the allowance is included; anything beyond it is billed at the per-unit rate on the next invoice. The work is never interrupted. |
+| **Bulk** (opt-in) | a large one-off ingest, typically at onboarding | we estimate the job, **reserve** the cost against purchased credits before it starts, and settle against actuals after. The job cannot exceed the balance. |
+
+**At the boundary:**
+
+| situation | behaviour | what the customer sees |
+|---|---|---|
+| under the allowance | normal | nothing |
+| over the allowance, recurring | work continues, billed at the rate | the usage figure, the overage line, and the rate |
+| over the allowance, no payment method (free / anonymous) | **refused at the allowance** — there is nothing to bill | the same refusal message as everyone else: the number, the reset, and the two actions |
+| over a **ceiling they set themselves** | stopped at the ceiling | exactly which ceiling, the number, and how to raise it |
+| over a reserved bulk balance | the job pauses or refuses | what remains, what it would cost to finish, and how to buy more |
+| an abnormal rate (safety throttle, not billing) | delayed with a retry hint, self-heals in under a minute | "slow down", never "you are out of allowance" |
+
+**A ceiling is the customer's own safety measure, and it defaults to off.** With no ceiling, a paying customer
+is never stopped — that is the recorded position: we do not refuse a paying customer's data on a
+consumption meter. A ceiling exists because some customers want one, not because we require it.
+
+**Overage never changes the plan.** If a customer wants a bigger allowance *and* fewer features than the
+next tier, that is a reason for a small add-on, not a reason to sell them a tier. Plan changes are for
+feature needs.
+
+---
+
+## 5 · The customer journey — every touchpoint
+
+| # | moment | what they see | what we never do |
+|---|---|---|---|
+| 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 190 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
+| 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **Tortoise tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
+| 3 | **while work runs** | progress and running consumption for a bulk job; silence otherwise | nag, count down, or upsell mid-work |
+| 4 | **spending, with no budget set** | nothing, unless the trajectory breaks sharply — then one notice in **money** (*"on track for $X this month"*) | send a percentage of an allowance a real account exceeds 30-fold |
+| 5 | **a budget they set, at 80 %** | one notice: spent so far, projected month-end, the two ways to change it | offer a plan upgrade |
+| 6 | **a budget reached** | the work pauses at *their* ceiling: the exact figure, what finishing would cost, how to raise it | spend past it silently |
+| 7 | **the fast layer at 80 % / 100 %** | one notice each: nothing is lost, what a full layer means, how to add capacity | imply search has stopped working |
+| 8 | **at any time** | one usage view, **money first**: tokens processed this period, the charge so far, the projection, then the fast-layer gauge and the storage figure | show a percentage without the unit; show two numbers that can disagree |
+| 9 | **a refusal** | the quantity, the number, the reset, and the two real actions — *add capacity* or *buy credits* | "upgrade your plan" |
+| 10 | **the invoice** | one line per billed quantity, reconciling exactly to the usage view | an invoice line the usage view cannot explain |
+
+**Vocabulary, everywhere.** *Nothing is lost.* *Add capacity.* *Data processed.* *Stored.* Never:
+*allowance reached*, *upgrade*, *may miss*, *exact match*, or a bare percentage.
+
+**Frequency.** A notice fires at most once per threshold per period, and a later notice never arrives
+before an earlier one it depends on. Notices are for information, not for pressure: there are no
+reminders, no countdowns, and no "your usage is unusual" emails unless the usage is genuinely abnormal.
+
+**One asymmetry worth stating, because it explains why the two notices have different shapes.** When the
+*fast layer* fills, the remedy is free — the data is safe and it self-heals — so that notice is a
+**capacity** message that only informs. When *processing* is consumed, nothing moves out of the way and
+the only remedy is more money, so that surface is a **spend** conversation rather than a threshold. One
+principle, two shapes: a free remedy gets a gauge, a paid remedy gets a bill.
+
+### 5.1 The capacity panel — where the money is set
+
+**Four words, and they must not be conflated.** Every confusion in this area has come from using one of them for
+another.
+
+| term | what it is | rolls over? |
+|---|---|---|
+| **Tier allowance** | the capacity included in the plan, in each dimension | **no** — forfeited each period |
+| **Balance** | **money the customer has put in**, spendable only on capacity, in **USD** | **yes** — never expires, never refunded |
+| **Cap** | a **per-dimension, per-period ceiling on spend** | **no** — a permission, not a purchase; unused permission simply lapses |
+| **Consumption** | what is used in a period, **debited from the balance** | n/a |
+
+**Two controls, and only two.** *Fund the balance* — a one-off top-up, a recurring monthly amount, or both; this is
+the only thing charged, and the only thing the customer approves. *Set three caps* — raising one costs nothing by
+itself; it lets the balance be spent there. **The funding surface defaults to every month** (owner, 2026-11-25); a one-off top-up is the secondary path. The
+modal states which one you are in, and the monthly path **sets a total**, never an increment.
+
+```
+what a dimension may consume this period = min( cap , remaining balance + credit line )
+consumption                              = what is actually used, debited from the balance
+tier allowance                           = free, consumed first, forfeited at period end
+```
+
+**One formula governs every stop:**
+
+```
+hard stop = min( cap , remaining balance + credit line )
+            credit line = 0.20 × (tier allowance + cap)   [spendable only inside the cap]
+```
+
+**Customer-facing copy is not *owned* by this document.** Where a string is quoted it fixes a **fact** — which
+denominator, which number; the wording always lives in the prototype — `docs/plans/2026-12-01-capacity-panel-prototype.md`, one numbered string per line — and the owner approves
+or redlines by number. This document states only the **facts** a screen must carry: which number, which denominator,
+and what happens at the cap.
+
+**The panel.** Balance and its funding sit at the top; the aggregate bar shows **consumption against the sum of the
+caps** (the balance is a different fact and is not in that bar); three vertical gauges carry a `$` slider each, with
+zero as the floor reading *"included in your plan"*; and each gauge grounds the money in the customer's own
+quantity — RAM in MB plus the RAM-eligible memory they hold, storage in GB held / peak / authorised, extraction in
+tokens and ≈ documents. A cap larger than the balance **plus its credit line** is not enforceable, so the panel shows
+**effective cap = `min(cap, balance + credit line)`** and warns when the caps sum above the balance, offering to fund the gap with
+the amount pre-filled.
+
+⚠️ **Internal term vs customer term.** This document says **fast layer**; the customer-facing noun is **graph**, and
+the sentence that earns it is *"We mirror some of your data to a graph for faster search."* A word that explains
+itself in the same breath beats both "fast layer" (cryptic) and "search cache" (assumes the reader knows what a cache
+is). Internal documents keep the internal term; nothing a customer reads uses it.
+
+### 5.2 The five states a customer can be in, per dimension, per cycle
+
+The stops are not one event. Every message has to name which of these it is describing, or it will ask for the wrong
+action.
+
+| state | condition | behaviour | what it asks for |
+|---|---|---|---|
+| **A · included** | within the tier allowance | free | nothing |
+| **B · balance** | past included, inside the cap, balance covers it | debited from the balance | nothing |
+| **C · overdraft** | past included, **inside the cap**, balance spent | up to `20 % × (included + cap)` as **debt**, settled next cycle | *add credits*, or reduce the caps |
+| **D · cap** | the cap is reached | stops, per dimension | *raise the cap* |
+| **E · overdraft spent** | balance and overdraft both gone, cap not reached | stops | *add credits* |
+
+**And not everything resets by waiting**, which is why D and E need per-dimension copy rather than one line:
+**extraction** renews at the start of the next billing cycle; **storage** and **graph** do not — storage is held data
+that only deleting or buying frees, and nothing about the graph frees on a schedule. A message that says "wait for
+the next cycle" over a storage or graph cap is wrong.
+
+### 5.3 The three alerts, and what maxing each dimension actually does
+
+| alert | fires at | does maxing it stop the product? |
+|---|---|---|
+| **RAM** | 80 % / 100 % of the fast-search capacity (**tier + cap**) | **no** — the excess serves from the record; reads never fail, they stop being resident |
+| **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **yes** — new writes stop |
+| **Extraction** | 80 % / 100 % **of a cap the customer set** — never of a tier allowance | **no, but work is deferred** — data is still stored and processed later |
+
+Three rules that keep this coherent with everything else in this document:
+
+1. **The denominator is `tier + cap`, never the tier alone.** The two shipped capacity notices read the tier number
+   and say *"included in your plan"*; both change, because part of the allowance is bought.
+2. **All three fire on the *contracted capacity* — the allowance plus any cap — because that is the customer's own
+   number.** What differs is the denominator's *meaning*: for RAM and storage it is a quantity held, so the percentage
+   is always meaningful; for extraction it is a flow, so the percentage only says something once a cap exists. A bare
+   tier allowance is never the denominator on its own (§6.7).
+3. **The RAM alert must never imply that anything stopped.** It is the only one of the three where maxing out is a
+   speed event, not a work event.
+
+**The +20 % is a credit line against the balance, not relief from the cap.** It exists for one situation: the
+customer is **inside their cap but the balance cannot pay**. Its base is the **authorisation** (`tier + cap`) in
+money — never the balance, because 20 % of a zero balance is zero — and what is drawn on it becomes **debt**,
+settled from the next period's balance before anything else is spendable. It never lifts the cap.
+
+**Storage is the one dimension billed on a stock.** It is charged on the period's **peak** (high-water mark), not on
+its closing balance, because the capacity was genuinely held. A period that spikes and cleans up is billed for the
+spike.
+
+---
+
+## 6 · What the extractor spends, and what it costs
+
+### 6.1 The multiplier — the number this section exists to produce
+
+The customer knows one thing: **how much data they hand us**, in tokens. The question the calculator answers is the
+one a token-native team actually asks:
+
+> *"I give you 1 M tokens of agent sessions — how many tokens does your extractor spend, and what does that cost?"*
+
+**The answer is a multiplier, and it depends on how the data is chunked into items — not on the total alone.** The
+extractor sends a fixed **~7,000-token prompt per item** (kind lists, system prompt, the review pass), so a large
+session amortises it and a small one is dominated by it:
+
+| you hand us | as | extractor spends | multiplier |
+|---|---|---|---|
+| 1 M tokens | one item of 1 M tokens of text | 1.71 M | **1.7×** |
+| 1 M tokens | 194 documents at the median length (5.2 k each) | 3.06 M | **3.1×** |
+| 1 M tokens | 685 sessions of typical size (1.5 k each) | 6.50 M | **6.5×** |
+| 1 M tokens | 940 short articles (1 k each) | 8.28 M | **8.3×** |
+| 1 M tokens | 5,000 notes (200 each) | 36.7 M | **36.7×** |
+
+So the planning numbers are: **≈1.7× for one large item, ≈3× for average documents, ≈6.5× for typical sessions,
+≈8× for short articles, and worse the smaller the items get.** A calculator that quotes one number for all five is
+wrong by 20×; a calculator that shows the range — and narrows it from the length the customer picks — is useful.
+
+⛔ **It is an average, published as an average.** We do not need it exact — a customer needs an idea, and an act of
+transparency about which assumption produced the number. The calculator shows the multiplier it used, the range it
+could be, and the phrase *"this is an estimate"* — never a quote.
+
+⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the cost by
+three orders of magnitude.** A session *consumes* context by re-sending the same material every turn; what we extract
+is the **transcript**, which is a small fraction of it. Measured over 1,297 real sessions: **11.8 M tokens consumed,
+2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
+**250 tokens of text**, i.e. ~7.4 k extractor tokens — **0.3 % of a solo plan's extraction budget, not 60 %**.
+
+The cost driver is **the number of items, not the size of the context**: the fixed ~7 k prompt dominates every small
+item, so *how many sessions a customer sends* is the quantity that moves the bill, and *how long each agent's context
+grew* barely registers. That is why the customer-facing unit is items (sessions and documents), and why "1 M-token
+session" must never appear as a row in a table a human reads.
+
+⚠️ **Chunking is the one unmeasured part.** A single item larger than the extractor's window is split, and each
+chunk re-pays the fixed prompt, so a 1 M-token session sent in 100 chunks lands nearer **2.4×** than 1.7×. The
+range above is stated as a range for exactly this reason.
+
+### 6.2 The translator — four ways to say the same thing
+
+Most people do not know how many tokens their corpus is. They know documents, words, or megabytes. All of them are
+the same quantity, and this is the only translator in the product:
+
+> **1,000,000 tokens ≈ 750,000 words ≈ 3–4 MB of text ≈ 190 documents of average length.**
+
+| what they have | words | ≈ tokens | ≈ size |
+|---|---|---|---|
+| a social post / a note | 50 | 66 | 0.3 KB |
+| a page of notes | 500 | 665 | 3 KB |
+| a short article | 800 | 1,064 | 4 KB |
+| a long article | 3,000 | 3,990 | 16 KB |
+| a book chapter | 5,000 | 6,650 | 27 KB |
+| a book | 80,000 | 106,400 | 430 KB |
+
+Read the table sideways to answer *"how far does a million tokens go?"* — about 940 short articles, 250 long
+articles, 150 chapters, or 9 books.
+
+### 6.3 The calculator
+
+Two inputs, one output. The output is always the same two numbers: **extractor tokens spent** and **the charge in
+money**, plus the multiplier that produced them.
+
+**A — by documents.** How many documents, plus one slider for average length with the six stops above. **The
+slider drives the multiplier as well as the size** — a short article is ~8× because a 1 k-token item is dominated
+by the fixed prompt, an median document ~3×, a book chapter ~2.75×. Output: data tokens → × that multiplier →
+extractor tokens → money.
+
+> 1,000 short articles (1.06 M tokens) → ≈8.8 M extractor tokens → **≈$13.20** at $1.50 per million.
+> 1,000 average documents (5.16 M tokens) → ≈15.8 M extractor tokens → **≈$23.70**.
+
+**B — by agent sessions.** **One input: how many tokens of agent sessions they would hand us.** Not a session
+count — a session can be one message or a million tokens, so a count says nothing about the work — and not their
+provider bill, because a bill counts the same file reads over and over while we see the content once. The label
+says it plainly: *"the size of the sessions you would hand us"*.
+
+> 300 M tokens of sessions → ≈1.7–6.5× (depends on how long your sessions are) → 510 M–1.95 B extractor tokens →
+> **$765 – $2,930** at $1.50 per million.
+
+The range is the honest output. If the customer picks a session length from the same six stops (a single turn, a
+short session, a long coding session), the band narrows to a number — which is the path most teams will take.
+
+**C — by knowledge-base size.** **Not offered yet, deliberately.** A byte is not a token: markdown is close to
+1:1 (≈4 bytes per token), a PDF's bytes are mostly layout, fonts and images, and a scanned PDF yields nothing at
+all without OCR. Offering MB as an input would be a guess wearing a unit. It is tracked work with its own owner,
+not a permanent refusal, and this paragraph is deleted the day a measured bytes-per-token range exists per format.
+
+⛔ **What the calculator never asks:** how much of their traffic is "conversation", what percentage they want
+remembered, what their provider charges, or how many sessions they run. Those are either ours to state or
+irrelevant to the answer.
+
+### 6.4 What it costs us — internal, never shown
+
+Our cost per item ≈ `1.5 × size` provider-input tokens + `0.2 × size` output tokens + the fixed **~7,000-token
+prompt**, priced at the provider's peak rates (**$0.30/M input, $1.20/M output**), **assumed cache-miss** — §6.5 shows what the same table looks like when the prompt cache
+hits, which is the normal case.
+
+| shape | data | extractor tokens | our cost per M of **data** | our cost per M of **extractor tokens** |
+|---|---|---|---|---|
+| one item of 1 M tokens of **text** | 1.00 M | 1.71 M | $0.69 | **$0.405** |
+| 194 typical documents | 1.00 M | 3.06 M | $1.10 | **$0.359** |
+| 685 typical sessions | 1.00 M | 6.50 M | $2.13 | **$0.328** |
+
+⛔ **The right-hand column is the reason we bill extractor tokens and not data tokens.** Cost per *data* token
+varies 3× across shapes; cost per *extractor* token varies by less than 25 %, because the fixed prompt inflates the
+counted tokens and our cost by the same amount. Charging what the extractor spends therefore makes the price per
+unit **stable across every way a customer sends data** — and it removes the "tiny writes are loss-making" problem
+entirely: a 200-token write costs us $0.305 per million extractor tokens, in line with a 1 M-token **item**.
+
+Two consequences worth carrying:
+- **a small item carries a real, fixed charge** (~7,000 extractor tokens ≈ 1¢ at $1.50/M). That is fair, it is our
+  actual cost, and it must be **stated on the price page** rather than discovered;
+- **the single biggest lever on our cost is caching that fixed prompt**, which would cut the small-item charge by
+  most of its value. It must never read as a reason to raise a bill.
+
+⚠️ **The two lanes do not cost the same today.** The **capture** lane runs the extractor, so the table above
+applies. The **document / bulk** lane embeds and files **without running the extractor** — its per-item token
+spend is zero today — so a document costs us almost nothing now and would cost ~$0.0057 the day extraction is wired
+to it, a jump of roughly a hundredfold per item. Every figure here prices the **extracted** path; say which path a
+number is about.
+
+### 6.5 Making extraction cheaper — the levers, ranked
+
+The multiplier in §6.1 is not a law of nature; it is the cost of how we extract today. Four levers reduce it, and
+one of them we already have without knowing it.
+
+**1. The prompt cache is already free money, and we already measure it.** Our provider caches prompt prefixes
+automatically, with no configuration, no write fee, and a cache-read price around **2 % of input**. The extractor
+sends a **stable ~7,000-token prefix per item** (§6.1), so from the second item onward that prefix should be served
+from cache — and the provider reports the split, which we already read (`prompt_cache_hit_tokens` /
+`prompt_cache_miss_tokens`).
+
+That changes the small-item numbers materially, and it does not change the large-item ones:
+
+| item | cost, cache miss | cost, cache hit | our cost per M extractor tokens |
+|---|---|---|---|
+| a 1 k-token item | $0.00279 | **$0.00073** | $0.32 → **$0.084** |
+| one item of 1 M tokens of text | $0.692 | $0.690 | $0.405 → $0.404 |
+
+⇒ **the "small items are disproportionately expensive" problem is largely a cache-miss artefact.** Caching is the
+single cheapest thing to verify: read the hit rate off the lane we already write. Two structural requirements, both
+free: the static prefix must come **first** (system prompt, kinds, rules — never a timestamp or a tenant id before
+it), and the per-item content must come **last**.
+
+**2. Fewer passes.** A session today spends tokens in several calls — a per-chunk summary, a map step, a review
+pass — and the chunked one multiplies the fixed prompt by the chunk count. Collapsing passes is a quality trade,
+not a free win, and it is the one lever that changes the *customer's* bill rather than our margin, because we bill
+the tokens the extractor spends.
+
+**3. A non-generative extractor for the mechanical part.** Entity and relation spotting does not need a language
+model. One competitor ships a local NER model (GLiNER) for exactly that stage and reports *"roughly 30× faster per
+chunk"* and *"≈$570 in avoided API charges per GB of text"* against their own default LLM stack — while keeping an
+LLM for the judgement parts. This is the largest available reduction and the only one that changes the shape of the
+product's cost, not just its level.
+
+**4. Don't extract what we already hold.** Content-hash dedup is in place; near-duplicate detection at the embedding
+level would refuse paraphrases before they reach the model. Several competitors dedupe at write time for this
+reason; the ones that do it with embeddings rather than an LLM call do it for free.
+
+**Order of work, given the above:** measure the cache hit rate (a read, not a build) → fix prefix ordering if it is
+wrong (free) → collapse one pass if quality allows → and only then consider replacing the mechanical stage, which is
+a product change with a quality risk that must be measured, not assumed.
+
+⚠️ **And note which direction the discount runs.** A cheaper extractor lowers *our* cost; billed in extractor
+tokens, it also lowers the *customer's* bill for the same data. That is a deliberate choice and it should be stated:
+efficiency gains pass to the customer on this unit. Pricing on the data instead would keep them, and would make our
+margin invisible to them.
+
+### 6.6 The rate
+
+Because cost per extractor token is nearly constant, **one rate serves every shape**. At **$1.50 per million
+extractor tokens** we are at a ~3.7× to 4.6× markup over cost across documents, long sessions and short sessions
+alike, and the customer's bill moves only with how much data they send and how it is chunked.
+
+| what they hand us | extractor tokens | their charge at $1.50/M | our cost | markup |
+|---|---|---|---|---|
+| 1 M tokens, one big session | 1.71 M | $2.56 | $0.69 | 3.7× |
+| 1,000 documents | 15.78 M | $23.67 | $5.66 | 4.2× |
+| 300 M tokens of sessions (mixed) | 510 M – 1.95 B | $765 – $2,930 | $207 – $640 | 3.7× – 4.6× |
+
+**What an allowance sized from the price actually buys** — our cost, spending 5 % of the subscription on processing:
+
+| plan | 5 % of the price | extractor tokens | ≈ documents a month | ≈ sessions a month |
+|---|---|---|---|---|
+| solo $19 | $0.95 | 2.3 – 2.9 M | 150 – 190 | 240 – 310 |
+| pro $25 | $1.25 | 3.1 – 3.8 M | 200 – 250 | 320 – 400 |
+| team $149 | $7.45 | 18 – 23 M | 1,200 – 1,500 | 1,900 – 2,400 |
+
+**The uncomfortable arithmetic.** One 1,000-document job costs us $5.66 and sells at $23.67 — about a sixth
+of a team plan on a single job. A margin-safe allowance is thinner than a customer expects, and *"an allowance that
+does not nudge a normal account"* is a deliberate investment in adoption, not a margin rule. Size it against the
+measured cohort; the rate carries the heavy tail.
+
+**Market anchor, for calibration only.** A comparable memory product sells **tokens processed at $1.00 per
+million**, on roughly our unit; another sells a monthly bundle of *deduplicated* tokens, which is the same
+"charge for what is actually processed" instinct; a third bills **per operation**, which is the model we are
+leaving. Per million of **data** we charge **$2.56 at 1.71×** and **$9.75 at 6.5×** — i.e. **above** the $1/M anchor on
+the quantity a customer thinks in, not below it (the multiplier works in that direction; dividing by it is the error
+this sentence used to make). Defensible, because the anchor's product carries no fixed per-item instruction and ours
+does — but a position to defend, not a discount.
+
+**What must never reach their bill:** a change of model, a change of provider, off-peak discounts, cache behaviour,
+or a change in our own serving cost.
+
+### 6.7 ⛔ At real volumes the allowance is not the product — and that inverts the notifications
+
+A team handing us **300 M tokens of sessions a month** spends **510 M – 1.95 B extractor tokens**, against an
+allowance of 18–23 M extractor tokens (§6.6). Their month is **22×–108×** that allowance: the allowance is
+a trial unit, the rate is the product. No allowance tuning changes that.
+
+So the two metered quantities need **two notification shapes**:
+
+| quantity | what the allowance means | what a notice must be |
+|---|---|---|
+| **fast layer** | the whole quantity — a size they hold | **percentage of capacity** (80 % / 100 %): a real event, and the remedy is free |
+| **processing** | a trial unit they pass in week one | **money against a budget they set**: spend so far, projection, and the ceiling they chose |
+
+*"You are at 40,000 % of your allowance"* describes a state we designed and would fire on every normal account in
+month one. The percentage pattern belongs where the allowance is the whole quantity.
+
+⚠️ **And there is no capture dial to fall back on.** What a customer asks us to remember is set by *which harnesses
+they connect and what those harnesses capture* — an integration setting, not a pricing control. Do not build a
+"remember this much" percentage as a way to manage a bill; the honest levers are the budget they set and the
+ingestion scope of their integration.
+
+---
+
+## 7 · Rules the design obeys
+
+1. **Silence is the default.** A healthy account hears nothing.
+2. **One meter per quantity, moved by every door.** A door that does not move a meter makes the number
+   the customer sees false.
+3. **Never show a number we did not measure.** If a quantity cannot be read, say nothing and log it; a
+   guessed figure in a customer's inbox is worse than no message.
+4. **Capacity before plan.** A capacity need is answered with capacity. A plan change is for features.
+5. **No limit the customer did not cause.** A cap may reflect what they did; never what we did to
+   their data — a representation choice, a cache size, or a migration.
+6. **Nothing is lost, ever, for space.** Moving data out of the fast layer is a speed change, and the
+   notice says so in those words.
+7. **Never refuse a paying customer's data on a consumption meter.** Unless they set a ceiling or a
+   prepaid balance runs out — both of which are their decisions, visible to them.
+8. **Every unit on a customer surface has a translator.** Tokens, words, megabytes and documents are one
+   quantity; show the one they asked in, and never a bare number.
+9. **Percentages of capacity, money for consumption.** A quantity a customer routinely exceeds gets a
+   spend view; a quantity they hold gets a capacity gauge. Never the other way round. A percentage of a **cap the
+   customer set** is a third, legitimate case: it is their own number and hitting it is the outcome they asked to be
+   told about (§5.2).
+10. **The customer's cap is never exceeded; our balance is where a bounded overdraft lives.** The 20 % credit line is
+   a debt against the balance, never relief from the cap.
+11. **A cap is a permission, not a purchase.** Unused permission does not roll over — only money does.
+
+---
+
+## 8 · What this design replaces
+
+| retired | why |
+|---|---|
+| **Write ops** (one API call, $5 per 10k) | it counted calls, not work; a capture is one call and ~441 database operations. Superseded by **processed tokens**. No external customer is on the old unit today, so it is retired at launch rather than migrated. |
+| **Nodes** (`max_graph_nodes`) as a customer-facing quantity | it is a cap on what we hold, not on what they may do; superseded by **storage bytes** and by the fast layer's size. It survives only as our own cost basis. |
+| **The fast layer as a billed dimension** | it is a cache size, not a product; it never refuses, so there is nothing to bill for exceeding it. |
+
+---
+
+## 9 · Decisions this document does not make
+
+These are the owner's. The design is complete without them; each is a number or a small policy choice.
+
+| # | decision | recommendation |
+|---|---|---|
+| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **read-only**: consumption shown, no cap slider, no $ translation. Inventing a tier allowance would be the one number we would have to walk back |
+| 2 | **The included storage allowance, in money** | the rate is decided; the included amount is not. Needed because the credit line's base is `tier + cap` **in money** |
+| 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
+| 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |
+| 5 | ~~Whether items carry a minimum billable size~~ | **not needed** — billing extractor tokens makes a tiny item carry its real fixed cost, so there is no loss-making tail to correct (§6.4) |
+
+**Decided elsewhere and not this document's to reopen:** storage bills the **peak** (owner, 2026-11-25); the balance
+is **USD only**; cancellation forfeits the balance and invoices outstanding debt immediately; caps may be set by
+**owner and admin**, funding is **owner only**; the overage category is one subscription, with rollover, and the tier
+does not roll over.
+
+---
+
+**Related:** this document's numbers and derivations are drawn from the working analysis in
+`CONSUMPTION-MODEL-CHANGELOG.md`; the physical storage design is `STORAGE-ARCHITECTURE.md`; the search
+leg placement and its measured quality cost are `SEARCH-ARCHITECTURE.md`; the rates of record are
+`product/pricing.json`.

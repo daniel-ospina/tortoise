@@ -1640,7 +1640,7 @@ is allowed to call — so `allowance_gate.py` is now its **one** consumer, reach
 `quota.enforce_org_limit` on both the REST and MCP capture doors, and the pin names that consumer
 EXACTLY (`offenders == ["allowance_gate.py"]`) rather than relaxing to a blanket exemption.
 
-Why the reader had to grow a presence fact at the same time: `CONSUMPTION-MODEL.md` is where the
+Why the reader had to grow a presence fact at the same time: `CONSUMPTION-MODEL-CHANGELOG.md` is where the
 "zero is a measurement" rule lives (§4 — a capture that reported no provider usage records ZERO
 tokens), while the gate needs the opposite half — an unreadable ledger is NOT a zero. A reader that
 degraded every failure to a zero view is the `#4493` shape pointed the other way: a cap wired to it
@@ -1656,7 +1656,7 @@ ground**, never about what it **READS**: every gated request fills the missing a
 control-plane read, and a **fault** in that read is a `QuotaCheckError` → HTTP 500 **even with no
 allowance configured** (`tortoise/allowance_gate.py`'s "INERT IS ABOUT WHAT IT REFUSES, NOT ABOUT
 WHAT IT READS"). The same line is recorded where a lane actually reads it — on `#4051` (comment
-`6613755225`) and in `docs/architecture/CONSUMPTION-MODEL.md` §6 — and the reopen is argued there.
+`6613755225`) and in `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` §6 — and the reopen is argued there.
 
 ## `#10557` — §10 published a WITHDRAWN run as settled, and the base-registered re-measurement is `0.988`
 

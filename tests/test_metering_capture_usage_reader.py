@@ -328,7 +328,7 @@ def test_the_gate_is_the_readers_only_consumer():
     ``#4051`` §1b recorded this reader as measurement-only, with zero call sites.
     The ``#9567`` change arms the ruled token dimension and has no other meter to
     read, so the gate became a consumer — a scope change recorded in
-    ``docs/architecture/CONSUMPTION-MODEL.md`` §6 (with the reopen on ``#4051``),
+    ``docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md`` §6 (with the reopen on ``#4051``),
     not a silent one. The pin is kept, and made STRICTER than an exemption: the
     offender list must be EXACTLY ``allowance_gate.py``. A blanket exemption for
     that module would stay green when a report, dashboard or tool added a second

@@ -1,17 +1,33 @@
 ---
-title: "The consumption model — every door, two dimensions, no invented numbers (#4051)"
+title: "The consumption model — working analysis and measurements (superseded by USAGE-AND-OVERAGE.md)"
 type: engineering
 domain: platform
-doc_status: draft
+doc_status: superseded
 created: 2026-11-02
 subjects.team: epistemic-team
 aboutSubjects: Tortoise memory graph
-aboutObjects: CONSUMPTION-MODEL.md, product/pricing.json, tortoise/metering.py, tortoise/cost_dimensions.py
+aboutObjects: consumption model analysis, product/pricing.json, tortoise/metering.py, tortoise/cost_dimensions.py
 ---
 
-# The consumption model — every door, two dimensions, no invented numbers
+# The consumption model — working analysis and measurements
 
-**Status:** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
+> ### ⛔ THE CANONICAL DESIGN IS `docs/architecture/USAGE-AND-OVERAGE.md`. READ THAT FIRST.
+>
+> This file is the **working analysis** behind it, kept for what a design document should not carry:
+> the derivation of each number, the design options that were measured and rejected, the door
+> inventory, and the record of which recorded owner decisions the design sits on.
+>
+> ⚠️ **It predates the single-processing-unit design.** Its §2 argues for **two** billable dimensions
+> (storage bytes + extraction tokens) and keeps `write_ops` as a transition unit. The canonical design
+> merges the write-op unit and the extraction-token unit into **one** processing unit and demotes the
+> fast layer from a billed dimension to a plan-sized add-on. The two documents therefore differ on the
+> *dimension set*, and this one is the older answer.
+>
+> Its **measurements, provider rates, per-item token sizes and cost arithmetic are still live** — they
+> are the basis of the canonical document's costing section. Its §5 (why nothing refuses at the
+> allowance edge) and §6 (the instrument seams) remain the derivation of record for those points.
+
+**Original status line (2026-11-02):** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
 cap and no code on any request path.** Every figure below is either a *measurement already landed* or
 `TBD-BY-MEASUREMENT(...)`.
 

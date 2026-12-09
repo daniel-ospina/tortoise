@@ -1277,7 +1277,7 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # OVERRIDES: the recorded "postgres_storage is armable once the free/anon
         # included amounts are decided" (cost_dimensions.py, postgres_bytes.py,
         # metering.py, docs/ops/postgres-storage-measurement.md,
-        # docs/architecture/CONSUMPTION-MODEL.md) — the NARROWING that stood here
+        # docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md) — the NARROWING that stood here
         # is now SATISFIED, so this reason states exactly that decision again. The
         # OVERRIDES line stays visible because the gauge it added is load bearing:
         # an arming lane reading only the amounts would need to know a meter is

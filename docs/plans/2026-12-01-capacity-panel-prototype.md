@@ -1,0 +1,327 @@
+---
+title: "Capacity panel — wireframe prototype for owner approval"
+type: planning
+domain: capability
+doc_status: draft
+created: 2026-12-01
+ownedBy: epistemic-team
+subjects.team: epistemic-team
+aboutObjects: "#14245, capacity panel, caps, balance, alerts"
+aboutSubjects: tortoise-billing
+governingAgreement: "#14245"
+---
+
+# Capacity panel — wireframe prototype
+
+**Purpose: approve or redline the copy.** Every string a customer would read carries a number, and **numbers are
+per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval list at the end indexes every screen.
+
+**Vocabulary in force:** *Ingest · Store · Speed*. Never "upgrade", never "allowance reached", never "limit
+exceeded". Capacity before tier. Numbers in USD.
+
+---
+
+## S1 · The capacity page (normal state)
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│  Capacity                                                        [1] Balance $14.20  │
+│                                                                  [2]  Add capacity   │
+│                                                     [3] Auto top-up  $10.00 / month  │
+│                                                                     ⌷ on / ⌷ off     │
+├─────────────────────────────────────────────────────────────────────────────────────┤
+│  [4] This period:  $8.60 used  of  $15.00 caps                                      │
+│      ████████████░░░░░░░░░░░░░░░░░░░░░  [5] Ingest  ▓▓▓  Store ▓▓  Speed ░          │
+├─────────────────────────────────────────────────────────────────────────────────────┤
+│  [6] Last 12 periods                                                                │
+│      ▁▂▃▅▆▄▃▂  ▁▂▃▄▅▆▇█                                                             │
+├──────────────────┬──────────────────┬───────────────────────────────────────────────┤
+│  INGEST          │  STORE           │  SPEED                                        │
+│                  │                  │                                               │
+│   ▓▓▓▓▓▓░░░░     │   ▓▓▓▓░░░░░░     │   ░░░░░░░░░░                                  │
+│                  │                  │                                               │
+│  [7] cap  $10.00 │  [10] cap $5.00  │  [13] cap  $0.00                              │
+│  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
+│      +3.9 M tok  │      +16.7 GB    │      0 MB                                     │
+│      ≈760 docs   │  [12] holding    │  [15] fast-search capacity 102 MB             │
+│                  │       1.3 GB     │       memory that could use it  321 MB        │
+│                  │       peak 1.5 GB│                                               │
+└──────────────────┴──────────────────┴───────────────────────────────────────────────┘
+```
+
+**Copy under test**
+
+| # | string |
+|---|---|
+| 1 | `Balance $14.20` |
+| 2 | `Add capacity` |
+| 3 | `Auto top-up $10.00 / month` |
+| 4 | `This period: $8.60 used of $15.00 caps` |
+| 5 | `Ingest · Store · Speed` (legend, by colour) |
+| 6 | `Last 12 periods` |
+| 7 | `cap $10.00` + `+3.9 M tokens` + `≈760 documents` |
+| 8 | `used $4.60` |
+| 10 | `cap $5.00` + `+16.7 GB` |
+| 11 | `used $4.00` |
+| 12 | `holding 1.3 GB · peak 1.5 GB` |
+| 13 | `cap $0.00` + `0 MB` |
+| 14 | `used $0.00` |
+| 15 | `fast-search capacity 102 MB · memory that could use it 321 MB` |
+
+---
+
+## S2 · Caps commit more than the balance
+
+The box appears after a cap change (or a balance change) when `caps > balance`.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│  [!] [16] Your caps allow $34.00 this period. Your balance covers $20.00.           │
+│      [17] Your balance is missing $14.00 to cover your cap allowance.               │
+│      [18] Unused balance carries forward.                                           │
+│                                                                                     │
+│      [19] Continue without            [20] Add $14.00                               │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| # | string |
+|---|---|
+| 16 | `Your caps allow $34.00 this period. Your balance covers $20.00.` |
+| 17 | `Your balance is missing $14.00 to cover your cap allowance.` |
+| 18 | `Unused balance carries forward.` |
+| 19 | `Continue without` |
+| 20 | `Add $14.00` |
+
+---
+
+## S3 · The funding modal — the amount is the hero, the current is the fine print
+
+**Research basis.** Recurring-quantity editors are modelled as **a new total**, not a delta — *"current quantity, New
+total"* (AppDirect), *"quantity as the new total, not a delta"* (Dodo), *"new quantity + preview"* (Orb, Flexprice) —
+with an immediate change prorated and **previewed before confirming**. Prepaid top-ups are the opposite shape:
+incremental, with a suggested amount and a low-balance trigger. Mixing the two is what produced *"add $10 more per
+month"*. So: one amount field, defaulting to **what the caps need**, with the current value as subordinate fine print.
+
+**Mode A — Every month (default).**
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  [34] Add capacity                                                       [x] │
+│                                                                              │
+│  [26] Your caps need $20.00 a month. Anything unused carries forward         │
+│       and never expires.                                                     │
+│                                                                              │
+│      [25] New amount      $ 20.00   / month                                  │
+│      [23] currently $10.00                                                   │
+│                                                                              │
+│  [27] Charged today: $10.00 — the difference for the rest of this cycle      │
+│                                                                              │
+│  [30] Use a one-off amount instead                                           │
+│                                                                              │
+│                              [28] Cancel      [29] Set to $20.00 / month     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Mode B — One-off, reached from `[30]`.**
+
+```
+│  [35] Add capacity                                          [x]             │
+│                                                                              │
+│  [36] A one-off amount tops up your balance for this cycle only.             │
+│                                                                              │
+│      [30b] Amount      $ 14.00                                               │
+│      [31] covers this cycle's shortfall                                      │
+│                                                                              │
+│  [32] Your balance would become $20.00.                                      │
+│                                                                              │
+│                              [28] Cancel      [33] Add $14.00 once           │
+```
+
+| # | string |
+|---|---|
+| 23 | `currently $10.00` — subordinate, below the field |
+| 25 | `New amount` — a **total**, prefilled with the combined caps; `/ month` suffix |
+| 26 | `Your caps need $20.00 a month. Anything unused carries forward and never expires.` |
+| 27 | `Charged today: $10.00 — the difference for the rest of this cycle` |
+| 28 | `Cancel` |
+| 29 | `Set to $20.00 / month` |
+| 30 | `Use a one-off amount instead` (secondary link) |
+| 30b | `Amount` |
+| 31 | `covers this cycle's shortfall` |
+| 32 | `Your balance would become $20.00.` |
+| 33 | `Add $14.00 once` |
+| 34 | `Add capacity` (monthly mode title) |
+| 35 | `Add capacity` (one-off mode title) |
+| 36 | `A one-off amount tops up your balance for this cycle only.` |
+
+---
+
+## S4 · A cap that has been reached (Store)
+
+```
+├──────────────────┤
+│  STORE    AT CAP │
+│                  │
+│  [30] cap $5.00  │
+│  [31] used $5.00 │
+│       +16.7 GB   │
+│                  │
+│  [32] New data is not being accepted. Raise the cap, or  │
+│       delete what you no longer need.                    │
+│  [33] Change cap                                         │
+```
+
+| # | string |
+|---|---|
+| 30 | `cap $5.00` |
+| 31 | `used $5.00` |
+| 32 | `New data is not being accepted. Raise the cap, or delete what you no longer need.` — **rendered in red with a warning icon**; the only red state in the panel, reserved for "work has stopped" |
+| 33 | `Change cap` |
+
+**Ingest at cap reads:** `[34] Processing is paused at your cap. Your data is still being stored, and processing
+resumes when the cap resets or you add capacity.`
+
+**Speed at cap reads:** `[35] The fast layer is full. Everything still works — items outside it are fetched when you
+search, so they can take a moment longer. Nothing is lost.`
+
+---
+
+## S5 · The balance is spent
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│  [36] Your balance is spent. We've given you a small, temporary overdraft so the    │
+│       service doesn't stop.                                                         │
+│  [37] Add credits, or reduce your overage caps.                                     │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| # | string |
+|---|---|
+| 36 | `Your balance is spent. We've given you a small, temporary overdraft so the service doesn't stop.` |
+| 37 | `Add credits, or reduce your overage caps.` |
+
+---
+
+## S6 · The states, and what each one says
+
+**The earlier version of this section was wrong.** It implied "credits used up ⇒ everything stops", which ignores the
+20 % overdraft. There are **five** states per dimension per cycle, and the copy must name the right one.
+
+| state | condition | behaviour | what the customer is told |
+|---|---|---|---|
+| **A · included** | within the tier's allowance | free | nothing |
+| **B · balance** | past included, inside the cap, balance covers it | debited from balance | nothing (the gauges show it) |
+| **C · overdraft** | past included, **inside the cap**, balance spent | up to `20 % × (included + cap)` allowed as **debt**, settled next cycle | **[60]** |
+| **D · cap** | the cap is reached | stops per dimension | **[61]** |
+| **E · overdraft spent** | balance spent **and** overdraft used, cap not reached | stops | **[62]** + the consequence line from the matrix below |
+
+### The three state messages
+
+**`[60]` · overdraft (C)** — the service has *not* stopped, and saying so is the point:
+
+> *Your balance is spent. We've given you a small, temporary overdraft so the service doesn't stop. Add more
+> credits, or reduce your overage caps.* **`→ Add credits`**
+
+**`[61]` · cap reached (D)** — **not everything resets next cycle**, so the escape hatch is per dimension:
+
+| dimension | does it come back by waiting? |
+|---|---|
+| **storage** | **no** — the data is held; only deleting or buying capacity frees it |
+| **extraction** | **yes** — the allowance renews at the start of the next billing cycle |
+| **graph** | **no** — nothing frees on a schedule; it stays slower until you buy capacity or the working set changes |
+
+| caps reached | message |
+|---|---|
+| **storage** | `You've reached the overage cap you set for storage. No more data can be added to memory. Delete data or purchase more storage capacity.` **`→ Buy storage`** |
+| **extraction** | `You've reached the overage cap you set for extraction. Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can purchase more credits to resume now.` **`→ Buy credits`** |
+| **graph** | `You've reached the overage cap you set for the graph. Search keeps working, but your least-used data will be slower to come back. Purchase more credits and raise the graph cap for faster search now.` **`→ Raise the graph cap`** |
+| **storage + extraction** | `You've reached the overage caps you set for storage and extraction. No more data can be added to memory, and nothing new is extracted from your data sources. Extraction resumes at the start of the next billing cycle; storage does not reset — delete data or purchase more storage capacity.` |
+| **storage + graph** | `You've reached the overage caps you set for storage and the graph. No more data can be added to memory, and search will be slower for your least-used data. Neither resets on its own — purchase more capacity to continue.` |
+| **extraction + graph** | `You've reached the overage caps you set for extraction and the graph. Nothing new is extracted from your data sources until the next billing cycle (or buy credits to resume now), and search will be slower for your least-used data.` |
+| **storage + extraction + graph** | `You've reached the overage caps you set for storage, extraction and the graph. No more data can be added to memory, nothing new is extracted from your data sources, and search will be slower for your least-used data. Only extraction resumes at the start of the next billing cycle — storage and the graph do not reset, so both need more capacity to continue.` |
+
+**`[62]` · overdraft spent (E)** — money gone while the caps are not reached, so every line ends in a buying route:
+
+| caps in effect | message |
+|---|---|
+| **storage + extraction** | `No more data can be added to memory, and nothing new is extracted from your data sources. Extraction resumes at the start of the next billing cycle, or you can purchase more credits to resume now. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
+| **storage only** | `No more data can be added to memory. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
+| **extraction only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can purchase more credits to resume now.` |
+| **graph** | `Your graph allowance is maxed out. We mirror some of your data to a graph for faster search. Continuing as things are will make search slightly slower for your least-used data, or purchase more credits and raise the overage cap for faster search now.` |
+| **any pair or all three** | the applicable lines above, in the order **storage → extraction → graph**, never merged into one clause |
+
+⚠️ **Three things corrected here, flagged rather than silently changed:** *"Storage does not rest"* → **"Storage does
+not reset"**; *"Continue as is will lead"* → **"Continuing as things are will make search slightly slower"**; and the
+*"Nothing recurs."* reassurance is deleted from `[32]`, because a line that only exists to pre-empt a worry reads as
+noise.
+
+**"Fast layer" and "search cache" are both retired.** The working noun is **graph**, with the explanation the owner
+supplied alongside it — *"We mirror some of your data to a graph for faster search."* It earns its jargon in the same
+breath, which neither of the alternatives did.
+
+### The 80 % / 100 % emails fire on **contracted capacity** (included + cap), never on a tier allowance alone
+
+**Ingest**
+> **Subject:** `[44] Processing is at {n}% of your capacity`
+>
+> **Body:** `[45] You've used {n}% of the processing capacity in this monthly billing cycle. Your included allowance
+> resets on the {day} of each month (next: {date}). If you go past your contracted capacity, your data is still
+> saved but not processed until the next cycle. To keep processing now, add credits to your balance and raise your
+> spending cap on extraction.` **`[46] → Add credits and raise the cap`**
+
+**Store**
+> **Subject:** `[42] Your storage is at {n}%`
+>
+> **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. When it reaches the cap
+> you set, new data stops being accepted.` **`[47] → Raise the storage cap`**
+
+**Speed**
+> **Subject:** `[40] Your graph is at {n}% — nothing is lost`
+>
+> **Body:** `[41] The part of your memory kept in the graph for faster search is {n}% full. Search keeps working across
+> everything; items outside the graph are fetched when you search, so they can take a moment longer.` **`[48] → Add graph capacity`**
+
+**State C, D and E each have a one-line notice of their own** (panel + email), because they ask for different
+actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is at D with an empty balance needs both.
+
+---
+
+## S7 · The pricing page block
+
+> **Ingest** — `[70] turns your documents and agent sessions into memory.` `[71] Included: {X} tokens a month.`
+> `[72] Beyond that: $1.50 per million tokens.`
+>
+> **Store** — `[73] keeps everything you save.` `[74] Included: {X} GB.` `[75] Beyond that: $0.30 per GB-month,
+> billed on the highest amount you held during the period.`
+>
+> **Speed** — `[76] your most-used memory answers instantly.` `[77] Included: {X} MB.` `[78] Add capacity for more;
+> nothing is ever lost when it fills.`
+
+---
+
+## Approval index — reply per screen and number
+
+| screen | numbers | what it covers |
+|---|---|---|
+| **S1** | 1–8, 10–15 | the capacity page: balance, funding, aggregate bar, three gauges and their grounding |
+| **S2** | 16–20 | caps committing more than the balance |
+| **S3** | 21–29, 30–36 | the funding modal, both modes |
+| **S4** | 30–35 | a cap reached: storage, ingest, graph |
+| **S5** | 36–37 | the balance spent |
+| **S6** | 40–48 | the three alert emails and their buttons |
+| **S6 (states)** | 60–62 | the three state messages and the per-subset consequences |
+| **S7** | 70–78 | the pricing-page block |
+
+Numbers are **per screen**, so `S4-32` and `S3-32` are different strings. Reply `S3-25 yes`, `S2-17 change to …`.
+
+## What is decided vs what is still a placeholder
+
+| item | state |
+|---|---|
+| the three names (Ingest · Store · Speed) | **decided** (owner, 2026-11-25) |
+| rates — ingest $1.50/M extractor tokens, store $0.30/GB-month, speed $85/GB-month | **decided** |
+| storage billed on period peak · USD only · balance never expires · tier does not roll over | **decided** |
+| the `{X}` included amounts per tier | **open** — needs the 30 % / 5–10 % allocation settled; ingest also needs #14275 |
+| the ingest allowance shown in tokens vs documents | **open** — my recommendation is documents/sessions as the headline, tokens as the fine print |
+| every sentence above | **needs your approval or redline, by number** |
