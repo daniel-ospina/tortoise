@@ -387,8 +387,8 @@ longer on average than §2.1's 489-session capture sample** — as a **mean per 
 **250 tokens of text** — a twentieth of the median document — so it spends about what a median document spends,
 **not in proportion to its size**. On the measured per-stage shape (two of the three stages near-constant) the fits
 put it near **69 k extractor tokens**, i.e. **~2.3 % of a solo plan's recommended 3 M allowance** — and the reading
-this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **over 80 % of it** —
-`2.16 M` in plus `0.18 M` out on the same fits. The
+this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **about 80 % of
+it** — 2.20 M in plus 0.20 M out = 2.41 M on the same fits. The
 figure is a fit-based estimate, not a measurement: nothing that small is in the measured set (§6.1).
 
 The cost driver is **the number of items, not the size of the context**: per-item overhead dominates every small

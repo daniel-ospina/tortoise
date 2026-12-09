@@ -251,10 +251,10 @@ what `#4815` explicitly preserves. Whether the unpaid tiers keep a refusal once 
 is the owner's call in the measurement pass (§4), and until he rules it stays as recorded.
 
 **⚠️ And the carve-out is *wider* than `free`/`anon` in the code, which is the defect, not a second decision.**
-`max_points` is set from `max_graph_nodes` for **every** tier (`apply_limits`, `tortoise/billing.py:702`), so the
-node stock refuses a **paying** tenant too, on capture (`tortoise/hosted_api.py:16033-16076` returns `402` when
+`max_points` is set from `max_graph_nodes` for **every** tier (`apply_limits`, `tortoise/billing.py`), so the
+node stock refuses a **paying** tenant too, on capture (`_capture_session_impl` returns `402` when
 `count + est > max_points`, with no overage bypass) and on the points-gated write doors (`_check_org_limit(org,
-"points")` — `:10639`, `:10701`, `:10740`, and every other points door, each via `enforce_org_limit`). `#4815`
+"points")` — `_commit_region`, `_seed_demo_sync`, and every other points door, each via `enforce_org_limit`). `#4815`
 itself says so: *"`max_graph_nodes` is a stock enforced as a write
 refusal (402) … the node cap binds before the ops allowance, making ~93% of free's and **~83% of solo's** monthly
 allowance unusable"* — solo is a paid tier. That is `#4495`'s **model defect** (a stock cap the flow cannot reach),
@@ -295,9 +295,10 @@ no invoice. Those all still hold.
 `#4051` §1b recorded that this reader was MEASUREMENT ONLY, with zero call sites, and
 `tests/test_metering_capture_usage_reader.py` pinned that by scanning every module under `tortoise/`. The
 `#9567` change arms the `capture_extraction` dimension the owner ruled (2026-09-26: extraction bills in tokens),
-and an allowance cannot be enforced against a reader nothing is allowed to call — so `allowance_gate.py` is now its
-**one** consumer, reached from `quota.enforce_org_limit` on both the REST and MCP capture doors, and the pin names
-that consumer EXACTLY (`offenders == ["allowance_gate.py"]`) rather than relaxing to a blanket exemption.
+and an allowance cannot be enforced against a reader nothing is allowed to call — so `allowance_gate.py` and
+`hosted_api.py` (the `#14219` batch estimate) are its consumers, reached from `quota.enforce_org_limit` on both the
+REST and MCP capture doors, and the pin names them EXACTLY — `set(offenders) == _ENFORCEMENT_CONSUMERS`, per call
+site as `_ENFORCEMENT_CALL_SITES` (`#14415`) — rather than relaxing to a blanket exemption.
 
 Why the reader had to grow a presence fact at the same time: the "zero is a measurement" rule applies here — a
 capture that reported no provider usage records ZERO tokens, not a missing value — while the gate needs the opposite
