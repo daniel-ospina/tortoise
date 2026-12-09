@@ -460,9 +460,11 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
     # write for an already-recorded option — so a retry that only probed the rows
     # it was about to create would report a gap exactly once and then retire it
     # by saying "already recorded". Both exits report, not just the fast one.
-    provenance_unlinked: list[str] = [
+    # ⛔ SORTED on this exit too: the fast path returns `sorted(...)`, and the same
+    # reply field must not come back in two orders depending on which exit ran.
+    provenance_unlinked: list[str] = sorted(
         reading_id for reading_id in recorded.values()
-        if reading_id and not _provenance_linked(sdk, reading_id, source_url)]
+        if reading_id and not _provenance_linked(sdk, reading_id, source_url))
 
     for row in pending:
         option_id = row["option_id"]

@@ -24691,9 +24691,12 @@ class TortoiseSDK:
                 # decision date is the moment it is recorded). The stamp is
                 # ECHOED — AX rule 1: supplying a meaning is never silent — and
                 # an explicit `endedAt` passed by the caller wins over it.
-                from datetime import UTC, datetime
-
-                _stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # ⛔ FULL PRECISION, `_now_iso()` — see `_file_decision` step 2:
+                # `startedAt` is microsecond-precise, so a second-precision end
+                # simultaneously inverted the window (Z < .) and, once the start
+                # was truncated to match, would have collapsed two same-second
+                # decisions onto one ordering key (`decision_lifecycle`).
+                _stamp = _now_iso()
                 self.update_knowledge(to_id, endedAt=_stamp, status="live")
                 _selection_echo["concluded"] = {
                     "endedAt": _stamp,
@@ -40437,15 +40440,17 @@ class TortoiseSDK:
         #    `selectedIn` EDGE (below), because a field could only ever hold one
         #    chosen option. There is no decision Point: a claim cannot be the
         #    process (#15147 S1/S2).
-        #    ⛔ ONE SPELLING FOR BOTH ENDS. `startedAt` used to carry
-        #    `_now_iso()`'s microsecond precision while the door stamps `endedAt`
-        #    truncated to whole seconds — so the end landed BEFORE the start on
-        #    essentially every call (`…T12:00:00Z` < `…T12:00:00.123456+00:00`),
-        #    and the record said the deliberation concluded before it opened.
-        #    Same formatter as the door, so the window cannot invert.
-        from datetime import UTC, datetime
-
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        #    ⛔ ONE CLOCK, ONE SPELLING, FOR BOTH ENDS. `startedAt` carries
+        #    `_now_iso()`'s microsecond precision, and so must `endedAt` — the door
+        #    that stamps it used to truncate to whole seconds, so the end landed
+        #    BEFORE the start on essentially every call (`…T12:00:00Z` <
+        #    `…T12:00:00.123456+00:00`) and the record said the deliberation
+        #    concluded before it opened. ⚠️ Truncating the START to match instead
+        #    would have fixed the inversion and cost `decision_lifecycle`'s two
+        #    reads (`ORDER BY e.startedAt DESC`, no tiebreak) the only key that
+        #    ordered two decisions filed in the same second — so the door moved to
+        #    full precision rather than the record losing its resolution.
+        now = _now_iso()
         decision = self._create_event(
             f"Decision: {labels[choice]}",
             eventKind="decision",

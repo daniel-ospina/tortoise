@@ -349,10 +349,26 @@ def test_the_deliberation_window_never_inverts(sdk):
     one and whole seconds on the other, the end lands *before* the start on every
     call and the record says the deliberation concluded before it opened.
     """
+    from datetime import datetime
+
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     props = _event(sdk, filed["decision_id"])
     assert props["startedAt"] and props["endedAt"]
-    assert props["startedAt"] <= props["endedAt"]
+
+    def instant(value):
+        """The stored string as an INSTANT — never a string compare.
+
+        ⛔ ``"…04.391759+00:00" <= "…04Z"`` is TRUE byte-wise (``.`` 0x2E sorts
+        below ``Z`` 0x5A) while the instant INVERTS, so a lexicographic assertion
+        passes on exactly the bug it claims to pin.
+        """
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    assert instant(props["startedAt"]) <= instant(props["endedAt"])
+
+    # …and the two ends agree on ONE spelling, which is what makes the comparison
+    # above survive a graph read: mixed precisions are how the window inverted.
+    assert props["startedAt"].endswith("Z") == props["endedAt"].endswith("Z")
 
 
 def test_an_option_that_is_not_an_object_is_still_linked(sdk):
