@@ -796,7 +796,7 @@ the grep in §9 is the check, and it must run against all four paths. ⛔ **Clai
 > `|---|---|---|`
 > `| competitors | \`NAND\` | These are alternatives for the same choice. Record the set, not a pair. |`
 > `| collaborators | \`none\` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |`
-> `| \`mutuallyExclusive\` between two entities | \`none\` | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |`
+> `| \`mutuallyExclusive\` between two entities | — not a set | A pair is a claim, not a market fact, and takes no charge. To say two companies compete, put them in a set — that set IS charged \`NAND\`. |`
 > `| \`mutuallyExclusive\` — claims only | \`NAND\` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling \`opposes\` resolves here and warns. |`
 >
 > `**Three words, one per belief:** \`mutuallyExclusive\` (\`NAND\`) · \`hasPart\` (\`IMPL\`) · \`hasMember\` (\`none\`).`
@@ -813,9 +813,12 @@ later reader does not "restore" a defect. ⚠️ **The draft quoted above was no
 this**: it specified a four-row table and nothing else. The defects were made in the ARTIFACT — the door text
 and bullets this Appendix did not specify, which the first implementation filled in.
 
-1. **One cell in the signed-off draft said `no`, which is not a charge.** The engine's value is `none`
-   (`WORD_CHARGES`), so a reader told "charge: no" would have to guess between "no charge" and "no, not a
-   set". The draft's `| mutuallyExclusive between two entities | no |` row became `| … | none |`.
+1. **The pair row's charge cell was wrong twice over.** The signed-off draft said `no`; the first repair said
+   `none`. Neither is right, and `none` is the worse of the two because it **names a real charge belonging to a
+   different word**: `WORD_CHARGES` is `{mutuallyExclusive: NAND, hasPart: IMPL, hasMember: none}`, so `none`
+   is `hasMember`'s charge. The row is about the **pair** form, which is not a set and takes no charge at all;
+   `PERMITTED[ENTITY]` permits `mutuallyExclusive` at charge `NAND`, so the company-vs-company SET is the thing
+   that is priced. The cell now reads **"— not a set"** and the sentence names the charged set instead.
 2. **The first artifact's intro duplicated the `competitors` row** two lines above a table that already
    carried it. The intro now states the rule (one thing → predicate, several things → set) and lets the
    table carry the rows. This was the artifact's defect, not the draft's — the draft had no intro.
@@ -824,7 +827,7 @@ and bullets this Appendix did not specify, which the first implementation filled
    public door. The text now points at the MCP tool and says why. Again the artifact's, not the draft's.
 4. **Nothing, anywhere, said what `read` does when omitted.** The surface defaults to `browse` (pinned by
    `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission,
-   which is the case a caller actually hits. §7.1, §7.4 and §9 now all say it.
+   which is the case a caller actually hits. §7.1 and §9 now say it (§7.4 does not describe omission at all).
 5. **The draft treated the two copies it named as if both were authored, and the two loci it never named as
    nothing to do** — see the next note. Its instruction was wrong for the mirror (an in-place edit reds a per-PR
    gate and the derivation reverts it) and right for the fleet copy, which is hand-maintained and does take the
@@ -832,14 +835,15 @@ and bullets this Appendix did not specify, which the first implementation filled
    bundle, which is re-synced from the mirror and would have kept shipping the retired row. This one IS the
    draft's, and it is the expensive one.
 
-⚠️ **There are FOUR places this skill ships from, not two, and only one of them is authored here.**
+⚠️ **This skill ships from FIVE places, and only one of them is authored here.**
 
 | locus | who owns it | how it changes |
 |---|---|---|
 | `daniel-ospina/tortoise-skills-and-integrations` → `skills/how-to-use-tortoise/SKILL.md` | **the author** (MIT repo) | edit there, merge |
 | `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` (served at `app.premiselabs.co/skills/…`) | a **byte-derived mirror**, pinned in `config/served-skills-upstream.yml` (#4643) | `uv run python tools/served_skills_parity.py --sync` **after** the author merges — it re-derives the mirror, the pin and the `website/skills/*.skill` archives in one commit. ⛔ Never hand-edit: `tests/test_served_skills_parity.py` reds on the pin mismatch and `--sync` reverts the edit |
 | `skills/how-to-use-tortoise/SKILL.md` in **agent-infra** | hand-maintained there | edit in an agent-infra worktree (a hub write is frozen by the target-repo guard) |
-| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
+| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. The mirror is **717** lines before this change and **737** after it (#16 is +23/−3, net **+20**), which moves that test's pinned sites from 545/551 to **565/571** — recompute them from the test's own failure message rather than trusting this row. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
+| `~/.pi/agent/skills/how-to-use-tortoise/SKILL.md` on every fleet box | **derived by `agent-infra/scripts/install-tortoise-skills.sh`** from agent-infra's copy | re-run the installer after agent-infra's PR merges. ⛔ Merging alone changes nothing for a running fleet — measured 2026-12-09: the deployed copy was 768 lines with the retired `opposes` row at line 500 while both PRs were green |
 
 ⛔ **No tool writes `plugins/`.** `--sync` covers the mirror, the pin and the archives only, so the plugin
 re-sync is a manual step in the follow-up PR or the bundle ships the retired row to plugin customers while
