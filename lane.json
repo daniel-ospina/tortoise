@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-pgtext-1796794382-p3684297-588ba516",
+  "_sha": "d140f7bdc82ba7123604ca46e32df71eb323ffdb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/pgtext.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15597-text-search-to-postgres"
+    },
+    {
+      "kind": "sha",
+      "value": "e2a2c0c2f55e6a1a9bc0d5d39cb4a5676e20a58c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/pgtext"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 20880,
+  "ended_at": 1796815262,
+  "exit_code": 0,
+  "heartbeat_at": 1796815262,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-pgtext-1796794382-p3684297-588ba516",
+  "lease_until": 1796851862,
+  "pid": 3684297,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796794382,
+  "state": "DONE",
+  "tag": "pgtext",
+  "worktree": "/home/cmux/tortoise/.worktrees/pgtext"
+}
