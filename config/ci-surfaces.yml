@@ -4404,7 +4404,7 @@ surfaces:
   # After the deletion the file keeps main's two rows; `--integrity` and
   # `duplicate_entries()` are both green here.
   - test_13100_planned_occurrences.py
-  # #13103 (this PR): hermetic content pins (stub graph handle, injected searcher) — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg.
+  # #13103 (this PR): content pins — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg. ⛔ NOT `hermetic` any more (#15546): the file also carries ONE end-to-end pair on an embedded store (`TORTOISE_DB_PATH` in `tmp_path`, declared in `DELIBERATE_URI_MUTATIONS`), because the record leg's stand-down entry is written by the READ, not by either half a unit test can drive.
   - test_13103_fault_in.py
   - test_13220_record_label_embeddings.py
   # #13418 (PR #13473): the source/document derivation pins. Registered BESIDE its

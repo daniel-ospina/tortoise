@@ -30,13 +30,22 @@ WHAT IT IS NOT — the contradiction test, answered in the open
 =============================================================
 * ⛔ **NOT a migration of the text index.** §6.2's decision (the text index stays
   in the graph) is UNCHANGED and this module does not touch it: the graph's
-  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs, still
-  ranks. This read is **additive** and only reached when the graph could not
-  answer from what it holds. Moving the index is `#13082` phase 2's reopen, argued
-  on `#4051` — not a lane's call, and not this change.
+  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs and still
+  ranks, and its top row still leads (equal rank keeps the resident row first).
+  This read is ADDITIVE on a SHORT answer; on a SATURATED one it is rank-fused
+  into that answer and can displace up to ``FAULT_IN_TAIL_MAX_ROWS`` of the
+  graph's lowest-ranked rows — the price ``SEARCH-ARCHITECTURE.md`` records as
+  given up deliberately, so "additive" describes the code BEFORE ``#15546`` and
+  is not a property of this one. Whether it is asked at all is the RESIDENCY
+  ROUTER's decision (:func:`set_read_route`, `#15546`) — never a property of how
+  many rows the graph happened to return. Moving the index is `#13082` phase 2's
+  reopen, argued on `#4051` — not a lane's call, and not this change.
 * ⛔ **NOT a second ranking authority.** The rows come back in the SHAPE the graph
-  FTS leg yields — ``[(id, score), …]``, best first — so the caller's ONE fusion
-  pass consumes both and RRF decides. This module embeds no fusion formula.
+  FTS leg yields — ``[(id, score), …]``, best first — so whichever consumer
+  orders them does it in ONE pass: ``run_fts_query`` itself fuses the two lists
+  on a saturated answer (``search_engine``, beside ``rrf_fusion``), and on the
+  short arm the caller's own pass sees them. This module embeds no fusion
+  formula.
 * ⛔ **NOT a retention policy.** It deletes nothing, hides nothing, and refuses no
   write. ``#13082``/``#13989``: the record is the source of truth and the graph is
   a bounded projection of it; reading the source is the design, not an exception.
@@ -195,6 +204,177 @@ def armed(record_dsn: str | None = None) -> bool:
         return bool(_resolve(record_dsn))
     except Exception:  # noqa: BLE001, RUF100 — a broken arming surface is "unarmed"
         return False
+
+
+#: What ``declaration_read`` reports when the marker was never READ. ⛔ NOT ``None``
+#: and NOT ``absent:no-meta-node``: "read, held nothing" is the latter, and the two
+#: have different repairs — one is a flag, the other a `:Meta` node — so collapsing
+#: them is the same conflation ``declaration_source`` exists to end, one level up.
+#: (``_marker_read`` never returns ``None``: a ``None`` would re-create that fold.)
+MARKER_NOT_READ = "unread:TORTOISE_RESIDENCY"
+
+
+def _marker_read(declared, *, read: bool) -> str:
+    """What the MARKER held, in the module's own `source` vocabulary.
+
+    ⛔ ``read`` IS PASSED IN, never re-derived. ``residency_enabled()`` decides once,
+    at the top of :func:`set_read_route`; asking it a second time here would be a
+    second decision over the same evidence, and if the two disagreed the field
+    would report ``absent:no-meta-node`` — *"the marker was read and held
+    nothing"* — for a call that never read it.
+
+    ⛔ AND "READ, HELD NOTHING" IS ``declared.source is None``, NOT ``declared is
+    None``. ``read_declaration`` returns a real ``ResidencyDeclaration`` when there
+    is no ``:Meta`` node (``residency.py``), so keying the sentinel on the object
+    would leave it unreachable and leave the fold this field exists to undo.
+    """
+    if declared is not None:
+        return declared.source or _ABSENT_MARKER
+    return _ABSENT_MARKER if read else MARKER_NOT_READ
+
+
+#: The marker WAS read and carried nothing: no `:Meta` node in this graph.
+_ABSENT_MARKER = "absent:no-meta-node"
+
+
+def set_read_route(g, out: dict | None = None):
+    """The RESIDENCY route for ONE SET read — the search door's decision (#15546).
+
+    ⛔ **This leg's tail was never a residency decision, and that is the defect.**
+    ``run_fts_query`` asked the record only when the GRAPH CAME UP SHORT
+    (``len(rows) < limit``), which is a statement about how many rows the query
+    returned — never about whether the cache could SEE everything the query
+    matched. On a partial cache (``#13082`` P0-a: a ``cache_tier='record_only'``
+    row is deliberately not projected, so the graph is a capped projection by
+    construction) a query that matches many resident nodes returns ``limit``
+    rows, the graph is declared "saturated", and a record-only node whose words
+    are IN the query is never even looked for — it is `#7952`'s one wrong answer
+    that is indistinguishable from a right one.
+
+    So the decision is the ROUTER's, one level up from the row count:
+    :func:`residency_router.route_residency` — the SAME seam
+    ``sdk._fault_in_seed`` calls for a traversal seed — fed this module's marker.
+
+    THE MARKER FOR A SET READ. A search names no ``label:key`` coordinate, so the
+    per-key question the marker was built for (``mark_residency(…, key=…)``) is
+    not askable and ``coordinate`` stays ``None``. The askable question is
+    ``ResidencyDeclaration.covers(None)``, which is exactly the set-read arm the
+    marker already states: a COMPLETE declaration covers everything, so the
+    graph's index covers everything the query can match and the record adds
+    nothing; a PARTIAL declaration covers only the keys it ENUMERATES, so
+    *"we hold a subset"* is not a claim about any node this query wants.
+
+    ⛔ NO DECLARATION IS NOT "COMPLETE" HERE, and this is the one judgement the
+    function makes. ``residency.read_declaration`` fails safe to ``complete``
+    because §2.0 holds the FalkorDB limit high, so an ABSENT declaration means
+    "the cache was never told it is partial". For THIS leg the operator has
+    already said it: arming ``TORTOISE_RECORD_TEXT_LEG`` is the statement *"the
+    graph's text index is not the whole answer, ask the record"*, which is what
+    the flag is FOR. Reading that arming as ``hot`` would leave the leg built,
+    deployed, armed and inert — the ``#13610`` failure mode verbatim.
+
+    ⛔ SO THE ARMING IS EXPRESSED AS A DECLARATION, NEVER AS A SYNTHESISED
+    MARKER. The distinction is load-bearing and this function got it wrong once:
+    handing ``RESIDENCY_NOT_HOT`` to the router without a declaration read would
+    stamp ``residency-miss`` — a claim about the cache — on a read where NOBODY
+    ASSESSED the cache, which is the one thing §17.3's vocabulary forbids ("an
+    unassessed marker is not a claim"); it would also be a second, unauthorised
+    exception to ``TORTOISE_RESIDENCY`` (``residency``'s own text allows exactly
+    one, ``#12941``'s record-serve seam, and only because there the verdict is a
+    fact about which store was asked). Here the honest form is a REAL
+    ``ResidencyDeclaration(coverage=partial)`` whose ``source`` NAMES the arming
+    flag: the marker is then computed FROM a declaration, as it is designed to
+    be, and the verdict is true of what the operator actually stated.
+
+    Precedence, in one place because two places would disagree:
+
+    1. an explicit ``:Meta`` declaration (``source == "meta:residency"``) WINS,
+       both ways — a COMPLETE one says nothing is cold and turns the leg back
+       off, which is why this returns a ROUTE rather than a boolean. ⚠️ ONLY WHEN
+       ``TORTOISE_RESIDENCY`` IS ARMED: with the marker off no declaration is read
+       ANYWHERE in the product (``residency``'s own contract, §2.0), and this leg
+       is not an exception — so in that position the off-switch is
+       ``TORTOISE_RECORD_TEXT_LEG=0``, not the declaration;
+    2. otherwise the arming flag's partial declaration answers;
+    3. otherwise (no explicit declaration AND the leg unarmed — a caller that
+       skipped the precondition) ``marker=None``: NOT ASSESSED, which the router
+       routes ``serve``. It never invents a verdict.
+
+    ⚠️ A MALFORMED or UNREADABLE ``:Meta`` read also falls to (2), deliberately:
+    ``read_declaration`` turns all three of absent/malformed/unreadable into
+    ``complete``, and for this leg the fail-safe direction is ASK THE RECORD (a
+    wasted statement) rather than stay silent (the false absence this module
+    exists to end). ``source`` is what separates them, and it is why the check
+    below keys on it rather than on ``coverage``.
+
+    Precondition: this is only meaningful for a deployment whose leg is ARMED
+    (:func:`armed`), which is what supplies the `DSN` half of that statement.
+    The door checks it first; a caller that skips it asks the router a question
+    it has not been given the evidence for.
+
+    ``out`` is a CALLER-OWNED SINK (:meth:`ResidencyRoute` carries the reason,
+    never the provenance) that receives ``{"declaration_source": …,
+    "declaration_read": …}`` — WHAT DECIDED and WHAT THE MARKER HELD — the same
+    caller-owned-sink shape ``tortoise_fts_query`` already uses for
+    ``read_status_out`` / ``leg_trace`` / ``served_out`` (#3862/#8447/#12941), so
+    this adds no method and changes no caller. It exists because the two facts are
+    different: ``route.reason == "residency-miss"`` says WHAT was decided, and
+    ``declaration_source`` says WHICH declaration decided it — an operator's
+    explicit ``:Meta`` node (``meta:residency``) or this leg's own arming
+    (``arming:TORTOISE_RECORD_TEXT_LEG``). Without it a measurement cannot tell
+    *"the cache was declared partial"* from *"the leg was armed"*, and on an armed
+    deployment with no ``:Meta`` node it would read ~100 % miss by construction.
+    ``declaration_read`` is the other half: what the MARKER held, verbatim, in this
+    module's ``source`` vocabulary. Its sentinels are load-bearing —
+    ``absent:no-meta-node`` (read, held nothing: write a ``:Meta`` node) vs
+    ``unread:TORTOISE_RESIDENCY`` (never read: arm the flag) — because those two
+    have different repairs and ``None`` would fold them.
+    """
+    from .residency import (
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        mark_residency,
+        read_declaration,
+        residency_enabled,
+    )
+    from .residency_router import route_residency
+
+    marker_on = residency_enabled()
+    declared = read_declaration(g) if marker_on else None
+    if declared is not None and declared.source == f"meta:{DECLARATION_META_KEY}":
+        declaration = declared
+    elif is_truthy(os.environ.get(ARMING_ENV)):
+        declaration = ResidencyDeclaration(
+            coverage=COVERAGE_PARTIAL, source=f"arming:{ARMING_ENV}")
+    else:
+        # NOT ASSESSED — never a verdict. The router routes `serve` for
+        # `marker=None`, which is the pre-existing behaviour.
+        if out is not None:
+            out["declaration_source"] = None
+            out["declaration_read"] = _marker_read(declared, read=marker_on)
+        return route_residency(marker=None, coordinate=None)
+    if out is not None:
+        out["declaration_source"] = declaration.source
+        # ⛔ `declaration_source` says what DECIDED; this says what the MARKER
+        # HELD. They differ exactly where the paragraph above says `source`
+        # separates the cases, and dropping the second would make an operator's
+        # typo read as "nothing was ever declared": with residency armed, an
+        # unreadable `:Meta` read (`unreadable:ConnectionError`) and a malformed
+        # one (`malformed:'partal'`) both fall to this leg's arming, so the sink
+        # would report `arming:TORTOISE_RECORD_TEXT_LEG` — identical to a graph
+        # with no `:Meta` node at all, and identical to each other.
+        out["declaration_read"] = _marker_read(declared, read=marker_on)
+    # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
+    # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
+    # read that NAMED a key; a set read names none, and a non-empty answer proves
+    # the cache could see *those rows*, never that it saw everything the query
+    # matched. With `key=None` the marker reduces to `covers(None)` — COMPLETE
+    # covers everything, PARTIAL covers only what it enumerates — which is the
+    # only residency question a search can ask.
+    return route_residency(
+        marker=mark_residency(declaration, hits=0, key=None),
+        coordinate=None)
 
 
 def _resolve_scope(carried: tuple[str, str] | None = None):

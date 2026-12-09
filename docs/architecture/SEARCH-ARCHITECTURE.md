@@ -869,19 +869,50 @@ home argued with this evidence, never a silent adoption; or the window excludes 
 and is sized against §8's target on that basis; or every demoted answer is labelled with a reason and
 repaired from the record, which needs a record-served set read the record does not have.
 
-**✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
-exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over
-`public.point` / `public.object` / `public.subject`, and it is wired as the FTS leg's fault-in TAIL —
-`run_fts_query(pg_text=…)` appends the record's candidates to the graph's answer when (and only when)
-the graph came up short, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
+**✅ THE THIRD ROUTE IS NOW BUILT (#13103), AND IT IS A RESIDENCY DECISION (#15546).** The set read this
+paragraph says the record does not have exists: `tortoise/record_lexical.py` is a Postgres
+`ts_rank_cd` candidate generator over `public.point` / `public.object` / `public.subject`, and it is
+wired as the FTS leg's fault-in TAIL — `run_fts_query(pg_text=…)` unions the record's candidates into
+the graph's answer, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
 graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
 a node it does not index" paragraph above said was impossible without a reopen.
 
-⛔ **It is not a reopen and it moves nothing.** §6.2's decision (the text index stays in the graph) is
-unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still ranks. This is a
-second, additive candidate generator reached only on the short path, and the two are fused by RANK, so a
-faulted-in candidate can only add reachability — it can never displace a hit the resident graph found.
-The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
+⚠️ **The trigger was a ROW COUNT until `#15546`, and that was the defect.** The tail was asked only when
+the GRAPH CAME UP SHORT (`len(rows) < limit`) — a statement about the ANSWER, not about whether the
+cache could SEE what the query matched. On a partial cache (`#13082` P0-a keeps `cache_tier='record_only'`
+rows out of the graph by construction) a query whose words match many resident nodes reads as *"the
+window hid nothing"*, so the record was never asked and a record-only node stayed unsearchable —
+measured on the deployed build: by id `servedFrom: "record"` with full content, and by SEARCH not
+returned at all. Whether the record is asked is now
+`residency_router.route_residency`'s decision, the SAME seam `#15551` wired for a traversal seed, taken
+by the search door (`sdk._record_lexical_searcher` → `record_lexical.set_read_route`) with the marker a
+SET read can honestly state — `ResidencyDeclaration.covers(None)`, because a search names no
+`label:key` coordinate and *"we hold a subset"* is not a claim about any node the query wants. ⛔
+Arming `TORTOISE_RECORD_TEXT_LEG` IS this leg's declaration: with no `:Meta` node the marker's
+fail-safe is `complete`, and reading the operator's own arming as `hot` would leave the leg built,
+deployed, armed and inert (the `#13610` failure mode). A COMPLETE declaration still turns it off — but
+only with `TORTOISE_RESIDENCY` ARMED: with the marker off no declaration is read anywhere in the product,
+so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
+
+⛔ **It is not a reopen, and what it moves is RANK — never a score.** §6.2's decision (the text index
+stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads at rank 1, and still
+ranks. This is a second candidate generator whose union is by RANK, so a faulted-in candidate can add
+reachability — and, on a SATURATED answer, can also displace a hit the resident graph found: the two
+ranked lists INTERLEAVE (a strong record match can land at position 2 of the pool), so up to
+`FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave the leg's answer, while no row's
+SCORE is ever changed. ⛔ **This is a deliberate CHANGE, not a correction of what shipped.** The
+pre-`#15546` code never reached the record on a saturated answer at all — it early-returned on
+`len(resident) >= limit` in `8cfd687cde:tortoise/search_engine.py` (`run_fts_query`'s tail) and
+appended only below `limit` — so *"can never displace a hit the resident graph found"* was an
+accurate description of the code that existed. What it was NOT was an accurate description of the deployed
+behaviour: with the leg armed, a record-only node whose words are in the query was unfindable on
+exactly the answers a partial cache produces, which is the measured probe. This change buys that
+findability on purpose and states its price — up to `FAULT_IN_TAIL_MAX_ROWS` of the graph's
+lowest-ranked rows give way — rather than keeping the old property and the old blindness.
+On a saturated answer the two ranked lists are unified by RANK and each row keeps
+its own scorer's score, with equal rank keeping the RESIDENT row first; the record's share of the pool
+is capped per query by `FAULT_IN_TAIL_MAX_ROWS`. The scorer is Postgres's own, and it was chosen on
+measurement rather than taste: #13099 measured it on
 our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
 no worker and no AGPL. Being ahead at DEPTH is the relevant half for a tail.
@@ -898,10 +929,27 @@ without its owner — and it is counted rather than assumed (`record_serve.FALLB
 ⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
 with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
 `fallbackReason: "record-not-resident"`), which is this section's *"every demoted answer is labelled
-with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the ranking
-axis, because a tail cannot out-rank the window it fills; and it does **not** satisfy the `:Point`
+with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the COVERAGE
+axis — a record candidate can only exist for a query the record can answer, so the window's own
+coverage remains the ceiling on what any fill can reach; and it does **not** satisfy the `:Point`
 ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
 `#13989`'s (and it sequences behind `#15138`), not this route's.
+
+⛔ **And it is no longer only a fill.** Since `#15546` a *saturated* graph answer is rank-fused with
+the record's rather than appended to, so on a partial cache the record's strongest matches for a query
+**take pool slots** from that answer — capped per query (`FAULT_IN_TAIL_MAX_ROWS`), and only ever the
+graph's LOWEST-ranked rows (equal rank keeps the resident row first). This section used to say *"a tail
+cannot out-rank the window it fills"*; with rank fusion it can, so the earlier *"can never displace a
+hit the resident graph found"* property was **given up deliberately** — it was true of the code that
+shipped (the tail never reached the record on a saturated answer), and it was blind on a partial
+cache — rather than kept. That is a
+RANKING change and it arrives **ahead of the measurement that was to decide whether Postgres text
+search serves our queries at least as well** (`#14015`, the `_`-preserving tokeniser gate, and
+`#15597`'s owner direction). What is recorded here and nowhere else: the tokenisers still differ
+(`build_or_query`'s OR-union in the graph vs `plainto_tsquery`'s AND of every term in the record), so
+the two legs are not interchangeable and the fusion is a rank-level compromise, not a like-for-like
+substitution. Fetching it from the record is a repair; letting it re-order a full answer is a ranking
+decision, and `#14015` owns whether it stays.
 
 ⚠️ **`source` / `document` do not answer, by name.** The `:Source` population holds a document node and a
 provenance Source behind one index and the discriminator rides `props`, so serving one half without it
