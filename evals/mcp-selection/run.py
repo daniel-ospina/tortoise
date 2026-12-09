@@ -962,7 +962,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
             # ⛔ THE JSON MUST NOT SHIP A STRUCTURAL ZERO AS A MEASUREMENT. The text table prints
             # `—` for a merged surface on a non-graded transport because the ranker emits no
             # `args`, so every clustered trial is a STRUCTURAL miss and the easy band is capped
-            # at 18/24 (6 of its 24 wordings are clustered); `graded: false` alone does not say
+            # at 20/26 (6 of its 26 wordings are clustered); `graded: false` alone does not say
             # that, since the shipped scripted rows carry the same flag and ARE ranker readings
             # this README quotes. So the unmeasurable cells become `null` and NAME why.
             if not graded and surface == "clusters":

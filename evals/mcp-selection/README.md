@@ -221,22 +221,30 @@ the description's own vocabulary reach its tool, more than a sibling's or a fore
 tool's"* — reproducibly, with no model and no cost. It is a **deterministic proxy that
 under-reports in aggregate, not a selection accuracy**: it cannot follow a synonym
 (`save that` is not `create`), so it under-reports a surface that a model navigates
-easily. Measured on this table it is 62.5% easy / 34% confusable, which is a fact about
-the ranker, not about our tools. **Never quote it as our selection accuracy.**
+easily. Measured on this table (scripted, the CURRENT corpus of 64 wordings) it is
+**54–65% easy** (14–17 of 26) and **24–34% confusable** (9–13 of 38) across the four
+conditions — a fact about the ranker, not about our tools. ⛔ Those are re-measured figures:
+this line said "62.5% easy / 34% confusable" at the old 62-wording corpus, and neither number
+reproduced once the corpus moved (the confusable 34% matched no row of its own corpus either
+— see the note under `long` below). **Never quote it as our selection accuracy.**
 
 ⛔ It is **not a lower bound per case**, and the recorded runs falsify that reading: BM25
 answers `tortoise_approve_merge` correctly on both wordings in all four conditions while a
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
 Only **in aggregate** does it under-report, and only against the SAME condition: scripted
-`long` is 28/62 (15 easy + 13 confusable) where graded `long` is 55–56/62 in the HISTORICAL
-baseline runs below (pre-#15563 trim — the scripted figure here is measured on the current
-corpus, so read the gap as transport, not as corpus). ⛔ Do not pair the scripted long row
+`long` is 26/64 (16 easy + 10 confusable) where graded `long` is 55–56/62 in the HISTORICAL
+baseline runs below (pre-#15563 trim — the scripted figure here is measured on the current,
+64-wording corpus, so read the gap as transport, not as corpus). ⛔ The scripted `long` figure
+was "28/62 (15 easy + 13 confusable)": the 15-easy half was the old 24-wording easy band, and
+the 13-confusable half matched no scripted row at all — it is `short`'s 13/38 — so the
+sentence had been quoting a sum of two different conditions. Both halves are now measured on
+ONE row. ⛔ Do not pair the scripted long row
 with the best cell of another condition — that comparison is the one this paragraph forbids.
 Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 ⛔ `graded: false` alone does NOT cover the merged rows: the shipped scripted rows carry it too
-and ARE ranker readings (62.5% / 34% above), while a merged row's bands are STRUCTURAL zeros —
+and ARE ranker readings (54–65% / 24–34% above), while a merged row's bands are STRUCTURAL zeros —
 the ranker emits no `op`, so every clustered trial misses. Those cells are therefore `null` in
 the JSON, with `"bands_measured": false` and a `bands_why`, so the shape that was fixed in the
 text table cannot come back through a consumer reading the JSON.
@@ -249,7 +257,7 @@ the JSON miss lists for an unmeasured row are empty too, so a defect-list consum
 reproduce the list the text deliberately drops.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against
+does **not** transfer to this eval: 38–47% (scripted, across conditions: 24–30 of 64) against
 89–97% (graded, the same historical baseline) shows the deterministic number is not a proxy for
 the graded one here.
 
