@@ -130,10 +130,11 @@ did is its own finding (below).
 half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written manual — and
 **buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
 arm reaches fewer clusters in **all six** paired runs (−1, −8, −5 without distractors; −6, −2,
-−5 with them), and its op rate falls to 89–94% (one run 18/36) against 97–98% shipped. With
-the AUTHORED text it is behind in four of the six paired runs (−1, −3, −3, −1) and ahead in
-two (+4, +1), so the aggregate condition — the one this eval exists to measure — is a wash:
-mean 42.0 cluster hits against 40.7, 98.4% op against 96.7%. **No gain is demonstrated and
+−5 with them), and its op rate falls to 89–94% (one run 18/36) against 95–100% shipped
+(97.1% pooled over the six shipped cells). With the AUTHORED text it is behind in four of
+the six paired runs (−1, −3, −3, −1) and ahead in two (+4, +1), so the aggregate condition —
+the one this eval exists to measure — is a wash: mean 42.0 cluster hits against 40.7, 98.4%
+op against 96.7%. **No gain is demonstrated and
 none is excluded** at n=44 with one model; what the data does show is that the accuracy cost
 depends on the text (real under a mechanical merge, not resolvable once the merged door has a
 manual), while the nine doors the merge never touches stay perfect — 18/18 in all eighteen
@@ -144,10 +145,11 @@ What that does and does not say:
 - **It does not reproduce the premise that overlap is costing us here.** The four clusters were
   merged because four overlapping tools were measured elsewhere to cost up to 27 accuracy
   points while 22→110 *distinct* tools cost <1. On this case set, when the model reaches the
-  right cluster on the SHIPPED surface it names the right member 97–98% of the time, and the
-  merged arms sit where the shipped one sits (behind on 4–6 of 6 paired runs under mechanical
-  text, split 4/2 under authored). The overlap tax the research predicts is not visible at
-  this n with this model — a statement about this instrument, not about the 27-point study.
+  right cluster on the SHIPPED surface it names the right member 95–100% of the time (97.1%
+  pooled over its six cells), and the merged arms sit where the shipped one sits (behind on
+  4–6 of 6 paired runs under mechanical text, split 4/2 under authored). The overlap tax the
+  research predicts is not visible at this n with this model — a statement about this
+  instrument, not about the 27-point study.
 - **It does not show the manual is worthless.** The authored text is the best merged arm on
   every level in the aggregate condition (44/44 cluster, 43/44 op), i.e. merging is only
   defensible with text written for the merged door — which is most of the token saving given
