@@ -403,8 +403,10 @@ _record_breadcrumb() {
 }
 
 
-# Parse stdin with `python3` only, and print NOTHING: this half never writes to
-# stdout (see the header).
+# Read NOTHING out of stdin and print NOTHING: the probe's argv carries the
+# harness, so this half only has to drain and discard the payload (the header
+# explains why it reads no field), and its stdout must stay clean because
+# `SessionStart` output is parsed as JSON (see the header).
 _probe() {
   PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
   [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0

@@ -964,17 +964,17 @@ export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex',
 // the better shape; this lifts it to every multi-surface harness:
 //
 //   level 1 — the HARNESS (the product you use):
-//             Claude | Codex | Cursor | Pi | Hermes | ChatGPT
+//             Claude | Codex | Cursor | Pi | Hermes | Antigravity | ChatGPT
 //             (⛔ hand-written on purpose to stay readable, so it drifts: the
-//             authoritative list is HARNESS_FAMILY_IDS — #15545 added Hermes and
-//             this line had not moved.)
+//             authoritative list is HARNESS_FAMILY_IDS — #15545 added Hermes
+//             and #15607 Antigravity, and this line had not moved for either.)
 //   level 2 — the SURFACE you connect (only when there is a real choice):
 //             Claude → Code, Desktop, Web;  Codex → CLI, Desktop
 //
 // `surface.id` is the existing HARNESS_ORDER/`wizardHarness` LEAF id, so the
 // per-harness payloads (wizardPromptText, HARNESS_NAMES, capture support) stay
 // keyed exactly as before — this is a UI grouping, not a vocabulary change
-// (DE2E-5's 7-harness contract is untouched). CODEX_DESKTOP_COMMAND is a bare
+// (DE2E-5's 9-harness contract is untouched). CODEX_DESKTOP_COMMAND is a bare
 // function, not a per-harness map: it serves the one manual leaf (#3430).
 // ChatGPT was excluded here (#2698) on the grounds that its connector path was
 // not reachable from the chooser and the public docs page was its only carrier.

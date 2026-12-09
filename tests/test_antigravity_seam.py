@@ -446,7 +446,14 @@ def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
     crumb = json.loads(crumbs[0].read_text())
     assert crumb["harness"] == "antigravity"
     assert crumb["kind"] == "install-inert"
-    assert "python3" in crumb["detail"], crumb["detail"]
+    # ⛔ THIS ASSERTION IS THE DISCRIMINATOR. The worker's older empty-`IDLE`
+    # breadcrumb also fires on this host and also contains the word python3, so
+    # asserting that would pass with the ladder reverted. Only the ladder's own
+    # branch names the knobs it tried — and naming them is the point: the parse
+    # needs only stdlib `json`, so "give me a checkout" is not the only remedy.
+    assert "VIRTUAL_ENV" in crumb["detail"], (
+        "the no-interpreter breadcrumb must name every knob it tried: "
+        + crumb["detail"])
     leftovers = sorted(p.name for p in (home / "tmp").glob(
         "tortoise_antigravity_stop.*"))
     assert not leftovers, (
@@ -490,10 +497,14 @@ def test_an_unusable_interpreter_leaves_a_breadcrumb_not_silence(tmp_path):
     assert crumbs, "an unusable interpreter must leave a breadcrumb, not silence"
     crumb = json.loads(crumbs[0].read_text())
     assert crumb["kind"] == "install-inert"
+    # ⛔ THE CAUSE LIST MUST COVER THE INTERPRETER, INCLUDING THE KNOB THE FILE
+    # TELLS OPERATORS TO SET. The breadcrumb also catches a `PYTHON_BIN` that is
+    # set but unusable (honoured as-is, never probed), so naming only the
+    # payload shape — or only "python3 on PATH" — misdirects that user.
     assert "nothing was filed" in crumb["detail"], crumb["detail"]
-    assert "no usable python3" in crumb["detail"], (
-        "the breadcrumb must name the interpreter as a possible cause, not "
-        "only the payload shape: " + crumb["detail"])
+    assert "PYTHON_BIN" in crumb["detail"], (
+        "the unreadable-payload breadcrumb must name PYTHON_BIN as a possible "
+        "cause: " + crumb["detail"])
 
 
 def test_the_documented_python_bin_override_is_honoured_by_the_parse(tmp_path):
@@ -545,6 +556,61 @@ def test_the_documented_python_bin_override_is_honoured_by_the_parse(tmp_path):
         "PYTHON_BIN was not honoured for the parse — the worker reported the "
         "interpreter failure instead of reaching the transcript check: " + detail)
     assert "no usable python3" not in detail, detail
+
+
+def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
+    """The same capability through the third leg: a running virtualenv with no
+    `python3` on PATH and no checkout reachable still supplies the parse — the
+    parse needs only stdlib `json`, so a venv interpreter is enough.
+
+    Mutation: drop the `[ -n "${VIRTUAL_ENV:-}" ]` leg — the worker reports
+    the no-interpreter failure and REDs here.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+    # The interpreter running THIS test lives in a real venv, whose root
+    # `_tortoise_dir_python` finds via `<root>/pyvenv.cfg` then
+    # `<root>/bin/python`. `sys.executable` is a SYMLINK to the base interpreter
+    # (uv points it at its own python), so `sys.prefix` — not the executable's
+    # path — is the venv root.
+    venv_root = Path(sys.prefix)
+    if not (venv_root / "pyvenv.cfg").is_file():
+        venv_root = REPO_ROOT / ".venv"
+    assert (venv_root / "pyvenv.cfg").is_file(), (
+        f"this test needs a real venv with pyvenv.cfg (looked at {venv_root})")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "VIRTUAL_ENV": str(venv_root),
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "VIRTUAL_ENV was not used for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
 
 
 def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(

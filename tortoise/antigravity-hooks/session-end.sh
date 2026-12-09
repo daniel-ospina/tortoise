@@ -423,8 +423,13 @@ _worker() {
     # user input): it is removed on EVERY exit from this point on, not only on
     # the ones that reached the parse.
     rm -f "$PAYLOAD" 2>/dev/null || true
+    # ⛔ THE REMEDY MUST BE HONEST ABOUT THE FLOOR. The venv/checkout legs go
+    # through `_tortoise_dir_python`, which refuses anything below 3.12 — the
+    # package's floor, not the parse's — so a 3.10/3.11 checkout is REJECTED
+    # here, and telling the operator to "provide a working .venv" without
+    # naming the version would send them to a remedy that cannot work.
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook found no usable python3 on PATH and no runnable interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.., so it could not read the payload and captured nothing. Remedy: put a working python3 on PATH, set PYTHON_BIN to one, or set TORTOISE_SRC_DIR to a checkout with a working .venv"
+      "the installed Antigravity Stop hook found no usable python3 on PATH and no Python 3.12+ interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.. (the checkout legs require 3.12+, the version the package runs on), so it could not read the payload and captured nothing. Remedy: put a 3.12+ python3 on PATH, set PYTHON_BIN to one, or point TORTOISE_SRC_DIR at a checkout whose .venv is 3.12+"
     exit 0
   fi
 
@@ -472,7 +477,7 @@ print(root0 or s(d.get("cwd")))
   # precisely so it still works when python3 is what is missing.
   if [ -z "$IDLE" ]; then
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook could not read its stdin payload (not a JSON object, or no usable python3 on PATH), so nothing was filed — the Stop payload is unverified (#15607 unknown 3) and this is the shape to report, not to work around"
+      "the installed Antigravity Stop hook could not read its stdin payload (not a JSON object, or the interpreter it resolved — $PARSE_PY — ran but produced nothing; a PYTHON_BIN or PATH python3 that cannot run is the usual cause), so nothing was filed — the Stop payload is unverified (#15607 unknown 3) and this is the shape to report, not to work around"
     exit 0
   fi
 
