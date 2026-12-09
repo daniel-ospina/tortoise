@@ -77,7 +77,7 @@ The freeze is on **tools and endpoints** — nothing is added, removed, renamed 
 either surface without explicit human approval. A **response field** that is off by default and
 leaves the response unchanged is **not** a gate failure, but must be recorded.
 
-## The reconciliation — MCP 91 → 28
+## The reconciliation — MCP 91 → 29
 
 > Every figure below is the MERGED surface (**29 live + 82 retired shims = 111 served**), not either
 > wave's own measurement: the vision started at **99**, the five `run_onboarding` deletions removed
@@ -148,7 +148,7 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 > rather than a silent drift. The note that used to sit here — that the split had **no generator**
 > and so could not be re-derived without re-bucketing by hand — is false: the generator emits
 > exactly this split.
-> What the counts are OVER: the **served** registry, i.e. the **28** live tools plus the **82**
+> What the counts are OVER: the **served** registry, i.e. the **29** live tools plus the **82**
 > retired-forward names that still answer through the #3883 shim (29 + 82 = the 111 above). Those
 > two halves are what #11609's door-retirement waves and its confidence-arms wave moved (55 live /
 > 53 retired shims before any of them), so read them from
@@ -202,13 +202,13 @@ both (108 -> 112 served), and #11609 lane P11 retired nine envelope doors into c
 advertised — a SPLIT move only, so the population holds at 112; then #11609 lane P12 **ARCHIVED**
 two doors (`tortoise_org_create`, `tortoise_query`), which is the one move that takes rows OUT of
 both halves — an archived name is neither advertised nor a shim — so the population falls
-112 -> 110:
+112 -> 111:
 **29 live + 82 retired shims = 111 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
-(`tools: 28`).
-(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, and #15540 added
-the 28th door on top of that, so the advertised half is the owner's approved **28** — the target,
-reached.) Every
+(`tools: 29`).
+(#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, #15540 added the
+28th door and #15147 S9's ranking door took it to 29, so the advertised half is the owner's
+approved **29** — the target, reached.) Every
 capability those five carried survives
 on REST — each route is hand-written in `tortoise/hosted_api.py` — and the two tenant-visible
 reads are rehomed to the tenancy block. Their recorded reasons live in

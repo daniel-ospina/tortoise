@@ -5875,7 +5875,7 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     27 removed that case, and a verdict label with no case behind it is a line nobody has
     executed. The stub is the seam (`live_surface`), so the arm is graded without touching
     the registry — and the stub is TARGET+1 rather than a literal, because the target moves
-    whenever the owner approves a tool (#15147 moved it 27 → 28) and a literal here reds on a
+    whenever the owner approves a tool (#15540 moved it 27 → 28, #15147 S9 28 → 29) and a literal here reds on a
     correct record instead of grading the label.
     """
     tc = _load_target_check()

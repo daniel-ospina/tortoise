@@ -502,8 +502,10 @@ and the reply is `{decision_id, outcome, option_ids, evidence_ids}`.
 `tortoise_record_decision` keeps its `humanApproval` Event, its `approvedBy` fan-out and its
 Beta(10,1) prior, and **stops creating the decision Point** — `decision_point_id` stays in the reply,
 valued `None`, because dropping the key is a different (breaking) change from making it null.
-`tortoise_belief_timeline` serves **concluded decision Events** (`endedAt` set **and** an outcome
-recorded, `aboutObject`-linked to the topic, oldest first, `limit` a newest-end window) instead of
+`tortoise_belief_timeline` serves **concluded decision Events** (`endedAt` set **and** at least one
+`selectedIn` edge — #15195 retired the `outcome` field, so the concluded test keys on the EDGE — with
+`aboutObject` linking the topic, oldest first, `limit` a newest-end window; each row serves
+`selected`, a LIST of the chosen option ids) instead of
 `pointKind: "decision"` Points; its parameters and its `{"result": […]}` envelope are unchanged.
 
 The descriptions of all four are inside the 300-character budget #9660 implies (every connecting

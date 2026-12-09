@@ -8,7 +8,8 @@ mining post-pass with source_session provenance.
 
 ⛔ #15147 S7 — THE TIMELINE READ'S POPULATION CHANGED, so the assertions that
 described it changed with it. `_belief_timeline` serves concluded decision
-**Events** (`endedAt` + `outcome`) ordered by `endedAt`; it no longer serves
+**Events** (`endedAt` + at least one `selectedIn` edge, #15195) ordered by
+`endedAt`; it no longer serves
 `pointKind:'decision'` Points, and its rows no longer carry `validFrom`,
 `linked_by` or `outdated` — a decision Point is the retired shape (#14910).
 This file still owns the TEMPORAL PASS (the NAND wires, the CORRECTS branch, the
@@ -66,40 +67,6 @@ def _decision_points(sdk):
         "ORDER BY n.validFrom"
     ).result_set
     return rows
-
-
-def _seed_topic(sdk, topic):
-    """Create the topic Object the timeline query joins on."""
-    sdk._get_proj().g.query("CREATE (o:Object {name:$t})", params={"t": topic})
-
-
-def _set_valid_from(sdk, point_id, valid_from):
-    """Stamp ``validFrom`` on an existing Point (the create path does not
-    accept it — it is computed from the session date, #3654)."""
-    sdk._get_proj().g.query(
-        "MATCH (p:Point {id:$id}) SET p.validFrom = $vf",
-        params={"id": point_id, "vf": valid_from})
-
-
-def _seed_decision(sdk, topic, content, valid_from):
-    """Seed one decision Point aboutObject-connected to ``topic``.
-
-    Direct graph construction (no mining), so the timeline's window and
-    ordering are exercised deterministically; the mining ingest path is
-    covered by the tests above (#7293).
-    """
-    g = sdk._get_proj().g
-    pid = f"tl-{topic}-{content}".replace(" ", "-")
-    props = "id:$id, content:$c, status:'live', pointKind:'decision'"
-    params = {"topic": topic, "id": pid, "c": content}
-    if valid_from is not None:
-        props += ", validFrom:$vf"
-        params["vf"] = valid_from
-    g.query(
-        f"MATCH (o:Object {{name:$topic}}) "
-        f"CREATE (p:Point {{{props}}})-[:aboutObject]->(o)",
-        params=params)
-    return pid
 
 
 def _nand_between(sdk, a_id, b_id):

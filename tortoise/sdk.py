@@ -29992,7 +29992,8 @@ class TortoiseSDK:
                 "eventKind": kind,
                 "endedAt": ended_at,
                 "status": status,
-                "selected": list(selected or []),
+                "selected": [i for i in (selected or [])
+                             if isinstance(i, str) and i],
             }
             for did, name, kind, ended_at, status, selected in entries
         ]
@@ -40183,12 +40184,16 @@ class TortoiseSDK:
             self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
 
         # 3b. The SELECTION — `(chosen)-[:selectedIn]->(decision)`, #15195's
-        #     predicate, written through the one door that owns it. The decision is
-        #     already concluded above, so the door adds no stamp; it would have
-        #     self-healed the menu edge too, and refuses a `deprecated`/`superseded`
-        #     decision — neither of which this fresh record can be.
+        #     predicate. ⛔ WRITTEN THROUGH THE DOOR (`link_entities`), not through
+        #     the private `_create_edge`: the `selectedIn` semantics — the concluded
+        #     stamp, the menu self-heal, and the refusal on a `deprecated` /
+        #     `superseded` decision — live in that door and nowhere else. On THIS
+        #     path all three are already satisfied (the record is fresh, `endedAt` is
+        #     set above, and the menu edges were written in step 3), so the door's
+        #     work is a no-op; routing through it keeps ONE owner so a later variant
+        #     that selects into an EXISTING decision cannot silently skip the refusal.
         from .decide_wiring import SELECTION_PREDICATE
-        self._create_edge(SELECTION_PREDICATE, chosen_id, decision_id)
+        self.link_entities(SELECTION_PREDICATE, chosen_id, decision_id)
 
         # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): the chosen option becomes
         #    `live` if it was only a draft. Nothing else is touched — ⛔ never
@@ -40552,8 +40557,8 @@ class TortoiseSDK:
                     f"rank_options: {decision!r} is a decision POINT — the retired "
                     "shape. A decision is an :Event {eventKind: 'decision'} since "
                     "#15147 (#14910: `option`/`decision` are not Point kinds), and "
-                    "only an Event carries the `outcome` slot the ranking is "
-                    "scoped to")
+                    "an Event's SELECTION is its `selectedIn` edges — which is what "
+                    "the ranking is scoped to (#15195 retired the `outcome` field)")
             raise ValueError(
                 f"rank_options: {decision!r} names no Event. It takes a decision's "
                 "id (or eventId) — use tortoise_belief_timeline to find one")

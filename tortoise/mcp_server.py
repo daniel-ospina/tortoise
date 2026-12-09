@@ -5932,7 +5932,7 @@ def tortoise_file_decision(options: Any, evidence: Any,
     """File a simple decision directly to the graph.
 
     Writes the decision as an ``:Event {eventKind: decision}`` concluded at the
-    chosen option (an ``endedAt``, the ``outcome`` slot and the lifecycle word),
+    chosen option (an ``endedAt``, a ``selectedIn`` edge and the lifecycle word),
     one ``consideredIn`` participation edge per option, one ``WorkItem`` entity
     per option description (or — when ``option_entities`` is passed — no new
     option node at all), and one ``statement`` Point per evidence string with an

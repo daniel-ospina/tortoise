@@ -332,7 +332,7 @@ Cognee's config-supplied ontology. Pack curation is a **user/builder** concern, 
   surface is frozen for beta, not permanently closed.
 - **The SDK/REST surface is the natural home.** The pack catalog is *content*, not agent memory, so
   a per-graph pack operation belongs with the tenancy/pack operations (SDK + REST), not the MCP
-  tool list (28 targets since #15540; 27 as of #3540).
+  tool list (29 targets since #15540's `choices` and #15147 S9's `rank_options`; 27 as of #3540).
 
 **Where a post-beta per-graph pack operation would slot in:** an SDK/REST operation addressed to
 **one memory graph** — list / install / remove on that graph, plus authoring a user-supplied pack
