@@ -2493,11 +2493,26 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     actually matched in are read — a value anywhere else in the statement is a different
     clause's business.
 
-    ``earlier`` is the EARLIER STATEMENT'S OWN content tokens (``a_tokens``), not its
-    ``answer`` set: an answer is what is left after the pair's SHARED vocabulary is
-    subtracted, so the numerals the two statements share are removed from it by construction
-    — measured, ``answer_a`` for *"The support target is 24 hours for all tiers."* is
-    ``{'all', 'tiers'}``, with ``24`` gone because `b` repeats it.
+    ``earlier`` is the EARLIER STATEMENT'S OWN content tokens (``a_tokens``), NOT its
+    ``answer`` set. ⛔ THE ANSWER IS SCOPE-RELATIVE, not pair-relative: ``tokens -
+    subject_vocab - ANSWER_FILLER``, where ``subject_vocab`` is the intersection over EVERY
+    row in the question scope. A numeral therefore leaves ``answer_a`` only when EVERY row
+    shares it — with two rows that means `b` repeats it, with three or more it needs all of
+    them. Measured, all on *"Support is 24 hours for all tiers."*:
+
+        scope {that statement, "Support is unchanged at 48 hours."}
+            answer_a = {'24', 'all', 'tiers'}        (nothing shared, so 24 stays)
+        scope {that statement, "Support is unchanged at 24 hours."}
+            answer_a = {'all', 'tiers'}              (b repeats 24, so it is subtracted)
+        scope {that statement, "Support is unchanged at 24 hours.",
+               "Support is 24 hours for everyone."}
+            answer_a = {'all', 'tiers'}              (all three share 24)
+
+    ⛔ AND THAT IS THE DIRECTION THAT MATTERS HERE: an ``answer_a`` reference DROPS a numeral
+    the earlier statement does state, and this read would then NAME it as another value — a
+    false claim in the record, which is the one thing this function must not produce.
+    ``a_tokens`` is the statement's own tokens whatever the rest of the scope happens to
+    share, and the restatement twin is what pins the difference.
 
     ⛔ AND THE CLAIM IT SUPPORTS IS SPELLING-LEVEL, WHICH THE EVIDENCE SENTENCE SAYS: this
     compares TOKENS. *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* and
@@ -2542,12 +2557,11 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ⛔ AND THAT IS NOT UNCONDITIONAL — the sentence this docstring used to state without a
     qualifier was over-broad, and the evidence falls back to *"about this pair, so nothing was
     replaced"* (review of 01f6557924, P2, MEASURED). TWO of the reasons are (i) and (ii)
-    below; a third is that no numeral SURVIVES this read: :data:`_TOKEN_RE` never produces the
-    token at all (*"…unchanged at 4 hours."* — a single character is below its minimum), or
-    :func:`_states_a_value` declines it here as a year (*"…unchanged at 24 hours in 2000
-    markets."*, where the token does arrive and is rejected). Both are MEASURED to fall back;
-    the year filter's loss is the one :func:`_states_a_value` already accepts above, and the
-    single-character drop is stated here.
+    below; a third is that no numeral SURVIVES this read — the sharp edge stated at the END of
+    this docstring is one instance (a ONE-DIGIT value is not a token at all), and
+    :func:`_states_a_value` is the other (*"…unchanged at 24 hours in 2000 markets."*): there the
+    token DOES arrive and is rejected as a year, which that function already accepts as a recall
+    loss above.
 
     (i) the competing numeral ``a`` states ELSEWHERE in the earlier statement. ``earlier`` is
     the WHOLE earlier statement's content tokens (``a_tokens``, what :func:`_triage_one`
@@ -2573,6 +2587,16 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     Reconciling the two values needs a VALUE comparison this module does not have (word
     numerals, digit grouping, attribute alignment); it is filed as its own issue rather than
     approximated here.
+
+    ⚠️ AND THE READ HAS A SHARP EDGE THAT IS STATED RATHER THAN HIDDEN: :data:`_TOKEN_RE`
+    wants TWO characters, so a ONE-DIGIT value is not a token at all (`_tokenise("3") == []`,
+    `_tokenise("8 hours") == ["hours"]`). *"The battery lasts 8 hours."* / *"…is unchanged at
+    4 hours."* therefore emits the plain *"so nothing was replaced"* sentence — the record
+    defect this function exists to reduce, still live for every single-digit value, and no
+    test can see the number. A DECIMAL is split the same way (`99.95` → `['99','95']`), so a
+    fragment can be named. Both are consequences of the shared tokeniser (which every cue
+    reader depends on, so it is not widened here); #15672 carries them with the rest of the
+    value comparison.
     """
     clauses = _clauses(text)
     return {token

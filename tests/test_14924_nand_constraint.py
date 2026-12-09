@@ -8430,14 +8430,42 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
         assert "about this pair" not in str(cross_topic.get("evidence") or ""), cross_topic
 
-        # ⛔ TWIN 6 — THE BOUNDARY OF THE NUMERAL ARM, and the reason the helper docstring no
-        # longer promises it unconditionally (review of 01f6557924, P2, MEASURED). The novelty
-        # reference set is the WHOLE earlier statement's tokens (`a_tokens`), not its value for
-        # this attribute, so a competing numeral `a` states ANYWHERE is already carried: the
-        # numeral arm does NOT fire and the record falls back to the plain pair-scoped
-        # sentence. ⛔ Pinned as the DELIBERATE residual it is (`#15672` attribute alignment)
-        # rather than left to be re-discovered as a defect, and pinned on the RECORD as well as
-        # the decision so that widening `earlier` later reds here and has to say so:
+        # ⛔ TWIN 6 — THE STATEMENT'S OWN TOKENS, in a scope of THREE rows that EACH state the
+        # same value. `answer_a` is `tokens - subject_vocab - ANSWER_FILLER` and `subject_vocab`
+        # is the intersection over EVERY row of the scope, so a numeral leaves `answer_a` when
+        # ALL rows share it — here 24 is in every row, so `answer_a == {'all','tiers'}` while
+        # `a_tokens` still carries `24` (MEASURED). An `answer_a` reference would therefore NAME
+        # `24` as a value the earlier claim does not carry, though it states it — a false claim
+        # in the record. ⚠️ THIS ROW IS NOT A SEPARATE DISCRIMINATOR (review of the merge, P3):
+        # its `b` states `24` too, so the TWO-row scope already drops it and an `earlier=answer_a`
+        # mutant reds TWIN 1 first, on the same pair. What it adds is the THIRD-row case — the
+        # sentence stays the plain fallback when EVERY row shares the numeral, i.e. the scope-wide
+        # share does not open the numeral arm — so it guards the reason, not a distinct mutant.
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        wide = {"points": [
+            {"content": "Support is 24 hours for all tiers.",
+             "about_entities": ["support"]},
+            {"content": "Support is unchanged at 24 hours.",
+             "about_entities": ["support"]},
+            {"content": "Support is 24 hours for everyone.",
+             "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        wide_verdicts, _ = triage_pairs(question_scope(wide, wide["entities"]))
+        wide_refused = [v for v in wide_verdicts if v.get("continuity_refused")]
+        assert wide_refused, wide_verdicts
+        assert "TOKENS DO NOT CARRY" not in str(wide_refused[0].get("evidence") or ""), \
+            wide_refused[0]
+
+        # ⛔ TWIN 7 — THE BOUNDARY OF THE NUMERAL ARM on the EARLIER-STATEMENT reference set,
+        # and the reason the helper docstring no longer promises it unconditionally (review of
+        # 01f6557924, P2, MEASURED). `earlier` is the WHOLE earlier statement's tokens, not its
+        # value for this attribute, so a competing numeral `a` states ANYWHERE is already
+        # carried: the numeral arm does NOT fire and the record falls back to the plain
+        # pair-scoped sentence. ⛔ Pinned as the DELIBERATE residual it is (`#15672` attribute
+        # alignment) rather than left to be re-discovered as a defect, and pinned on the RECORD
+        # as well as the decision so that widening `earlier` later reds here and has to say so:
         # in the first `a` the `48` is a MARKET COUNT, in the second it is a PRICE, and it is
         # `b`'s duration in both — so no clause of `a` carries the value `b` states.
         # MEASURED: narrowing `earlier` to `a`'s first clause (the shape #15672's attribute
