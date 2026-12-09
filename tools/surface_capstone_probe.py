@@ -699,11 +699,14 @@ def _tool_request(approved: str, door: str, s: dict):
         "rank_options": (
             {"decision": s["probe_decision"]},
             lambda p: (isinstance(p, dict) and not p.get("error")
+                       # the answer is about the SEEDED decision, not just "a" ranking
+                       and p.get("decision_id") == s["probe_decision"]
                        and isinstance(p.get("options"), list) and bool(p["options"])
                        and all(isinstance(r.get("basis"), dict)
                                and r["basis"].get("kind") == "scenario"
                                for r in p["options"]),
-                       f"no scenario basis on every option: {_shape_of(p)}"),
+                       f"not a ranking of the seeded decision, or no scenario "
+                       f"basis on every option: {_shape_of(p)}"),
         ),
     }
     return R[approved]

@@ -12,7 +12,7 @@ WHAT IT CHECKS
          the declaration the owner's list rather than a re-derivation.
       2. THE LIVE CLASS (`dir(TortoiseSDK)`, executed) — the migration gap.
          * a public SDK method that is NOT in `__all__`  ->  an ADDITION or backlog that the
-           approved surface does not cover (111 live − 29 approved-and-live = 82 today);
+           approved surface does not cover (110 live − 28 approved-and-live = 82 today);
          * a name in `__all__` with NO `def` on the class   ->  an approved method that does
            not exist yet (11 today; `Tortoise` is the constructor and always resolves).
 
