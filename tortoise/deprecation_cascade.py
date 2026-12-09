@@ -78,6 +78,7 @@ from .choice_sets import (
     SetState,
     _currency,
     _current_member_ids,
+    _member_buckets,
     _mitigations_of,
     _plural,
     _resolve_reference,
@@ -174,11 +175,16 @@ class SetImpact:
     word: str
     charge: str
     arm: str                      # "source" | "member"
-    members: tuple[str, ...]      # the membership set the line DISCLOSES: the
-                                  # RENDER set (fold-live and current, so a draft
-                                  # counts — it renders but prices no pairs) for
-                                  # a source arm, which does NOT retire them; the
+    members: tuple[str, ...]      # the membership set the line DISCLOSES as the
+                                  # one that STILL RENDERS once this call is done:
+                                  # the RENDER set (fold-live and current, so a
+                                  # draft counts — it renders but prices no pairs)
+                                  # minus the members this call itself ends; the
                                   # ending members for a member arm
+    #: Memberships that render NOW and that THIS call ends as parts below — the
+    #: source arm retires no membership edge (§6.1), but a member that ends as a
+    #: part stops rendering as a member, so the line must not count it as staying.
+    ending_members: tuple[str, ...]
     operators: tuple[str, ...]    # the pair operators the projection will delete
 
 
@@ -609,20 +615,6 @@ def _mitigations_by_operator(proj, operator_ids: Iterable[str]
     return {op_id: tuple(sorted(set(ids))) for op_id, ids in out.items()}
 
 
-def _rendered_member_ids(proj, state: SetState) -> list[str]:
-    """The set's members as the ``browse`` read counts them (§6.1).
-
-    ``browse`` counts ``state.live`` filtered by CURRENCY, not by `_priceable`:
-    a DRAFT member renders and is counted in `N members` (it just prices no
-    pairs, §6.3), an ENDED member is not. `_current_member_ids` is the PRICING
-    input and drops drafts too, so using it for the disclosed count would
-    under-report the memberships the sentence says still render.
-    """
-    nodes = read_nodes(proj, list(state.live))
-    return [m for m in state.live
-            if m in nodes and _currency(nodes[m])[0]]
-
-
 def _impacts(sdk, planned_ids: set[str]
              ) -> tuple[tuple[SetImpact, ...], tuple[str, ...], tuple[str, ...],
                         tuple[tuple[str, tuple[str, ...]], ...]]:
@@ -648,17 +640,35 @@ def _impacts(sdk, planned_ids: set[str]
                                 if m in planned_ids)
         if not source_ending and not members_ending:
             continue
-        # ⛔ The source arm's disclosed memberships are the set's RENDER set —
-        # `browse`'s count (§6.1): fold-live AND CURRENT, so a DRAFT is included
-        # (it renders; it just prices no pairs) while an ended member is not. NOT
-        # the pricing set (`_current_member_ids`), which drops drafts and would
-        # under-report what still renders.
-        current = _current_member_ids(proj, state)        # the pricing input
-        rendered = _rendered_member_ids(proj, state)      # §6.1's disclosure
         if source_ending:
             after: list[str] = []            # §6.1: a non-current source prices nothing
         else:
-            after = [m for m in current if m not in planned_ids]
+            # ⛔ The PRICING set, `_current_member_ids()`: it is the only correct
+            # input to `desired_pairs` (a draft renders but prices no pairs,
+            # §6.3). It is NOT the set the source arm discloses — it drops drafts
+            # and would under-report what still renders.
+            after = [m for m in _current_member_ids(proj, state)
+                     if m not in planned_ids]
+        if source_ending:
+            # ⛔ The disclosed count is the POST-CASCADE render set, taken from the
+            # read's OWN browse split (`_member_buckets`, §6.1/§9: fold-live AND
+            # current, so a DRAFT counts — it renders, it just prices no pairs —
+            # while an ended member does not). Two things this must get right:
+            #
+            # * a membership edge is NOT retired by a source ending (§6.1 — no
+            #   `memberRetired` row, the members stay live), and
+            # * a member that this SAME call ends as a part below (`hasPart` over
+            #   the product's own features — the canonical cascade) stops
+            #   rendering as a member, so it must not be counted as staying.
+            #
+            # ⛔ The split is TAKEN from `_member_buckets`, never re-implemented:
+            # a second copy of the browse arithmetic drifts the moment the read
+            # gains a bucket, and an under-reported count is exactly that drift.
+            rendered, _hidden = _member_buckets(proj, state)
+            disclosed = tuple(m for m in rendered if m not in planned_ids)
+            ending = tuple(m for m in rendered if m in planned_ids)
+        else:
+            disclosed, ending = tuple(members_ending), ()
         stale = stale_operators(desired_pairs(state, after),
                                 owned_pair_index(proj, state))
         if stale:
@@ -669,8 +679,7 @@ def _impacts(sdk, planned_ids: set[str]
             set_id=state.set_id, source=state.source, word=state.word,
             charge=state.charge,
             arm="source" if source_ending else "member",
-            members=tuple(rendered) if source_ending
-            else tuple(members_ending),
+            members=disclosed, ending_members=ending,
             operators=tuple(stale)))
     return (tuple(impacts), tuple(sorted(operators)),
             tuple(sorted(mitigations)), tuple(sorted(per_operator.items())))
@@ -811,19 +820,39 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
         for impact in plan.impacts:
             clauses = [f"{impact.set_id} · {impact.word} ({impact.charge})"]
             if impact.arm == "source":
-                # ⛔ The set's MEMBERSHIPS are NOT retired here; the MEMBERS do not
-                # end either. §6.1: a non-current source still renders its
-                # memberships and the members stay live because they themselves
-                # are current — the ONLY thing this arm does is stop the set
-                # pricing. Claiming they "close" or "read as ended" over-states
-                # the blast radius on the one line a human reads before
-                # confirming.
+                # ⛔ §6.1's own distinction, in TWO numbers when they differ. A
+                # source ending retires NO membership edge: no `memberRetired` row
+                # is written, the members stay live, and the set still renders —
+                # so neither "close" nor "read as ended" is true. BUT a member
+                # that THIS call ends as a part below (a `hasPart` set over the
+                # product's own features — the canonical cascade) stops rendering
+                # as a member, so the surviving count is the render set MINUS the
+                # parts this cascade ends, and the line says both numbers. This is
+                # the one line a human reads before confirming: counting an ended
+                # part as "still renders" over-states what survives exactly as
+                # badly as calling a surviving membership "closed".
                 n = len(impact.members)
-                clauses.append(
-                    "source ending — the whole set stops pricing "
-                    f"(its {n} {_plural(n, 'membership')} "
-                    f"{_plural(n, 'is', 'are')} not retired — §6.1: a "
-                    "non-current source still renders them)")
+                ending = len(impact.ending_members)
+                _prefix = ("source ending — the whole set stops pricing; it "
+                           "retires no membership (§6.1)")
+                if ending and n:
+                    clauses.append(
+                        f"{_prefix}; {n} {_plural(n, 'membership')} still "
+                        f"{_plural(n, 'renders', 'render')}, and {ending} more "
+                        f"{_plural(ending, 'ends', 'end')} as "
+                        f"{_plural(ending, 'a part', 'parts')} below this call")
+                elif ending:
+                    clauses.append(
+                        f"{_prefix}; its {ending} {_plural(ending, 'membership')} "
+                        f"{_plural(ending, 'ends', 'end')} as "
+                        f"{_plural(ending, 'a part', 'parts')} below this call, "
+                        "so none still renders")
+                else:
+                    clauses.append(
+                        "source ending — the whole set stops pricing "
+                        f"(its {n} {_plural(n, 'membership')} "
+                        f"{_plural(n, 'is', 'are')} not retired — §6.1: a "
+                        "non-current source still renders them)")
             else:
                 clauses.append(f"member ending — {', '.join(impact.members)}")
             clauses.append(
@@ -890,6 +919,7 @@ def preview_cascade(sdk, entity: str, *, word: str | None = None,
         "sets": [{"set_id": impact.set_id, "source": impact.source,
                   "word": impact.word, "charge": impact.charge,
                   "arm": impact.arm, "members": list(impact.members),
+                  "ending_members": list(impact.ending_members),
                   "couplings": len(impact.operators),
                   "operators": list(impact.operators)}
                  for impact in plan.impacts],

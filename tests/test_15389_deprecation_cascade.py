@@ -156,7 +156,8 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     acme = lane.product()
     features = [lane.feature("vector recall"), lane.feature("hybrid ranking")]
     rivals = [lane.point("Primitive"), lane.point("Mem0")]
-    lane.set_write(operation="add", word="hasPart", source=acme, members=features)
+    part_set_id = lane.set_write(operation="add", word="hasPart", source=acme,
+                                 members=features)["set_id"]
     rivals_set_id = lane.set_write(operation="add", word="competesWith",
                                    source=acme, members=rivals)["set_id"]
     damped = lane.operator_ids("hasPart")[0]
@@ -206,6 +207,18 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert "memberships close" not in rivals_line
     assert f"its {len(rivals)} memberships are not retired" in rivals_line
 
+    # ⛔ …and the SAME arm must not count a member this call ENDS as one that
+    # "still renders". Both `features` are in `would_end` (they are `acme`'s own
+    # parts — the canonical cascade), so after the apply they are non-current and
+    # `browse` stops counting them as members. §6.1 still holds — no membership
+    # edge is retired — but the surviving count is the render set MINUS the parts
+    # this call ends, and the line must say both numbers.
+    part_line = next(row for row in preview["lines"] if part_set_id in row)
+    assert "not retired" not in part_line          # they DO stop rendering
+    assert f"its {len(features)} memberships end as parts below this call" \
+        in part_line
+    assert "none still renders" in part_line
+
     # ── 4. the confirmation performs EXACTLY that ─────────────────────────
     applied = lane.apply(acme, confirmation=preview["confirmation"])
 
@@ -220,6 +233,12 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     # (§6.1), which is exactly what the preview line now says.
     assert lane.query("MATCH (e:GraphEvent) WHERE e.type = 'memberRetired' "
                       "RETURN e.event_id") == []
+    # ⛔ the part set's line told the truth: its members are non-current after the
+    # apply, so `browse` counts 0 of them — the count the preview line called
+    # "0 still renders".
+    browse = lane.sdk._choice_set_read(read="browse")
+    part_browse = next(row for row in browse["lines"] if part_set_id in row)
+    assert "0 members" in part_browse
     assert lane.operators() == []                     # both sets priced nothing left
     assert applied["receipt"] == (
         "ended 3 · 5 couplings removed · 1 mitigation lost · "
@@ -431,6 +450,15 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     assert ended not in {row["id"] for row in still["would_not"]}
     assert ended not in _ids(still["would_end"])      # never re-planned
     assert still["bounded"] is False
+
+    # ⛔ and the ordering is what makes that true, not the depth: at `max_depth=0`
+    # every part is beyond the bound, so a currency check BELOW the bound branch
+    # would file the already-ended part under "deeper than the cascade bound" and
+    # set `bounded` — inviting a retry that ends nothing new. Assert on the PART,
+    # not on `bounded`: other parts here are legitimately cut by the bound.
+    beyond = lane.preview(acme, max_depth=0)
+
+    assert ended not in {row["id"] for row in beyond["would_not"]}
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
