@@ -6522,6 +6522,56 @@ class TestBackupEndpoints:
             assert marker not in list_detail, list_detail
         assert re.search(r"err_[0-9a-f]{12}", list_detail), list_detail
 
+        # The RESTORE arm (review P2): the THIRD `except StorageUnavailable`, on
+        # the destructive route. `restore_backup` wraps `R2Storage.download`, so
+        # its message names the bucket and the object key — the exact text a
+        # tenant must not receive. This arm is a separate `except` from the
+        # create/list rows above, so reverting it left every other row green.
+        def _restore_storage_fault(*_args, **_kwargs):
+            raise StorageUnavailable(
+                "R2 download failed for backups/team-001/default/"
+                "20260101T000000Z_aaaa/dump.enc: An error occurred "
+                "(AccessDenied): s3://acme-prod-backups")
+
+        monkeypatch.setattr(_ha, "restore_backup", _restore_storage_fault)
+        r = pro_client.post(
+            "/backups/restore",
+            json={"backup_key":
+                  f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+                  "confirm": True},
+        )
+        assert r.status_code == 503, r.text
+        restore_detail = r.json()["detail"]
+        for marker in ("backups/team-001", "dump.enc", "s3://",
+                       "acme-prod-backups", "AccessDenied"):
+            assert marker not in restore_detail, restore_detail
+        assert re.search(r"err_[0-9a-f]{12}", restore_detail), restore_detail
+
+        # The RESTORE arm's GENERIC 500 sibling (review P2): a fault that is none
+        # of the typed ones (`RestoreVerificationError`/`ValueError`/`KeyError`
+        # from the artifact, `StorageUnavailable` from storage, `RuntimeError`
+        # from our own curated state) lands in `except Exception`. Its text is
+        # the least curated of the set — an OS/registry message — so it must be
+        # genericised behind a reference too.
+        def _restore_foreign_fault(*_args, **_kwargs):
+            raise OSError(
+                "[Errno 30] Read-only file system: "
+                "'/var/lib/tortoise/restore/team-001/tmp-restore.db'")
+
+        monkeypatch.setattr(_ha, "restore_backup", _restore_foreign_fault)
+        r = pro_client.post(
+            "/backups/restore",
+            json={"backup_key":
+                  f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+                  "confirm": True},
+        )
+        assert r.status_code == 500, r.text
+        restore_500 = r.json()["detail"]
+        for marker in ("/var/lib/tortoise", "tmp-restore.db",
+                       "Read-only file system"):
+            assert marker not in restore_500, restore_500
+        assert re.search(r"err_[0-9a-f]{12}", restore_500), restore_500
+
         # The same class, the other shape: a REJECTED INPUT VALUE. The public
         # registration route answered `detail=str(ValidationError)`, which
         # pydantic v2 renders WITH the submitted value — on that route, the

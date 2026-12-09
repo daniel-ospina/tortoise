@@ -438,6 +438,39 @@ class TestMismatchOverrideAccept:
         ).result_set
         assert rows[0][0] is None  # non-consuming 402
 
+    def test_membership_create_foreign_fault_is_referenced_not_echoed(
+            self, client, reg, monkeypatch):
+        """#15356: the v2 mismatch path's generic accept arm never echoes the seam.
+
+        `_registry_mismatch_accept_v2` carries its own copy of the
+        membership-create block, so the token route's pins cannot catch a revert
+        here. A foreign fault (registry/graph write) must answer a generic
+        message plus an `err_<12 hex>` reference; its own text — which can name
+        the physical namespace and the datastore path — must not reach the body.
+
+        Mutation this REDs: restore `detail=f"Could not join team: {e}"` in
+        `_registry_mismatch_accept_v2`.
+        """
+        import re
+
+        from tortoise.sdk import TortoiseSDK
+
+        inv, code = self._ready(client, reg, monkeypatch)
+        leaked = ("membership write failed: GRAPH.QUERY org_team-f_4d81 "
+                  "(/var/lib/tortoise/registry/db): connection refused")
+
+        def _foreign(_self, *_a, **_k):
+            raise RuntimeError(leaked)
+
+        monkeypatch.setattr(TortoiseSDK, "_membership_create", _foreign)
+        r = _v2_accept(client, inv["token"], path="fuse", otp=code)
+        assert r.status_code == 402, r.text
+        detail = r.json()["detail"]
+        for marker in ("org_team-f_4d81", "/var/lib/tortoise",
+                       "connection refused"):
+            assert marker not in detail, detail
+        assert re.search(r"err_[0-9a-f]{12}", detail), detail
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # OTP send rate caps
