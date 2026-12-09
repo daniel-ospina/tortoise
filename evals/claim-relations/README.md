@@ -314,9 +314,22 @@ FLAG, not a missing capability.
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
      dropping the key would read every compound noun (`the audit report`) as an owner;
-  4. the 2-character minimum in the tokenisers drops a one-digit IDENTIFIER, so
-     `appendix 1` / `appendix 2` normalise to one source and the neutral evidence then says a
-     source contradicted itself (`report-016`'s class; the tokenisers are pre-existing).
+  4. the 2-character minimum in the tokenisers drops a one-digit IDENTIFIER, so two DIFFERENT
+     sections/documents normalise to ONE source identity and the slot-swap arm then calls the
+     result a self-contradiction (measured):
+
+     ```text
+     "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1200."
+       → contradiction, writes_nand=True     (two sections, one identity, two quantities)
+     "The lease says section 1 rent is 1000." / "The lease says section 2 rent is 1000."
+       → neutral, writes_nand=False          (the control: same quantities do not compete)
+     "The report says appendix 1 is complete." / "The report says appendix 2 is complete."
+       → neutral, writes_nand=False          (⚠️ NOT a write: an untyped word pair abstains)
+     ```
+
+     ⚠️ The write needs a TYPED value behind the dropped identifier — a pair that differs only
+     by the identifier is a miss, and an earlier cut of this line implied otherwise
+     (`report-016`'s class; the tokenisers are pre-existing).
   5. **A POSTPOSED source clause** (`"The office is in Lisbon, Alice said."` /
      `"The office is in Porto, Bob said."`) — `_attribution_frame` refuses the frame when a
      clause separator precedes the predicate, so BOTH sides are untyped, the leg returns
