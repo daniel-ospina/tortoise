@@ -4142,6 +4142,15 @@ surfaces:
   # provider key; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
   # carve_out-registered (the fixture is embedded-native, not one of the 17).
   - test_15541_capture_diagnostics_persist.py
+  # `#15629`: the eval-drives-the-production-path pins. Subject is the dispatch seam
+  # (`evals/claim-relations/run.py`, `tortoise/llm_choice.py`,
+  # `tortoise/extractor_v2.py`, `tortoise/s2_decision_seam.py`), all of which select
+  # `core`. Hermetic: the no-model mechanism makes no call, and the two arms that would
+  # need a credential assert the REFUSAL instead (a missing key, and a stubbed rung
+  # whose every call raises); the capture arms run an embedded SDK with a canned model,
+  # no DB, no network, no provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green and
+  # NOT carve_out-registered (embedded-native fixture, like its neighbours).
+  - test_15629_eval_mechanism_param.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
