@@ -32,11 +32,17 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 EVAL = REPO / "evals" / "claim-relations" / "run.py"
 
-#: The no-model baseline, pinned. These are the four numbers the issue asks for and
-#: the ones the PR body quotes; `none` must reproduce them or the "no model" row of
-#: the table is not a measurement.
-BASELINE = {"caught": 5, "conflicts": 11, "replaced": 3, "replaces": 3,
-            "false_alarms": 0, "nothing": 27, "held": 29}
+#: The no-model baseline. ⛔ The CORPUS counts are pinned EXACTLY (a case added or
+#: removed changes what the eval measures and MUST red this); the OUTCOME counts are
+#: pinned DIRECTIONALLY, because they are a measurement of the shipped mechanical band
+#: and a better band must be allowed to improve them without a re-pin. That distinction
+#: is the repo rule (`AGENTS.md`, "Tests prove the product works"): a test whose only
+#: repair is re-pinning a number is pinning the design, not the behaviour. Measured at
+#: this head: caught 5, replaced 3, false alarms 0, held 29 — the bounds below are what
+#: must never regress. An earlier cut asserted equality on all three and would have
+#: reddened the day the band learned `conflict-004`.
+BASELINE = {"caught_min": 5, "conflicts": 11, "replaced_min": 3, "replaces": 3,
+            "false_alarms": 0, "nothing": 27, "held_max": 29}
 
 
 def _load_eval():
@@ -71,14 +77,28 @@ class TestTheEvalDrivesTheProductionPath:
 
         assert len(seen) == report["items"] == 41
         for call in seen:
-            assert call["scopes"], "a case produced no scope at all"
-            # ⛔ THE REAL SHAPE, not a hand-built stub: `answer`, `names` and
-            # `token_seq` are what `_triage_one` reads, and a scope missing any of
-            # them is the lookalike this issue removes.
-            for assertion in call["scopes"][0]["assertions"]:
-                assert {"answer", "names", "token_seq", "content"} <= set(assertion)
+            # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
+            # recall-first generators (`nand_candidates`) form a pair only when an
+            # identity or a declared constraint connects the two assertions, and
+            # `nothing-001` shares neither — so production asks no question about it
+            # and nothing is asserted, which is the correct answer for a `want:
+            # nothing` case. Pinning "every case has a scope" was a shape-pin on the
+            # older `question_scope`-only scope builder (a review finding on this PR).
+            for scope in call["scopes"]:
+                # ⛔ THE REAL SHAPE, not a hand-built stub: `answer`, `names` and
+                # `token_seq` are what `_triage_one` reads, and a scope missing any of
+                # them is the lookalike this issue removes.
+                for assertion in scope["assertions"]:
+                    assert {"answer", "names", "token_seq", "content"} <= set(assertion)
         # `none` hands the production function NO model on either rung.
         assert all(c["decider"] is None and c["escalate"] is None for c in seen)
+        # ⛔ The discrimination that MATTERS: a case that wants a relation must have
+        # been given a question to answer. A generator regression that stops forming
+        # pairs would silently turn every conflict into "nothing asserted", and this
+        # is the arm that reds for it.
+        starved = [r["id"] for r in report["rows"]
+                   if r["want"] in ("conflict", "replace") and not r["pairs"]]
+        assert not starved, f"cases wanting a relation got no candidate pair: {starved}"
 
     def test_the_eval_decides_nothing_of_its_own(self, run, monkeypatch):
         """Replace the production answer and the SCORE must follow it.
@@ -106,13 +126,18 @@ class TestNoneReproducesTheNoModelBaseline:
     def test_the_pinned_baseline(self, run):
         report = run.evaluate("none")
         assert report["mode"] == "deterministic"
-        assert report["caught_count"] == BASELINE["caught"]
+        # The CORPUS is exact: it is what `cases.json` declares, not a band reading.
         assert report["conflict_items"] == BASELINE["conflicts"]
-        assert report["replaced_count"] == BASELINE["replaced"]
         assert report["replace_items"] == BASELINE["replaces"]
-        assert report["false_alarm_count"] == BASELINE["false_alarms"]
         assert report["nothing_items"] == BASELINE["nothing"]
-        assert report["held_count"] == BASELINE["held"]
+        # The BAND's reading is bounded, never pinned to a point: a regression reds,
+        # an improvement does not force a re-pin (see `BASELINE`).
+        assert report["caught_count"] >= BASELINE["caught_min"]
+        assert report["replaced_count"] >= BASELINE["replaced_min"]
+        assert report["held_count"] <= BASELINE["held_max"]
+        # A false alarm is the one direction that must never move: asserting
+        # something about a `want: nothing` pair is a product defect, not a trade.
+        assert report["false_alarm_count"] == BASELINE["false_alarms"]
 
     def test_none_builds_no_model_at_all(self, run, monkeypatch):
         """⛔ "No model" is proven, not assumed: both builders are made to explode."""
@@ -235,6 +260,38 @@ class TestTheCapturePathIsOneFlagOffByDefault:
         assert res.get("errors") == [], res.get("errors")
         assert callable(captured[0].get("escalate"))
 
+    def test_the_escalate_rungs_spend_reaches_the_dispatch_stats(self, monkeypatch):
+        """⛔ The `escalate` contract returns only the ANSWER — no stats.
+
+        So the rung is handed a caller-owned dict and the caller MUST fold it, or an
+        armed capture makes one network call per ambiguous pair whose cost and tokens
+        appear in no receipt at all (silently understated spend). Proved here by
+        making the rung record a charge into the dict it is given and asserting the
+        capture's own dispatch stats carry it.
+        """
+        from tortoise import llm_choice
+
+        seen: list[dict] = []
+
+        def fake_as_escalate(model=None, *, model_id_override=None, stats=None):
+            assert isinstance(stats, dict), (
+                "as_escalate was called without a stats dict — the rung's spend "
+                "would be recorded nowhere")
+            seen.append(stats)
+            # Stand in for what `ask()` accumulates, without spending anything.
+            stats["calls"] = 1
+            stats["cost_usd"] = 0.25
+            return lambda item_id, text, offered: None
+
+        monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        res = self._capture(monkeypatch)
+        assert seen, "the escalate rung was never armed"
+        cd_stats = (res.get("connection_dispatch") or {}).get("stats") or {}
+        assert cd_stats.get("cost_usd") == 0.25, (
+            "the escalate rung's charge did not reach the dispatch stats")
+        assert (cd_stats.get("escalate") or {}).get("calls") == 1
+
     # ── the capture fixture (#14910's own shape: mock the model, real SDK door) ──
     def _capture(self, monkeypatch):
         import json as _json
@@ -277,3 +334,37 @@ class TestTheCapturePathIsOneFlagOffByDefault:
             sdk = TortoiseSDK(db_path=str(Path(tmp) / "t.db"))
             return sdk._capture_session(
                 [{"role": "user", "content": "Tortoise ships memory re-injection."}])
+
+
+class TestTheClosedChoiceLabelMatch:
+    """⛔ `_offered_in` must match a label that is not a single lowercase token.
+
+    `connection_dispatch` offers raw ENTITY NAMES for the `part_of` family, which are
+    exactly the multi-word shape. The previous implementation tokenised the reply with
+    `[a-z_]+` and tested token-set membership, so a label containing a space, a digit or
+    a hyphen could NEVER match and the armed rung was silently inert for that family.
+    Fail-closed, so not a false PASS — but unanswered all the same.
+    """
+
+    @pytest.mark.parametrize("reply,label", [
+        ("memory re-injection", "memory re-injection"),   # multi-word
+        ("20", "20"),                                     # digits
+        ("delivery-date", "delivery-date"),               # hyphen
+        ("Tortoise", "Tortoise"),                         # camelCase, single token
+        ("MEMORY RE-INJECTION", "memory re-injection"),   # case-insensitive
+    ])
+    def test_a_label_that_is_not_a_bare_lowercase_token_matches(self, reply, label):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(reply, [label, "none"]) == label
+
+    def test_a_label_inside_a_longer_word_does_not_match(self):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("nonetheless", ["none", "x"]) is None
+        assert _offered_in("supporter", ["support", "x"]) is None
+
+    def test_two_stated_labels_is_ambiguous(self):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("Tortoise or none", ["Tortoise", "none"]) is None

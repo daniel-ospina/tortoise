@@ -30,9 +30,16 @@ fail-closed direction the seam's ``classify_tail`` takes: a model that cannot
 answer must never become a verdict.
 
 **The statements are untrusted data.** They come from a captured conversation,
-so the framing is carried in the SYSTEM message (the trusted side) and reuses
-:data:`tortoise.s2_decision_seam.UNTRUSTED_STATE_FRAMING` rather than a second
-house wording — one text, so it cannot drift from the seam's.
+so the framing is carried in the SYSTEM message (the trusted side). ⛔ **It is a
+SECOND wording, written for this shape, and an earlier cut of this docstring claimed
+otherwise** — it said this module "reuses
+``tortoise.s2_decision_seam.UNTRUSTED_STATE_FRAMING`` rather than a second house
+wording". It does not, and it cannot: that constant is a ``{ref}`` TEMPLATE
+(``…, and answer only from element id={ref}.``) parameterised by ONE element id, and
+this rung's question is a pair of statements with a closed label set, so there is no
+single id to substitute. The two wordings therefore coexist by necessity, and a reader
+auditing the untrusted-data control must read :data:`_SYSTEM` here — the seam's text is
+not in force on this path.
 """
 from __future__ import annotations
 
@@ -96,13 +103,30 @@ def _build(model_id_override: str | None = None):
 def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     """The ONE offered label the reply names, or ``None``.
 
-    Whole-word matching, case-insensitive; several different labels in one reply
-    is an AMBIGUOUS answer and returns ``None`` rather than the first match — the
-    rung's contract is "the model decides", and picking a winner out of two
-    stated labels would be this module deciding.
+    Whole-label matching, case-insensitive, on word boundaries; several different
+    labels in one reply is an AMBIGUOUS answer and returns ``None`` rather than the
+    first match — the rung's contract is "the model decides", and picking a winner
+    out of two stated labels would be this module deciding.
+
+    ⛔ **The match is a bounded SUBSTRING, not a token-set membership test, and the
+    difference is a live defect this fixes:** the previous shape tokenised the reply
+    with ``[a-z_]+`` and asked whether the label was one of those tokens, so ANY
+    label containing a space, a digit or a hyphen could never match —
+    ``_offered_in("memory re-injection", ["memory re-injection", …])`` returned
+    ``None``, and so did ``"20"`` and ``"delivery-date"``. ``connection_dispatch``
+    offers raw ENTITY NAMES for the ``part_of`` family, which are exactly the
+    multi-word shape, so the armed rung was inert for that whole family while the
+    receipt said it was armed. Fail-closed (the pair stays ``held``), so not a false
+    PASS — but silently unanswered all the same.
     """
-    words = set(re.findall(r"[a-z_]+", (reply or "").lower()))
-    hits = [label for label in offered if label.lower() in words]
+    haystack = (reply or "").lower()
+
+    def _names(label: str) -> bool:
+        return re.search(
+            rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])",
+            haystack) is not None
+
+    hits = [label for label in offered if _names(label)]
     return hits[0] if len(hits) == 1 else None
 
 

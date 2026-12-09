@@ -26,10 +26,13 @@ Hard guards, in code and never in a prompt:
   possibilities. A pick-one rule must be *stated*; it is never inferred from "could".
 - **Different authors never replace.** Two sources disagreeing is a conflict, however
   the dates fall and however good the sources are.
-- **A hedge or a report does not deny a fact.** A *taste* is different — see the owner
-  ruling below: an opinion of quality is an encoded requirement, so "elegant" and
-  "cluttered" about the same design IS a disagreement the product records. Hedges
-  ("might", "probably", "we think") and reports of what someone said stay `nothing`.
+- **A *taste* is not a hedge.** A *taste* is different — see the owner ruling below: an
+  opinion of quality is an encoded requirement, so "elegant" and "cluttered" about the
+  same design IS a disagreement the product records. ⛔ **The hedge/report half of this
+  guard is NOT in the shipped path**: it belonged to the lookalike this eval replaced,
+  and the measured gap is recorded under "The production path applies NO hedge/report
+  guard" below. Read this bullet as the taste rule that SHIPPED, never as "hedges and
+  reports stay `nothing`" — the run says otherwise, and says it case by case.
 
 ## Bands
 
@@ -43,9 +46,20 @@ Hard guards, in code and never in a prompt:
 ## Mechanisms — one harness, N paths (#15629)
 
 The runner drives the **production decision path**: every case builds the capture's
-own batch shape and goes through `connection_dispatch.triage_pairs` (mechanical band
-→ `decider` → `escalate` → `held`). The mechanism is a PARAMETER, so an alternative
-path is a flag, never an edit to the eval:
+own batch shape, the candidate pairs are built by the capture's own generator set
+(`connection_dispatch.nand_candidates` — `shared_constraint` → `shared_question` →
+the rest, NOT `question_scope` alone, which is only generator 2), and the pairs go
+through `connection_dispatch.triage_pairs` (mechanical band → `decider` →
+`escalate` → `held`). The mechanism is a PARAMETER, so an alternative path is a
+flag, never an edit to the eval:
+
+⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
+as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
+corpus: it shares no identity and no declared constraint with its partner, so
+production asks no question about it. That is the right answer for a `want: nothing`
+case and it is reported as such rather than counted as a mechanism win; every case
+that wants a relation DOES get a pair, and `tests/test_15629_eval_mechanism_param.py`
+reds if one ever stops doing so.
 
 ```bash
 python3 evals/claim-relations/run.py                     # --mechanism none: no model, no key
@@ -137,12 +151,19 @@ FLAG, not a missing capability.
   disagreement between two REPORTED claims, and both models answer `neutral`. Both
   need work outside this harness.
 - ⚠️ **The production path applies NO hedge/report guard, and that is measured here.**
-  A hedge ("we think vendor A is the better fit") and a report of what someone said
-  ("Alice said the office is in Lisbon") are recorded as contradictions by both
-  mechanisms. The harness this eval replaced *did* have `stance` guards — it was a
-  lookalike, and its guard never shipped. Arming the rung on captures without that
-  guard records those two classes, so the guard belongs on the list before the flag is
-  turned on. This is the eval's most useful current output.
+  The harness this eval replaced *did* have `stance` guards — it was a lookalike, and its
+  guard never shipped. ⛔ **State the two classes APART, because the measured answer is
+  not the same for both** (`--mechanism llm --json`, per-case verdicts): of the three
+  hedges, `hedge-003` IS recorded as a contradiction while `hedge-001` and `hedge-002` are
+  `neutral` — one hedge in three is a false alarm; of the two reports, BOTH are `neutral`,
+  so no report of what someone said is recorded as a contradiction and the cost there is
+  a MISS, not a false alarm (`report-002` wants a conflict and gets `neutral`). An earlier
+  cut of this paragraph said "recorded as contradictions by both mechanisms", which is
+  true of neither class as stated. The `jev` row above is its author's own recorded run
+  and is NOT re-measured here (no Jev credential on this box), so nothing in this bullet
+  is claimed for that mechanism. Arming the rung on captures without the guard records
+  the hedge class, so the guard belongs on the list before the flag is turned on. This is
+  the eval's most useful current output.
 
 ⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
@@ -162,13 +183,19 @@ other two `subjective-*` cases are unchanged — `subjective-002` is a fact agai
 and remains `nothing`. The labels have been left as written rather than quietly
 edited to match the mechanism; changing them is a decision, and it is recorded here.
 
-⛔ **A guard bug, not a model bug, hid the quantifier case in the OLD harness.** For
-*"all vendors on the list are cheap"* / *"vendor A is not cheap"* the decider answers
-`act: "denies"` — correctly — and the controller then returned `nothing` because a
-same-topic signal was read as a different-thing signal. A DENIAL is a denial whatever
-the granularity. **The production path does not have that bug and never did**: the
-mechanical band decides this pair with no model at all (it is one of the 5 above), which
-is the clearest demonstration of why measuring the real path matters.
+⛔ **A guard bug, not a model bug, hid the quantifier case in the OLD harness — and
+⛔ measuring the real path shows the shipped one does NOT close it either.** For
+*"all vendors on the list are cheap"* / *"vendor A is not cheap"* (`conflict-004`) the
+decider answers `act: "denies"` — correctly — and the controller then returned `nothing`
+because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
+whatever the granularity. ⛔ **The production path does not solve this pair, and the run
+is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
+`rung: "held"`) — one of the six misses, NOT one of the 5 catches — and under
+`--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
+granularity bug was real and the shipped band has the same blind spot on this pair,
+which is exactly what measuring the real path was for. An earlier cut of this paragraph
+claimed the band decided it with no model at all; that reading was wrong, and it is
+corrected here rather than deleted because a reader re-deriving this file will assume it.
 
 **The remaining gap is a REPORTED claim**: "the 2024 lease says Lisbon" / "the 2026
 lease says Porto" is a disagreement between two sources and both mechanisms answer

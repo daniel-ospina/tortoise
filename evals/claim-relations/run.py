@@ -33,8 +33,9 @@ that declined every pair: ``classify_tail`` fails closed (``Unavailable``, no
 assignment) and ``llm_choice.ask`` returns ``None``, so both would silently
 reprint the no-model baseline as if it were a measurement.
 
-**The scope is the real one** (:func:`question_scope` — the exact-entity-set
-question scope the capture's own ``shared_question`` generator uses verbatim),
+**The scope is the real one** (:func:`nand_candidates` — the capture's own
+recall-first candidate set, of which :func:`question_scope`'s exact-entity-set scope
+is only generator 2),
 and the pair's identity evidence comes from ``cases.json``: the ``constraint``
 field names the declared rule, so the entity the pair shares is the kind that
 rule ranges over. Without that evidence ``_triage_one``'s declaration gate
@@ -217,9 +218,22 @@ def batch_for(case: dict) -> dict:
 
 
 def scopes_for(case: dict) -> list[dict]:
-    """The case's scopes, built by the PRODUCTION scope builder."""
+    """The case's scopes, built by the PRODUCTION candidate generators.
+
+    ``dispatch_connections`` builds the scopes with
+    :func:`~tortoise.connection_dispatch.nand_candidates` over the capture batch —
+    the recall-first set (``shared_constraint`` → ``shared_question`` → the rest),
+    NOT :func:`question_scope` alone, which is only its exact-entity-set generator.
+    Calling that generator directly (this function's previous shape) let the eval ask
+    and answer a pair production never forms, and left the ``shared_constraint``
+    generator, the content-duplicate skip and the declared-cardinality hint
+    unexercised — a false-PASS class for any future case, and a review finding on
+    this PR.
+    """
     batch = batch_for(case)
-    return connection_dispatch.question_scope(batch, batch["entities"])
+    constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
+    return connection_dispatch.nand_candidates(
+        batch, batch["entities"], constraints=constraints)
 
 
 def build_mechanism(name: str, meter: _Meter | None = None):
@@ -259,12 +273,29 @@ def build_mechanism(name: str, meter: _Meter | None = None):
                 f"mechanism {name!r} needs a chat-model credential and none "
                 "resolves on this box (no provider key from model_adapters' own "
                 "registry is set). Run --mechanism none for the no-model baseline.")
-        # Same slot when Jev is absent (so the two mechanisms are comparable), the
-        # ESCALATE slot when Jev already holds the decider.
-        if decider is None:
-            decider = llm_choice.as_decider()
-        else:
-            escalate = llm_choice.as_escalate(stats=meter.stats)
+        # ⛔ ``is_available()`` is COARSER than the builder: it asks "is ANY
+        # provider key set", while ``build_reader_model`` raises when no configured
+        # provider can serve the RESOLVED model family (`DEEPSEEK_API_KEY` alone with
+        # a `qwen/…` override needs `OPENROUTER_API_KEY`). Unwrapped, that escapes as
+        # a raw ``ValueError`` traceback instead of the refusal this CLI promises, so
+        # the construction is wrapped and re-raised as the same typed refusal.
+        try:
+            # Same slot when Jev is absent (so the two mechanisms are comparable),
+            # the ESCALATE slot when Jev already holds the decider.
+            if decider is None:
+                decider = llm_choice.as_decider()
+            else:
+                escalate = llm_choice.as_escalate(stats=meter.stats)
+        except MechanismUnavailable:
+            raise
+        except Exception as exc:
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a chat model that can serve "
+                f"{llm_choice.model_id() or 'the resolved reader family'}, and this "
+                f"box cannot build one ({type(exc).__name__}: {exc}). Set the "
+                "provider key that family needs, or change TORTOISE_S3_ESCALATE_MODEL"
+                " / TORTOISE_ASK_MODEL. Run --mechanism none for the no-model "
+                "baseline.") from exc
         label.append("llm=" + (llm_choice.model_id() or "default"))
     return meter.wrap(decider), escalate, " ".join(label) or "no model"
 

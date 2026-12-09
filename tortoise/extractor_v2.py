@@ -17304,12 +17304,23 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # is `None` and the dispatch is exactly what it was: the rung list on
             # every decision record still says which rung answered, so a reader can
             # tell the two shapes apart without this flag being inferred.
+            #
+            # ⛔ The rung gets a caller-owned ``stats`` dict and its spend is folded
+            # into ``connection_dispatch["stats"]`` below, because the ``escalate``
+            # contract returns only the ANSWER — unlike ``decider``, which returns
+            # ``(assignments, stats)`` and is folded by the dispatch itself. Without
+            # this, arming the flag makes one network call per ambiguous pair whose
+            # cost and tokens appear in NO receipt: the same
+            # silently-understated-spend defect the D3 resolution fallback fixed
+            # below (`Without a stats dict it contributed nothing to the session cost
+            # roll-up`).
             _s3_escalate = None
+            _s3_escalate_stats: dict = {}
             if _s3_dispatch_escalate_enabled():
                 try:
                     from tortoise.llm_choice import as_escalate
 
-                    _s3_escalate = as_escalate()
+                    _s3_escalate = as_escalate(stats=_s3_escalate_stats)
                 except Exception as _esc_exc:
                     connection_dispatch.setdefault("warnings", []).append(
                         "connection dispatch: the escalate rung could not be armed "
@@ -17317,6 +17328,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "ambiguous decision the closed-choice rung declines stays held")
             _cd = dispatch_connections(complete_list, decider=_s3_decider,
                                        escalate=_s3_escalate)
+            if _s3_escalate_stats:
+                _cd_stats = _cd.setdefault("stats", {})
+                _cd_stats["cost_usd"] = (
+                    float(_cd_stats.get("cost_usd") or 0.0)
+                    + float(_s3_escalate_stats.get("cost_usd") or 0.0))
+                _cd_stats["escalate"] = dict(_s3_escalate_stats)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
