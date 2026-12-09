@@ -322,5 +322,55 @@ def test_a_stale_retirement_marker_does_not_hide_indexes_that_came_back():
         "an unanswerable probe must not turn into five failed drops per setup")
 
 
+def test_a_foreign_fulltext_index_is_not_mistaken_for_ours(monkeypatch):
+    """The probe is intersected with the FIVE DECLARED labels (#15597 round 4).
+
+    `CALL db.indexes()` lists every label an operator may have indexed. Reading
+    one of those as "our marker is stale" re-runs the pass on every setup forever
+    — and the pass would find nothing to drop, so the only symptom is churn.
+    """
+    from tortoise.projection import FalkorProjection
+
+    proj = object.__new__(FalkorProjection)
+    foreign = _RecordingGraph(marker_present=False, carries={"Foo"})
+    proj.g = foreign
+    proj._retire_fulltext_indexes()
+
+    assert not [q for q, _p in foreign.queries if "fulltext.drop" in q], (
+        "a fulltext index on a label we do not declare is not ours to drop")
+    assert any(params.get("k") == RETIRED_MARKER_KEY
+               for q, params in foreign.queries if "MERGE (m:Meta" in q), (
+        "none of OUR indexes is on the store, so the retired mark is minted")
+
+
+def test_a_store_with_none_of_our_indexes_is_not_dropped_five_times(
+        monkeypatch):
+    """Nothing to drop ⇒ ONE mark, ZERO drops — and only while it is absent.
+
+    ⛔ The marker is minted only when it is MISSING: this pass runs on every
+    projection construction, so an unconditional `MERGE` would be a write at
+    request rate for a fact that has not changed (round 4's P1).
+    """
+    from tortoise.projection import FalkorProjection
+
+    proj = object.__new__(FalkorProjection)
+    graph = _RecordingGraph(marker_present=False, carries=())
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+
+    assert not [q for q, _p in graph.queries if "fulltext.drop" in q]
+    merges = [(q, p) for q, p in graph.queries if "MERGE (m:Meta" in q]
+    assert len(merges) == 1 and merges[0][1].get("k") == RETIRED_MARKER_KEY
+
+    # Steady state: the mark is there, so the pass is READ-ONLY.
+    steady = _RecordingGraph(marker_present=True, carries=())
+    proj.g = steady
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in steady.queries if "MERGE (m:Meta" in q], (
+        "a store already marked retired must take no write on every setup")
+    assert not [q for q, _p in steady.queries if "fulltext.drop" in q]
+
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))

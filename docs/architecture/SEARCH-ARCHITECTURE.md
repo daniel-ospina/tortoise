@@ -913,6 +913,11 @@ the graph is not even asked when the record answers, so the demotion the window 
 bounds the search at all. ⚠️ WHETHER the record is asked at all is still the RESIDENCY ROUTER's
 decision (`#15546`): a `serve` route supplies no searcher, and a deployment the router serves pays
 nothing beyond the `:Meta` read that decided it. `#15597` inverted the ORDER, not that gate.
+⛔ **BUT A STAND-DOWN IS HONOURED ONLY WHILE THE GRAPH STILL CARRIES ITS INDEX.** `serve`'s premise
+is *"the graph's index covers everything the query can match"*, and `#15597`'s placement RETIRES that
+index on exactly the store where this leg is armed — so on an armed store the route is declined and
+the record is asked anyway (`sdk._record_lexical_searcher`). Honouring it there would answer
+`index_missing` to every text query on all five labels, silently.
 
 ⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
 index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:

@@ -22194,6 +22194,15 @@ class FalkorProjection(
         self.g.query("MERGE (m:Meta {key:$k}) SET m.v = true",
                      params={"k": key})
 
+    def _clear_fts_flag(self, key: str) -> None:
+        """Retract one fulltext watermark. See :meth:`_fts_flag` for the seam.
+
+        A watermark records a STATE, and a state can stop being true — the
+        retirement's REFUSAL is cleared when the indexes it describes are gone,
+        and a successful pass clears it so the two marks can never both stand.
+        """
+        self.g.query("MATCH (m:Meta {key:$k}) DELETE m", params={"k": key})
+
     def _graph_fulltext_labels(self) -> set[str] | None:
         """Which labels carry a graph FULLTEXT index — or ``None`` if unanswerable.
 
@@ -22299,6 +22308,12 @@ class FalkorProjection(
         ⛔ BEST-EFFORT BY DESIGN. An engine that cannot answer the drop (embedded
         FalkorDBLite on some builds) must not fail a store open — the same posture
         the creation path's ``_report_fulltext_index_failure`` takes.
+
+        COST, since this runs on every projection construction: ONE
+        ``CALL db.indexes()`` probe plus up to TWO keyed ``:Meta`` reads, and
+        **no write unless a marker actually changes** — the retired mark is minted
+        only when it is absent (`One row, written once per graph`), which is what
+        keeps the steady state of an armed deployment read-only.
         """
         logger = logging.getLogger(__name__)
         # ⛔ THE PROBE ASKS ABOUT THE FIVE DECLARED LABELS, never the whole
@@ -22308,34 +22323,49 @@ class FalkorProjection(
         declared = {label for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS}
         present = self._graph_fulltext_labels()
         ours = None if present is None else (present & declared)
-        if ours is not None and not ours:
-            # Nothing of OURS is on the store. Mint the mark (a truthful reading,
-            # and it is what makes every later setup one probe rather than five
-            # drops) and issue no drop at all.
-            with contextlib.suppress(Exception):
-                self._set_fts_flag(RETIRED_MARKER_KEY)
-            return
-        try:
-            if self._fts_flag(RETIRED_MARKER_KEY):
-                if ours is None:
-                    # The engine cannot answer `CALL db.indexes()`; honour the
-                    # marker rather than turn an unanswerable probe into five
-                    # WARNINGs on every setup.
-                    return
-                logger.info(
-                    "the retirement marker says this store's fulltext indexes "
-                    "are gone but it still carries %s — retiring again "
-                    "(#15597)", ", ".join(sorted(ours)))
-        except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
-            pass
-        try:
-            if self._fts_flag(REFUSED_MARKER_KEY):
-                # This engine already answered "no drop form" for this store. The
-                # mark is what stops five failing drops per request; the WARNING
-                # that minted it names the labels and how to clear it.
+
+        def _flag(key: str) -> bool:
+            # A marker this store cannot answer for is "not set": the pass is
+            # best-effort and never fails a store open.
+            try:
+                return self._fts_flag(key)
+            except Exception:  # noqa: BLE001, RUF100
+                return False
+
+        # ⛔ THE REFUSAL IS CHECKED **FIRST** (#15597 review round 4). It is the
+        # only mark that means "do not try again", so the stale-marker re-cut
+        # below must not print "retiring again" over a store this engine has
+        # already refused to drop — a false INFO on the very path whose rule is
+        # that no line may claim a retirement that did not run.
+        if _flag(REFUSED_MARKER_KEY):
+            if ours:
                 return
-        except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
-            pass
+            # The indexes are GONE, so the refusal no longer describes the store
+            # (an operator re-created and dropped them, or the engine changed):
+            # clear it and let the retired bookkeeping below take over.
+            with contextlib.suppress(Exception):
+                self._clear_fts_flag(REFUSED_MARKER_KEY)
+
+        marked_retired = _flag(RETIRED_MARKER_KEY)
+        if ours is not None and not ours:
+            # Nothing of OURS is on the store. `One row, written once per graph`:
+            # mint the mark only when it is ABSENT — this method runs on every
+            # projection construction, and a `MERGE` per setup would be a write at
+            # request rate for a fact that has not changed.
+            if not marked_retired:
+                with contextlib.suppress(Exception):
+                    self._set_fts_flag(RETIRED_MARKER_KEY)
+            return
+        if marked_retired:
+            if ours is None:
+                # The engine cannot answer `CALL db.indexes()`; honour the marker
+                # rather than turn an unanswerable probe into five WARNINGs on
+                # every setup.
+                return
+            logger.info(
+                "the retirement marker says this store's fulltext indexes are "
+                "gone but it still carries %s — retiring again (#15597)",
+                ", ".join(sorted(ours)))
         dropped_any = False
         refused: list[str] = []
         for label in sorted(declared):
@@ -22364,13 +22394,18 @@ class FalkorProjection(
                 ", ".join(refused), REFUSED_MARKER_KEY)
         else:
             # ⛔ GATED ON `not refused`: the terminal line says the indexes are
-            # gone, so it may not print over a pass where they are not.
+            # gone, so it may not print over a pass where they are not. And the
+            # two marks are MUTUALLY EXCLUSIVE — a successful pass clears any
+            # stale refusal, so neither can block the other later.
             logger.info(
                 "graph fulltext indexes retired (#15597)%s — text search answers "
                 "from the record", " and dropped" if dropped_any else "")
         with contextlib.suppress(Exception):  # a missing marker costs one re-scan
             self._set_fts_flag(
                 REFUSED_MARKER_KEY if refused else RETIRED_MARKER_KEY)
+        if not refused:
+            with contextlib.suppress(Exception):
+                self._clear_fts_flag(REFUSED_MARKER_KEY)
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.

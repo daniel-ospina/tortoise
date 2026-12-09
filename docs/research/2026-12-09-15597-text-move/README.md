@@ -144,8 +144,12 @@ TORTOISE_RECORD_DSN set + TEXT_LEG=1       → DISABLED 0 FULLTEXT rows (all fiv
 reopen without the override                → 0 FULLTEXT rows + Meta{graph_fts_retired_15597}, schema still current
 ```
 
-⇒ an existing graph is **retired once** (marked in the graph), and a store whose text reader is not
-armed keeps its index. ⛔ **Placement asks the READ's question, not "is a DSN configured"**: an
+⇒ an existing graph is **retired and marked** (`Meta{graph_fts_retired_15597}`), and a store whose
+text reader is not armed keeps its index. ⚠️ **"Marked" is two states, not one**: a pass the engine
+REFUSED (no accepted drop form) mints `Meta{graph_fts_retire_refused_15597}` instead, is logged once at
+WARNING, and is not retried — an operator clears it after an engine upgrade. And the retired mark is
+RE-VALIDATED against `CALL db.indexes()` on each setup, so a store whose indexes came back (an unarmed
+boot re-creates them) is retired again rather than trusted forever. ⛔ **Placement asks the READ's question, not "is a DSN configured"**: an
 unarmed text leg answers nothing, so a graph that retired its index on the strength of the DSN alone
 would answer `no such index` to every text search on all five labels — silently, and one-shot. That
 was this PR's review P0; `graph_text_index.record_armed` now delegates to
