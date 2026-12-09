@@ -111,22 +111,24 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none          12/17      5/5        0/46      23      0          -      free  0.4-4 s
-jev           16/17      5/5        2/45†      0     69          -  unpriced   18-25 s
-llm           15-16/17   5/5        2/45†      0     69    0.00142    priced   38-140 s
-llm-escalate  15-16/17   5/5        2/45†      0     23    0.00047    priced   13-49 s
-jev+llm       16/17      5/5        2/45†      0     69          -  unpriced   17-24 s
+jev           16/17      5/5        2/39†      0     69          -  unpriced   18-25 s
+llm           15-16/17   5/5        2/39†      0     69    0.00142    priced   38-140 s
+llm-escalate  15-16/17   5/5        2/39†      0     23    0.00047    priced   13-49 s
+jev+llm       16/17      5/5        2/39†      0     69          -  unpriced   17-24 s
 ```
 
-† **The armed rows were keyed on the 61-case corpus (`/39` `nothing` at the time) and are
-NOT re-measured at the 68-item corpus** (this box has no model credential — `run.py
---mechanism jev` refuses). The denominator moved because the added `report-022`…`028`
-cases are decided by the attribution LEG: it runs before any rung under every mechanism, so
-no rung is asked for them and the numerators and the `calls` column cannot move. The `none`
-row IS re-measured (it needs no credential): `0/46`. Re-run the armed rows where a key
-resolves before quoting a new one.
+† **The armed rows are CARRIED, not re-measured: they were taken on the 61-case corpus, whose
+`nothing` population was `39`** (this box has no model credential — `run.py --mechanism jev`
+refuses, which is the documented fail-closed behaviour). The corpus is `68` items / `46`
+`nothing` here, so an armed row re-measured today would print `…/46`; the `none` row IS
+re-measured at this head (`0/46`, it needs no credential). The numerator cannot move with the
+denominator: the added `report-022`…`028` cases are all `want: nothing` and are decided by the
+attribution LEG, which runs before any rung under every mechanism — no rung is asked for them,
+so `calls` cannot move either. Re-run the armed rows where a key resolves before quoting a new
+one.
 
 ⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured after `#15646`:
-`llm` 15 and 16, `llm-escalate` 15 and 16, false alarms 2/45 in all; the provider is not
+`llm` 15 and 16, `llm-escalate` 15 and 16, false alarms 2/39 in all; the provider is not
 deterministic at temperature 0, and the escalate rung asks ONCE with no 2-of-3 vote). Quote
 the range, never one digit as if it were a fixed property. **`none` was identical in every
 run** (6 caught before, 12 after); an ARMED row's BEFORE column also wobbles by ±1 (the
@@ -250,13 +252,17 @@ FLAG, not a missing capability.
   never asked.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
-  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, mostly in
-  the SAFE direction (a miss, never a write): a MULTI-token value (`third floor` /
+  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, most in
+  the SAFE direction (a miss) — but **not all of them: the WRITE classes are listed below and
+  each one is measured**, so do not read this sentence as "nothing here can move EP". A
+  MULTI-token value (`third floor` /
   `second floor`) shifts the clause around the value and abstains; a name value the graph
   has NOT resolved is not typed at all, so an all-lower-case transcript (ASR output) of
   `report-002`'s pair abstains — as does any place name the batch never resolved; a source
   in a POSTPOSED clause (`…, Alice said`) is not typed at all — a
-  frame with no reported content behind it reports nothing — and a predicate behind a
+  frame with no reported content behind it reports nothing — ⛔ **and that one is a MISS only
+  while no rung is armed: the pair reaches the rung, which is free to write** (measured, see
+  write residual 5); and a predicate behind a
   **clause separator** is refused (`_CLAUSE_SEPARATORS`), so
   `"the 2024 lease, which was signed in March, says …"` is not typed: when the OTHER side is
   typed the pair then reads as report-vs-assertion and records nothing (a MISS, and the rung
@@ -267,7 +273,7 @@ FLAG, not a missing capability.
   (`report-021` pins the earlier-side ordering), including a marker ANYWHERE
   (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
   state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
-  ⛔ **FOUR OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
+  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
 
   1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
      whose CONTAINMENT or ALIAS relation the graph does not hold, is a slot swap to this leg.
@@ -303,6 +309,19 @@ FLAG, not a missing capability.
   4. the 2-character minimum in the tokenisers drops a one-digit IDENTIFIER, so
      `appendix 1` / `appendix 2` normalise to one source and the neutral evidence then says a
      source contradicted itself (`report-016`'s class; the tokenisers are pre-existing).
+  5. **A POSTPOSED source clause** (`"The office is in Lisbon, Alice said."` /
+     `"The office is in Porto, Bob said."`) — `_attribution_frame` refuses the frame when a
+     clause separator precedes the predicate, so BOTH sides are untyped, the leg returns
+     `None`, and the pair goes to the rung. **With a decider armed this is a NAND between two
+     witnesses' reports — the exact class this issue exists to stop** (measured on the
+     production path with a decider armed: `contradiction`, `rung=jev`, `writes_nand=True`,
+     decider asked). It is pre-existing rather than introduced here — the pre-change path
+     handed the pair to the rung for the same reason — and it is filed as **#15667** rather
+     than folded in: reading a frame whose reported content PRECEDES it changes what the typer treats
+     as `core`, which is the one edit that can turn a typed assertion into a report. The
+     `none` arm cannot see it (`held`, no write), which is why `0/46` does not cover it;
+     `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
+     behaviour that SHOULD hold.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.

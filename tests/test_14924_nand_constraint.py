@@ -8407,3 +8407,29 @@ class TestAReportIsNotAClaim:
             question_scope(records, records["entities"]), decider=decider)
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION], verdicts
         assert writes_nand(verdicts[0])
+
+    #: ⛔ A KNOWN WRITE, TRACKED AS A DEFECT RATHER THAN PINNED AS THE EXPECTED OUTPUT
+    #: (#15652 review 18, measured; filed as #15667). A report whose SOURCE is a postposed
+    #: clause — `"The office is in Lisbon, Alice said."` — is refused to the typer by the
+    #: clause-separator rule (`_attribution_frame`), so BOTH sides read as plain assertions,
+    #: the leg returns `None`, and the pair reaches the rung. With a decider armed the rung
+    #: answers `contradiction` and a NAND is written between two WITNESSES' reports — the
+    #: exact class #15646 exists to stop. The assertion below is the behaviour that SHOULD
+    #: hold, so `strict=True` reds the suite the day the frame is read and the marker is
+    #: removed deliberately; asserting the write instead would pin the defect and make its
+    #: repair look like a regression (the repo's test rule).
+    @pytest.mark.xfail(
+        strict=True,
+        reason="#15667: a postposed report frame is untyped, so an armed rung writes a NAND "
+               "between two witnesses — this test asserts the target behaviour")
+    def test_a_postposed_report_frame_stops_the_rung_writing(self) -> None:
+        def decider(items):
+            return ({item_id: NLI_CONTRADICTION
+                     for item_id, _text, _offered in items}, {"calls": 1})
+
+        report = _batch("The office is in Lisbon, Alice said.",
+                        "The office is in Porto, Bob said.")
+        verdicts, _stats = triage_pairs(
+            question_scope(report, report["entities"]), decider=decider)
+        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL], verdicts
+        assert verdicts and not writes_nand(verdicts[0]), verdicts
