@@ -472,9 +472,16 @@ FLAG, not a missing capability.
      part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
      `neutral` (measured). It is a MISS, never a write, and it is deliberate: for THIS spelling
      the alternative reads the source as `recorded in march the lease` — a verbal clause inside
-     the identity,
-     which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
-     ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
+     the identity, so one record is given one slot's two values and the pair WRITES a NAND with
+     no rung armed (measured on `main`). ⚠️ The `Recorded by Alice; …` pair collapses by a
+     DIFFERENT mechanism, and the difference is the AGENT: when the backward window keeps the
+     participle clause the identity CONTAINS the agent, so two witnesses type as two DIFFERENT
+     identities (`recorded by alice the lease` / `recorded by bob the lease`) and `main`
+     answers `neutral` (measured) — the clause inside the identity SEPARATES them. `main`
+     writes that pair only where the phrase is long enough that the six-token window drops the
+     clause entirely and types the SHARED noun phrase on both sides (`the very detailed
+     quarterly finance lease`), which is what makes two witnesses one record. Either way the
+     first-token arm abstains instead, and the spelling-specific costs are below. The
      discriminator is POSITIONAL and reads THREE signals: (a) the FIRST token after the
      participle — a preposition or an auxiliary there means the participle heads a clause of its
      own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and no agent is

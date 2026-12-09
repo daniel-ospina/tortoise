@@ -3384,10 +3384,13 @@ def _attribution_frame(words: Sequence[str],
     """``(source identity, index the reported content starts at, cause)`` — or ``None``.
 
     ⛔ THE CAUSE IS RETURNED SO THE EVIDENCE CAN NAME THE ARM THAT FIRED (#15652 review 16,
-    measured): two different arms produce the ANONYMOUS report — a PASSIVE with no stated
-    source, and a source phrase LONGER than the window — and a single message that named both
-    left an auditor unable to tell which one answered (and a test that grepped for `PASSIVE`
-    passed on letter case alone). ``cause`` is `""` when a source WAS typed.
+    measured): FOUR different arms produce the ANONYMOUS report — a PASSIVE with no stated
+    source (:data:`_CAUSE_PASSIVE`), a source phrase LONGER than the window
+    (:data:`_CAUSE_TOO_LONG`), a statement whose subject is UNSTATED (:data:`_CAUSE_UNSTATED`),
+    and a forward identity that spans a reporting predicate (:data:`_CAUSE_SPANS_VERB`) — and a
+    single message that named them together left an auditor unable to tell which one answered
+    (and a test that grepped for `PASSIVE` passed on letter case alone). ``cause`` is `""` when
+    a source WAS typed.
 
     Two frames are read, because English has two: the verb frame (*"the 2024 lease says
     …"*, source PRECEDING the reporting predicate) and the prepositional frame (*"according

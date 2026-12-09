@@ -9076,17 +9076,24 @@ class TestAReportIsNotAClaim:
         # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
         # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
         # table. ⛔ `by` AND `through` ARE CARRIED BY BOTH TABLES, so NEITHER spelling is
-        # evidence about (a) alone — they are also in `_AGENT_PREPOSITIONS`, so deleting their
-        # `_PREPOSITIONS` membership leaves the pair ABSTAINING through signal (c) (measured:
-        # delete `by` from `_PREPOSITIONS` and this file stays GREEN, 429 passed, because
-        # `Reported by Alice the office is in Lisbon.` is still `neutral` /
-        # `source-unstated`). The rows that pin each table INDEPENDENTLY are the ones with no
-        # second signal to fall back on: `Recorded in March the lease says …` for (a) — no
-        # agent preposition, no separator — and `recorded today by Alice …` for (c), whose
-        # first token (`today`) is not a heading. Deleting `by` from `_AGENT_PREPOSITIONS` does
-        # write (#15679 review, measured: 2 failed / 427 passed). The comma'd and
-        # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
-        # are not evidence about it. A first token the table does not carry keeps the
+        # evidence about (a) alone — they are also in `_AGENT_PREPOSITIONS`, so losing their
+        # heading-table membership still leaves the pair ABSTAINING through signal (c)
+        # (measured: empty it from `_CLAUSE_HEADING_TOKENS` and this file stays GREEN, 429
+        # passed, because `Reported by Alice the office is in Lisbon.` is still `neutral` /
+        # `source-unstated`). ⚠️ The mutation has to be on `_CLAUSE_HEADING_TOKENS` itself: it
+        # is a SNAPSHOT built from the two tables at import, so a runtime `-=` on
+        # `_PREPOSITIONS` alone is a no-op that leaves the file green without testing anything
+        # (measured, #15679 review). The rows that pin each table INDEPENDENTLY are the ones
+        # with no second signal to fall back on: `Recorded in March …` / `Recorded at dawn …`
+        # for (a) — no agent preposition, no separator — and `recorded today by Alice …` for
+        # (c), whose first token (`today`) is not a heading. Deleting `by` from
+        # `_AGENT_PREPOSITIONS` does write (#15679 review, measured: 2 failed / 427 passed).
+        # ⚠️ AND NONE OF THE ROWS BELOW IS EVIDENCE ABOUT THE SEPARATOR EITHER (measured,
+        # #15679 review): remove the separator term and every one of them still answers
+        # `neutral` — the `by`/`through` rows are carried by (c), the two `Reported by Alice …`
+        # rows by (a) (`by` is a first token), and the long-noun-phrase rows would abstain on
+        # `_CAUSE_TOO_LONG` in any case. What pins (b) is the preposition-less `Recorded, …`
+        # spelling below. A first token in neither table keeps the
         # pre-existing identity-absorbing read, which is residual 2, not a property this arm
         # claims.
         for a, b in (
