@@ -225,7 +225,7 @@ shows a RAM-resident index returning better answers at this scale.
 |---|---|---|
 | authoritative state (claims, entities, connections, operators, text, embeddings, turns, narrative) | **Postgres** | none — already the record |
 | **vector search** — ANN over embeddings, on EVERY served label (`Point`, `Event`, `Object`, `Source`, `Subject`, and the `Document` rows that are `:Source`'s other kind — owner 2026-11-17, `#13220`, above) | **Postgres** (`pgvector` + HNSW) | **MOVES** — was `db.idx.vector.queryNodes` (2 executing sites), and was one label's index |
-| **text search** — over 7 fields / 5 labels | **FalkorDB** (`db.idx.fulltext` — RediSearch's TF-IDF scorer, documented as BM25-style behaviour in `tortoise/sparse.py`) | **stays** — see §6.2; the move is deferred behind M3 |
+| **text search** — over 7 fields / 5 labels | **Postgres** (`tsvector` + GIN, `ts_rank_cd`, our term list) | **MOVED** — was `db.idx.fulltext` (RediSearch TF-IDF); owner ruling 2026-12-07 (`#15597`), measured per label in `docs/research/2026-12-09-15597-text-move/`; the graph keeps the index ONLY where no record is armed (§6.2) |
 | **multi-hop traversal** (2-hop epistemic minimum: claim → operator → claim) | **FalkorDB** (Cypher) | none |
 | **writes, projections, backup/restore** | **FalkorDB** (Cypher) | none |
 | **EP state and computation** | state on graph nodes; **arithmetic in Python** | none — the EP-scalar carve-out stands (§6.3) |
@@ -303,7 +303,36 @@ record's existing `(org_id, graph_id)` index, partial index for the few large on
 and a **shortfall assertion in the read path** — a tenant holding ≥ k rows must never quietly receive
 fewer. A recall-only test passes while the product under-returns.
 
-### 6.2 Text ranking — why the text index does NOT move yet
+### 6.2 Text ranking — the text index has MOVED (owner ruling 2026-12-07, `#15597`)
+
+> **STATUS — MOVED, and measured per label (2026-12-09, `#15597`).** The owner ruled: *"most likely
+> text search needs to move to postgres … generally we only want to do in FalkorDB what justifies
+> paying for FalkorDB (postgres is way way cheaper)."* The text index now lives in Postgres and the
+> graph keeps it **only where no record is armed** (`tortoise/graph_text_index.py`). Why: the index is
+> what makes a graph-key bulk restore block the whole FalkorDB INSTANCE — `#12766` measured 1.585 s at
+> 90 k nodes, re-measured 1.412 s here, against **0.034 s** with no index, bystander `PING`
+> 1388 ms → 43 ms.
+>
+> **Quality, per label, same metric (`recall@k`, paired McNemar, `n = 300`):** `:Object` +3.00 pts @3,
+> `:Subject` +3.00, `:Event` +4.67, `:Point` +91.00, `:Source` +58.67 — **zero lost rows in all twenty
+> cells**. Evidence, method and declared limits: `docs/research/2026-12-09-15597-text-move/`.
+>
+> ⛔ **The reason the earlier decision gave does not survive its own measurement.** "`ts_rank`/
+> `ts_rank_cd` have no IDF" is TRUE (`#8488`) — and it is why a naive port of our term list LOSES
+> (−6.33 pts @3, −10.00 at every width ≥ 10). The fix is measured, not argued: the read asks for
+> `plainto_tsquery(query)` **∪** our term list (Postgres indexes `tools/test_lane.py` as ONE `file`
+> lexeme, which a split term list cannot address — all 30 `path` rows lost), and ranks the exact tier
+> above the union tier (an OR-only ranking rewards matching MORE common terms). Both live in
+> `record_lexical.text_statement`.
+>
+> ⚠️ **The `pg_search` + tokens arm in `#13103` (0.9500 @3, −1.33 pts, p = 0.557) is NOT the arm that
+> ships.** This product's posture is built-in `ts_rank` — no extension, no preload, no worker, no AGPL
+> (`#13099` §6). The shipped arm is `ts_rank_cd` + our term list and it was measured separately; the
+> two are not compared as if they were one claim.
+
+The paragraphs below are the RECORD OF THE PRIOR DECISION and the measurement that opened it. They
+are kept because the reopen's evidence is their content — ⛔ not because they still describe the
+system.
 
 `ts_rank`/`ts_rank_cd` have **no IDF and no length normalisation**; independent measurement
 puts Postgres full-text **8–23 nDCG@10 points behind BM25**, with its hybrid scoring **below
@@ -333,10 +362,13 @@ Independently of all of it, `to_tsvector` cannot reproduce the product's tokeniz
 **A separate leg the move does not touch:** the in-memory sklearn **TF-IDF** fallback (`tortoise/sparse.py` — what `sparse.py` calls "the embedded
 backend", a different leg from the falkordblite lane named above) is outside `db.idx.fulltext` entirely, so "the text index stays" says nothing about it.
 
-**Therefore:** the text index **stays** until **M3** measures a BM25-capable Postgres option (extensions
-are candidates, not assumptions) with **score distributions**, not only ranks, plus the identifier
-fixture. Moving it opportunistically would trade a known cost win for a measured quality loss — the
-opposite of the ordering in §5.
+**Therefore:** the text index **stayed** until **M3** measured a BM25-capable Postgres option
+(extensions are candidates, not assumptions) with **score distributions**, not only ranks, plus the
+identifier fixture. Moving it opportunistically would have traded a known cost win for a measured
+quality loss — the opposite of the ordering in §5. ⛔ **That condition is now MET and the move has
+HAPPENED** (`#15597`, this section's STATUS block): M3 measured, `#13103` measured the tokeniser,
+`#13099` measured the ranking gate, and `#15597` measured every label. The chain is the point — the
+move was NOT opportunistic.
 
 > **STATUS — M3 is measured (2026-11-13, `#12298`).** The qualifiers above are resolved **in the respect
 > this measurement answers — recall@k on the FTS leg in isolation — and on that question this
@@ -849,15 +881,20 @@ repaired from the record, which needs a record-served set read the record does n
 **✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
 exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over
 `public.point` / `public.object` / `public.subject`, and it is wired as the FTS leg's fault-in TAIL —
-`run_fts_query(pg_text=…)` appends the record's candidates to the graph's answer when (and only when)
-the graph came up short, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
+`run_fts_query(pg_text=…)` asks the record FIRST and appends its rows only when the graph had to
+answer instead, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
 graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
-a node it does not index" paragraph above said was impossible without a reopen.
+a node it does not index" paragraph above said was impossible without a reopen — and since `#15597`
+the graph is not even asked when the record answers, so the demotion the window causes no longer
+bounds the search at all.
 
-⛔ **It is not a reopen and it moves nothing.** §6.2's decision (the text index stays in the graph) is
-unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still ranks. This is a
-second, additive candidate generator reached only on the short path, and the two are fused by RANK, so a
-faulted-in candidate can only add reachability — it can never displace a hit the resident graph found.
+⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
+index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:
+`record_lexical` is now the leg's PRIMARY surface and the graph is the fallback (§6.2's STATUS block).
+What remains TRUE and load-bearing here is the FUSION property that made the tail safe — the two
+surfaces are fused by RANK, so a record candidate can only add reachability. The tail mechanism itself
+is kept because the graph can hold a node the record has not projected yet.
+
 The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
 our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
