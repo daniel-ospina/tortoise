@@ -296,6 +296,116 @@
    "why": "two sources, two values, neither replaces the other"
   },
   {
+   "id": "report-003",
+   "kind": "report",
+   "want": "conflict",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "Alice said the office is in Lisbon.",
+   "b": "Alice said the office is in Porto.",
+   "why": "#15646: one source, one slot, two values — the source contradicts ITSELF, and that is a conflict"
+  },
+  {
+   "id": "report-004",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Alice said the office is in Lisbon.",
+   "b": "Bob said the office is in Porto.",
+   "why": "#15646: two VOICES disagreeing — both reports can be true, so the disagreement belongs to the sources"
+  },
+  {
+   "id": "report-005",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2026 lease says the office is in Porto.",
+   "b": "The office is in Lisbon.",
+   "why": "#15646: a record's CONTENT against the world — the world cannot contradict what the record says"
+  },
+  {
+   "id": "report-006",
+   "kind": "report",
+   "want": "conflict",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "The lease says the office is in Lisbon.",
+   "b": "The lease says the office is not in Lisbon.",
+   "why": "#15646 control: the SAME source denying its own content IS a conflict — attribution is a type, not a phrase that silences the pair"
+  },
+  {
+   "id": "report-007",
+   "kind": "report",
+   "want": "conflict",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "According to the 2024 lease, the office is in Lisbon.",
+   "b": "The 2026 lease says the office is in Porto.",
+   "why": "#15646: the prepositional attribution frame carries the same source identity as the verb frame, so two records still disagree"
+  },
+  {
+   "id": "report-008",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "The report says the drug is effective.",
+   "b": "The report says the drug is safe.",
+   "why": "#15646: a swapped ATTRIBUTE is not a swapped value — both can hold, so nothing is recorded"
+  },
+  {
+   "id": "report-009",
+   "kind": "report",
+   "want": "conflict",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2024 lease says the licence covers 20 seats.",
+   "b": "The 2026 lease says the licence covers 25 seats.",
+   "why": "#15646: a QUANTITY is a typed value even mid-clause, so two records disagreeing on it is a conflict"
+  },
+  {
+   "id": "report-010",
+   "kind": "report",
+   "want": "conflict",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2024 lease says the office is in Lisbon.",
+   "b": "The 2026 lease now says the office is in Porto.",
+   "why": "#15646: a change word does not license a REPLACEMENT between two sources — the ruling says two sources disagreeing is a conflict"
+  },
+  {
+   "id": "report-011",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Bill said the office is in Lisbon.",
+   "b": "The lease said the office is in Porto.",
+   "why": "#15646: a person is a VOICE, not an authoritative record, so this is two sources reporting and nothing is recorded"
+  },
+  {
+   "id": "hedge-004",
+   "kind": "hedge",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "We believe vendor A is the cheaper option.",
+   "b": "Vendor B is the cheaper option.",
+   "why": "#15646: a stated belief against an assertion — one side does not assert, so it cannot be contradicted"
+  },
+  {
    "id": "granularity-001",
    "kind": "granularity",
    "want": "nothing",
