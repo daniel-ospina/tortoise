@@ -247,7 +247,7 @@ search, so they can take a moment longer. Nothing is lost.`
 
 | dimension | does it come back by waiting? |
 |---|---|
-| **storage** | **no** — the data is held; only buying capacity frees this cycle's charge (deleting lowers a later cycle's peak) |
+| **storage** | **no** — the data is held, and the charge is the period's peak. Raising the cap only re-opens the *permission* to keep writing; it cannot lower the charge, and deleting lowers a later cycle's peak |
 | **processing** | **yes** — the allowance renews at the start of the next billing cycle |
 | **graph** | **no** — nothing frees on a schedule; it stays slower until you buy capacity or the working set changes |
 
@@ -283,7 +283,10 @@ noise.
 supplied alongside it — *"We mirror some of your data to a graph for faster search."* It earns its jargon in the same
 breath, which neither of the alternatives did.
 
-### The 80 % / 100 % emails fire on **contracted capacity** (included + cap), never on a tier allowance alone
+### The 80 % / 100 % emails fire on **contracted capacity** (included + cap) — never on the tier number alone where a cap is set
+
+**Extraction is the exception in the other direction:** its percentage needs a cap to exist at all, which is
+why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 of `USAGE-AND-OVERAGE.md`).
 
 #### Ingest
 

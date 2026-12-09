@@ -281,7 +281,8 @@ action.
 
 **And not everything resets by waiting**, which is why D and E need per-dimension copy rather than one line:
 **extraction** renews at the start of the next billing cycle; **storage** and **graph** do not — storage is held data
-that only deleting or buying frees, and nothing about the graph frees on a schedule. A message that says "wait for
+whose charge is the period's peak, and nothing about the graph frees on a schedule. For storage, raising the cap
+re-opens the permission to keep writing but cannot lower the charge; deleting lowers a later cycle's peak. A message that says "wait for
 the next cycle" over a storage or graph cap is wrong.
 
 ### 5.3 The three alerts, and what maxing each dimension actually does
