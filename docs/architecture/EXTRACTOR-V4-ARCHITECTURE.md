@@ -65,7 +65,7 @@ reds if it is dropped). The spend ceiling above still cannot see the **token cou
 `ask_cost_usd` + `capture_cost_usd`, so a change in capture *tokens* moves no cap while a change in capture
 *cost* does. The metric set itself — the per-call metrics, the disclosure counters, the attribution and the
 derived figures — is defined in `docs/ops/extraction-cost-metrics.md` (`#3840`); the consumption model that
-consumes the reader is `docs/architecture/CONSUMPTION-MODEL.md` (`#4051`).
+consumes the reader is `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` (`#4051`).
 
 **⚠️ Open, and not decided here:** whether the token allowance and the storage allowance are enforced at the same
 seam, and whether an extraction allowance is a **pre-spend admission** gate (like the points estimate) or a
@@ -76,7 +76,7 @@ allowance is configured** — it refuses nothing **on the allowance ground**, be
 value. ⚠️ That is NOT the same as refusing nothing: every **gated** request (`points` / `documents` / `sessions`)
 fills the missing allowance keys with one control-plane read, and a **fault** in that read is a `QuotaCheckError` →
 HTTP 500 **even with no allowance configured** — see §6's "INERT IS ABOUT WHAT THE GATE REFUSES, NOT ABOUT WHAT IT
-READS" in `docs/architecture/CONSUMPTION-MODEL.md`, and `tortoise/allowance_gate.py`'s module docstring. The
+READS" in `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md`, and `tortoise/allowance_gate.py`'s module docstring. The
 remaining question — whether that admission is charged against prepaid credits *at capture time* or reconciled per
 window — is not answered by an admission check and stays with the owner.
 

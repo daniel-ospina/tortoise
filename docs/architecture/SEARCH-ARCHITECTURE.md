@@ -100,7 +100,7 @@ each be about a different label, which is the shape that produces a confident "d
 **⛔ And *"everything"* needs a ruler, because the code carries two label lists that disagree.** The set the search can be **asked** for is the seven lowercase types gated in `security.VALID_ENTITY_TYPES` and again in `sdk.py`'s `entity_type` check — `point`, `event`, `subject`, `document`, `object`, `operator`, `source`. The pack registry declares a **different** seven, capitalized, in `pack_registry.VALID_ENTITY_TYPES` — `Subject`, `Object`, `Action`, `Point`, `Event`, `Document`, `Source`. They differ in both directions: `operator` is searchable (and record-served) yet absent from the registry list, while **`Action` is in the registry list and is not searchable at all** — it appears **zero** times in `search_engine.py` and has no `LABEL_SERVED` key. So the per-label table above is total over the **search** set (five served + the two gated), and *"everything armed"* means that set: a registry-typed entity the search cannot be asked for is not an unarmed label, it is a label outside this question. Naming the ruler matters because the two lists will drift — a launch that adds an eighth search type without touching either list is the shape that makes *"everything"* unfalsifiable.
 
 **Sibling documents:** `STORAGE-ARCHITECTURE.md` owns authority per layer (§2.0/§3) and the cost model
-(§17.4); `CONSUMPTION-MODEL.md` owns metering; **this document owns where each search leg executes, and
+(§17.4); `USAGE-AND-OVERAGE.md` owns metering; **this document owns where each search leg executes, and
 what the graph engine holds.**
 
 ---
@@ -230,7 +230,7 @@ shows a RAM-resident index returning better answers at this scale.
 |---|---|---|
 | authoritative state (claims, entities, connections, operators, text, embeddings, turns, narrative) | **Postgres** | none — already the record |
 | **vector search** — ANN over embeddings, on EVERY served label (`Point`, `Event`, `Object`, `Source`, `Subject`, and the `Document` rows that are `:Source`'s other kind — owner 2026-11-17, `#13220`, above) | **Postgres** (`pgvector` + HNSW) | **MOVES** — was `db.idx.vector.queryNodes` (2 executing sites), and was one label's index |
-| **text search** — over 7 fields / 5 labels | **FalkorDB** (`db.idx.fulltext` — RediSearch's TF-IDF scorer, documented as BM25-style behaviour in `tortoise/sparse.py`) | **stays** — see §6.2; the move is deferred behind M3 |
+| **text search** — over 7 fields / 5 labels | **Postgres** (`tsvector` + GIN, `ts_rank_cd`, our term list) | **MOVED** — was `db.idx.fulltext` (RediSearch TF-IDF); owner ruling 2026-12-07 (`#15597`), measured per label in `docs/research/2026-12-09-15597-text-move/`; the graph keeps the index ONLY where no record TEXT READER is armed — `TORTOISE_RECORD_TEXT_LEG` + a DSN (§6.2) |
 | **multi-hop traversal** (2-hop epistemic minimum: claim → operator → claim) | **FalkorDB** (Cypher) | none |
 | **writes, projections, backup/restore** | **FalkorDB** (Cypher) | none |
 | **EP state and computation** | state on graph nodes; **arithmetic in Python** | none — the EP-scalar carve-out stands (§6.3) |
@@ -308,7 +308,37 @@ record's existing `(org_id, graph_id)` index, partial index for the few large on
 and a **shortfall assertion in the read path** — a tenant holding ≥ k rows must never quietly receive
 fewer. A recall-only test passes while the product under-returns.
 
-### 6.2 Text ranking — why the text index does NOT move yet
+### 6.2 Text ranking — the text index has MOVED (owner ruling 2026-12-07, `#15597`)
+
+> **STATUS — MOVED, and measured per label (2026-12-09, `#15597`).** The owner ruled: *"most likely
+> text search needs to move to postgres … generally we only want to do in FalkorDB what justifies
+> paying for FalkorDB (postgres is way way cheaper)."* The text index now lives in Postgres and the
+> graph keeps it **only where no record text reader is armed** (`TORTOISE_RECORD_TEXT_LEG` + a DSN;
+> `tortoise/graph_text_index.py` delegates the predicate to `record_lexical.armed`). Why: the index is
+> what makes a graph-key bulk restore block the whole FalkorDB INSTANCE — `#12766` measured 1.585 s at
+> 90 k nodes, re-measured 1.412 s here, against **0.034 s** with no index, bystander `PING`
+> 1388 ms → 43 ms.
+>
+> **Quality, per label, same metric (`recall@k`, paired McNemar, `n = 300`):** `:Object` +3.00 pts @3,
+> `:Subject` +3.00, `:Event` +4.67, `:Point` +91.00, `:Source` +58.67 — **zero lost rows in all twenty
+> cells**. Evidence, method and declared limits: `docs/research/2026-12-09-15597-text-move/`.
+>
+> ⛔ **The reason the earlier decision gave does not survive its own measurement.** "`ts_rank`/
+> `ts_rank_cd` have no IDF" is TRUE (`#8488`) — and it is why a naive port of our term list LOSES
+> (−6.33 pts @3, −10.00 at every width ≥ 10). The fix is measured, not argued: the read asks for
+> `plainto_tsquery(query)` **∪** our term list (Postgres indexes `tools/test_lane.py` as ONE `file`
+> lexeme, which a split term list cannot address — all 30 `path` rows lost), and ranks the exact tier
+> above the union tier (an OR-only ranking rewards matching MORE common terms). Both live in
+> `record_lexical.text_statement`.
+>
+> ⚠️ **The `pg_search` + tokens arm in `#13103` (0.9500 @3, −1.33 pts, p = 0.557) is NOT the arm that
+> ships.** This product's posture is built-in `ts_rank` — no extension, no preload, no worker, no AGPL
+> (`#13099` §6). The shipped arm is `ts_rank_cd` + our term list and it was measured separately; the
+> two are not compared as if they were one claim.
+
+The paragraphs below are the RECORD OF THE PRIOR DECISION and the measurement that opened it. They
+are kept because the reopen's evidence is their content — ⛔ not because they still describe the
+system.
 
 `ts_rank`/`ts_rank_cd` have **no IDF and no length normalisation**; independent measurement
 puts Postgres full-text **8–23 nDCG@10 points behind BM25**, with its hybrid scoring **below
@@ -338,10 +368,13 @@ Independently of all of it, `to_tsvector` cannot reproduce the product's tokeniz
 **A separate leg the move does not touch:** the in-memory sklearn **TF-IDF** fallback (`tortoise/sparse.py` — what `sparse.py` calls "the embedded
 backend", a different leg from the falkordblite lane named above) is outside `db.idx.fulltext` entirely, so "the text index stays" says nothing about it.
 
-**Therefore:** the text index **stays** until **M3** measures a BM25-capable Postgres option (extensions
-are candidates, not assumptions) with **score distributions**, not only ranks, plus the identifier
-fixture. Moving it opportunistically would trade a known cost win for a measured quality loss — the
-opposite of the ordering in §5.
+**Therefore:** the text index **stayed** until **M3** measured a BM25-capable Postgres option
+(extensions are candidates, not assumptions) with **score distributions**, not only ranks, plus the
+identifier fixture. Moving it opportunistically would have traded a known cost win for a measured
+quality loss — the opposite of the ordering in §5. ⛔ **That condition is now MET and the move has
+HAPPENED** (`#15597`, this section's STATUS block): M3 measured, `#13103` measured the tokeniser,
+`#13099` measured the ranking gate, and `#15597` measured every label. The chain is the point — the
+move was NOT opportunistic.
 
 > **STATUS — M3 is measured (2026-11-13, `#12298`).** The qualifiers above are resolved **in the respect
 > this measurement answers — recall@k on the FTS leg in isolation — and on that question this
@@ -576,7 +609,7 @@ content"* (`docs/retention-and-deletion.md` §"A different axis: the product-usa
 retaining user **content** for any length"*) — is untouched: §4
 records that `FalkorDB` is a derived cache, never authoritative, so §11 excludes retention because there
 is **none here**. Read §7 as sizing what is *resident*, never as a TTL on what is *kept* — a per-node TTL
-is the bound `docs/architecture/CONSUMPTION-MODEL.md` forbids as *"any bound that shrinks what a customer
+is the bound `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` forbids as *"any bound that shrinks what a customer
 may keep, however it is denominated"*, and it is not this.
 
 **The policy, as researched:**
@@ -869,53 +902,39 @@ home argued with this evidence, never a silent adoption; or the window excludes 
 and is sized against §8's target on that basis; or every demoted answer is labelled with a reason and
 repaired from the record, which needs a record-served set read the record does not have.
 
-**✅ THE THIRD ROUTE IS NOW BUILT (#13103), AND IT IS A RESIDENCY DECISION (#15546).** The set read this
-paragraph says the record does not have exists: `tortoise/record_lexical.py` is a Postgres
-`ts_rank_cd` candidate generator over `public.point` / `public.object` / `public.subject`, and it is
-wired as the FTS leg's fault-in TAIL — `run_fts_query(pg_text=…)` unions the record's candidates into
-the graph's answer, and `sdk._fault_in_missing` reads a hit's CONTENT back from the record when the
-graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
-a node it does not index" paragraph above said was impossible without a reopen.
+**✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
+exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over all five
+fulltext labels (`public.point` / `public.object` / `public.subject` / `public.event` /
+`public.source`), and since `#15597` `run_fts_query(pg_text=…)` asks the record FIRST and treats the
+graph's `db.idx.fulltext` leg as the fallback; `sdk._fault_in_missing` reads a hit's CONTENT back from
+the record when the graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
+a node it does not index" paragraph above said was impossible without a reopen — and since `#15597`
+the graph is not even asked when the record answers, so the demotion the window causes no longer
+bounds the search at all. ⚠️ WHETHER the record is asked at all is still the RESIDENCY ROUTER's
+decision (`#15546`): a `serve` route supplies no searcher, and a deployment the router serves pays
+nothing beyond the `:Meta` read that decided it. `#15597` inverted the ORDER, not that gate.
+⛔ **BUT A STAND-DOWN IS HONOURED ONLY WHILE THE GRAPH STILL CARRIES ITS INDEX.** `serve`'s premise
+is *"the graph's index covers everything the query can match"*, and `#15597`'s placement RETIRES that
+index on exactly the store where this leg is armed — so on an armed store the route is declined and
+the record is asked anyway (`sdk._record_lexical_searcher`). Honouring it there would answer
+`index_missing` to every text query on all five labels, silently.
 
-⚠️ **The trigger was a ROW COUNT until `#15546`, and that was the defect.** The tail was asked only when
-the GRAPH CAME UP SHORT (`len(rows) < limit`) — a statement about the ANSWER, not about whether the
-cache could SEE what the query matched. On a partial cache (`#13082` P0-a keeps `cache_tier='record_only'`
-rows out of the graph by construction) a query whose words match many resident nodes reads as *"the
-window hid nothing"*, so the record was never asked and a record-only node stayed unsearchable —
-measured on the deployed build: by id `servedFrom: "record"` with full content, and by SEARCH not
-returned at all. Whether the record is asked is now
-`residency_router.route_residency`'s decision, the SAME seam `#15551` wired for a traversal seed, taken
-by the search door (`sdk._record_lexical_searcher` → `record_lexical.set_read_route`) with the marker a
-SET read can honestly state — `ResidencyDeclaration.covers(None)`, because a search names no
-`label:key` coordinate and *"we hold a subset"* is not a claim about any node the query wants. ⛔
-Arming `TORTOISE_RECORD_TEXT_LEG` IS this leg's declaration: with no `:Meta` node the marker's
-fail-safe is `complete`, and reading the operator's own arming as `hot` would leave the leg built,
-deployed, armed and inert (the `#13610` failure mode). A COMPLETE declaration still turns it off — but
-only with `TORTOISE_RESIDENCY` ARMED: with the marker off no declaration is read anywhere in the product,
-so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
+⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
+index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:
+`record_lexical` is now the leg's PRIMARY surface and the graph is the fallback (§6.2's STATUS block).
+What remains TRUE and load-bearing here is the FUSION property that made the tail safe — each leg
+answers in the same `[(id, score), …]` shape and the caller fuses by RANK, so whichever store answered,
+the pool is built the same way. ⛔ The TAIL itself is **gone**, not idle: with the record answering
+first, every path that reached it had already asked the record, so re-asking could only repeat an
+answer or a failure. What is kept is the FALL-THROUGH: an EMPTY record answer hands the read to the
+graph, because the graph can hold a node the record has not projected yet and a projection lag must not
+become an invisible miss.
 
-⛔ **It is not a reopen, and what it moves is RANK — never a score.** §6.2's decision (the text index
-stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads at rank 1, and still
-ranks. This is a second candidate generator whose union is by RANK, so a faulted-in candidate can add
-reachability — and, on a SATURATED answer, can also displace a hit the resident graph found: the two
-ranked lists INTERLEAVE (a strong record match can land at position 2 of the pool), so up to
-`FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave the leg's answer, while no row's
-SCORE is ever changed. ⛔ **This is a deliberate CHANGE, not a correction of what shipped.** The
-pre-`#15546` code never reached the record on a saturated answer at all — it early-returned on
-`len(resident) >= limit` in `8cfd687cde:tortoise/search_engine.py` (`run_fts_query`'s tail) and
-appended only below `limit` — so *"can never displace a hit the resident graph found"* was an
-accurate description of the code that existed. What it was NOT was an accurate description of the deployed
-behaviour: with the leg armed, a record-only node whose words are in the query was unfindable on
-exactly the answers a partial cache produces, which is the measured probe. This change buys that
-findability on purpose and states its price — up to `FAULT_IN_TAIL_MAX_ROWS` of the graph's
-lowest-ranked rows give way — rather than keeping the old property and the old blindness.
-On a saturated answer the two ranked lists are unified by RANK and each row keeps
-its own scorer's score, with equal rank keeping the RESIDENT row first; the record's share of the pool
-is capped per query by `FAULT_IN_TAIL_MAX_ROWS`. The scorer is Postgres's own, and it was chosen on
-measurement rather than taste: #13099 measured it on
+The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
 our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
-no worker and no AGPL. Being ahead at DEPTH is the relevant half for a tail.
+no worker and no AGPL. Ahead at DEPTH is the half a tail needed; since `#15597` the leg answers
+FIRST, so the head is measured too — per label, in `docs/research/2026-12-09-15597-text-move/`.
 
 **And it costs no restore.** This section's two restore prices — measured **0.03 s** index-dropped and
 **1.585 s** with the fulltext index kept, *"and that one blocks other tenants"* — are both costs of
@@ -935,26 +954,14 @@ coverage remains the ceiling on what any fill can reach; and it does **not** sat
 ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
 `#13989`'s (and it sequences behind `#15138`), not this route's.
 
-⛔ **And it is no longer only a fill.** Since `#15546` a *saturated* graph answer is rank-fused with
-the record's rather than appended to, so on a partial cache the record's strongest matches for a query
-**take pool slots** from that answer — capped per query (`FAULT_IN_TAIL_MAX_ROWS`), and only ever the
-graph's LOWEST-ranked rows (equal rank keeps the resident row first). This section used to say *"a tail
-cannot out-rank the window it fills"*; with rank fusion it can, so the earlier *"can never displace a
-hit the resident graph found"* property was **given up deliberately** — it was true of the code that
-shipped (the tail never reached the record on a saturated answer), and it was blind on a partial
-cache — rather than kept. That is a
-RANKING change and it arrives **ahead of the measurement that was to decide whether Postgres text
-search serves our queries at least as well** (`#14015`, the `_`-preserving tokeniser gate, and
-`#15597`'s owner direction). What is recorded here and nowhere else: the tokenisers still differ
-(`build_or_query`'s OR-union in the graph vs `plainto_tsquery`'s AND of every term in the record), so
-the two legs are not interchangeable and the fusion is a rank-level compromise, not a like-for-like
-substitution. Fetching it from the record is a repair; letting it re-order a full answer is a ranking
-decision, and `#14015` owns whether it stays.
-
-⚠️ **`source` / `document` do not answer, by name.** The `:Source` population holds a document node and a
-provenance Source behind one index and the discriminator rides `props`, so serving one half without it
-is the D10 defect §6.2's leg already documents — `record_lexical.LABEL_NOT_SERVED` states the exclusion
-and `#9721` owns the parity work.
+⚠️ **`source` / `document` DO answer, and the D10 split is applied in SQL.** The `:Source` population
+holds a document node and a provenance Source behind one index; the graph carries the discriminator as
+`props.documentKind`, and the record carries it as the REAL COLUMN `document_kind` — so
+`entity_type="document"` ⇒ `document_kind IS NOT NULL` and `"source"` ⇒ `IS NULL`, applied BEFORE
+`LIMIT` exactly as the graph branch applies `documentKind`. Serving one half without that discriminator
+was the D10 defect §6.2's leg documents; all five fulltext labels answer on the record
+(`record_lexical.LABEL_SERVED`), and the one declared exclusion is `operator`, whose rankable surface
+the record refuses as columns (`record_lexical.LABEL_NOT_SERVED`).
 
 ### 9.2 M5 — measured: the miss rate a window produces, and where it stops paying
 

@@ -338,15 +338,15 @@ def merge_config_text(text: str, *, api_key: str | None = None,
     silently written into the user's global config and reported as a
     successful install, surfacing later only as an opaque MCP auth refusal.)
     """
-    if api_key is not None:
-        if not (api_key.startswith(_API_KEY_PREFIXES)
-                or api_key.startswith("oat_")):
-            return text, MergeResult(refusal=(
-                "the value given for --api-key is not a Tortoise key or an "
-                "OAuth access token (expected a `tt_…` personal key, a "
-                "`tk_…` graph/scoped key, or an `oat_…` token) — refusing "
-                "rather than writing it into the config, where it could only "
-                "fail later as an opaque MCP auth error"))
+    if api_key is not None and not (
+            api_key.startswith(_API_KEY_PREFIXES)
+            or api_key.startswith("oat_")):
+        return text, MergeResult(refusal=(
+            "the value given for --api-key is not a Tortoise key or an "
+            "OAuth access token (expected a `tt_…` personal key, a "
+            "`tk_…` graph/scoped key, or an `oat_…` token) — refusing "
+            "rather than writing it into the config, where it could only "
+            "fail later as an opaque MCP auth error"))
     try:
         data = _load(text)
     except ValueError as exc:
