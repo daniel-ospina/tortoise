@@ -3106,10 +3106,16 @@ _PREPOSITIONS: frozenset[str] = frozenset({
 
 #: WHICH arm produced the ANONYMOUS report — carried so the neutral's evidence names the cause
 #: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
-#: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
-#: is deliberately not typed rather than compared from a truncation), a statement whose subject
-#: is UNSTATED (a pronoun, or a reporting participle that heads a clause of its own), and a
-#: FORWARD identity that spans a reporting predicate.
+#: with no stated source (:data:`_CAUSE_PASSIVE`), a source phrase LONGER than
+#: :data:`_SOURCE_MAX_TOKENS` (whose identity is deliberately not typed rather than compared from
+#: a truncation), a statement whose subject is UNSTATED (:data:`_CAUSE_UNSTATED` — a pronoun, or
+#: a reporting participle that heads a clause of its own), and a FORWARD identity that spans a
+#: reporting predicate (:data:`_CAUSE_SPANS_VERB`).
+_CAUSE_PASSIVE = "passive"
+_CAUSE_TOO_LONG = "source-too-long"
+_CAUSE_UNSTATED = "source-unstated"
+_CAUSE_SPANS_VERB = "source-spans-verb"
+
 #: The tokens that OPEN A CLAUSE when they are the FIRST token after a SENTENCE-INITIAL
 #: reporting participle — any preposition (the participle then heads a clause of its own:
 #: *"recorded **by** Alice"*, *"recorded **in** March"*, *"recorded **per** Alice"*) or an
@@ -3132,11 +3138,6 @@ _PREPOSITIONS: frozenset[str] = frozenset({
 #: clause, which changes what the typer treats as `core` — the blast radius #15667 was filed
 #: for rather than folded in.
 _CLAUSE_HEADING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
-
-_CAUSE_PASSIVE = "passive"
-_CAUSE_TOO_LONG = "source-too-long"
-_CAUSE_UNSTATED = "source-unstated"
-_CAUSE_SPANS_VERB = "source-spans-verb"
 
 
 def _names_a_predicate(tokens: Sequence[str]) -> bool:

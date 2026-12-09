@@ -191,13 +191,15 @@ The columns, so they cannot be read as more than they are:
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured **$0.0000617/pair** for the chat model at the priced row: the
-  run reports 12,501 in / ~139 out, which the rate book prices at ≈$0.001789, over
-  the 29 pairs 12,501/431 names ⛔ (NOT `0.00142 / 23`: that quotient rounds to the
-  same per-pair figure but its denominator contradicts this section's own
-  "30 ambiguous pairs cost 90 calls", and nothing in the file publishes a 23-pair
-  run — an unsupported derivation was here and is replaced by the reproducible one,
-  `#15652` review 22, measured) — and for
+  tokens — measured **$0.0000617/pair** for the chat model at the priced row. ⛔ **Quote the
+  per-pair basis and stop there, which is this file's own policy three bullets above:**
+  30 pairs × $0.0000617 reproduces the table's `0.00186`, while a per-run token AGGREGATE does
+  not divide into it — the runs report 12,501 in / 137-143 out for the whole 30-pair pass (that
+  is ≈$0.00179 for the pass, and ≈416 in/pair, not the 431 the per-pair basis names). ⛔ (NOT
+  `0.00142 / 23`, and not a per-run total over a pair count: an earlier cut divided the run's
+  aggregate by `29`, a denominator nothing in this file publishes and which contradicts this
+  section's own "30 ambiguous pairs cost 90 calls" — an unsupported derivation,
+  `#15652` reviews 22 and 24, measured) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
