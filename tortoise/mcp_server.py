@@ -5927,33 +5927,149 @@ def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
-                           choice: int) -> dict:
+                           choice: int,
+                           option_entities: Any = None) -> dict:
     """File a simple decision directly to the graph.
 
-    Creates decision + options + evidence + IMPL edges atomically.
-    For low-stakes decisions where the answer is clear — no EP,
-    no calibration, no research cycles. Under 5 graph operations.
+    Writes the decision as an ``:Event {eventKind: decision}`` concluded at the
+    chosen option (an ``endedAt``, a ``selectedIn`` edge and the lifecycle word),
+    one ``consideredIn`` participation edge per option, one ``WorkItem`` entity
+    per option description (or — when ``option_entities`` is passed — no new
+    option node at all), and one ``statement`` Point per evidence string with an
+    IMPL edge to the chosen option. No ``pointKind: option`` is minted (#15147
+    S6). Under 5 graph writes per option.
 
     options: list of option descriptions (e.g. ["JSON", "YAML", "TOML"])
     evidence: list of evidence statements supporting the choice
     choice: 0-indexed option index (e.g. 0 = JSON)
+    option_entities: ids of EXISTING entities to use as the options; when this is
+        passed the option lists are read positionally and nothing is created
 
-    Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+    Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
     """
     options = _parse(options)
     evidence = _parse(evidence)
+    if option_entities is not None:
+        option_entities = _parse(option_entities)
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
-    if isinstance(options, list) and len(options) > MAX_FILE_DECISION_OPTIONS:
-        return _SafeError({"error": f"file_decision options exceed the cap "
-                                    f"({MAX_FILE_DECISION_OPTIONS})",
-                           "code": ERR_QUOTA})
-    if isinstance(evidence, list) and len(evidence) > MAX_FILE_DECISION_EVIDENCE:
-        return _SafeError({"error": f"file_decision evidence exceeds the cap "
-                                    f"({MAX_FILE_DECISION_EVIDENCE})",
-                           "code": ERR_QUOTA})
+
+    #: Containers whose `len` IS the walk — exactly these types, not subclasses.
+    #: `__len__` on anything else is a CLAIM (a container of 51 ids may answer 1),
+    #: and a cap that believes it is a cap the caller writes through.
+    _COUNTED_BY_LEN = frozenset(
+        {list, tuple, dict, set, frozenset, str, bytes, bytearray, range})
+
+    def _menu(value: Any, truth_tested: bool = False) -> tuple[Any, int]:
+        """The value the writer will iterate, and how many items that is.
+
+        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-6).
+        `isinstance(value, list)` is a cap a caller steps around by wrapping the
+        same ids in another container: `_parse` decodes JSON **strings** only, so
+        a JSON OBJECT arrives as a `dict` and a direct caller can pass a tuple —
+        and `sdk._file_decision` iterates whatever it gets (a dict iterates its
+        KEYS), writing one `consideredIn` edge per element. Measured before this
+        fix: 51 ids as a list → `ERR_QUOTA`, the same 51 as a tuple or as a dict's
+        keys → 51 edges written.
+
+        The count and the value are returned TOGETHER, and they are derived from
+        ONE walk: a value whose type is in `_COUNTED_BY_LEN` is counted by its own
+        `len` (the same number the writer walks — those are the builtins, where
+        `len` IS the truth), and EVERYTHING ELSE is materialised through the
+        ordinary iteration protocol and counted as the list the writer receives.
+        Materialising is what makes the invariant hold rather than merely read
+        well: a `__len__` of the caller's own invention cannot move the count, a
+        generator cannot be counted and then written empty, and the legacy
+        `__getitem__`-only sequence (no `__len__`, no `__iter__`, still iterable)
+        still walks.
+
+        A `str` is sized like any builtin, and NOT exempted: `_parse` has already
+        decoded a real JSON list/object, so a string surviving to here is the
+        un-decoded form the writer iterates one CHARACTER at a time
+        (`labels = list(options)`, `for ev in evidence`) — 51 WorkItems out of one
+        "option", which is the amplification this cap exists to stop.
+
+        A value that cannot be walked at all — a scalar, or a container whose
+        iteration raises — is REFUSED here as `-1`, and the caller answers
+        `ERR_INVALID` (a tool-level param error, never a raise: this helper runs
+        BEFORE `_safe`, so raising would take the exception out of the tool). The
+        refusal is not an over-block: the write would fail on the same walk. It is
+        also not the `#1934` case `_tag_gate` records — that note forbids refusing
+        a NON-list value the SDK writes happily, and this is a value it cannot
+        iterate at all.
+
+        A non-list value that IS walkable is CAPPED, never refused outright, for
+        that same #1934 reason — and `options` alone is exempt when it is FALSY, with
+        a count of 0, because `sdk._file_decision` TRUTH-TESTS it (`if options:`, then
+        labels from the graph) and skips it entirely. `evidence` and
+        `option_entities` are iterated UNCONDITIONALLY (a `for` and a comprehension),
+        so a falsy one is still walked and must still be sized — `truth_tested` says
+        which argument this is, per call.
+
+        The builtin test is IDENTITY, never `in`: a metaclass can define
+        `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
+        for its own class — the same `__len__` claim, one level up.
+        """
+        if value is None:
+            return None, 0
+        if any(type(value) is kind for kind in _COUNTED_BY_LEN):
+            return value, len(value)
+        if truth_tested:
+            # ⛔ THE TRUTH TEST COMES FIRST, and it is the WRITER's own test: `options`
+            # is reached through `if options:` and skipped entirely when falsy (labels
+            # then come from the graph). Materialising it before this check would turn
+            # a falsy container into a TRUTHY list — the caller's labels would silently
+            # replace the graph's names — and would charge a cap on items nobody walks.
+            try:
+                if not value:
+                    return value, 0
+            except Exception:  # an uncooperative `__bool__` is not a refusal
+                pass
+        try:
+            walkable = list(value)
+        except Exception:
+            # Not walkable. The WRITER cannot walk it either, so the write would fail
+            # on the same iteration — that is what makes refusal safe for every
+            # argument it iterates.
+            return value, -1
+        return walkable, len(walkable)
+
+    options, n_options = _menu(options, truth_tested=True)
+    evidence, n_evidence = _menu(evidence)
+    if option_entities is not None:
+        option_entities, n_option_entities = _menu(option_entities)
+    else:
+        n_option_entities = 0
+
+    # ONE loop, so the three arguments cannot drift apart in shape: a value the
+    # helper could not read is ERR_INVALID, a walkable one over its cap is
+    # ERR_QUOTA, and the bodies are the ones these doors already answer with.
+    for _name, _n, _cap in (
+            ("options", n_options, MAX_FILE_DECISION_OPTIONS),
+            ("evidence", n_evidence, MAX_FILE_DECISION_EVIDENCE),
+            ("option_entities", n_option_entities, MAX_FILE_DECISION_OPTIONS)):
+        if _n < 0:
+            return _SafeError({"error": f"file_decision {_name} is not a readable "
+                                        "list of items", "code": ERR_INVALID})
+        if _n > _cap:
+            return _SafeError({"error": f"file_decision {_name} exceed the cap "
+                                        f"({_cap})",
+                               "code": ERR_QUOTA})
+    # ⛔ `option_entities` is on the SAME AXIS as `options`: it opens the MENU
+    # instead of the labels (one `consideredIn` edge plus one existence probe per
+    # id, `sdk._file_decision`), and it arrived as a kwarg the two caps above never
+    # saw — 500 ids paid one quota unit and cleared a batch cap the description
+    # path respects. It is in the weight too, because the cap bounds ONE call and
+    # the weight is what the abuse engine sees.
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
-                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])), options, evidence, choice)
+                          abuse_weight=lambda r, a, k: (
+                              1
+                              + max(len(a[0] or []),
+                                    len((k or {}).get("option_entities") or []))
+                              + len(a[1] or []))),
+                   options, evidence, choice, **(
+                       {} if option_entities is None
+                       else {"option_entities": option_entities}))
     # #3926: gate on the typed failure result, never on key presence.
     if not isinstance(result, _SafeError):
         # #3784: this call IS the observation — a decision was filed.
@@ -5967,17 +6083,17 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     """File a human approval of a planning artifact to the graph (#531).
 
     Records an Event (eventKind: humanApproval) with full provenance
-    (approver, artifact, approved claims), creates a decision Point
-    (pointKind: humanApproval) that seeds grounding and carries an EP
-    evidence prior, and fans out unidirectional IMPL edges (label
-    approvedBy) from the approval Point to the approved claim Points so
-    dependent claims strengthen.
+    (approver, artifact, approved claims), carries the EP evidence prior on that
+    Event, and fans out unidirectional IMPL edges (label approvedBy) from it to
+    the approved claim Points so dependent claims strengthen. ⛔ No decision
+    Point is created any more (#15147 S7: a decision IS an Event), so
+    `decision_point_id` in the reply is always null.
 
     approver_id: Subject id of the human approving
     artifact_id: Object id, or the url of the document Source, of the artifact
         being approved
     point_ids: claim Point ids being approved
-    decision_content: optional content override for the decision Point
+    decision_content: optional content override for the approval record
 
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
@@ -7020,10 +7136,22 @@ def tortoise_delete_knowledge(id: str, dry_run: bool = False,
         receipt["edges"] = preview.get("edges", [])
         return receipt
     _deletion.verify(confirmation, target=id)
+    # ⛔ #15195: a delete is not BELIEF-NEUTRAL, and the caller must be told. A
+    # member or a source carries choice-set memberships, and removing one deletes
+    # the couplings (pair operators) that set recorded for it, plus any mitigation
+    # history hanging off them — both irreversible. The SDK cannot see this: its
+    # `delete_knowledge` returns a bool by contract, so the cascade publishes its
+    # receipt on the instance and this door attaches it. Additive: the two keys
+    # that were always here are unchanged, and `choice_sets` appears only when a
+    # cascade actually removed something.
     result = _safe(delete, id)
     if isinstance(result, _SafeError):
         return result
-    return {"deleted": bool(result), "id": id}
+    reply: dict = {"deleted": bool(result), "id": id}
+    _cascade = getattr(sdk, "last_choice_set_receipt", None)
+    if _cascade:
+        reply["choice_sets"] = _cascade
+    return reply
 
 
 def tortoise_delete(id: str, dry_run: bool = False,
@@ -9468,28 +9596,63 @@ def tortoise_refresh_confidence(scope: str | None = None,
     return tortoise_set_point_baseline(point_id, alpha, beta)
 
 
-def tortoise_write_question(options: Any, evidence: Any, choice: int) -> dict:
+def tortoise_write_question(options: Any, evidence: Any, choice: int,
+                            option_entities: Any = None) -> dict:
     """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
     Was `tortoise_file_decision` — it was filing a *question* and calling it a
-    decision (`beta-sdk-surface.md`). The body is that handler, unchanged: a
-    question Point, one Point per option, one per evidence statement, and the IMPL
-    edges between them, written atomically.
+    decision (`beta-sdk-surface.md`). The body is that handler, and since #15147
+    S6 it writes the decision MODEL rather than the retired one: the decision is
+    an `:Event {eventKind: decision}` concluded at the chosen option, each option
+    is an ENTITY joined by a `consideredIn` participation edge (one draft
+    `WorkItem` per description, or the existing ids in `option_entities`), and the
+    evidence statements are `statement` Points IMPL'd to the CHOSEN OPTION —
+    reasons never hang off the decision (`ONTOLOGY.md` §2). No `pointKind: option`
+    is written.
+
+    Returns {decision_id, outcome, option_ids, evidence_ids}.
     """
-    return tortoise_file_decision(options, evidence, choice)
+    if option_entities is None:
+        return tortoise_file_decision(options, evidence, choice)
+    return tortoise_file_decision(options, evidence, choice,
+                                  option_entities=option_entities)
 
 
 def tortoise_record_decision(approver_id: str, artifact_id: str, point_ids: Any,
                              decision_content: str | None = None) -> dict:
     """Record that a question was resolved — the human-approval record (#4282 row 21).
 
-    Was `tortoise_file_human_approval`. The body is that handler, unchanged: an
-    Event (eventKind humanApproval) with full provenance, a decision Point that
-    carries an EP evidence prior, and unidirectional IMPL (approvedBy) edges to
-    the approved claims.
+    Was `tortoise_file_human_approval`. The body is that handler: an Event
+    (eventKind humanApproval) with full provenance, the EP evidence prior carried
+    on that Event, and unidirectional IMPL (approvedBy) edges to the approved
+    claims. ⛔ It no longer creates a decision Point (#15147 S7), so
+    `decision_point_id` in the reply is null.
     """
     return tortoise_file_human_approval(approver_id, artifact_id, point_ids,
                                         decision_content)
+
+
+def tortoise_rank_options(decision: str) -> dict:
+    """Rank the options one decision is weighing, against each other (#15147 S9).
+
+    Read-only: a what-if scenario over the decision's committed neighbourhood plus
+    its own drafts, boundary held still, writing no posterior, no edge message, no
+    journal record and no dirty flag. Each row is
+    {option_id, rank, confidence, role, basis}, and `basis` is mandatory — it says
+    the number came from a `scenario`, which per-node basis it stood on, and the
+    `ep_version` it stood on, so a what-if number can never be read as this
+    graph's belief. `role` (considered / selected / rejected) is DERIVED from the
+    decision's `selectedIn` edges, never stored.
+
+    `decision` takes a decision Event's id (or eventId). Anything that is not
+    `eventKind: decision` is refused — including a retired `pointKind: decision`
+    Point, which is named as such rather than silently ranked.
+
+    Returns {decision_id, selected, options, menu, basis, boundary, scope,
+    non_participating, unresolved}. `selected` is a LIST: a decision may ratify
+    more than one option (#15195), so a single value could not report it.
+    """
+    return _safe(_get_org_sdk()._rank_options, decision)
 
 
 _GET_TYPES = ("point", "operator", "entity", "event", "session",
@@ -9712,11 +9875,19 @@ def tortoise_promote_point(point_id: str) -> dict:
 
 
 def tortoise_belief_timeline(topic: str, limit: int = 50) -> dict:
-    """Dated, ordered belief chain for a topic (J-4, #786/#787).
+    """Dated, ordered chain of DECISIONS about a topic (J-4, #786/#787).
 
-    Decision Points aboutObject-connected to the topic entity, validFrom-
-    ordered (superseded priors kept visible via the CORRECTS chain), each
-    with {content, pointKind, validFrom, status, linked_by, related}.
+    Concluded decision Events (`eventKind: decision`, `endedAt` set and at least
+    one `selectedIn` edge) aboutObject-connected to the topic entity, oldest first,
+    each with {decision_id, content, eventKind, endedAt, status, selected}. Since
+    #15147 S7 the population is decision EVENTS, not Decision Points — a decision is
+    an Event now, so a Point-shaped read silently stopped matching new decisions.
+    `selected` is a list, because a decision may choose more than one option
+    (#15195 retired the single-valued `outcome`).
+    `status` lets a concluded-then-replaced decision read as replaced, which is
+    how "which superseded which" is answered; a decision that ended WITHOUT a
+    selection (called off, or replaced before concluding) did not conclude and is
+    not in the chain. `limit` is a newest-end window.
 
     ⛔ The rows are returned INSIDE ``{"result": [...]}``, and the annotation
     stays ``-> dict``, because `TortoiseSDK.belief_timeline` returns a LIST

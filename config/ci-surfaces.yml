@@ -216,10 +216,13 @@ version: 1
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
-# `test_15456_structural_prior_leg.py` — this lane's own suite, and the ONE member this delta adds
-# to the pool — and the reverse is `[]`, so NOTHING retires. On `durations` this delta adds NO key:
-# the keys-only-head and keys-only-main sets are both `[]` and no shared key changes value, so the
-# registration arrives at the header default (a file a PR ADDS has no junit reading yet).
+# `test_15147_surface.py` — this lane's own suite, and the ONE member this delta adds to the pool —
+# and the reverse is `[]`, so NOTHING retires. ⚠️ `test_15456_structural_prior_leg.py`, which an
+# earlier cut of this clause named here, is in BOTH pools (it arrived with `main`) and was never a
+# delta member — measured, not inferred. On `durations` this delta adds ONE key
+# (`test_15147_surface.py`, at the flat `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS has no
+# junit reading yet — a default is not a reading), so the keys-only-head and keys-only-main sets
+# are no longer both `[]`.
 # `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
 # `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
 # before this base — so none of them is this delta's, and none is quoted as a figure here.
@@ -4142,6 +4145,15 @@ surfaces:
   # provider key; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
   # carve_out-registered (the fixture is embedded-native, not one of the 17).
   - test_15541_capture_diagnostics_persist.py
+  # `#15629`: the eval-drives-the-production-path pins. Subject is the dispatch seam
+  # (`evals/claim-relations/run.py`, `tortoise/llm_choice.py`,
+  # `tortoise/extractor_v2.py`, `tortoise/s2_decision_seam.py`), all of which select
+  # `core`. Hermetic: the no-model mechanism makes no call, and the two arms that would
+  # need a credential assert the REFUSAL instead (a missing key, and a stubbed rung
+  # whose every call raises); the capture arms run an embedded SDK with a canned model,
+  # no DB, no network, no provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green and
+  # NOT carve_out-registered (embedded-native fixture, like its neighbours).
+  - test_15629_eval_mechanism_param.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
@@ -4392,7 +4404,7 @@ surfaces:
   # After the deletion the file keeps main's two rows; `--integrity` and
   # `duplicate_entries()` are both green here.
   - test_13100_planned_occurrences.py
-  # #13103 (this PR): hermetic content pins (stub graph handle, injected searcher) — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg.
+  # #13103 (this PR): content pins — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg. ⛔ NOT `hermetic` any more (#15546): the file also carries ONE end-to-end pair on an embedded store (`TORTOISE_DB_PATH` in `tmp_path`, declared in `DELIBERATE_URI_MUTATIONS`), because the record leg's stand-down entry is written by the READ, not by either half a unit test can drive.
   - test_13103_fault_in.py
   - test_13220_record_label_embeddings.py
   # #13418 (PR #13473): the source/document derivation pins. Registered BESIDE its
@@ -10303,6 +10315,19 @@ surfaces:
   # so leaving it unregistered would leave those bounds unenforced. Registered via
   # `tools/ci_selection.py --register` (default surface).
   - test_tool_risk_tiers.py
+  # #15147 (the served surface follows the decision model — S6 entities, S7 reads,
+  # S9 rank_options): the `core` subject exactly — `tool_registry.py` and
+  # `sdk.py`, which is where this diff lands. ⛔ REGISTERED BECAUSE `--integrity`
+  # REDS WITHOUT IT (#15163 review P1-1's class), and the expensive half is the
+  # second consequence: `select()` computes `test_files` FROM the surfaces, so
+  # the behaviour this PR adds would run in NO CI leg at all. Measured on this
+  # head: `tools/ci_selection.py --integrity` printed
+  # `manifest drift: ['test_15147_surface.py']`, and `classify_test_file()`
+  # returned `None` for the file — no surface, no durations row required. The
+  # module takes the embedded `sdk` fixture (a throwaway FalkorDB per test),
+  # which a lane with `TORTOISE_DB_URI` redirects to that server; it is NOT
+  # `uri_requiring` (it collects URI-less).
+  - test_15147_surface.py
   # #4282 (Node A scoreboard): every registered tool + SDK binding must RESOLVE to a
   # live callable. The test executes the resolution (getattr / mcp._list_tools), never
   # greps source. The five known-dead entries are carried as xfail(strict=True) bound
@@ -17579,6 +17604,7 @@ durations:
   test_14924_nand_constraint.py: 11.0
   test_14984_certified_census.py: 0.1
   test_15147_decision_state_table.py: 0.1
+  test_15147_surface.py: 2.0  # new in #15147 (this PR); ⛔ THE ROW OPENED AT THE FLAT `DEFAULT_FAST_WEIGHT`, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on the `core` surface above puts it in `fast_pool()`, and the map's ENTRY RULE requires the row to EXIST (#3400/#4348) — a fast-surface file with no row packs at the default invisibly. What the weight covers: the module's `sdk` fixture builds a throwaway embedded FalkorDB per test, which a lane with `TORTOISE_DB_URI` redirects to that server; it collects URI-less, so it is NOT `uri_requiring`. No network, no model, no `gh`. ⛔ The CASE COUNT is deliberately not quoted as an input — this file gained cases across this PR's rounds, which is how a hand-written count re-stales (`tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it.
   test_15147_event_lifecycle.py: 5.0
   test_15251_security_baseline.py: 17.2
   test_3713_one_capture_producer.py: 0.5

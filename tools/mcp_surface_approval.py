@@ -47,7 +47,7 @@ WHY NOT `tools/surface-target-check.py`
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
@@ -97,10 +97,10 @@ class ApprovalUnreadable(Exception):
 # it silently — the same redundancy `tools/surface-target-check.py` relies on. These are
 # the same two patterns, kept as its sibling copy (that file is not importable):
 #
-#   * canonical: `the MCP target count is 28` — PRESENT TENSE only (`is`, never `was`),
+#   * canonical: `the MCP target count is 29` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 28 tools**`.
+#   * beta: `**MCP: 29 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(

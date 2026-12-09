@@ -171,6 +171,14 @@ bytes below.
 > measurement at the **published** rate; `measurement.json` still records the basis the run was
 > taken with (`pricing.cost_basis_usd_per_gb_month`, a snapshot of a real run, which is what the
 > pin re-derives against and what makes `--recompute` possible without re-measuring).
+>
+> ⚠️ **That recorded value is the Postgres vendor's PUBLISHED LIST RATE, not a derived basis, and
+> it is deliberately public** (`#15605`): the vendor prints `$0.125 / GB / month` on its rate card,
+> so publishing it discloses nothing of ours. What is withheld is the figure *we* derive — the
+> provisioned-RAM rate carried through pack density, the margins, the comparables anchor. **Do not
+> "fix" `cost_basis_usd_per_gb_month` away:** deleting it reddens
+> `tests/test_11691_vector_leg_budget.py`, which re-derives this artifact's money half from the
+> recorded rate, and removes the frozen snapshot `--recompute` is defined against.
 
 **The FLOW**, at the write volumes `pricing.json` itself publishes per tier
 (`included_write_ops_per_month`), priced at the **published** overage rate:

@@ -82,7 +82,31 @@ mechanically. The agent did not misjudge; the vocabulary said so.
 | **source** | the entity that acts as the set: a product, an organisation, a market, or a decision event |
 | **members** | the options. **The source is never a member** — a set about us lists the others |
 | **charge** | `NAND` (they exclude each other) · `IMPL` (they support each other) · `none` (plain association) |
-| **word** | the label, from a **closed** six: `competesWith`, `hasPart`, `partner`, `participants`, `options`, `chosen` |
+| **word** | the label, from a **closed three**: `mutuallyExclusive`, `hasPart`, `hasMember` — one per kind of belief (§3.1) |
+
+### 3.1 The three words, and the older spellings that map onto them (2026-12-08)
+
+The grammar is **three words, one per kind of belief** — the smallest set that is still complete:
+
+| word | charge | what it says | ontology basis |
+|---|---|---|---|
+| `mutuallyExclusive` | `NAND` | they cannot both hold — **pick one**. A company's *rivals* and a decision's *alternatives* are the same relation; the **source** decides the reading | ONTOLOGY §8 Layer-2 `mutuallyExclusive` |
+| `hasPart` | `IMPL` | the source is made of these — **composition, transitive** | `dcterms:hasPart`; BFO/Commons parthood |
+| `hasMember` | `none` | these are **members** of the source — non-transitive, discrete elements. A market's *participants*, and the people/orgs who *collaborate* with it, are both this | OMG Commons, FIBO, schema.org, W3C ORG |
+
+They arrive by **collapse**, not by addition — three of the four names the design started with were duplicating a
+relation the ontology already has:
+
+- `competesWith`, `options` → **synonyms of `mutuallyExclusive`**. They named one relation twice: a set whose members
+  exclude each other. The write door normalises them and **echoes** the word it stored (`word_echo`), so no caller
+  breaks and none is left guessing.
+- `participants`, `partner` → **synonyms of `hasMember`**. A market's participants *are* its members, and "these
+  collaborate with the source" is membership read as collaboration. `partner` staying a synonym is what keeps
+  **co-opetition** expressible over one source (rival in one set, collaborator in another) — the case §6.5 exists for.
+  When the *partnership itself* must be a thing (its own dates, terms, a name other systems reference), FIBO's shape is
+  the answer: make the collaboration an entity and give it both parties as `hasMember`s.
+- `chosen` → **not a word at all.** What a decision settled is its `selectedIn` **edges** (one per chosen option, any
+  number, which is what makes a pool ordinary). The door refuses the word and names that call.
 
 **An entity acts as a set by being the source of membership edges — that is the whole notation.** Deliberately not
 added: an `isSet` flag (a second source of truth that can disagree with the journal), a `Set` kind (two identities for
@@ -99,12 +123,12 @@ Y in?"* → every set whose live membership contains Y. *"how close are X and Y?
 
 | source | permitted charge · word |
 |---|---|
-| market | `none` · `participants` — **never charged**; markets carry no stored belief (§4) |
-| product, organisation | `NAND` · `competesWith`; `IMPL` · `hasPart`; `none` · `partner` |
-| decision event | `NAND` · `options`; `NAND` · `competesWith` (feature-vs-feature); `none` · `chosen` |
+| market | `none` · `hasMember` — **never charged**; markets carry no stored belief (§4) |
+| product, organisation | `NAND` · `mutuallyExclusive`; `IMPL` · `hasPart`; `none` · `hasMember` |
+| decision event | `NAND` · `mutuallyExclusive` (its alternatives, feature-vs-feature included) |
 
    A **feature-vs-feature** exclusion therefore sources at a **decision event — never at the product**, whose
-   `(product, feature)` pair already carries `hasPart`. Concretely: `NAND` · `competesWith` on a **product** source is
+   `(product, feature)` pair already carries `hasPart`. Concretely: `NAND` · `mutuallyExclusive` on a **product** source is
    refused when the members are **that product's own features** — the only case with a reason, since those pairs already
    carry `hasPart`. ⛔ That is the ONLY member-kind restriction; a member of any other kind (another product, an
    organisation) is permitted, and §7.6's `word not permitted for this source` row states this same single rule (member-kind cause).

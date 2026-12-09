@@ -854,16 +854,22 @@ class TestRelationWriteVerdict:
         relations = reg.list_relations()
         # Every verdict is one the schema declares — the vocabulary is closed.
         assert {r["write_verdict"] for r in relations} <= set(RELATION_WRITE_VERDICTS)
-        assert len(relations) == 43, (
+        # ⛔ 43 -> 42 IS A NAMED COLLAPSE, not a deletion to make counts green
+        # (2026-12-08, owner ruling): `product-strategy:competesWith` and
+        # `product-strategy:options` were ONE relation wearing two names — a set
+        # whose members exclude each other — and they are now the single
+        # declaration-only row `product-strategy:mutuallyExclusive`. The charge is
+        # still the SET's, never a pair's, so the row still binds no mechanism.
+        # A FURTHER drop would be a deletion; a rise is a new declaration that must
+        # be named here.
+        assert len(relations) == 42, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
             "connections, 39 after, 42 after #7860's goal-measurement spine "
-            "(`dev:measuredBy` + `dev:hasTarget` ×2), and 43 after #15195's "
-            "declaration-only `product-strategy:options` row (a choice set's "
-            "option memberships; its charge is the SET's, never a pair's), so a "
-            "value BELOW 36 is a deletion and a value above 43 is a new "
-            "declaration that must be named here"
+            "(`dev:measuredBy` + `dev:hasTarget` ×2), 43 after #15195 added the "
+            "declaration-only choice-set row, and 42 since the 2026-12-08 collapse "
+            "merged `competesWith`+`options` into `mutuallyExclusive`"
         )
         reported = {
             (r["pack"], r["predicate"])
@@ -876,15 +882,16 @@ class TestRelationWriteVerdict:
             for r in relations
             if r["write_verdict"] == "declaration-only"
         }
-        # `pm:onBoard` (#11083) plus #15195's two choice-set words: a charged set
-        # labels its pair operators with the SET's word, so the word must stay
-        # DECLARED (else every set write carries `undeclared_relation`) while
-        # binding no mechanism (else the pair path would get the exclusion
-        # mechanically, which is the defect #15195 removes).
+        # `pm:onBoard` (#11083) plus #15195's ONE choice-set word (2026-12-08:
+        # `competesWith` + `options` collapsed into `mutuallyExclusive`, because
+        # they were the same relation wearing two names): a charged set labels its
+        # pair operators with the SET's word, so the word must stay DECLARED (else
+        # every set write carries `undeclared_relation`) while binding no mechanism
+        # (else the pair path would get the exclusion mechanically, which is the
+        # defect #15195 removes).
         assert acknowledged == {
             ("pm", "onBoard"),
-            ("product-strategy", "competesWith"),
-            ("product-strategy", "options"),
+            ("product-strategy", "mutuallyExclusive"),
         }, acknowledged
         for pack, predicate in sorted(acknowledged):
             row = next(

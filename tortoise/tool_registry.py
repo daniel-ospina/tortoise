@@ -616,10 +616,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_belief_timeline",
         id="surface.belief_timeline",
-        description="Dated, ordered belief chain for a topic — decision "
-                    "Points with validFrom, NAND/CORRECTS links, superseded "
-                    "priors visible. Returns an object envelope whose `result` key "
-                    "holds the rows — see the wrapper's note (#12364).",
+        # #15147 S7 — the POPULATION changed, so the text does: a decision is an
+        # :Event now, and the read serves concluded decision Events rather than
+        # Decision Points. Retired into `check_confidence(topic=...)` (#11609
+        # Phase 2), so this is the shim's description — still the string a caller of
+        # the retired name reads, which is why it is corrected rather than frozen.
+        description="The dated chain of decisions about a topic, oldest first. "
+                    "Use to see how a topic's decisions evolved and which "
+                    "superseded which. Serves concluded decisions; for one "
+                    "claim's confidence, use `tortoise_check_confidence`.",
         risk="read",
         http_policy=True,
         sdk_method="_belief_timeline",
@@ -1914,11 +1919,14 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_write_question",
         id="surface.write_question",
-        description="File a QUESTION with its options and the evidence behind them — not a "
-                    "decision. Creates the question, its option Points, the evidence Points "
-                    "and the IMPL edges atomically. options: option descriptions; evidence: "
-                    "evidence statements; choice: 0-indexed preferred option. Returns "
-                    "{decision_id, option_ids, evidence_ids}.",
+        # #15147 S6 — options are ENTITIES now and the decision is an Event, so the
+        # text that taught `option`/`evidence` Points is replaced (≤300 chars: the
+        # AX cap, `tests/test_tool_registry.py::TestDescriptionCap`).
+        description="File a question with the options it weighs, the evidence, and "
+                    "the outcome. Use for a low-stakes decision whose answer is "
+                    "clear: one call records the menu, the evidence and what was "
+                    "chosen. Pass `option_entities` when the options already "
+                    "exist; omit it and one work item is created per option.",
         risk="write",
         http_policy=True,
         sdk_method="write_question",
@@ -1926,15 +1934,35 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_record_decision",
         id="surface.record_decision",
-        description="Record that a question was resolved — a human approval of a planning "
-                    "artifact: an Event (eventKind humanApproval) with full provenance, a "
-                    "decision Point carrying an EP evidence prior, and unidirectional IMPL "
-                    "(approvedBy) edges to the approved claims so dependent claims "
-                    "strengthen. Returns {event_id, decision_point_id, impl_operator_ids, "
-                    "confidence_delta}.",
+        # #15147 S7 — no decision Point is created, so the text stops promising one.
+        description="Record that a question was resolved — the human-approval "
+                    "record. Use when a person approves an artifact: writes the "
+                    "approval event and the `approvedBy` edges. The decision itself "
+                    "is the event; no separate decision claim is created.",
         risk="write",
         http_policy=True,
         sdk_method="record_decision",
+    ),
+    ToolDefinition(
+        name="tortoise_rank_options",
+        id="surface.rank_options",
+        # #15147 S9 — the read-only what-if. ⛔ NOT an arm of
+        # `tortoise_check_confidence`: that tool PERSISTS (`recompute=True` writes
+        # posteriors and edge messages), and a non-writing contract cannot live on a
+        # writing tool (design §10.2). The boundary clause names that neighbour,
+        # because it is the one an agent could otherwise pick by mistake.
+        description="Rank the options a decision is weighing, against each other. "
+                    "Use when choosing between candidates: returns a number per "
+                    "option plus the basis it came from. The number is a what-if "
+                    "for that decision, not this graph's belief — for a belief "
+                    "about one claim, use `tortoise_check_confidence`.",
+        risk="read",
+        http_policy=True,
+        # ⛔ PRIVATE binding, deliberately: the approval covers the TOOL, and the SDK
+        # surface is separately owner-gated (AGENTS.md) — the `_belief_timeline`
+        # shape. Adding a public `rank_options` would grow `sdk_public_methods` past
+        # its 39-name pin without an approval entry that names it.
+        sdk_method="_rank_options",
     ),
     # ⛔ `tortoise_backfill_v25` is REMOVED from the MCP surface (#11609 batch 1, owner
     # ruling comment 6831894340): it targets ONTOLOGY v2.5 against a v3.13 schema, has no
@@ -2145,13 +2173,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
             "and DELETES the couplings and mitigation history that set recorded "
             "for them — the reply counts both; merge retires `retire` and adds "
             "`members` in one call — use it when two things became one.\n\n"
-            "word: competesWith (these are rivals, pick one), options (the "
-            "alternatives on a decision, pick one), hasPart (the source is made "
-            "of these), participants (these take part in the source arena — "
-            "candidates, NOT rivals), partner (these collaborate with the "
-            "source), chosen (the source settled on these). The same pair may "
-            "be rivals in one set and partners in another: that is co-opetition, "
-            "not a contradiction.\n\n"
+            "word — THREE, one per kind of belief: "
+            "mutuallyExclusive (they cannot both hold, pick one: a company's "
+            "RIVALS, or a decision's ALTERNATIVES — the source decides which "
+            "reading), hasPart (the source is made of these), hasMember (these "
+            "are members of the source: a market's participants, or those who "
+            "collaborate with it). Synonyms are accepted and normalised, and the "
+            "reply echoes the word it stored: competesWith and options mean "
+            "mutuallyExclusive; participants and partner mean hasMember. "
+            "`chosen` is NOT a word — what a decision settled is its "
+            "`selectedIn` edges (see tortoise_link_entities). The same pair may "
+            "be rivals in one set and collaborators in another: that is "
+            "co-opetition, not a contradiction.\n\n"
             "members accepts ids or names. source may be omitted to mean \"us\" "
             "(the seeded organisation) — except for options/chosen, whose source "
             "is the decision. `set` addresses one set by id (the id "
@@ -2161,7 +2194,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
             "`hasMember` edge carries no set record and is refused. USE THIS, "
             "NOT tortoise_write_question, when a decision's options must be "
             "mutually EXCLUSIVE: write_question records IMPL support edges, this "
-            "records the pick-one belief.\n\n"
+            "records the pick-one belief. To record what a decision SETTLED, use "
+            "`link_entities('selectedIn', <option>, <decision>)` \u2014 one edge per "
+            "chosen option, which also concludes it.\n\n"
             "To READ a landscape — our competitors, which sets a member shares "
             "with us, a decision's options and what it settled — call "
             "graph_overview(section=\"choices\")."
@@ -2769,6 +2804,9 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_refresh_confidence": "reasoning",
     "tortoise_write_question": "journal",
     "tortoise_record_decision": "journal",
+    # #15147 S9: a decision-scoped READ that returns a ranking, not a status —
+    # grouped with the reasoning reads a role-scoped surface needs it for.
+    "tortoise_rank_options": "reasoning",
     # graph
     "tortoise_create_operator": "graph", "tortoise_annotate_operator": "graph",
     "tortoise_get_operator": "graph", "tortoise_mitigate_operator": "graph",
