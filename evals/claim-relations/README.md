@@ -219,11 +219,19 @@ FLAG, not a missing capability.
   | pair | verdict | why |
   |---|---|---|
   | report vs direct claim (`report-001`, `report-005`) | `nothing` | the world cannot contradict what a source said |
-  | two VOICES disagreeing (`report-004`, `report-011`) | `nothing` | both reports can be true; a person is not a record |
+  | two VOICES disagreeing (`report-004`, `report-011`) | `nothing` | both reports can be true; a person is not a record — and a record NOUN governed by a possessive owner (`Alice's report`, `the manager's statement`) is that owner's account, so it is a voice too |
   | one source contradicting itself (`report-003`) | `conflict` | one source, one slot, two values |
   | two authoritative RECORDS (`report-002`, `report-007`, `report-009`, `report-010`) | `conflict` | the `#14924` ruling: two sources disagreeing is a conflict, never a replacement — even when the later one says "now" |
   | a swapped ATTRIBUTE, not a value (`report-008`) | `nothing` | "effective" and "safe" can both hold; a value must be TYPED (a quantity, a proper noun, or a resolved identity) |
-  | a source denying its own content (`report-006`) | `conflict` | the CONTROL — and it is decided by the LOCALISED-REFUTATION band before the leg is reached, which is the band's authority staying intact |
+
+  ⛔ `report-006` (`"The lease says the office is in Lisbon."` / `"… the office is not in
+  Lisbon."`) is NOT one of this leg's rows: the LOCALISED-REFUTATION band decides it before
+  the leg is reached — `rung=scope` with the guard ON and OFF, measured — so it demonstrates
+  the band's authority staying intact, not a catch this leg makes. The leg's own DENIAL arm
+  is pinned by a same-source denial the band cannot localise, i.e. one whose FRAMES differ:
+  `"The lease says the office is in Lisbon."` / `"According to the lease, the office is not
+  in Lisbon."` → `conflict`, `rung=attribution`, asserted in
+  `tests/test_14924_nand_constraint.py`.
 
   The measured effect on this corpus, per mechanism (before → after, the guard being the
   only behavioural delta): `none` 6→**11** caught, `jev` 12→**15**, `llm` 11→**14**,
@@ -233,15 +241,47 @@ FLAG, not a missing capability.
   never asked.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
-  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, all in
-  the SAFE direction (a miss, never a write): a MULTI-token value (`third floor` /
+  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later. MOST are
+  in the SAFE direction (a miss, never a write) — the ones that are NOT are marked ⛔ as
+  WRITE-direction, and every one of them is PRE-EXISTING band/value behaviour (named here,
+  fixed or filed elsewhere, never claimed as this leg's):
+  a MULTI-token value (`third floor` /
   `second floor`) shifts the clause around the value and abstains; a **lower-case** value is
   not typed as a proper noun, so an all-lower-case transcript (ASR output) of `report-002`'s
   pair abstains; a source named only in a postposed clause (`…, Alice said`) is not typed,
   and `_MAIN_CLAUSE_GUARD` refuses a predicate sitting in a SUBORDINATE clause; `may` is not
-  a hedge word because it is also the month; and the hedge read is LEXICAL and anywhere in
-  the statement, so `"the report says the vendor could not deliver"` loses its denial to the
-  word `could`.
+  a hedge word because it is also the month; and the hedge read is LEXICAL and reads the
+  WHOLE statement, reported content included — deliberately, because a modal inside a report
+  is the source's ◇ and ◇P / ◇¬P can both be true. The cost is a MISS: a denial spelled
+  with a MODAL abstains AT THE LEG — `"the report says the vendor could deliver on Friday"` /
+  `"according to the report, the vendor could not deliver on Friday"` is `neutral` because
+  `could` hedges it, and the same pair without a hedge word is a `contradiction` that writes
+  (measured; the pair must differ in FRAME, or the band decides it first and the abstention
+  never happens). Reading only the claim's own frame
+  was tried and
+  reverted — it wrote a NAND for the differently-framed pair `"the forecast says the fund
+  might return 6%"` / `"according to the forecast, the fund might not return 6%"` (measured;
+  the pair must differ in FRAME, because with one frame on both sides the band decides it
+  first). ⛔ **The band comes FIRST, and that bounds this arm:** a pair the
+  LOCALISED-REFUTATION band can decide never reaches the leg, so a same-FRAME modal pair
+  (`"the price might not be 100"` / `"the price might be 100"`) is recorded as a
+  `contradiction` at `rung=scope` — pre-existing band behaviour, named here rather than
+  claimed as fixed by this leg. ⛔ **The same-string assumption**, also pre-existing: two
+  reports whose OWNER sits outside the source phrase share one identity
+  (`in Alice's case the quarterly report says …` / `in Bob's case …` → both `quarterly
+  report`), so they read as one source contradicting itself and write — a WRITE-direction
+  residual of the same-source arm, not of the possessive rule. ⚠️ One more, pre-existing and quoting-independent: the noun
+  list carries some record nouns only in the SINGULAR (`record`, `lease`, `statement`), so a
+  plural spelling (`the 2024 records say …`) is typed `voice` and the pair abstains — a MISS,
+  not a write, and not decided by the possessive rule. ⚠️ And the CLASS is read from the
+  phrase's HEAD, so a record noun acting as a MODIFIER is a MISS too: `the 2024 lease renewal
+  terms say …` reads `renewal terms` as the head and abstains. That rule is what stops the
+  opposite error — `the report Alice saw` is a clause fragment whose FIRST word is a record
+  noun, and reading any word of the phrase minted a NAND between two people's statements
+  (measured). A MISS is the side this leg chooses. ⚠️ And `_value_kind` types any CAPITALISED
+  token as a value, so the swapped-ATTRIBUTE pair (`report-008`) writes once the capture is
+  upper- or title-cased (`THE REPORT SAYS THE DRUG IS EFFECTIVE.` / `… SAFE.` →
+  `contradiction`) — PRE-EXISTING, not this leg's fold, and filed rather than fixed here.
 
 ⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the

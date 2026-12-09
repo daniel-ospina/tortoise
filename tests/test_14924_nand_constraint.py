@@ -7961,6 +7961,88 @@ class TestAReportIsNotAClaim:
             # a hedge asserts nothing, so nothing can contradict it
             ("We think vendor A is the better fit.", "Vendor B is the better fit.",
              NLI_NEUTRAL),
+            # ⛔ A RECORD NOUN GOVERNED BY A POSSESSIVE OWNER IS THAT OWNER'S ACCOUNT — a
+            # VOICE, not a record (#15646 review 3, P1). Reading only the noun typed two
+            # people's reports `record`, took the two-records arm and wrote a NAND between
+            # two accounts that can both be true.
+            ("Alice's report says the office is in Lisbon.",
+             "Bob's report says the office is in Porto.", NLI_NEUTRAL),
+            ("The manager's statement says the office is in Lisbon.",
+             "The vendor's statement says the office is in Porto.", NLI_NEUTRAL),
+            # …and the TYPOGRAPHIC apostrophe is the same marker — the fold is
+            # UNCONDITIONAL over the repo's whole inventory, and the QUOTED case below is
+            # what stops that from costing a record its class.
+            ("Alice’s report says the office is in Lisbon.",
+             "Bob’s report says the office is in Porto.", NLI_NEUTRAL),
+            # ⛔ …INCLUDING the word-FINAL plural/`s`-final possessive, which an
+            # inter-letter-only fold missed: the GLYPH decided whether two tenants'
+            # reports wrote a NAND (measured, #15646 review 4).
+            ("The tenants’ report says the rent is 1000.",
+             "The landlords’ report says the rent is 1200.", NLI_NEUTRAL),
+            # ⛔ …AND A CLITIC THAT ARRIVED DETACHED, in every spelling a capture produces:
+            # a space, a CAPITAL `S` (the glue runs before the casefold), an NBSP and a
+            # zero-width space (invisible separators are read as the space they acted as).
+            # The tokeniser's 2-character floor drops the bare `s`, so without re-gluing the
+            # noun behind it is a RECORD again — measured, it wrote the NAND this rule
+            # removes (#15646 review 4/5).
+            ("Alice 's report says the office is in Lisbon.",
+             "Bob 's report says the office is in Porto.", NLI_NEUTRAL),
+            ("ALICE 'S REPORT SAYS THE OFFICE IS IN LISBON.",
+             "BOB 'S REPORT SAYS THE OFFICE IS IN PORTO.", NLI_NEUTRAL),
+            ("Alice\u00a0's report says the office is in Lisbon.",
+             "Bob\u00a0's report says the office is in Porto.", NLI_NEUTRAL),
+            ("Alice \u200b's report says the office is in Lisbon.",
+             "Bob \u200b's report says the office is in Porto.", NLI_NEUTRAL),
+            # ⛔ …AND AN OWNER THE 4-WORD PHRASE CAP CUT OFF (`alice's` is outside
+            # `very detailed quarterly report`): what pins this row is the OWNER joining the
+            # IDENTITY + the possessive test, not the phrase bound (measured, review 9 —
+            # reverting `_owner_before` makes it a write).
+            ("Alice's very detailed quarterly report says the office is in Lisbon.",
+             "Bob's very detailed quarterly report says the office is in Porto.", NLI_NEUTRAL),
+            # ⚠️ AND A PHRASE THAT SWALLOWED A CLAUSE FRAGMENT IS NOT A RECORD — pinned here
+            # as the CONSEQUENCE, not as the head rule's proof: at the 4-word cap this phrase
+            # (`alice approved last week`) holds no record noun, so ANY word-test would agree.
+            # The head rule's own pin is the `the report Alice saw` row below, where the
+            # record noun IS in the phrase and the any-word test writes (verified, review 9).
+            ("The report Alice approved last week says the rent is 1000.",
+             "The report Bob approved last week says the rent is 1200.", NLI_NEUTRAL),
+            # ⛔ …AND THE APOSTROPHE-LESS POSSESSIVE, which is what ASR leaves behind:
+            # `the tenants report`, `Alice s report`, `Alices report` all named a RECORD and
+            # wrote the NAND this rule removes (measured, #15646 review 6).
+            ("The tenants report says the rent is 1000.",
+             "The landlords report says the rent is 1200.", NLI_NEUTRAL),
+            ("Alice s report says the office is in Lisbon.",
+             "Bob s report says the office is in Porto.", NLI_NEUTRAL),
+            ("Alices report says the office is in Lisbon.",
+             "Bobs report says the office is in Porto.", NLI_NEUTRAL),
+            # ⛔ …AND THE TWO SPELLINGS BETWEEN THE PINNED ONES (#15646 review 8): a
+            # possessive MARKER must survive to the test (`tenants' 2024 report` — stripping
+            # the phrase before the class test made `s'` unreachable and this pair wrote), and
+            # a clitic that lost only its `s` (`Alice' report`) is still a possessive.
+            ("The tenants' 2024 report says the rent is 1000.",
+             "The landlords' 2024 report says the rent is 1200.", NLI_NEUTRAL),
+            ("Alice' report says the office is in Lisbon.",
+             "Bob' report says the office is in Porto.", NLI_NEUTRAL),
+            # …and an apostrophe-less OWNER the word cap pushed out of the phrase is tested
+            # against the phrase's head, or the NAND comes back.
+            ("Alices very detailed quarterly report says the office is in Lisbon.",
+             "Bobs very detailed quarterly report says the office is in Porto.", NLI_NEUTRAL),
+            # ⛔ …AND A RECORD NOUN WRAPPED IN QUOTATION MARKS STILL FRAMES: the fold turns
+            # `＂says＂` into `says'`, which is not a REPORT_PREDICATES member, so before
+            # `_bare_word` reached the frame tests this pair was retyped as an assertion and
+            # a NAND was written with an armed rung (measured, #15646 review 6).
+            ("The report ＂says＂ the office is in Lisbon.",
+             "The office is in Porto.", NLI_NEUTRAL),
+            # ⛔ A QUOTED record noun is still a record: the fold must not glue the closing
+            # quotation mark onto the word (`lease'` is not a record noun, and the pair
+            # silently lost its write) — measured, #15646 review 4.
+            ("‘The 2024 lease’ says the rent is 1000.",
+             "‘The 2025 lease’ says the rent is 1200.", NLI_CONTRADICTION),
+            # …and a QUOTED PLURAL one too: a marker on the last word of the phrase governs
+            # nothing, so `minutes'` here is a closing quote, not a possessive — otherwise
+            # the letter `s` decided the class (#15646 review 4).
+            ("‘The 2024 minutes’ say the rent is 1000.",
+             "‘The 2025 minutes’ say the rent is 1200.", NLI_CONTRADICTION),
         ]
         for a, b, want in table:
             decision = attribution_decision(a, b)
@@ -7973,6 +8055,52 @@ class TestAReportIsNotAClaim:
             "The lease says the office is in Lisbon.",
             "The lease says the office is not in Lisbon.")
         assert denial is not None and denial["verdict"] == NLI_CONTRADICTION, denial
+
+        # …and WHOSE authority a report carries is still a TYPE, not a blanket drop: one
+        # possessor contradicting ITSELF is a conflict (#15646 review 3).
+        possessor = attribution_decision(
+            "Alice's report says the office is in Lisbon.",
+            "Alice's report says the office is in Porto.")
+        assert possessor is not None and possessor["verdict"] == NLI_CONTRADICTION, possessor
+
+        # ⛔ THE HEDGE ARM GATES ANY PAIR, FRAMING OR NOT (#15646 review 3, P2): the
+        # docstring promised `None` whenever neither side was a report and the code
+        # answered `neutral` for a hedged pair — so the sentence that justified the
+        # vocabulary was false as written. `neutral` is the intended verdict; the sentence
+        # is what changed.
+        hedged_pair = attribution_decision(
+            "The battery could be replaceable.", "The battery is not replaceable.")
+        assert hedged_pair is not None, hedged_pair
+        assert hedged_pair["verdict"] == NLI_NEUTRAL, hedged_pair
+        # ⛔ …AND A MODAL INSIDE REPORTED CONTENT STILL HEDGES THE PAIR — measured the hard
+        # way: reading only the claim's own frame made this pair a `contradiction` that wrote
+        # a NAND, and ◇P / ◇¬P can both be true (#15646 review 4).
+        # ⚠️ This pins the LEG's verdict, and the pair must be one the leg REACHES: the
+        # LOCALISED-REFUTATION band runs before it, so the same pair written with ONE frame on
+        # both sides is a `contradiction` at `rung=scope` decided by the BAND — a pre-existing
+        # limit named as a residual in `evals/claim-relations/README.md`, which this arm
+        # neither reaches nor fixes.
+        possible = attribution_decision(
+            "The forecast says the fund might return 6%.",
+            "According to the forecast, the fund might not return 6%.")
+        assert possible is not None and possible["verdict"] == NLI_NEUTRAL, possible
+        assert not writes_nand(possible), possible
+
+        # ⛔ THE POSSESSIVE INVENTORY IS THE REPO'S OWN, not a hand-picked pair (#15646
+        # review 4): a possessor spelled with ANY other apostrophe glyph (´ ‛ ′ ‚ ʹ ＇ `)
+        # re-created the false write between two people's reports. The table is
+        # `extractor_v2._APOSTROPHES`, pinned here as a SUPERSET (it adds the ASCII backtick)
+        # so the two cannot drift apart.
+        from tortoise.connection_dispatch import _WORD_VIEW_APOSTROPHES
+        from tortoise.extractor_v2 import _APOSTROPHES as repo_apostrophes
+
+        assert set(map(chr, repo_apostrophes)) <= set(_WORD_VIEW_APOSTROPHES)
+        for glyph in _WORD_VIEW_APOSTROPHES:
+            pair = (f"Alice{glyph}s report says the office is in Lisbon.",
+                    f"Bob{glyph}s report says the office is in Porto.")
+            decision = attribution_decision(*pair)
+            assert decision is not None and decision["verdict"] == NLI_NEUTRAL, (glyph, pair)
+            assert not writes_nand(decision), (glyph, pair)
 
         # ⛔ AND NO OPINION AT ALL when neither side reports: an ordinary assertion pair
         # belongs to the bands and the rung exactly as it did before.
@@ -8034,12 +8162,102 @@ class TestAReportIsNotAClaim:
             written = decision is not None and writes_nand(decision)
             assert not written, (a, b, decision)
 
-        # …while a QUANTITY is a typed value even mid-clause (a unit follows it), which is
+        # ⛔ A CLAUSE FRAGMENT IS NOT A SOURCE (#15646 review 5/7, measured both ways): the
+        # cap alone was not enough — `the report Alice saw` is 3 words and its FIRST word is
+        # a record noun, so it still minted a NAND between two people's statements. The class
+        # is therefore the phrase's HEAD (`words[-2:]`).
+        fragment = attribution_decision(
+            "The report Alice saw says the rent is 1000.",
+            "The report Bob saw says the rent is 1200.")
+        assert fragment is not None and fragment["verdict"] == NLI_NEUTRAL, fragment
+        assert not writes_nand(fragment), fragment
+
+        # ⚠️ THE PRICE OF THAT RULE, pinned rather than discovered later: a record noun that
+        # is a MODIFIER of the head rather than the head itself is a MISS — `the 2024 lease
+        # renewal terms` reads `renewal terms` as the head, so the pair abstains. A MISS is the
+        # side this leg chooses (a false NAND moves EP); it is named in
+        # `evals/claim-relations/README.md`.
+        renewal = attribution_decision(
+            "The 2024 lease renewal terms say the rent is 1000.",
+            "The 2025 lease renewal terms say the rent is 1200.")
+        assert renewal is not None and renewal["verdict"] == NLI_NEUTRAL, renewal
+        assert not writes_nand(renewal), renewal
+
+        # ⛔ A WORD WRAPPED IN QUOTATION MARKS IS THE SAME WORD (#15646 review 7): the fold
+        # glues a closing mark on, so a QUOTED negation lost its cue (→ the pair recorded
+        # nothing) and a QUOTED source lost the declared kind. Both are read through
+        # `_bare_word` now, in the core as well as in the vocabulary tests.
+        quoted_denial = attribution_decision(
+            "The lease says the office is in Lisbon.",
+            "According to the lease, the office is ＂not＂ in Lisbon.")
+        assert quoted_denial is not None, quoted_denial
+        assert quoted_denial["verdict"] == NLI_CONTRADICTION, quoted_denial
+        quoted_source = attribution_decision(
+            "‘Alice’ said the office is in Lisbon.",
+            "‘Bob’ said the office is in Porto.",
+            kinds_by_name={"alice": "legal:contract", "bob": "legal:contract"})
+        assert quoted_source is not None, quoted_source
+        assert quoted_source["verdict"] == NLI_CONTRADICTION, quoted_source
+        # …and ONE SIDE quoted is the SAME source, not two: the identity is built from the
+        # stripped words, or `alice's report'` compared unequal to `alice's report` and a
+        # self-contradiction was lost while the evidence claimed two sources.
+        one_sided = attribution_decision(
+            "Alice's report says the office is in Lisbon.",
+            "‘Alice’s report’ says the office is not in Lisbon.")
+        assert one_sided is not None, one_sided
+        assert one_sided["typed"]["a"]["source"] == one_sided["typed"]["b"]["source"], one_sided
+        assert one_sided["verdict"] == NLI_CONTRADICTION, one_sided
+
+        # ⛔ A LONG PREPOSITIONAL SOURCE NAME IS NOT CONTENT (#15646 review 10, P1): that
+        # frame's stop index IS the content start, so capping it read the tail of the source
+        # name as REPORTED CONTENT — the year inside two DIFFERENT source names became a
+        # "swapped value" and the leg WROTE a NAND between two statements that agree.
+        agreeing = attribution_decision(
+            "According to the audited consolidated financial statements 2024, the fund "
+            "returned 6%.",
+            "According to the audited consolidated financial statements 2025, the fund "
+            "returned 6%.")
+        assert agreeing is not None and agreeing["verdict"] == NLI_NEUTRAL, agreeing
+        assert not writes_nand(agreeing), agreeing
+        # …and the same leak broke a real one-sided denial after a long source name (the
+        # leaked token spoiled the remainder equality), so the CONFLICT was lost.
+        denial_after_long_name = attribution_decision(
+            "According to the north tower facilities management report 2024, the office "
+            "is in Lisbon.",
+            "According to the north tower facilities management report 2025, the office "
+            "is not in Lisbon.")
+        assert denial_after_long_name is not None, denial_after_long_name
+        assert denial_after_long_name["verdict"] == NLI_CONTRADICTION, denial_after_long_name
+
+        # ⛔ …while a QUANTITY is a typed value even mid-clause (a unit follows it), which is
         # the shape the tail-only test would have lost.
         seats = attribution_decision(
             "The 2024 lease says the licence covers 20 seats.",
             "The 2026 lease says the licence covers 25 seats.")
         assert seats is not None and seats["verdict"] == NLI_CONTRADICTION, seats
+
+    def test_the_leg_decides_the_denial_the_band_cannot_localise(self) -> None:
+        """⛔ THE LEG'S OWN DENIAL ARM, through the PRODUCTION generator (#15646 review 3).
+
+        ``report-006`` does not pin this arm: the LOCALISED-REFUTATION band decides that
+        pair before the leg is reached (``rung=scope`` with the guard ON and OFF, measured),
+        so citing it as the leg's control credited a pre-existing band to this change and
+        left the arm reachable-by-nothing. The pair that reaches the arm is the one the band
+        cannot localise — a same-source denial whose FRAMES differ — and it must come out a
+        ``contradiction`` with ``rung=attribution``, i.e. decided by THIS leg.
+        """
+        a = "The lease says the office is in Lisbon."
+        b = "According to the lease, the office is not in Lisbon."
+        batch = _batch(a, b)
+        scopes = nand_candidates(batch, batch["entities"])
+        assert scopes, "no candidate was produced"
+        verdicts, _stats = triage_pairs(scopes)
+        row = verdicts[0]
+        assert row["verdict"] == NLI_CONTRADICTION, row
+        assert row["rung"] == "attribution", (
+            "the band localised this pair, so it is not the arm's pin", row)
+        assert "SAME source" in row["evidence"], row["evidence"]
+        assert writes_nand(row) is True
 
     def test_the_armed_rung_cannot_overrule_attribution_and_the_write_gate_follows(
             self) -> None:

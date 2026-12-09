@@ -452,7 +452,10 @@ _DETERMINERS: frozenset[str] = frozenset({
 #: nothing is recorded), and it is a TYPE, not a suspicion: membership says what KIND of
 #: thing the source is, and the graph's own declared kind (``legal:contract`` and friends,
 #: :data:`RECORD_KIND_BASES`) is read FIRST — this list is the fallback for a batch that
-#: declares no kind for its source.
+#: declares no kind for its source. ⛔ A record noun GOVERNED BY A POSSESSIVE OWNER is a
+#: VOICE (*"Alice's report"*, *"the manager's statement"*): the authority is the owner's, and
+#: reading only the noun typed two people's accounts as records and wrote a NAND between
+#: them (measured, #15646 review 3).
 RECORD_NOUNS: frozenset[str] = frozenset({
     "lease", "contract", "agreement", "policy", "report", "filing", "invoice",
     "receipt", "deed", "minutes", "memo", "memorandum", "spec",
@@ -492,10 +495,21 @@ HEDGE_CUES: frozenset[str] = frozenset({
 #: *"the number of candidates thought to be qualified"* were read as hedges and silenced a
 #: real 5-vs-9 contradiction. The cost of the removal is the reverse miss (a hedge spelled
 #: only that way is not caught), which writes nothing either way.
-#: ⚠️ Named residuals of this being a LEXICAL test: the cue is matched anywhere in the
-#: statement, so *"the report says the vendor could not deliver"* is read as hedged and
-#: loses its denial; and a hedge sentence against a report is `neutral` even where the
-#: report pair would otherwise be a demonstrated self-contradiction.
+#: ⚠️ Named residuals of this being a LEXICAL test: the cue is matched ANYWHERE in the
+#: statement, REPORTED CONTENT INCLUDED, and that is deliberate — a modal inside a report is
+#: the SOURCE's ◇ and ◇P / ◇¬P can both be true, so restricting the read to the claim's own
+#: frame wrote a NAND for the differently-framed pair *"the forecast says the fund might
+#: return 6%"* / *"according to the forecast, the fund might not return 6%"* (measured,
+#: #15646 review 4). The cost of the wide read is a MISS AT THE LEG: a denial spelled with a
+#: MODAL abstains — *"the report says the vendor could deliver on Friday"* / *"according to the
+#: report, the vendor could not deliver on Friday"* is `neutral` because `could` hedges it, and
+#: the SAME pair without a hedge word is a `contradiction` that writes (measured; the pair must
+#: differ in FRAME or the band decides it first — see below) — and a MISS is the direction this
+#: leg prefers.
+#: ⛔ AND THE BAND COMES FIRST: a hedged pair the LOCALISED-REFUTATION band can already decide
+#: never reaches this arm, so `rung=scope` still records a contradiction for a same-FRAME
+#: modal pair (*"the price might not be 100"* / *"the price might be 100"*) — pre-existing
+#: band behaviour, named as a residual, not something this arm can reach.
 
 #: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
 #: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
@@ -2152,8 +2166,14 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     Order matters for both, so this reads the token SEQUENCE — a set cannot see
     adjacency. The member set is :data:`NEGATION_CUES` (the narrower one the
     contradiction arm is allowed to use), not the full :data:`REFUTATION_CUES`.
+
+    ⛔ Each token is read through :func:`_bare_word`, because the attribution fold glues a
+    closing QUOTATION MARK onto the word: ``＂not＂`` tokenises to ``not'``, which is not a
+    :data:`NEGATION_CUES` member, so the cue vanished and a one-sided denial recorded nothing
+    — a MISS at the leg, and a false WRITE once an armed rung overruled it (#15646 review 7,
+    measured).
     """
-    seq = list(tokens)
+    seq = [_bare_word(token) for token in tokens]
     found: set[str] = set()
     for i, token in enumerate(seq):
         if token not in NEGATION_CUES:
@@ -2164,7 +2184,7 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
             continue
         found.add(token)
         found |= {p for p in CUE_PARTNERS.get(token, frozenset())
-                  if p in tokens}
+                  if p in seq}
     return frozenset(found)
 
 
@@ -2365,6 +2385,74 @@ class ClaimType:
 #: of the very token ``core`` holds the fold of.
 _RAW_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
 
+#: The apostrophes a capture sentence actually arrives with — generated prose and ASR both
+#: emit the typographic ones, and a possessor the fold misses is a possessor typed as a
+#: RECORD, i.e. a NAND between two people's accounts (#15646 review 3/4, measured: `´`,
+#: `‛`, `′`, `‚`, `ʹ` and `＇` all re-created the false write). So the inventory is the
+#: repo's OWN: ``extractor_v2._APOSTROPHES``, which learned the same lesson one layer down
+#: ("LLM output routinely spells \"don't\" with U+2019"). Duplicated rather than imported
+#: because that module is far heavier than this one, and pinned by
+#: ``tests/test_14924_nand_constraint.py`` so the two tables cannot drift apart. One glyph is
+#: ADDED to that inventory: ASCII `` ` ``. ⚠️ ``extractor_v2``'s negator MODEL already reads
+#: it — its clitic rule is codepoint-agnostic, deliberately ("a translate table cannot
+#: enumerate the apostrophe inventory") — but its TABLE, which is what is copied here, does
+#: not; and the backtick is a common typing of an apostrophe ("don`t") that re-created this
+#: false write (measured, #15646 review 4). The pin is therefore a SUPERSET, not an equality.
+#: ⛔ ``’`` is ALSO a closing quotation mark, so folding it glues a quote onto the word
+#: (`‘2024 lease’` → `lease'`) — which is why the WORD tests strip a trailing mark
+#: (:func:`_bare_word`) instead of the fold trying to guess which `’` is which, and why a
+#: possessive marker is only read where a governed noun can follow it
+#: (:func:`_possessive_owner`).
+_WORD_VIEW_APOSTROPHES = frozenset({
+    "\u2018", "\u2019", "\u201a", "\u201b",
+    "\u02bc", "\u02b9", "\u2032", "\u2035",
+    "\uff07", "\u00b4", "\u02be", "\u02bf",
+    "\u02c8", "\u055a", "\u05f3", "\uff02",
+    "\ua78c", "\u02bb", "\u02bd", "\u02c0",
+    "\u02c1", "\u02ca", "\u02cb", "\u02cc",
+    "\u02d0", "\u0060",
+})
+_APOSTROPHE_TABLE = str.maketrans({glyph: "'" for glyph in _WORD_VIEW_APOSTROPHES})
+
+#: Invisible separators a capture can carry where the apostrophe's glue used to be. A
+#: zero-width space or a BOM between a name and its clitic is real capture output (the same
+#: shape `extractor_v2` documents as *"the format character became a space"*), so it is read
+#: as the space it acted as.
+_INVISIBLE_SEPARATORS = ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff")
+
+#: A DETACHED clitic: ``Alice 's``, ``Alice ’ s``, ``Alice\u00a0's`` — one possessive written
+#: as two tokens. ⛔ It must be re-glued BEFORE tokenising, because the tokeniser's 2-character
+#: floor then drops the bare ``s`` and the noun behind it is typed a RECORD again: measured,
+#: this shape wrote a NAND between two people's reports (#15646 review 4).
+_DETACHED_CLITIC_RE = re.compile(r"\s*'\s*s\b", re.IGNORECASE)
+
+#: The same clitic with NO apostrophe at all — ``Alice s report``, which is what a dropped
+#: glyph leaves behind. The tokeniser's 2-character floor drops the bare ``s``, so without
+#: this the noun behind it is a RECORD again (#15646 review 6, measured).
+_DETACHED_CLITIC_BARE_RE = re.compile(r"(?<=[A-Za-z0-9])\s+s\b", re.IGNORECASE)
+
+
+def _fold_apostrophes(text: str) -> str:
+    """Fold the apostrophe inventory AND re-glue a clitic that arrived detached."""
+    for separator in _INVISIBLE_SEPARATORS:
+        text = text.replace(separator, " ")
+    text = _DETACHED_CLITIC_RE.sub("'s", text.translate(_APOSTROPHE_TABLE))
+    return _DETACHED_CLITIC_BARE_RE.sub("'s", text)
+
+
+def _bare_word(word: str) -> str:
+    """The word without a trailing quotation MARK — ``lease'`` → ``lease``.
+
+    ⛔ The fold above cannot tell a possessive apostrophe from a closing quote, and needs to,
+    because the two want opposite things: `_possessive_owner` needs the marker (`tenants'`),
+    while every VOCABULARY test needs the WORD (`lease'` is not in :data:`RECORD_NOUNS`,
+    `might'` is not in :data:`HEDGE_CUES`, `says'` is not in :data:`REPORT_PREDICATES`, and
+    `the'` is not in :data:`_ATTRIBUTION_BOUNDARY` — each of those silently changed a verdict
+    before it was stripped: measured, #15646 review 4/6). So every membership test in the
+    attribution path strips the trailing mark and the possessive test does not.
+    """
+    return word.rstrip("'")
+
 
 def _words(text: object) -> list[str]:
     """The statement's words, in order, casefolded — the view attribution reads.
@@ -2372,80 +2460,241 @@ def _words(text: object) -> list[str]:
     ⛔ Not :func:`_content_tokens`: a source phrase is built out of function words
     (``the 2024 lease``) and the boundary that ends it IS a function word, so the
     stopword-stripped view cannot see where the phrase stops.
+    ⛔ The apostrophe is folded to the ASCII one first (:func:`_fold_apostrophes`),
+    because a tokeniser that splits on the typographic one turns *"Alice’s report"* into
+    *"alice s report"* — which is how a possessive owner became a bare ``s`` no reader of
+    the phrase could see (#15646 review 3).
     """
-    return _TOKEN_RE.findall(str(text or "").casefold())
+    return _TOKEN_RE.findall(_fold_apostrophes(str(text or "")).casefold())
 
 
 def _raw_words(text: object) -> list[str]:
     """:func:`_words` with its case PRESERVED — see :data:`_RAW_WORD_RE`."""
-    return _RAW_WORD_RE.findall(str(text or ""))
+    return _RAW_WORD_RE.findall(_fold_apostrophes(str(text or "")))
 
 
-def _source_before(words: Sequence[str], end: int) -> str:
-    """The source phrase ending just before ``end`` — bounded, never the whole clause."""
+def _run_start(words: Sequence[str], end: int, limit: int | None = None) -> int:
+    """Index where the boundary-bounded run ending at ``end`` begins (optionally capped)."""
     start = end
-    while start > 0 and (end - start) < 4 \
-            and words[start - 1] not in _ATTRIBUTION_BOUNDARY:
+    while start > 0 and _bare_word(words[start - 1]) not in _ATTRIBUTION_BOUNDARY:
+        if limit is not None and (end - start) >= limit:
+            break
         start -= 1
-    return " ".join(words[start:end])
+    return start
 
 
-def _attribution_frame(words: Sequence[str]) -> tuple[str, int] | None:
-    """``(source identity, index the reported content starts at)`` — or ``None``.
+#: How many words a VERB-frame source phrase may run to. The boundary set ends a phrase at
+#: function words, which is most of the work; this cap bounds the rest, so a run of content
+#: words cannot become a whole-clause source IDENTITY.
+#: ⛔ It applies to the VERB frame ONLY, and that asymmetry is load-bearing (#15646 review
+#: 10, P1). That frame's phrase is a PREFIX ending at the predicate, so the cap can only
+#: truncate the OWNER — which :func:`_owner_before` then reads, and which the identity keeps.
+#: The prepositional frame walks FORWARDS and its stop index IS the content start, so capping
+#: it would read the tail of a long source name as REPORTED CONTENT: measured, that flipped a
+#: correct `neutral` into a NAND between two statements that agree.
+#: ⚠️ And the phrase cap is not what decides ``record`` vs ``voice`` — the HEAD rule and the
+#: OWNER rules do, and both read the whole boundary-bounded run (the owner is recovered into
+#: ``owner_context`` at any cap), so the class is cap-independent. Measured both ways before and
+#: after the apostrophe-less owner was made head-anchored (#15646 review 10).
+_SOURCE_PHRASE_WORDS = 4
+
+
+def _owner_before(words: Sequence[str], start: int) -> str:
+    """The rest of the run BEFORE a source phrase — where a possessive OWNER sits.
+
+    It feeds two things, both in :func:`claim_type`: the possessive test
+    (:func:`_source_class`'s ``owner_context``, which decides ``record`` vs ``voice``) and the
+    source IDENTITY, which keeps *"alice's very detailed quarterly report"* from truncating
+    to the same string as Bob's (#15646 review 4/7).
+    ⚠️ It closes THAT shape, not every collision (#15646 review 9, measured): when the owner
+    sits outside this run — *"in Alice's case the quarterly report says …"*, or
+    *"according to the latest detailed quarterly report from Alice, …"* — the run is empty
+    and both sides still share one identity, so a pair about two different reports can read as
+    one source contradicting itself. That is the SAME-STRING assumption the same-source arm has
+    always made, and it is named in `evals/claim-relations/README.md`, not fixed here.
+    """
+    return " ".join(words[_run_start(words, start):start])
+
+
+def _attribution_frame(words: Sequence[str]) -> tuple[str, int, int] | None:
+    """``(RAW source phrase, index the reported content starts, index the source starts)``.
+
+    ⛔ The first element is the phrase AS WRITTEN (markers intact), not the identity: the
+    IDENTITY is built from stripped words in :func:`claim_type`, and :func:`_source_class`
+    needs the markers. Calling it the identity was false for `‘Alice’s report’`, whose phrase
+    is `alice's report'` (#15646 review 9).
 
     Two frames are read, because English has two: the verb frame (*"the 2024 lease
     says …"*, source PRECEDING the reporting predicate) and the prepositional frame
     (*"according to the 2024 lease, …"*, source following it). A predicate with NO
     source before it is not a frame — *"Says a lot about us."* reports nothing — and
     the scan continues rather than typing the sentence on a verb it could not attribute.
+
+    ⛔ Every vocabulary test here goes through :func:`_bare_word`, because the fold glues a
+    closing QUOTATION MARK onto the word: ``＂says＂`` tokenises to ``says'``, which is not a
+    :data:`REPORT_PREDICATES` member, so the frame was lost and the statement was retyped as
+    an assertion about the world — a false WRITE with an armed rung (#15646 review 6).
     """
     for i, word in enumerate(words):
         for frame in REPORT_SOURCE_FRAMES:
             width = len(frame)
-            if tuple(words[i:i + width]) != frame:
+            if tuple(_bare_word(w) for w in words[i:i + width]) != frame:
                 continue
             j = i + width
-            while j < len(words) and words[j] in _DETERMINERS:
+            while j < len(words) and _bare_word(words[j]) in _DETERMINERS:
                 j += 1
             stop = j
-            while stop < len(words) and words[stop] not in _ATTRIBUTION_BOUNDARY:
+            # ⛔ THE PREPOSITIONAL FRAME IS **NOT** CAPPED (#15646 review 10, P1): this walk
+            # runs FORWARDS and `stop` is ALSO the index the reported content starts at, so a
+            # cap does not drop the tail of a long source name — it reads that tail as
+            # REPORTED CONTENT. Measured: *"according to the audited consolidated financial
+            # statements 2024, the fund returned 6%"* / *"… 2025, …"* became a
+            # `contradiction` that WROTE, with the "swapped value" being the year inside two
+            # DIFFERENT source names, and a one-sided denial after a long source name stopped
+            # localising. The verb frame's cap is safe because it truncates a PREFIX (the
+            # owner, which `_owner_before` recovers); this one would truncate into the
+            # content.
+            while stop < len(words) and _bare_word(words[stop]) not in _ATTRIBUTION_BOUNDARY:
                 stop += 1
+            # ⛔ The phrase is returned RAW, markers and all: :func:`_source_class` needs the
+            # apostrophe to see a possessive (`tenants'` vs `tenants`), and it strips the mark
+            # itself where a VOCABULARY test needs the word. Stripping here instead made the
+            # `s'` branch of :data:`_POSSESSIVE_RE` unreachable from the only caller
+            # (#15646 review 8, measured: `the tenants' 2024 report` was a RECORD). The
+            # IDENTITY is stripped in :func:`claim_type`, so `‘Alice’s report’` and
+            # `Alice's report` still compare equal (#15646 review 7).
             phrase = " ".join(words[j:stop])
             if phrase:
-                return phrase, stop
-        if word in REPORT_PREDICATES:
-            if any(earlier in _MAIN_CLAUSE_GUARD for earlier in words[:i]):
+                return phrase, stop, j
+        if _bare_word(word) in REPORT_PREDICATES:
+            if any(_bare_word(earlier) in _MAIN_CLAUSE_GUARD for earlier in words[:i]):
                 # A copula/auxiliary scopes over it ⇒ subordinate clause ⇒ NOT this
                 # statement's frame (see `_MAIN_CLAUSE_GUARD`).
                 continue
-            phrase = _source_before(words, i)
+            start = _run_start(words, i, _SOURCE_PHRASE_WORDS)
+            phrase = " ".join(words[start:i])
             if phrase:
-                return phrase, i + 1
+                return phrase, i + 1, start
     return None
 
 
+#: A possessive-marked word governs the phrase it sits in — ``Alice's report``, ``the
+#: manager's statement``. :func:`_fold_apostrophes` is the ONE normalisation point, so the
+#: words reaching this test always carry the ASCII ``'``.
+_POSSESSIVE_RE = re.compile(r"(?:'s|s'|')$")
+
+
+def _possessive_owner(words: Sequence[str], *, governed_after: bool = False) -> bool:
+    """Does a possessive owner govern the source — ``alice's report``, ``tenants report``?
+
+    ⛔ THE AUTHORITY OF A POSSESSED RECORD IS ITS OWNER'S (#15646 review 3, P1), and the
+    noun list could not see past the noun: ``Alice's report says Lisbon`` / ``Bob's report
+    says Porto`` typed BOTH sources ``record``, so two people's accounts took the
+    two-records arm and wrote a NAND — a false write, with no model involved, from the
+    shipped path (measured). A person is a voice, and *"Alice's report"* is that person's
+    account; the arm the eval README states (two voices → nothing) is this sentence with
+    one more noun.
+
+    ⚠️ This only ever LOWERS a phrase from ``record`` to ``voice``, i.e. towards a MISS,
+    which is the direction this leg prefers over a false NAND — it cannot mint a write of
+    its own. The graph's declared kind still wins (:func:`_source_class` reads it first).
+
+    ⛔ A MARKER ON THE LAST WORD GOVERNS NOTHING *inside its own run* (#15646 review 4): a
+    possessive's possessed noun FOLLOWS it, so ``tenants' report`` (marker mid-phrase) is a
+    possessive while ``‘The 2024 minutes’ say`` (marker last, the next word is the PREDICATE)
+    is a QUOTED plural record noun — otherwise the letter `s` decided whether a quoted record
+    was a record. ``governed_after=True`` states the opposite case, for the run BEFORE a
+    source phrase, where the governed noun sits OUTSIDE this run.
+
+    ⛔ AND THE APOSTROPHE-LESS SHAPES COUNT TOO (#15646 review 6, measured): ASR and hurried
+    generation write ``the tenants report`` and ``Alices report``, and a plural-looking word
+    directly in front of a record noun is that noun's owner often enough that reading it as a
+    RECORD wrote the very NAND this rule exists to remove. It is a MISS when it is not one
+    (``the records report``) — the safe direction.
+    """
+    # ⛔ The apostrophe-less owner is read against the run's HEAD as well as its immediate
+    # neighbour, so the rule does not depend on how long the phrase is: at a larger phrase cap
+    # *"alices very detailed quarterly report"* keeps its owner INSIDE the run, where an
+    # immediate-neighbour test finds `very` and falls through to the head — re-enabling the
+    # NAND the owner rule exists to remove (measured, #15646 review 10). A word on the LAST
+    # slot is still not an owner (`‘The 2024 minutes’ say` is a quoted plural RECORD noun): an
+    # owner has something behind it.
+    head_is_record = any(_bare_word(word) in RECORD_NOUNS for word in words[-2:])
+    for index, word in enumerate(words):
+        if _POSSESSIVE_RE.search(word) and (governed_after or index + 1 < len(words)):
+            return True
+        bare = _bare_word(word)
+        if not (bare.endswith("s") and bare.isalpha()) or index + 1 >= len(words):
+            continue
+        # ⛔ The head fallback applies to the RUN'S FIRST WORD only: an owner precedes its
+        # noun phrase, while a plural word INSIDE one is a modifier
+        # (*"the north tower facilities management report"* is ONE record — reading
+        # `facilities` as an owner lost a real one-sided denial, measured, #15646 review 10).
+        if index == 0 and head_is_record:
+            return True
+        if _bare_word(words[index + 1]) in RECORD_NOUNS:
+            return True
+    return False
+
+def _owner_of_record(owner_words: Sequence[str], phrase_words: Sequence[str]) -> bool:
+    """Does ``owner_words`` own the record ``phrase_words`` names?
+
+    ⛔ The apostrophe-less branch of :func:`_possessive_owner` needs the noun the owner
+    governs, and in the run BEFORE a source phrase that noun is OUTSIDE the run — so the
+    owner is tested against the phrase's HEAD here. Without it, a bare plural owner pushed
+    out of the phrase by the word cap wrote the NAND again
+    (*"Alices very detailed quarterly report"*, #15646 review 8, measured).
+    """
+    if not owner_words:
+        return False
+    if not any(_bare_word(word) in RECORD_NOUNS for word in phrase_words[-2:]):
+        return False
+    last = _bare_word(owner_words[-1])
+    return last.endswith("s") and last.isalpha()
+
+
 def _source_class(source: str | None,
-                  kinds_by_name: Mapping[str, str] | None = None) -> str:
+                  kinds_by_name: Mapping[str, str] | None = None,
+                  *, owner_context: str | None = None) -> str:
     """``record`` (authoritative) / ``voice`` / ``none`` — what KIND of source it is.
 
     ⛔ The graph's OWN declared kind is read first (:data:`RECORD_KIND_BASES`), because a
     pack that types ``2024 lease`` as a ``legal:contract`` has stated the answer and a
     noun list can only guess it. :data:`RECORD_NOUNS` is the fallback for the batch that
-    declares no kind — which is the shape every capture batch has today.
+    declares no kind — which is the shape every capture batch has today — and inside that
+    fallback a RECORD NOUN GOVERNED BY A POSSESSIVE OWNER is a VOICE, not a record
+    (:func:`_possessive_owner`; the owner is what the noun belongs to). ``owner_context``
+    is the rest of the run BEFORE this phrase, where the owner sits when the phrase cap
+    truncated it.
     """
     if not source:
         return "none"
     words = source.split()
     if kinds_by_name:
+        # ⛔ The DECLARED-KIND lookup reads the STRIPPED words: the fold glues a closing quote
+        # on (`‘Alice’` → `alice'`), and a declared name is `alice` — reading the raw span lost
+        # the graph's own typing, which is the FIRST arm of this test (#15646 review 7/8).
+        bare = [_bare_word(word) for word in words]
         # Longest phrase first: the entity may be named by the whole phrase or by its
         # head noun (``2024 lease`` / ``lease``), and the longer match is the more
         # specific evidence.
-        for width in range(len(words), 0, -1):
-            for start in range(len(words) - width + 1):
-                kind = str(kinds_by_name.get(" ".join(words[start:start + width])) or "")
+        for width in range(len(bare), 0, -1):
+            for start in range(len(bare) - width + 1):
+                kind = str(kinds_by_name.get(" ".join(bare[start:start + width])) or "")
                 if kind and kind.rsplit(":", 1)[-1] in RECORD_KIND_BASES:
                     return "record"
-    if any(word in RECORD_NOUNS for word in words):
+    owner_words = str(owner_context or "").split()
+    if (_possessive_owner(words)
+            or _possessive_owner(owner_words, governed_after=True)
+            or _owner_of_record(owner_words, words)):
+        return "voice"
+    # ⛔ THE CLASS IS THE HEAD'S, not any word's (#15646 review 5/7, measured both ways):
+    # reading a record noun ANYWHERE in the phrase minted a NAND between two people's
+    # statements (`the report Alice saw` is a clause fragment whose FIRST word is a record
+    # noun), while reading it only at the HEAD misses a long record phrase
+    # (`the 2024 lease renewal terms`). The HEAD is the safe side of that trade — a false NAND
+    # moves EP, a MISS does not — and the MISS is named in `evals/claim-relations/README.md`.
+    if any(_bare_word(word) in RECORD_NOUNS for word in words[-2:]):
         return "record"
     return "voice"
 
@@ -2457,31 +2706,62 @@ def claim_type(text: object, *,
     ⛔ This is typing, not matching. Nothing here decides a verdict: it answers *what is
     the statement about?* (a source's content, or the world) and *does it assert?*, and
     :func:`attribution_decision` decides between two typed claims. A statement with no
-    attribution frame is an ASSERTION carrying its own content as its core, which is why
-    the biggest possible vocabulary here can never gate a pair that no source frames.
+    attribution frame carries its own content as its core, and the leg answers ``None`` for a
+    pair neither side reports. ⚠️ ONE exception, stated because the sentence above used to
+    deny it: :data:`HEDGE_CUES` is read WITHOUT a frame, so a hedged assertion pair gets a
+    ``neutral`` verdict rather than ``None`` (#15646 review 7).
     """
     raw = _raw_words(text)
     words = [word.casefold() for word in raw]
-    hedged = any(word in HEDGE_CUES for word in words)
+    # ⛔ READ ANYWHERE IN THE STATEMENT, REPORTED CONTENT INCLUDED, and that is deliberate
+    # (#15646 review 4): a modal inside a report is the SOURCE's ◇, and ◇P and ◇¬P can BOTH
+    # be true — reading only the claim's own frame turned the DIFFERENTLY-FRAMED pair
+    # *"the forecast says the fund might return 6%"* / *"according to the forecast, the fund
+    # might not return 6%"* into a ``contradiction`` that WRITES A NAND, i.e. the false-write
+    # direction this leg exists to refuse (measured; the pair must differ in FRAME, because
+    # with one frame on both sides the BAND decides it first — see the warning below).
+    # ⚠️ This arm's reach is bounded by the BAND, not by this rule: a pair the
+    # localised-refutation band already decided never reaches the leg, so a same-FRAME modal
+    # pair still writes (``rung=scope``) — pre-existing band behaviour, named as a residual in
+    # `evals/claim-relations/README.md` rather than claimed as fixed here.
+    hedged = any(_bare_word(word) in HEDGE_CUES for word in words)
     kept = [(index, word) for index, word in enumerate(words)
-            if word not in _STOPWORDS]
-    core = tuple(word for _index, word in kept)
+            if _bare_word(word) not in _STOPWORDS]
+    # ⛔ Every CONTENT token is read through :func:`_bare_word` too: the fold glues a closing
+    # quotation mark on (`＂not＂` → `not'`), and a core carrying `not'` made the cue search
+    # find `not` while the refutation comparison compared `not'` — so the one-sided denial
+    # was never localised and the pair recorded nothing (#15646 review 7, measured).
+    core = tuple(_bare_word(word) for _index, word in kept)
     raw_core = tuple(raw[index] for index, _word in kept)
     frame = _attribution_frame(words)
     if frame is None:
         return ClaimType(hedged=hedged, source=None, source_class="none",
                          core=core, raw_core=raw_core)
-    source, content_start = frame
+    source, content_start, source_start = frame
+    # ⛔ THE OWNER IS PART OF THE IDENTITY (#15646 review 4, measured): the phrase cap can
+    # truncate *"alice's very detailed quarterly report"* to `very detailed quarterly report`,
+    # and two DIFFERENT people then share one source string — which reads as one source
+    # contradicting itself and writes the NAND the possessive rule exists to remove.
+    owner = _fold(_owner_before(words, source_start))
+    # ⛔ The IDENTITY is built from STRIPPED words (#15646 review 7): `‘Alice’s report’` and
+    # `Alice's report` are one source, and `alice's report'` compared unequal to
+    # `alice's report` — losing a self-contradiction while the evidence claimed two sources.
+    identity = " ".join(_bare_word(word) for word in source.split())
+    owner_identity = " ".join(_bare_word(word) for word in owner.split())
     reported = [(index, word) for index, word in enumerate(words)
-                if index >= content_start and word not in _STOPWORDS]
+                if index >= content_start and _bare_word(word) not in _STOPWORDS]
     # ⛔ The reported content, and an EMPTY report is not a claim about anything: an
     # attribution frame with no content behind it (``according to the lease.``) is typed
     # as an assertion of its own frame rather than as a report of nothing.
     return ClaimType(
         hedged=hedged,
-        source=_fold(source),
-        source_class=_source_class(_fold(source), kinds_by_name),
-        core=tuple(word for _index, word in reported) or core,
+        source=_fold(f"{owner_identity} {identity}") if owner_identity else _fold(identity),
+        # ⛔ the RAW phrase goes to the class test, so a possessive MARKER survives to
+        # :func:`_possessive_owner` (#15646 review 8); the test strips where a vocabulary
+        # needs the word.
+        source_class=_source_class(
+            _fold(source), kinds_by_name, owner_context=owner),
+        core=tuple(_bare_word(word) for _index, word in reported) or core,
         raw_core=(tuple(raw[index] for index, _word in reported) or raw_core))
 
 
@@ -2582,7 +2862,12 @@ def attribution_decision(text_a: object, text_b: object, *,
     The property, in the order it is decided (the issue's own table):
 
     1. **a hedge asserts nothing**, so a pair with a hedged side cannot be contradicted
-       by the other — ``neutral``;
+       by the other — ``neutral``. ⛔ This arm gates ANY pair that REACHES the leg,
+       regardless of framing, and is read FIRST, before the ``None`` test below: a hedged
+       pair answers ``neutral``, never *no opinion* (*"the battery could be replaceable"* /
+       *"… is not replaceable"*). ⚠️ It is reached AFTER the localised-refutation band, so a
+       hedged pair that band can decide keeps the band's verdict (``rung=scope``) — the
+       band's authority, not this leg's;
     2. **a report and a direct claim** are about different things — one is about a
        source's content, the other about the world — so ``neutral``. *"Alice said the
        office is in Lisbon"* / *"the office is in Porto"* is the measured failure this
@@ -2603,9 +2888,10 @@ def attribution_decision(text_a: object, text_b: object, *,
     and reading the denial before the identities wrote a NAND for it while printing a
     sentence that claimed both sides named *one* source.
 
-    ⛔ ``None`` — no opinion — for a pair where NEITHER side is a report: an ordinary
-    assertion pair reaches the bands and the rung exactly as it did before, so the largest
-    possible vocabulary in :data:`REPORT_PREDICATES` cannot gate a pair no source frames.
+    ⛔ ``None`` — no opinion — for a pair where NEITHER side is a report AND neither side is
+    hedged: an ordinary assertion pair reaches the bands and the rung exactly as it did
+    before, so the largest possible vocabulary in :data:`REPORT_PREDICATES` cannot gate a
+    pair no source frames (and that vocabulary does not decide a hedge on its own).
     """
     typed_a = claim_type(text_a, kinds_by_name=kinds_by_name)
     typed_b = claim_type(text_b, kinds_by_name=kinds_by_name)
