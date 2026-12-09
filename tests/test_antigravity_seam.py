@@ -344,8 +344,8 @@ def test_the_stop_hook_never_fails_the_session_and_always_leaves_evidence(
         tmp_path):
     """Fail-open, AND never silent.
 
-    A payload the hook cannot read at ALL (not a JSON object, no usable
-    `python3`) must still leave a breadcrumb: the `Stop` payload is unverified
+    A payload the hook cannot read at ALL (not a JSON object) must still leave a
+    breadcrumb: the `Stop` payload is unverified
     (#15607 unknown 3), so a shape surprise is the plausible failure and it has
     to be REPORTABLE. ⛔ MEASURED BEFORE THIS GUARD: `IDLE` came out empty, the
     idle gate read that as "not finished", and the run exited 0 with no capture
@@ -563,8 +563,10 @@ def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
     `python3` on PATH and no checkout reachable still supplies the parse — the
     parse needs only stdlib `json`, so a venv interpreter is enough.
 
-    Mutation: drop the `[ -n "${VIRTUAL_ENV:-}" ]` leg — the worker reports
-    the no-interpreter failure and REDs here.
+    Mutation: drop the `[ -n "${VIRTUAL_ENV:-}" ]` leg in the WORKER's parse
+    ladder (`session-end.sh`) — the `_tortoise_dir_python` spelling of the same
+    idea cannot be the one this test names, because its own `pyvenv.cfg` walk-up
+    returns the same interpreter before that leg is reached.
     """
     home = tmp_path / "home"
     install = install_capture("antigravity", home=home)
@@ -575,14 +577,16 @@ def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
         str(home / "no-checkout"), encoding="utf-8")
     # The interpreter running THIS test lives in a real venv, whose root
     # `_tortoise_dir_python` finds via `<root>/pyvenv.cfg` then
-    # `<root>/bin/python`. `sys.executable` is a SYMLINK to the base interpreter
-    # (uv points it at its own python), so `sys.prefix` — not the executable's
-    # path — is the venv root.
-    venv_root = Path(sys.prefix)
-    if not (venv_root / "pyvenv.cfg").is_file():
-        venv_root = REPO_ROOT / ".venv"
-    assert (venv_root / "pyvenv.cfg").is_file(), (
-        f"this test needs a real venv with pyvenv.cfg (looked at {venv_root})")
+    # `<root>/bin/python`. ⛔ BUILT HERE, NOT BORROWED FROM THE ENVIRONMENT: the
+    # earlier version derived it from `sys.prefix` (then the repo's `.venv`) and
+    # FAILED — not skipped — on any checkout without one, where the product is
+    # fine. A venv is exactly `pyvenv.cfg` + `bin/python`, so making one costs a
+    # symlink to the (3.12+) interpreter running this suite.
+    venv_root = tmp_path / "venv"
+    (venv_root / "bin").mkdir(parents=True)
+    (venv_root / "bin" / "python").symlink_to(sys.executable)
+    (venv_root / "pyvenv.cfg").write_text(
+        f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
 
     bindir = _bare_tool_path(tmp_path / "bin")
     env = {
@@ -610,6 +614,55 @@ def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
     detail = json.loads(crumbs[0].read_text())["detail"]
     assert "transcriptPath" in detail, (
         "VIRTUAL_ENV was not used for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
+
+
+def test_the_checkout_leg_resolves_a_parse_interpreter(tmp_path):
+    """The ladder's LAST leg, and the one a GUI host actually has: no `python3`
+    on PATH, no `VIRTUAL_ENV`, but a checkout — `TORTOISE_SRC_DIR` here, the same
+    slot `$HOME/.tortoise/hook-src-dir` and `../..` feed — whose `.venv` holds a
+    usable interpreter. The parse must succeed.
+
+    Mutation: drop the `for CANDIDATE in …` loop from the worker's ladder — the
+    worker reports the no-interpreter failure and REDs here.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+    checkout = tmp_path / "checkout"
+    (checkout / "tortoise").mkdir(parents=True)
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "the checkout leg was not used for the parse — the worker reported the "
         "interpreter failure instead of reaching the transcript check: " + detail)
 
 

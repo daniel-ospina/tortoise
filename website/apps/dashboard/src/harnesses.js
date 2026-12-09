@@ -1128,8 +1128,8 @@ export function analyticsHarnessOf(leaf) {
 // The live connect copy is `wizardPromptText` (agent-driven harnesses: the human
 // hands the agent the prompt and the AGENT does the mechanics — which `mcp add`
 // subcommand, which config file, #3232) plus the Claude connector JSX in
-// main.jsx (#2865). HARNESS_NAMES/HARNESS_ORDER remain the single 8-harness
-// vocabulary (#15545 added hermes); the harness table in the SERVED onboarding instructions (#4365:
+// main.jsx (#2865). HARNESS_NAMES/HARNESS_ORDER remain the single 9-harness
+// vocabulary (#15545 added hermes, #15607 antigravity); the harness table in the SERVED onboarding instructions (#4365:
 // an instruction document, not an installed skill) is the agent-side
 // self-adjudication source.
 //
@@ -1142,8 +1142,8 @@ export function analyticsHarnessOf(leaf) {
 //
 // Contract (DE2E-5), and where each clause is now pinned:
 //   • every harness reaching a connected state verifiable through an ADVERTISED
-//     tool — pinned on the RENDERED step-2 prompt for all EIGHT harnesses
-//     (harnesses.test.js). Seven of them call `tortoise_health` (still answered on
+//     tool — pinned on the RENDERED step-2 prompt for all NINE harnesses
+//     (harnesses.test.js). Eight of them call `tortoise_health` (still answered on
 //     `get_tool`); chatgpt cannot, because its grant is built from `tools/list`
 //     and retired names are not advertised there, so its body names
 //     `tortoise_graph_overview(section="health")` (wizardPrompts.js

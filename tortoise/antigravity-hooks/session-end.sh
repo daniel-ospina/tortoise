@@ -423,13 +423,14 @@ _worker() {
     # user input): it is removed on EVERY exit from this point on, not only on
     # the ones that reached the parse.
     rm -f "$PAYLOAD" 2>/dev/null || true
-    # ⛔ THE REMEDY MUST BE HONEST ABOUT THE FLOOR. The venv/checkout legs go
-    # through `_tortoise_dir_python`, which refuses anything below 3.12 — the
-    # package's floor, not the parse's — so a 3.10/3.11 checkout is REJECTED
-    # here, and telling the operator to "provide a working .venv" without
-    # naming the version would send them to a remedy that cannot work.
+    # ⛔ THE REMEDY MUST BE HONEST ABOUT THE FLOOR. `command -v python3` is taken
+    # as found, but EVERY other leg goes through `_tortoise_dir_python`, which
+    # refuses anything below 3.12 — the package's floor, not something reading a
+    # JSON payload needs — so a 3.10/3.11 `VIRTUAL_ENV` or checkout is REJECTED
+    # here, and telling the operator to "provide a working .venv" without naming
+    # the version would send them to a remedy that cannot work.
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook found no usable python3 on PATH and no Python 3.12+ interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.. (the checkout legs require 3.12+, the version the package runs on), so it could not read the payload and captured nothing. Remedy: put a 3.12+ python3 on PATH, set PYTHON_BIN to one, or point TORTOISE_SRC_DIR at a checkout whose .venv is 3.12+"
+      "the installed Antigravity Stop hook found no usable python3 on PATH and no Python 3.12+ interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.. (every leg except a PATH python3 requires 3.12+, the version the package runs on), so it could not read the payload and captured nothing. Remedy: put a 3.12+ python3 on PATH, set PYTHON_BIN to one, or point VIRTUAL_ENV/TORTOISE_SRC_DIR at a 3.12+ environment"
     exit 0
   fi
 
@@ -467,17 +468,20 @@ print(root0 or s(d.get("cwd")))
   WORKSPACE_ROOT="$(printf '%s\n' "$META" | sed -n '4p')"
 
   # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
-  # EVIDENCE. `IDLE` empty means the parse produced NOTHING: stdin was not a
-  # JSON object, or no usable `python3` was on PATH. Both fall through the idle
-  # gate below (`"" != "1"`) into the "not finished" branch — silent
-  # no-capture — which is precisely the state this file's header promises
+  # EVIDENCE. `IDLE` empty means the parse produced NOTHING. With the ladder
+  # above, "no python3 anywhere" already exited earlier, so what reaches here is
+  # a `$PARSE_PY` that FAILED — missing or not executable (`PYTHON_BIN` is
+  # honoured as-is), or unable to read the payload (not JSON, not an object) —
+  # and, once a usable interpreter ran, an empty result. All of them fall
+  # through the idle gate below (`"" != "1"`) into the "not finished" branch —
+  # silent no-capture — which is precisely the state this file's header promises
   # degrades to "file nothing, leave a breadcrumb". It matters more here than
   # anywhere else: the `Stop` payload is UNVERIFIED (#15607 unknown 3), so a
   # shape surprise is the plausible failure. `_record_breadcrumb` is pure shell
-  # precisely so it still works when python3 is what is missing.
+  # precisely so it still works when the interpreter is what is broken.
   if [ -z "$IDLE" ]; then
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook could not read its stdin payload (not a JSON object, or the interpreter it resolved — $PARSE_PY — ran but produced nothing; a PYTHON_BIN or PATH python3 that cannot run is the usual cause), so nothing was filed — the Stop payload is unverified (#15607 unknown 3) and this is the shape to report, not to work around"
+      "the installed Antigravity Stop hook could not read its stdin payload: $PARSE_PY produced no fields (it is missing or not executable, or the payload is not a JSON object), so nothing was filed. The Stop payload is unverified (#15607 unknown 3), so this is the shape to report, not to work around; if PYTHON_BIN is set, check that it runs"
     exit 0
   fi
 
